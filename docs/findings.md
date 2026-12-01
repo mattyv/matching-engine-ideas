@@ -221,6 +221,27 @@ four passes the spread of the median was 1.5% typically and 10.3% at worst.
 It agrees on the hot single book (classic wins, by more here), on the cold match advantage, on
 memory, and on the bitmap family.
 
+**All eight bitmap variants.** Only `node32` and `bm256` are in the default set. The other six
+ran in the all-variant correctness pass only (`results/run6/exp/quick_all.csv`): one pass,
+300,000 timed messages. Throughput, quickest in each row in bold:
+
+| Workload | classic | rt16 | node32 | node32x | node64h | node64p | bm16 | bm16x | bm256 | bm256x |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 book, 1-lots | **5.9** | 8.5 | 7.7 | 8.4 | 8.8 | 12.6 | 10.5 | 10.4 | 8.6 | 8.9 |
+| 1 book, large | **4.8** | 7.8 | 7.8 | 8.2 | 8.4 | 10.0 | 12.9 | 13.0 | 8.2 | 8.5 |
+| 100 books, 1-lots | 12.1 | 10.5 | **10.1** | 10.9 | 11.7 | 16.6 | 13.8 | 13.2 | 11.1 | 11.1 |
+| 100 books, large | 10.7 | **9.2** | 29.3 | 30.2 | 33.0 | 36.7 | 25.4 | 25.9 | 9.9 | 9.8 |
+| 500 books, 1-lots | 24.8 | 18.5 | **13.6** | 18.8 | 16.4 | 19.9 | 21.6 | 25.1 | 19.4 | 21.5 |
+| 500 books, small | 23.0 | **17.7** | 21.1 | 21.2 | 20.3 | 23.0 | 21.6 | 25.3 | 19.0 | 21.4 |
+| 500 books, large | 21.6 | **17.3** | 35.8 | 35.0 | 37.4 | 46.1 | 34.9 | 35.1 | 18.5 | 21.0 |
+| MB at 500 books, 1-lots | 160 | 70 | 53 | 70 | 51 | 45 | 59 | 70 | 63 | 70 |
+| MB at 500 books, large | 160 | 76 | 960 | 640 | 1852 | 1543 | 350 | 280 | 68 | 76 |
+
+`node32` is the fastest design measured on 1-lots at 500 books. On large orders every unary
+bitmap is 1.6 to 2.1 times slower than classic and uses 4 to 12 times its memory. `bm256` tracks
+`rt16` and never beats it. The 128-byte versions are no better. None was given a prefetch version
+or run in the sweep. Untested and possibly worth a look for 1-lot flow: `node32+pfc`.
+
 #### Experiments on the same machine
 
 Built and measured after the planned passes. Layouts are in `docs/design.md`.
