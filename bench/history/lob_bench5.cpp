@@ -1,0 +1,884 @@
+// lob_bench2.cpp - order book layouts, many books on one core, throughput + serialised latency.
+// Variants: noop, classic (ladder + intrusive lists), node32 (1 line, 32 lots, byte tags),
+//           node64h (2 lines, 64 lots, first 32 tags inline), node64p (1 line, 64 lots, 6-bit tags).
+// Build: g++ -O2 -march=native -std=c++20 lob_bench2.cpp -o lob_bench2
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <fstream>
+#include <functional>
+#include <string>
+#include <vector>
+#include <immintrin.h>
+#include <x86intrin.h>
+#include <sys/mman.h>
+
+using u8 = uint8_t; using u16 = uint16_t; using u32 = uint32_t; using u64 = uint64_t;
+static const u32 NIL = 0xFFFFFFFFu;
+static const u32 P = 128;  // price levels per book
+
+static inline u64 mix(u64 x) {
+  x ^= x >> 33; x *= 0xff51afd7ed558ccdULL; x ^= x >> 33;
+  x *= 0xc4ceb9fe1a85ec53ULL; x ^= x >> 33; return x;
+}
+static inline void keep(u64 v) { asm volatile("" : : "r"(v) : "memory"); }
+struct Rng {
+  u64 s;
+  explicit Rng(u64 seed) : s(seed * 0x9E3779B97F4A7C15ULL + 1) {}
+  u64 next() { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return s; }
+  double uni() { return (next() >> 11) * (1.0 / 9007199254740992.0); }
+  u32 below(u32 n) { return (u32)((next() >> 32) * (u64)n >> 32); }
+};
+
+struct Arena {
+  void* p = nullptr; size_t sz = 0;
+  void init(size_t bytes, bool touch) {
+    sz = (bytes + (1u << 21) - 1) & ~(size_t)((1u << 21) - 1); if (!sz) sz = 1u << 21;
+    p = mmap(nullptr, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) { perror("mmap"); exit(1); }
+    madvise(p, sz, MADV_HUGEPAGE);
+    if (touch) memset(p, 0, sz);
+  }
+  ~Arena() { if (p) munmap(p, sz); }
+};
+
+enum : u32 { ADD = 0, CANCEL = 1, MATCH = 2 };
+struct Msg { u32 type, book, price, qty, ext; };
+struct Level { u32 head, tail, total, pad; };
+
+struct Ladder {  // all books' levels in one flat array; one occupancy bit per level
+  std::vector<Level> lv; std::vector<u64> occ;
+  void init(u32 nBooks) { lv.assign((size_t)nBooks * P, Level{NIL, NIL, 0, 0}); occ.assign((size_t)nBooks * 2, 0); }
+  void set(u32 g) { occ[g >> 6] |= 1ull << (g & 63); }
+  void clr(u32 g) { occ[g >> 6] &= ~(1ull << (g & 63)); }
+  u32 best(u32 book) const {
+    u64 a = occ[(size_t)book * 2]; if (a) return book * P + (u32)_tzcnt_u64(a);
+    u64 b = occ[(size_t)book * 2 + 1]; if (b) return book * P + 64 + (u32)_tzcnt_u64(b);
+    return NIL;
+  }
+};
+
+// ---------------------------------------------------------------- noop
+struct NoopBook {
+  static const char* name() { return "noop"; }
+  u64 cks = 0;
+  NoopBook(u32, u32, bool) {}
+  u64 add(u32 g, u32 q, u32 e) { keep(g + q + e); return 0; }
+  void cancel(u64 h) { keep(h); }
+  void match(u32 b, u32 q) { keep(b + q); }
+  u64 lots() const { return 0; }
+  u32 high_water() const { return 0; }
+  double mb() const { return 0; }
+};
+
+// ------------------------------------------------------------- classic
+struct ClassicBook {
+  static const char* name() { return "classic"; }
+  struct Order { u32 next, prev, qty, level, ext, pad[3]; };  // 32 bytes
+  Arena A; Order* pool; Ladder L_;
+  u32 freeHead = NIL, fresh = 0, cap; u64 cks = 0, totalLots = 0;
+  ClassicBook(u32 nBooks, u32 capacity, bool touch) : cap(capacity) {
+    A.init((size_t)cap * sizeof(Order), touch); pool = (Order*)A.p; L_.init(nBooks);
+  }
+  u32 high_water() const { return fresh; }
+  u64 lots() const { return totalLots; }
+  double mb() const { return fresh * 32.0 / 1e6; }
+  u32 alloc() {
+    if (freeHead != NIL) { u32 i = freeHead; freeHead = pool[i].next; return i; }
+    if (fresh >= cap) { fprintf(stderr, "classic pool full\n"); exit(1); }
+    return fresh++;
+  }
+  u64 add(u32 g, u32 qty, u32 ext) {
+    u32 i = alloc(); Order& o = pool[i]; Level& L = L_.lv[g];
+    o.qty = qty; o.level = g; o.ext = ext; o.next = NIL; o.prev = L.tail;
+    if (L.tail != NIL) pool[L.tail].next = i; else { L.head = i; L_.set(g); }
+    L.tail = i; L.total += qty; totalLots += qty;
+    return i;
+  }
+  void unlink(u32 i, Order& o, Level& L) {
+    if (o.prev != NIL) pool[o.prev].next = o.next; else L.head = o.next;
+    if (o.next != NIL) pool[o.next].prev = o.prev; else L.tail = o.prev;
+    if (L.head == NIL) L_.clr(o.level);
+    o.next = freeHead; freeHead = i;
+  }
+  void cancel(u64 h) {
+    u32 i = (u32)h; Order& o = pool[i]; Level& L = L_.lv[o.level];
+    L.total -= o.qty; totalLots -= o.qty; unlink(i, o, L);
+  }
+  void match(u32 book, u32 Q) {
+    while (Q) {
+      u32 g = L_.best(book); if (g == NIL) break;
+      Level& L = L_.lv[g]; u32 i = L.head; Order& o = pool[i];
+      u32 t = Q < o.qty ? Q : o.qty;
+      cks += mix(o.ext) * t; o.qty -= t; L.total -= t; totalLots -= t; Q -= t;
+      if (o.qty == 0) unlink(i, o, L);
+    }
+  }
+};
+
+// -------------------------------------------------------------- node32
+template <bool X> struct Node32T {
+  static constexpr u32 S = X ? 16 : 32;
+  u32* idp(u32 n) { if constexpr (X) return nodes[n].ids; else return cold + (size_t)n * 32; }
+  static const char* name() { return X ? "node32x" : "node32"; }
+  struct alignas(64) Node { u32 bitmap, offset, next, prev, level, freeTags; u8 tags[32]; u8 pad[8]; u32 ids[X ? 16 : 0]; };
+  Arena A, C; Node* nodes; u32* cold; Ladder L_;
+  u32 freeHead = NIL, fresh = 0, cap; u64 cks = 0, totalLots = 0;
+  Node32T(u32 nBooks, u32 capacity, bool touch) : cap(capacity) {
+    static_assert(sizeof(Node) == (X ? 128 : 64));
+    A.init((size_t)cap * sizeof(Node), touch); C.init(X ? 4096 : (size_t)cap * 32 * 4, touch);
+    nodes = (Node*)A.p; cold = (u32*)C.p; L_.init(nBooks);
+  }
+  u32 high_water() const { return fresh; }
+  u64 lots() const { return totalLots; }
+  double mb() const { return fresh * (X ? 128.0 : 64.0 + 128.0) / 1e6; }
+  u32 alloc() {
+    if (freeHead != NIL) { u32 i = freeHead; freeHead = nodes[i].next; return i; }
+    if (fresh >= cap) { fprintf(stderr, "node32 pool full\n"); exit(1); }
+    return fresh++;
+  }
+  void drop_node(u32 n, Node& N, Level& L) {
+    if (N.prev != NIL) nodes[N.prev].next = N.next; else L.head = N.next;
+    if (N.next != NIL) nodes[N.next].prev = N.prev; else L.tail = N.prev;
+    if (L.head == NIL) L_.clr(N.level);
+    N.next = freeHead; freeHead = n;
+  }
+  static inline u32 sel(u32 bm, u32 r) { return _tzcnt_u32(_pdep_u32(1u << r, bm)); }
+  u64 add(u32 g, u32 qty, u32 ext) {
+    Level& L = L_.lv[g]; u32 n = L.tail;
+    L.total += qty; totalLots += qty;
+    if (qty <= 32 && n != NIL) {
+      Node& N = nodes[n]; u32 used = 32 - _lzcnt_u32(N.bitmap);
+      if (used + qty <= 32 && (u32)_mm_popcnt_u32(N.bitmap) < S) {
+        u32 cnt = _mm_popcnt_u32(N.bitmap), tag = _tzcnt_u32(N.freeTags);
+        N.freeTags &= N.freeTags - 1; N.bitmap |= 1u << (used + qty - 1);
+        N.tags[cnt] = (u8)tag; idp(n)[tag] = ext;
+        return ((u64)n << 5) | tag;
+      }
+    }
+    u32 m = alloc(); Node& N = nodes[m];
+    if (qty <= 32) { N.bitmap = 1u << (qty - 1); N.offset = 0; } else { N.bitmap = 1u; N.offset = qty - 1; }
+    N.freeTags = X ? 0xFFFEu : ~1u; N.tags[0] = 0; N.level = g; N.next = NIL; N.prev = n;
+    if (n != NIL) nodes[n].next = m; else { L.head = m; L_.set(g); }
+    L.tail = m; idp(m)[0] = ext;
+    return (u64)m << 5;
+  }
+  void cancel(u64 h) {
+    u32 n = (u32)(h >> 5), tag = (u32)(h & 31);
+    Node& N = nodes[n]; Level& L = L_.lv[N.level];
+    u32 cnt = _mm_popcnt_u32(N.bitmap);
+    __m256i row = _mm256_loadu_si256((const __m256i*)N.tags);
+    u32 hits = (u32)_mm256_movemask_epi8(_mm256_cmpeq_epi8(row, _mm256_set1_epi8((char)tag)));
+    hits &= (cnt == 32) ? ~0u : ((1u << cnt) - 1);
+    u32 r = _tzcnt_u32(hits);
+    u32 end = sel(N.bitmap, r), start = r ? sel(N.bitmap, r - 1) + 1 : 0;
+    u32 qty = end - start + 1;
+    if (r == 0) { qty += N.offset; N.offset = 0; }
+    u64 bm = N.bitmap, low = bm & ((1ull << start) - 1), high = bm >> (end + 1);
+    N.bitmap = (u32)(low | (high << start));
+    _mm256_storeu_si256((__m256i*)N.tags, _mm256_maskz_compress_epi8(~(1u << r), row));
+    N.freeTags |= 1u << tag; L.total -= qty; totalLots -= qty;
+    if (N.bitmap == 0) drop_node(n, N, L);
+  }
+  void match(u32 book, u32 Q) {
+    while (Q) {
+      u32 g = L_.best(book); if (g == NIL) break;
+      Level& L = L_.lv[g]; u32 n = L.head; Node& N = nodes[n];
+      const u32* cd = idp(n);
+      if (N.offset) {
+        u32 t = Q < N.offset ? Q : N.offset;
+        cks += mix(cd[N.tags[0]]) * t; N.offset -= t; Q -= t; L.total -= t; totalLots -= t;
+        if (!Q) break;
+      }
+      u32 used = 32 - _lzcnt_u32(N.bitmap);
+      if (Q >= used) {
+        u32 bm = N.bitmap, prev = 0, i = 0;
+        while (bm) { u32 e = _tzcnt_u32(bm); cks += mix(cd[N.tags[i]]) * (u64)(e + 1 - prev); prev = e + 1; bm &= bm - 1; ++i; }
+        Q -= used; L.total -= used; totalLots -= used; N.bitmap = 0; drop_node(n, N, L);
+      } else {
+        u32 fb = N.bitmap & ((1u << Q) - 1), cnt = _mm_popcnt_u32(N.bitmap);
+        u32 nfull = _mm_popcnt_u32(fb), prev = 0, i = 0, bm = fb;
+        while (bm) { u32 e = _tzcnt_u32(bm); cks += mix(cd[N.tags[i]]) * (u64)(e + 1 - prev);
+                     N.freeTags |= 1u << N.tags[i]; prev = e + 1; bm &= bm - 1; ++i; }
+        u32 rem = Q - prev; if (rem) cks += mix(cd[N.tags[nfull]]) * (u64)rem;
+        N.bitmap >>= Q; if (nfull) memmove(N.tags, N.tags + nfull, cnt - nfull);
+        L.total -= Q; totalLots -= Q; Q = 0;
+      }
+    }
+  }
+};
+
+// ------------------------------------------------- node64h (two lines)
+struct Node64HBook {
+  static const char* name() { return "node64h"; }
+  struct alignas(64) Node { u64 bitmap; u32 offset, next, prev, level; u64 freeTags; u8 tags[64]; u8 pad[32]; };
+  Arena A, C; Node* nodes; u32* cold; Ladder L_;
+  u32 freeHead = NIL, fresh = 0, cap; u64 cks = 0, totalLots = 0;
+  Node64HBook(u32 nBooks, u32 capacity, bool touch) : cap(capacity) {
+    static_assert(sizeof(Node) == 128);
+    A.init((size_t)cap * 128, touch); C.init((size_t)cap * 64 * 4, touch);
+    nodes = (Node*)A.p; cold = (u32*)C.p; L_.init(nBooks);
+  }
+  u32 high_water() const { return fresh; }
+  u64 lots() const { return totalLots; }
+  double mb() const { return fresh * (128.0 + 256.0) / 1e6; }
+  u32 alloc() {
+    if (freeHead != NIL) { u32 i = freeHead; freeHead = nodes[i].next; return i; }
+    if (fresh >= cap) { fprintf(stderr, "node64h pool full\n"); exit(1); }
+    return fresh++;
+  }
+  void drop_node(u32 n, Node& N, Level& L) {
+    if (N.prev != NIL) nodes[N.prev].next = N.next; else L.head = N.next;
+    if (N.next != NIL) nodes[N.next].prev = N.prev; else L.tail = N.prev;
+    if (L.head == NIL) L_.clr(N.level);
+    N.next = freeHead; freeHead = n;
+  }
+  static inline u32 sel(u64 bm, u32 r) { return (u32)_tzcnt_u64(_pdep_u64(1ull << r, bm)); }
+  u64 add(u32 g, u32 qty, u32 ext) {
+    Level& L = L_.lv[g]; u32 n = L.tail;
+    L.total += qty; totalLots += qty;
+    if (qty <= 64 && n != NIL) {
+      Node& N = nodes[n]; u32 used = 64 - (u32)_lzcnt_u64(N.bitmap);
+      if (used + qty <= 64) {
+        u32 cnt = (u32)_mm_popcnt_u64(N.bitmap), tag = (u32)_tzcnt_u64(N.freeTags);
+        N.freeTags &= N.freeTags - 1; N.bitmap |= 1ull << (used + qty - 1);
+        N.tags[cnt] = (u8)tag; cold[(size_t)n * 64 + tag] = ext;
+        return ((u64)n << 6) | tag;
+      }
+    }
+    u32 m = alloc(); Node& N = nodes[m];
+    if (qty <= 64) { N.bitmap = 1ull << (qty - 1); N.offset = 0; } else { N.bitmap = 1ull; N.offset = qty - 1; }
+    N.freeTags = ~1ull; N.tags[0] = 0; N.level = g; N.next = NIL; N.prev = n;
+    if (n != NIL) nodes[n].next = m; else { L.head = m; L_.set(g); }
+    L.tail = m; cold[(size_t)m * 64] = ext;
+    return (u64)m << 6;
+  }
+  void cancel(u64 h) {
+    u32 n = (u32)(h >> 6), tag = (u32)(h & 63);
+    Node& N = nodes[n]; Level& L = L_.lv[N.level];
+    u32 cnt = (u32)_mm_popcnt_u64(N.bitmap), r;
+    if (cnt <= 32) {  // stays inside the first cache line
+      __m256i row = _mm256_loadu_si256((const __m256i*)N.tags);
+      u32 hits = (u32)_mm256_movemask_epi8(_mm256_cmpeq_epi8(row, _mm256_set1_epi8((char)tag)));
+      hits &= (cnt == 32) ? ~0u : ((1u << cnt) - 1);
+      r = _tzcnt_u32(hits);
+      _mm256_storeu_si256((__m256i*)N.tags, _mm256_maskz_compress_epi8(~(1u << r), row));
+    } else {
+      __m512i row = _mm512_loadu_si512(N.tags);
+      u64 hits = _mm512_cmpeq_epi8_mask(row, _mm512_set1_epi8((char)tag));
+      hits &= (cnt == 64) ? ~0ull : ((1ull << cnt) - 1);
+      r = (u32)_tzcnt_u64(hits);
+      _mm512_storeu_si512(N.tags, _mm512_maskz_compress_epi8(~(1ull << r), row));
+    }
+    u32 end = sel(N.bitmap, r), start = r ? sel(N.bitmap, r - 1) + 1 : 0;
+    u32 qty = end - start + 1;
+    if (r == 0) { qty += N.offset; N.offset = 0; }
+    u64 bm = N.bitmap, low = bm & ((1ull << start) - 1), high = end == 63 ? 0 : bm >> (end + 1);
+    N.bitmap = low | (high << start);
+    N.freeTags |= 1ull << tag; L.total -= qty; totalLots -= qty;
+    if (N.bitmap == 0) drop_node(n, N, L);
+  }
+  void match(u32 book, u32 Q) {
+    while (Q) {
+      u32 g = L_.best(book); if (g == NIL) break;
+      Level& L = L_.lv[g]; u32 n = L.head; Node& N = nodes[n];
+      const u32* cd = cold + (size_t)n * 64;
+      if (N.offset) {
+        u32 t = Q < N.offset ? Q : N.offset;
+        cks += mix(cd[N.tags[0]]) * t; N.offset -= t; Q -= t; L.total -= t; totalLots -= t;
+        if (!Q) break;
+      }
+      u32 used = 64 - (u32)_lzcnt_u64(N.bitmap);
+      if (Q >= used) {
+        u64 bm = N.bitmap; u32 prev = 0, i = 0;
+        while (bm) { u32 e = (u32)_tzcnt_u64(bm); cks += mix(cd[N.tags[i]]) * (u64)(e + 1 - prev); prev = e + 1; bm &= bm - 1; ++i; }
+        Q -= used; L.total -= used; totalLots -= used; N.bitmap = 0; drop_node(n, N, L);
+      } else {
+        u64 fb = N.bitmap & ((1ull << Q) - 1), bm = fb; u32 cnt = (u32)_mm_popcnt_u64(N.bitmap);
+        u32 nfull = (u32)_mm_popcnt_u64(fb), prev = 0, i = 0;
+        while (bm) { u32 e = (u32)_tzcnt_u64(bm); cks += mix(cd[N.tags[i]]) * (u64)(e + 1 - prev);
+                     N.freeTags |= 1ull << N.tags[i]; prev = e + 1; bm &= bm - 1; ++i; }
+        u32 rem = Q - prev; if (rem) cks += mix(cd[N.tags[nfull]]) * (u64)rem;
+        N.bitmap >>= Q; if (nfull) memmove(N.tags, N.tags + nfull, cnt - nfull);
+        L.total -= Q; totalLots -= Q; Q = 0;
+      }
+    }
+  }
+};
+
+// ---------------------------------------- node64p (one line, 6-bit tags)
+// 64 lots, up to 60 orders. Layout: bitmap 8 | 45 bytes of 6-bit tags | 3 bytes level+counter | 8 bytes meta.
+// meta: bits 0-15 offset, 16-39 next, 40-63 prev. lc: bits 0-17 level, 18-23 next-tag counter.
+struct Node64PBook {
+  static const char* name() { return "node64p"; }
+  struct alignas(64) Node { u64 bitmap; u8 tg[45]; u8 lc[3]; u64 meta; };
+  static const u32 NIL24 = 0xFFFFFF;
+  static const u64 TAGMASK = ((1ull << 45) - 1) << 8;
+  Arena A, C; Node* nodes; u32* cold; Ladder L_;
+  u32 freeHead = NIL24, fresh = 0, cap; u64 cks = 0, totalLots = 0;
+  __m512i PERM_IN, SHIFTS, PERM_OUT, M3F;
+  Node64PBook(u32 nBooks, u32 capacity, bool touch) : cap(capacity) {
+    static_assert(sizeof(Node) == 64);
+    if (cap >= NIL24 || (u64)nBooks * P >= (1u << 18)) { fprintf(stderr, "node64p limits\n"); exit(1); }
+    A.init((size_t)cap * 64, touch); C.init((size_t)cap * 64 * 4, touch);
+    nodes = (Node*)A.p; cold = (u32*)C.p; L_.init(nBooks);
+    alignas(64) u8 pi[64], sh[64], po[64];
+    for (int k = 0; k < 8; ++k)
+      for (int b = 0; b < 8; ++b) { pi[8 * k + b] = b < 6 ? (u8)(8 + 6 * k + b) : 0; sh[8 * k + b] = (u8)(6 * b); }
+    for (int d = 0; d < 64; ++d) {
+      if (d < 8 || d >= 56) { po[d] = 0; continue; }
+      int k = (d - 8) / 6, b = (d - 8) % 6; po[d] = (u8)(8 * k + (b < 3 ? b : b + 1));
+    }
+    PERM_IN = _mm512_load_si512(pi); SHIFTS = _mm512_load_si512(sh); PERM_OUT = _mm512_load_si512(po);
+    M3F = _mm512_set1_epi8(0x3F);
+  }
+  u32 high_water() const { return fresh; }
+  u64 lots() const { return totalLots; }
+  double mb() const { return fresh * (64.0 + 256.0) / 1e6; }
+  static inline u32 m_off(const Node& N) { return (u32)(N.meta & 0xFFFF); }
+  static inline u32 m_next(const Node& N) { return (u32)((N.meta >> 16) & 0xFFFFFF); }
+  static inline u32 m_prev(const Node& N) { return (u32)(N.meta >> 40); }
+  static inline void set_off(Node& N, u32 v) { N.meta = (N.meta & ~0xFFFFull) | v; }
+  static inline void set_next(Node& N, u32 v) { N.meta = (N.meta & ~(0xFFFFFFull << 16)) | ((u64)v << 16); }
+  static inline void set_prev(Node& N, u32 v) { N.meta = (N.meta & ~(0xFFFFFFull << 40)) | ((u64)v << 40); }
+  static inline u32 get_lc(const Node& N) { return (u32)N.lc[0] | ((u32)N.lc[1] << 8) | ((u32)N.lc[2] << 16); }
+  static inline void put_lc(Node& N, u32 v) { N.lc[0] = (u8)v; N.lc[1] = (u8)(v >> 8); N.lc[2] = (u8)(v >> 16); }
+  inline __m512i unpack(const Node& N) const {
+    __m512i v = _mm512_load_si512(&N);
+    return _mm512_and_si512(_mm512_multishift_epi64_epi8(SHIFTS, _mm512_permutexvar_epi8(PERM_IN, v)), M3F);
+  }
+  inline void repack(Node& N, __m512i x) const {
+    __m512i y = _mm512_maddubs_epi16(x, _mm512_set1_epi16(0x4001));
+    __m512i z = _mm512_madd_epi16(y, _mm512_set1_epi32(0x10000001));
+    _mm512_mask_storeu_epi8(&N, TAGMASK, _mm512_permutexvar_epi8(PERM_OUT, z));
+  }
+  static inline void set_tag(Node& N, u32 i, u32 tag) {
+    u32 o = 6 * i; u8* p = N.tg + (o >> 3); u32 s = o & 7; u16 v; memcpy(&v, p, 2);
+    v = (u16)((v & ~(63u << s)) | (tag << s)); memcpy(p, &v, 2);
+  }
+  u32 alloc() {
+    if (freeHead != NIL24) { u32 i = freeHead; freeHead = m_next(nodes[i]); return i; }
+    if (fresh >= cap) { fprintf(stderr, "node64p pool full\n"); exit(1); }
+    return fresh++;
+  }
+  void drop_node(u32 n, Node& N, Level& L, u32 g) {
+    u32 pv = m_prev(N), nx = m_next(N);
+    if (pv != NIL24) set_next(nodes[pv], nx); else L.head = nx == NIL24 ? NIL : nx;
+    if (nx != NIL24) set_prev(nodes[nx], pv); else L.tail = pv == NIL24 ? NIL : pv;
+    if (L.head == NIL) L_.clr(g);
+    set_next(N, freeHead); freeHead = n;
+  }
+  static inline u32 sel(u64 bm, u32 r) { return (u32)_tzcnt_u64(_pdep_u64(1ull << r, bm)); }
+  u64 add(u32 g, u32 qty, u32 ext) {
+    Level& L = L_.lv[g]; u32 n = L.tail;
+    L.total += qty; totalLots += qty;
+    if (qty <= 64 && n != NIL) {
+      Node& N = nodes[n]; u32 used = 64 - (u32)_lzcnt_u64(N.bitmap), cnt = (u32)_mm_popcnt_u64(N.bitmap);
+      if (used + qty <= 64 && cnt < 60) {
+        u32 lc = get_lc(N), cand = lc >> 18;
+        __m512i t = unpack(N); u64 live = (1ull << cnt) - 1;
+        while (_mm512_cmpeq_epi8_mask(t, _mm512_set1_epi8((char)cand)) & live) cand = (cand + 1) & 63;
+        put_lc(N, (lc & 0x3FFFF) | (((cand + 1) & 63) << 18)); set_tag(N, cnt, cand);
+        N.bitmap |= 1ull << (used + qty - 1); cold[(size_t)n * 64 + cand] = ext;
+        return ((u64)n << 6) | cand;
+      }
+    }
+    u32 m = alloc(); Node& N = nodes[m];
+    u32 off = 0;
+    if (qty <= 64) N.bitmap = 1ull << (qty - 1); else { N.bitmap = 1ull; off = qty - 1; }
+    if (off > 0xFFFF) { fprintf(stderr, "node64p offset overflow\n"); exit(1); }
+    N.meta = (u64)off | ((u64)NIL24 << 16) | ((u64)(n == NIL ? NIL24 : n) << 40);
+    put_lc(N, g | (1u << 18)); N.tg[0] = 0;
+    if (n != NIL) set_next(nodes[n], m); else { L.head = m; L_.set(g); }
+    L.tail = m; cold[(size_t)m * 64] = ext;
+    return (u64)m << 6;
+  }
+  void cancel(u64 h) {
+    u32 n = (u32)(h >> 6), tag = (u32)(h & 63);
+    Node& N = nodes[n]; u32 g = get_lc(N) & 0x3FFFF; Level& L = L_.lv[g];
+    u32 cnt = (u32)_mm_popcnt_u64(N.bitmap);
+    __m512i t = unpack(N);
+    u64 hits = _mm512_cmpeq_epi8_mask(t, _mm512_set1_epi8((char)tag)) & ((1ull << cnt) - 1);
+    u32 r = (u32)_tzcnt_u64(hits);
+    u32 end = sel(N.bitmap, r), start = r ? sel(N.bitmap, r - 1) + 1 : 0;
+    u32 qty = end - start + 1;
+    if (r == 0) { qty += m_off(N); set_off(N, 0); }
+    u64 bm = N.bitmap, low = bm & ((1ull << start) - 1), high = end == 63 ? 0 : bm >> (end + 1);
+    N.bitmap = low | (high << start);
+    L.total -= qty; totalLots -= qty;
+    if (N.bitmap == 0) drop_node(n, N, L, g);
+    else repack(N, _mm512_maskz_compress_epi8(~(1ull << r), t));
+  }
+  void match(u32 book, u32 Q) {
+    while (Q) {
+      u32 g = L_.best(book); if (g == NIL) break;
+      Level& L = L_.lv[g]; u32 n = L.head; Node& N = nodes[n];
+      const u32* cd = cold + (size_t)n * 64;
+      __m512i t = unpack(N); alignas(64) u8 tb[64]; _mm512_store_si512(tb, t);
+      u32 off = m_off(N);
+      if (off) {
+        u32 x = Q < off ? Q : off;
+        cks += mix(cd[tb[0]]) * x; set_off(N, off - x); Q -= x; L.total -= x; totalLots -= x;
+        if (!Q) break;
+      }
+      u32 used = 64 - (u32)_lzcnt_u64(N.bitmap);
+      if (Q >= used) {
+        u64 bm = N.bitmap; u32 prev = 0, i = 0;
+        while (bm) { u32 e = (u32)_tzcnt_u64(bm); cks += mix(cd[tb[i]]) * (u64)(e + 1 - prev); prev = e + 1; bm &= bm - 1; ++i; }
+        Q -= used; L.total -= used; totalLots -= used; N.bitmap = 0; drop_node(n, N, L, g);
+      } else {
+        u64 fb = N.bitmap & ((1ull << Q) - 1), bm = fb;
+        u32 nfull = (u32)_mm_popcnt_u64(fb), prev = 0, i = 0;
+        while (bm) { u32 e = (u32)_tzcnt_u64(bm); cks += mix(cd[tb[i]]) * (u64)(e + 1 - prev); prev = e + 1; bm &= bm - 1; ++i; }
+        u32 rem = Q - prev; if (rem) cks += mix(cd[tb[nfull]]) * (u64)rem;
+        N.bitmap >>= Q;
+        if (nfull) repack(N, _mm512_maskz_compress_epi8(~0ull << nfull, t));
+        L.total -= Q; totalLots -= Q; Q = 0;
+      }
+    }
+  }
+};
+
+// ------------------------------------------- rt16 (running totals, u16 + tags)
+template <bool X, bool TC> struct RT16T {
+  u32* idp(u32 n) { if constexpr (X) return nodes[n].ids; else return cold + (size_t)n * 16; }
+  static const char* name() { return X ? (TC ? "rt16xt" : "rt16x") : (TC ? "rt16t" : "rt16"); }
+  struct alignas(64) Node { u32 next, prev, level; u16 freeTags; u8 cnt, pad; u16 cum[16]; u8 tags[16]; u32 ids[X ? 16 : 0]; };
+  Arena A, C; Node* nodes; u32* cold; Ladder L_;
+  u32 freeHead = NIL, fresh = 0, cap; u64 cks = 0, totalLots = 0;
+  RT16T(u32 nBooks, u32 capacity, bool touch) : cap(capacity) {
+    static_assert(sizeof(Node) == (X ? 128 : 64));
+    A.init((size_t)cap * sizeof(Node), touch); C.init(X ? 4096 : (size_t)cap * 16 * 4, touch);
+    nodes = (Node*)A.p; cold = (u32*)C.p; L_.init(nBooks);
+  }
+  u32 high_water() const { return fresh; }
+  u64 lots() const { return totalLots; }
+  double mb() const { return fresh * 128.0 / 1e6; }
+  u32 alloc() {
+    if (freeHead != NIL) { u32 i = freeHead; freeHead = nodes[i].next; return i; }
+    if (fresh >= cap) { fprintf(stderr, "rt16 pool full\n"); exit(1); }
+    return fresh++;
+  }
+  void drop_node(u32 n, Node& N, Level& L) {
+    if (N.prev != NIL) nodes[N.prev].next = N.next; else L.head = N.next;
+    if (N.next != NIL) nodes[N.next].prev = N.prev; else L.tail = N.prev;
+    if (L.head == NIL) L_.clr(N.level);
+    if constexpr (TC) if (N.next == NIL && N.prev != NIL) { Node& Pn = nodes[N.prev]; L.pad = ((u32)Pn.cum[Pn.cnt - 1] << 16) | Pn.freeTags; }
+    N.next = freeHead; freeHead = n;
+  }
+  u64 add(u32 g, u32 qty, u32 ext) {
+    Level& L = L_.lv[g]; u32 n = L.tail; L.total += qty; totalLots += qty;
+    if (n != NIL) {
+      Node& N = nodes[n]; u32 c, last, ft;
+      if constexpr (TC) { ft = L.pad & 0xFFFFu; last = L.pad >> 16; c = 16 - (u32)_mm_popcnt_u32(ft); }
+      else { c = N.cnt; last = N.cum[c - 1]; ft = N.freeTags; }
+      if (c < 16 && last + qty <= 65535) {
+        u32 tag = _tzcnt_u32(ft); ft &= ft - 1; N.freeTags = (u16)ft;
+        N.cum[c] = (u16)(last + qty); N.tags[c] = (u8)tag; N.cnt = (u8)(c + 1);
+        idp(n)[tag] = ext;
+        if constexpr (TC) L.pad = ((last + qty) << 16) | ft;
+        return ((u64)n << 4) | tag;
+      }
+    }
+    if (qty > 65535) { fprintf(stderr, "rt16 qty too large\n"); exit(1); }
+    u32 m = alloc(); Node& N = nodes[m];
+    N.cum[0] = (u16)qty; N.tags[0] = 0; N.cnt = 1; N.freeTags = 0xFFFE; N.level = g; N.next = NIL; N.prev = n;
+    if (n != NIL) nodes[n].next = m; else { L.head = m; L_.set(g); }
+    L.tail = m; idp(m)[0] = ext;
+    if constexpr (TC) L.pad = (qty << 16) | 0xFFFEu;
+    return (u64)m << 4;
+  }
+  void cancel(u64 h) {
+    u32 n = (u32)(h >> 4), tag = (u32)(h & 15);
+    Node& N = nodes[n]; Level& L = L_.lv[N.level];
+    u32 c = N.cnt;
+    __m128i trow = _mm_loadu_si128((const __m128i*)N.tags);
+    u32 hits = (u32)_mm_movemask_epi8(_mm_cmpeq_epi8(trow, _mm_set1_epi8((char)tag))) & ((1u << c) - 1);
+    u32 r = _tzcnt_u32(hits);
+    u32 qty = (u32)N.cum[r] - (r ? (u32)N.cum[r - 1] : 0u);
+    __m256i row = _mm256_loadu_si256((const __m256i*)N.cum);
+    row = _mm256_mask_sub_epi16(row, (__mmask16)(0xFFFFu << (r + 1)), row, _mm256_set1_epi16((short)qty));
+    _mm256_storeu_si256((__m256i*)N.cum, _mm256_maskz_compress_epi16((__mmask16)~(1u << r), row));
+    _mm_storeu_si128((__m128i*)N.tags, _mm_maskz_compress_epi8((__mmask16)~(1u << r), trow));
+    N.cnt = (u8)(c - 1); N.freeTags = (u16)(N.freeTags | (1u << tag)); L.total -= qty; totalLots -= qty;
+    if constexpr (TC) if (L.tail == n && c > 1) {
+      u32 last = (r == c - 1) ? (u32)N.cum[r - 1] : (L.pad >> 16) - qty;
+      L.pad = (last << 16) | N.freeTags;
+    }
+    if (c == 1) drop_node(n, N, L);
+  }
+  void match(u32 book, u32 Q) {
+    while (Q) {
+      u32 g = L_.best(book); if (g == NIL) break;
+      Level& L = L_.lv[g]; u32 n = L.head; Node& N = nodes[n];
+      const u32* cd = idp(n); u32 c = N.cnt, T = N.cum[c - 1];
+      if (Q >= T) {
+        u32 prev = 0;
+        for (u32 i = 0; i < c; ++i) { u32 e = N.cum[i]; cks += mix(cd[N.tags[i]]) * (u64)(e - prev); prev = e; }
+        Q -= T; L.total -= T; totalLots -= T; drop_node(n, N, L);
+      } else {
+        __m256i row = _mm256_loadu_si256((const __m256i*)N.cum), q = _mm256_set1_epi16((short)Q);
+        u32 k = _mm_popcnt_u32((u32)_mm256_cmple_epu16_mask(row, q) & ((1u << c) - 1)), prev = 0;
+        for (u32 i = 0; i < k; ++i) {
+          u32 e = N.cum[i]; cks += mix(cd[N.tags[i]]) * (u64)(e - prev);
+          N.freeTags = (u16)(N.freeTags | (1u << N.tags[i])); prev = e;
+        }
+        u32 rem = Q - prev; if (rem) cks += mix(cd[N.tags[k]]) * (u64)rem;
+        row = _mm256_subs_epu16(row, q);
+        if (k) {
+          __mmask16 keep = (__mmask16)(0xFFFFu << k);
+          _mm256_storeu_si256((__m256i*)N.cum, _mm256_maskz_compress_epi16(keep, row));
+          __m128i trow = _mm_loadu_si128((const __m128i*)N.tags);
+          _mm_storeu_si128((__m128i*)N.tags, _mm_maskz_compress_epi8(keep, trow));
+          N.cnt = (u8)(c - k);
+        } else _mm256_storeu_si256((__m256i*)N.cum, row);
+        if constexpr (TC) if (L.tail == n) L.pad = ((T - Q) << 16) | N.freeTags;
+        L.total -= Q; totalLots -= Q; Q = 0;
+      }
+    }
+  }
+};
+
+// ------------------------- bm16 / bm256 (bitmap in units + leftover row + tags)
+template <int SH, bool X> struct BmT {
+  u32* idp(u32 n) { if constexpr (X) return nodes[n].ids; else return cold + (size_t)n * S; }
+  static const char* name() { return SH == 4 ? (X ? "bm16x" : "bm16") : (X ? "bm256x" : "bm256"); }
+  static constexpr u32 S = X ? 16 : (SH == 4 ? 24 : 20), LB = X ? 16 : (SH == 4 ? 16 : 20), SMASK = (1u << S) - 1, LMASK = (1u << SH) - 1;
+  struct alignas(64) Node { u64 bitmap; u32 next, prev, level, freeTags; u8 lo[LB]; u8 tags[S]; alignas(X ? 64 : 4) u32 ids[X ? 16 : 0]; };
+  typedef unsigned __int128 u128;
+  Arena A, C; Node* nodes; u32* cold; Ladder L_;
+  u32 freeHead = NIL, fresh = 0, cap; u64 cks = 0, totalLots = 0;
+  BmT(u32 nBooks, u32 capacity, bool touch) : cap(capacity) {
+    static_assert(sizeof(Node) == (X ? 128 : 64));
+    A.init((size_t)cap * sizeof(Node), touch); C.init(X ? 4096 : (size_t)cap * S * 4, touch);
+    nodes = (Node*)A.p; cold = (u32*)C.p; L_.init(nBooks);
+  }
+  u32 high_water() const { return fresh; }
+  u64 lots() const { return totalLots; }
+  double mb() const { return fresh * (X ? 128.0 : 64.0 + S * 4.0) / 1e6; }
+  u32 alloc() {
+    if (freeHead != NIL) { u32 i = freeHead; freeHead = nodes[i].next; return i; }
+    if (fresh >= cap) { fprintf(stderr, "%s pool full\n", name()); exit(1); }
+    return fresh++;
+  }
+  void drop_node(u32 n, Node& N, Level& L) {
+    if (N.prev != NIL) nodes[N.prev].next = N.next; else L.head = N.next;
+    if (N.next != NIL) nodes[N.next].prev = N.prev; else L.tail = N.prev;
+    if (L.head == NIL) L_.clr(N.level);
+    N.next = freeHead; freeHead = n;
+  }
+  static inline u32 sel(u64 bm, u32 r) { return (u32)_tzcnt_u64(_pdep_u64(1ull << r, bm)); }
+  static inline void row_remove(u8* p, u32 nm, u32 keep) {
+    __m256i r = _mm256_maskz_loadu_epi8(nm, p);
+    _mm256_mask_storeu_epi8(p, nm, _mm256_maskz_compress_epi8(keep & nm, r));
+  }
+  static inline u32 lo_get(const Node& N, u32 i) {
+    if constexpr (SH == 4) return (N.lo[i >> 1] >> ((i & 1) * 4)) & 15u; else return N.lo[i];
+  }
+  static inline void lo_set(Node& N, u32 i, u32 v) {
+    if constexpr (SH == 4) { u32 s = (i & 1) * 4; N.lo[i >> 1] = (u8)((N.lo[i >> 1] & ~(15u << s)) | (v << s)); }
+    else N.lo[i] = (u8)v;
+  }
+  static inline void lo_drop(Node& N, u32 r) {
+    if constexpr (SH == 4) {
+      u128 v; memcpy(&v, N.lo, 16);
+      u128 low = v & ((((u128)1) << (4 * r)) - 1);
+      v = low | ((v >> (4 * r + 4)) << (4 * r)); memcpy(N.lo, &v, 16);
+    } else row_remove(N.lo, SMASK, ~(1u << r));
+  }
+  static inline void lo_shift(Node& N, u32 k) {
+    if constexpr (SH == 4) { u128 v; memcpy(&v, N.lo, 16); v >>= 4 * k; memcpy(N.lo, &v, 16); }
+    else row_remove(N.lo, SMASK, ~0u << k);
+  }
+  u64 add(u32 g, u32 qty, u32 ext) {
+    Level& L = L_.lv[g]; u32 n = L.tail; L.total += qty; totalLots += qty;
+    u32 hi = qty >> SH, lo = qty & LMASK;
+    if (hi > 63) { fprintf(stderr, "%s qty too large\n", name()); exit(1); }
+    if (n != NIL) {
+      Node& N = nodes[n]; u32 used = 64 - (u32)_lzcnt_u64(N.bitmap), c = (u32)_mm_popcnt_u64(N.bitmap);
+      if (c < S && used + hi + 1 <= 64) {
+        u32 tag = _tzcnt_u32(N.freeTags); N.freeTags &= N.freeTags - 1;
+        N.bitmap |= 1ull << (used + hi); lo_set(N, c, lo); N.tags[c] = (u8)tag;
+        idp(n)[tag] = ext;
+        return ((u64)n << 5) | tag;
+      }
+    }
+    u32 m = alloc(); Node& N = nodes[m];
+    N.bitmap = 1ull << hi; N.lo[0] = (u8)lo; N.tags[0] = 0; N.freeTags = SMASK & ~1u;
+    N.level = g; N.next = NIL; N.prev = n;
+    if (n != NIL) nodes[n].next = m; else { L.head = m; L_.set(g); }
+    L.tail = m; idp(m)[0] = ext;
+    return (u64)m << 5;
+  }
+  void cancel(u64 h) {
+    u32 n = (u32)(h >> 5), tag = (u32)(h & 31);
+    Node& N = nodes[n]; Level& L = L_.lv[N.level];
+    u64 bm = N.bitmap; u32 c = (u32)_mm_popcnt_u64(bm);
+    __m256i row = _mm256_maskz_loadu_epi8(SMASK, N.tags);
+    u32 hits = (u32)_mm256_cmpeq_epi8_mask(row, _mm256_set1_epi8((char)tag)) & ((1u << c) - 1);
+    u32 r = _tzcnt_u32(hits);
+    u32 end = sel(bm, r), start = r ? sel(bm, r - 1) + 1 : 0;
+    u32 qty = ((end - start) << SH) | lo_get(N, r);
+    u64 low = bm & ((1ull << start) - 1), high = end == 63 ? 0 : bm >> (end + 1);
+    N.bitmap = low | (high << start);
+    lo_drop(N, r);
+    _mm256_mask_storeu_epi8(N.tags, SMASK, _mm256_maskz_compress_epi8(~(1u << r) & SMASK, row));
+    N.freeTags |= 1u << tag; L.total -= qty; totalLots -= qty;
+    if (N.bitmap == 0) drop_node(n, N, L);
+  }
+  void match(u32 book, u32 Q) {
+    while (Q) {
+      u32 g = L_.best(book); if (g == NIL) break;
+      Level& L = L_.lv[g]; u32 n = L.head; Node& N = nodes[n];
+      const u32* cd = idp(n);
+      u64 bm = N.bitmap; u32 c = (u32)_mm_popcnt_u64(bm), i = 0, pos = 0, took = 0;
+      while (i < c) {
+        u32 e = (u32)_tzcnt_u64(bm >> pos), size = (e << SH) | lo_get(N, i);
+        if (Q < size) break;
+        cks += mix(cd[N.tags[i]]) * (u64)size; N.freeTags |= 1u << N.tags[i];
+        Q -= size; took += size; pos += e + 1; ++i;
+      }
+      if (i == c) { L.total -= took; totalLots -= took; N.bitmap = 0; drop_node(n, N, L); continue; }
+      if (i) { bm >>= pos; lo_shift(N, i); row_remove(N.tags, SMASK, ~0u << i); }
+      if (Q) {
+        u32 e = (u32)_tzcnt_u64(bm), size = (e << SH) | lo_get(N, 0), rem = size - Q;
+        cks += mix(cd[N.tags[0]]) * (u64)Q; took += Q; Q = 0;
+        bm >>= (e - (rem >> SH)); lo_set(N, 0, rem & LMASK);
+      }
+      N.bitmap = bm; L.total -= took; totalLots -= took;
+    }
+  }
+};
+
+// ------------------------------------------------------ workload + reference
+struct Workload {
+  std::vector<Msg> msgs; size_t timedFrom = 0; u32 nAdds = 0, nBooks = 0, liveTarget = 0;
+  u64 refCks = 0, refLots = 0; size_t nAdd = 0, nCancel = 0, nMatch = 0;
+};
+struct Cfg { u32 nBooks, perBook; int mix; double loc; size_t timed; double churn; u64 seed; };
+
+static u32 draw_qty(Rng& r, int mix) {
+  if (mix == 0) return 1;
+  if (mix == 1) { u32 q = 1; while (q < 20 && r.uni() < 0.7) ++q; return q; }
+  return 40 + r.below(361);
+}
+static u32 draw_match(Rng& r, int mix) {
+  if (mix == 0) return 1 + r.below(5);
+  if (mix == 1) return 1 + r.below(10);
+  return 40 + r.below(361);
+}
+
+static Workload generate(const Cfg& c) {
+  struct RO { u32 g, qty; bool alive; };
+  Workload w; w.nBooks = c.nBooks; Rng r(c.seed);
+  u32 target = c.nBooks * c.perBook; w.liveTarget = target;
+  size_t G = (size_t)c.nBooks * P;
+  std::vector<RO> o; std::vector<std::deque<u32>> q(G); std::vector<u64> tot(G, 0);
+  std::vector<u32> live, pos; std::vector<u32> recent(4096, NIL); u32 rc = 0;
+  auto pick_book = [&]() { double u = r.uni(); u32 b = (u32)(c.nBooks * u * u); return b >= c.nBooks ? c.nBooks - 1 : b; };
+  auto kill = [&](u32 e) {
+    u32 p = pos[e], last = live.back();
+    live[p] = last; pos[last] = p; live.pop_back(); pos[e] = NIL; o[e].alive = false;
+  };
+  auto do_add = [&]() {
+    u32 book = pick_book(); double u = r.uni(); u32 price = (u32)(P * u * u); if (price >= P) price = P - 1;
+    u32 g = book * P + price, qty = draw_qty(r, c.mix), e = (u32)o.size();
+    o.push_back({g, qty, true}); q[g].push_back(e); tot[g] += qty;
+    pos.push_back((u32)live.size()); live.push_back(e); recent[rc++ & 4095] = e;
+    w.msgs.push_back({ADD, book, price, qty, e}); w.refLots += qty;
+  };
+  auto do_cancel = [&]() {
+    u32 e = NIL;
+    if (c.loc > 0 && r.uni() < c.loc)
+      for (int k = 0; k < 4 && e == NIL; ++k) { u32 cand = recent[r.below(4096)]; if (cand != NIL && o[cand].alive) e = cand; }
+    if (e == NIL) e = live[r.below((u32)live.size())];
+    tot[o[e].g] -= o[e].qty; w.refLots -= o[e].qty; kill(e);
+    w.msgs.push_back({CANCEL, 0, 0, 0, e});
+  };
+  auto do_match = [&]() {
+    u32 book = pick_book(), Q = draw_match(r, c.mix); w.msgs.push_back({MATCH, book, 0, Q, 0});
+    for (u32 p = 0; p < P && Q; ++p) {
+      size_t g = (size_t)book * P + p;
+      while (tot[g] && Q) {
+        u32 e = q[g].front();
+        if (!o[e].alive) { q[g].pop_front(); continue; }
+        u32 t = Q < o[e].qty ? Q : o[e].qty;
+        w.refCks += mix(e) * t; o[e].qty -= t; tot[g] -= t; w.refLots -= t; Q -= t;
+        if (o[e].qty == 0) { kill(e); q[g].pop_front(); }
+      }
+    }
+  };
+  auto step = [&](bool count) {
+    double u = r.uni();
+    if (u < 0.05) { do_match(); if (count) ++w.nMatch; return; }
+    double pAdd = live.size() < target ? 0.6 : 0.4;
+    if (live.empty() || r.uni() < pAdd) { do_add(); if (count) ++w.nAdd; } else { do_cancel(); if (count) ++w.nCancel; }
+  };
+  while (live.size() < target) do_add();
+  size_t churnMsgs = (size_t)(c.churn * 2.1 * target);
+  for (size_t i = 0; i < churnMsgs; ++i) step(false);
+  w.timedFrom = w.msgs.size();
+  for (size_t i = 0; i < c.timed; ++i) step(true);
+  w.nAdds = (u32)o.size();
+  return w;
+}
+
+// -------------------------------------------------------------- harness
+template <class B> static inline void apply(B& b, const Msg& m, u64 h) {
+  switch (m.type) {
+    case ADD: b.add(m.book * P + m.price, m.qty, m.ext); break;
+    case CANCEL: b.cancel(h); break;
+    default: b.match(m.book, m.qty);
+  }
+}
+static double now_ns() {
+  return (double)std::chrono::duration_cast<std::chrono::nanoseconds>(
+             std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+struct OpLat { double p50[3] = {0, 0, 0}, p99[3] = {0, 0, 0}, mean = 0; };
+struct Variant {
+  const char* name; std::vector<u64> hnd; u32 hw = 0; bool ok = false; double mb = 0;
+  std::function<void(const Workload&)> rec; std::function<double(const Workload&)> thr;
+  std::function<OpLat(const Workload&, double)> lat;
+};
+template <class B> static Variant make() {
+  Variant v; v.name = B::name();
+  Variant* self = nullptr; (void)self;
+  return v;
+}
+template <class B> static void bind(Variant& v) {
+  v.name = B::name();
+  v.rec = [&v](const Workload& w) {
+    B b(w.nBooks, 2 * w.liveTarget + 65536, false);
+    std::vector<u64> h(w.nAdds); v.hnd.assign(w.msgs.size(), 0);
+    for (size_t i = 0; i < w.msgs.size(); ++i) {
+      const Msg& m = w.msgs[i];
+      if (m.type == ADD) h[m.ext] = b.add(m.book * P + m.price, m.qty, m.ext);
+      else if (m.type == CANCEL) { v.hnd[i] = h[m.ext]; b.cancel(v.hnd[i]); }
+      else b.match(m.book, m.qty);
+    }
+    v.hw = b.high_water(); v.mb = b.mb();
+    v.ok = std::string(B::name()) == "noop" || (b.cks == w.refCks && b.lots() == w.refLots);
+  };
+  v.thr = [&v](const Workload& w) {
+    B b(w.nBooks, v.hw + 1, true);
+    const Msg* m = w.msgs.data(); const u64* h = v.hnd.data(); size_t n = w.msgs.size();
+    for (size_t i = 0; i < w.timedFrom; ++i) apply(b, m[i], h[i]);
+    double t0 = now_ns();
+    for (size_t i = w.timedFrom; i < n; ++i) apply(b, m[i], h[i]);
+    double t1 = now_ns(); keep(b.cks);
+    return (t1 - t0) / (double)(n - w.timedFrom);
+  };
+  v.lat = [&v](const Workload& w, double nsPerTick) {
+    B b(w.nBooks, v.hw + 1, true);
+    const Msg* m = w.msgs.data(); const u64* h = v.hnd.data(); size_t n = w.msgs.size();
+    for (size_t i = 0; i < w.timedFrom; ++i) apply(b, m[i], h[i]);
+    std::vector<u32> lat[3]; for (auto& x : lat) x.reserve(n - w.timedFrom);
+    double sum = 0;
+    for (size_t i = w.timedFrom; i < n; ++i) {
+      _mm_lfence(); u64 t0 = __rdtsc(); _mm_lfence();
+      apply(b, m[i], h[i]);
+      _mm_lfence(); u64 t1 = __rdtsc(); _mm_lfence();
+      lat[m[i].type].push_back((u32)(t1 - t0)); sum += (double)(t1 - t0);
+    }
+    OpLat r; r.mean = sum / (double)(n - w.timedFrom) * nsPerTick;
+    for (int k = 0; k < 3; ++k) {
+      auto& x = lat[k]; if (x.empty()) continue;
+      size_t a = x.size() / 2, z = (size_t)(x.size() * 0.99);
+      std::nth_element(x.begin(), x.begin() + a, x.end()); r.p50[k] = x[a] * nsPerTick;
+      std::nth_element(x.begin(), x.begin() + z, x.end()); r.p99[k] = x[z] * nsPerTick;
+    }
+    return r;
+  };
+}
+
+// ------------------------------------------------- VM noise calibration
+static double cal_cpu() {
+  u64 x = 88172645463325252ULL; double t0 = now_ns();
+  for (int i = 0; i < 40000000; ++i) { x ^= x << 13; x ^= x >> 7; x ^= x << 17; }
+  double t1 = now_ns(); keep(x);
+  return (t1 - t0) / 40e6;
+}
+static Arena g_chaseA; static u32* g_chase = nullptr; static const u32 CHASE_N = 1u << 23;
+static double cal_mem() {
+  if (!g_chase) {
+    g_chaseA.init((size_t)CHASE_N * 4, true); g_chase = (u32*)g_chaseA.p;
+    std::vector<u32> perm(CHASE_N); for (u32 i = 0; i < CHASE_N; ++i) perm[i] = i;
+    Rng r(7); for (u32 i = CHASE_N - 1; i > 0; --i) std::swap(perm[i], perm[r.below(i + 1)]);
+    for (u32 i = 0; i < CHASE_N; ++i) g_chase[perm[i]] = perm[(i + 1) % CHASE_N];
+  }
+  u32 p = 0; double t0 = now_ns();
+  for (int i = 0; i < 3000000; ++i) p = g_chase[p];
+  double t1 = now_ns(); keep(p);
+  return (t1 - t0) / 3e6;
+}
+static u64 steal_ticks() {
+  std::ifstream f("/proc/stat"); std::string cpu; u64 v[8] = {0};
+  f >> cpu; for (int i = 0; i < 8; ++i) f >> v[i];
+  return v[7];
+}
+
+int main(int argc, char** argv) {
+  std::vector<u32> books; u32 perBook = 10000; size_t timed = 2000000; const char* csvName = "results2.csv";
+  for (int i = 1; i < argc; ++i) {
+    std::string a = argv[i];
+    if (a.rfind("per=", 0) == 0) perBook = (u32)atoi(a.c_str() + 4);
+    else if (a.rfind("timed=", 0) == 0) timed = (size_t)atol(a.c_str() + 6);
+    else if (a.rfind("csv=", 0) == 0) csvName = argv[i] + 4;
+    else books.push_back((u32)atoi(a.c_str()));
+  }
+  if (books.empty()) books = {1, 10};
+  u64 t0 = __rdtsc(); double a = now_ns();
+  while (now_ns() - a < 2e8) {}
+  double nsPerTick = (now_ns() - a) / (double)(__rdtsc() - t0);
+  printf("tsc %.3f GHz, %u orders per book, %zu timed messages\n", 1.0 / nsPerTick, perBook, timed);
+
+  std::vector<double> calC, calM; u64 steal0 = steal_ticks();
+  auto calibrate = [&]() { calC.push_back(cal_cpu()); calM.push_back(cal_mem()); };
+  for (int i = 0; i < 5; ++i) calibrate();
+
+  const char* mixName[3] = {"1-lots", "small", "large"};
+  const int R = 5, NV = 5;
+  FILE* csv = fopen(csvName, "w");
+  fprintf(csv, "books,live,mix,variant,thr_min,thr_med,thr_max,lat_mean,add_p50,cancel_p50,match_p50,add_p99,cancel_p99,match_p99,slots,mb,ok\n");
+  for (u32 nb : books)
+    for (int mixi = 0; mixi < 3; ++mixi) {
+      Cfg c{nb, perBook, mixi, 0.5, timed, 2.0, 99 + nb * 7 + mixi};
+      Workload w = generate(c);
+      Variant v[NV];
+      bind<NoopBook>(v[0]); bind<ClassicBook>(v[1]); bind<RT16T<false, false>>(v[2]); bind<RT16T<false, true>>(v[3]); bind<RT16T<true, true>>(v[4]);
+      for (auto& x : v) x.rec(w);
+      std::vector<double> t[NV]; OpLat ol[NV];
+      for (int rep = 0; rep < R; ++rep) for (int k = 0; k < NV; ++k) t[k].push_back(v[k].thr(w));
+      for (int k = 0; k < NV; ++k) ol[k] = v[k].lat(w, nsPerTick);
+      calibrate();
+      printf("\nbooks=%u live=%u mix=%s  (timed adds %zu, cancels %zu, matches %zu; %zu warm-up msgs)\n", nb,
+             w.liveTarget, mixName[mixi], w.nAdd, w.nCancel, w.nMatch, w.timedFrom);
+      for (int k = 0; k < NV; ++k) {
+        std::sort(t[k].begin(), t[k].end());
+        printf("  %-8s thr ns/msg min %6.1f med %6.1f max %6.1f | lat mean %6.1f  p50 add %5.0f cxl %5.0f match %5.0f | p99 add %5.0f cxl %5.0f match %5.0f | %8u slots %7.1f MB %s\n",
+               v[k].name, t[k][0], t[k][R / 2], t[k][R - 1], ol[k].mean, ol[k].p50[0], ol[k].p50[1], ol[k].p50[2],
+               ol[k].p99[0], ol[k].p99[1], ol[k].p99[2], v[k].hw, v[k].mb, v[k].ok ? "OK" : "MISMATCH");
+        fprintf(csv, "%u,%u,%s,%s,%.2f,%.2f,%.2f,%.2f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%u,%.1f,%d\n", nb, w.liveTarget,
+                mixName[mixi], v[k].name, t[k][0], t[k][R / 2], t[k][R - 1], ol[k].mean, ol[k].p50[0], ol[k].p50[1],
+                ol[k].p50[2], ol[k].p99[0], ol[k].p99[1], ol[k].p99[2], v[k].hw, v[k].mb, (int)v[k].ok);
+      }
+      fflush(stdout); fflush(csv);
+    }
+  fclose(csv);
+  for (int i = 0; i < 5; ++i) calibrate();
+  auto spread = [](std::vector<double> x, const char* nm) {
+    std::sort(x.begin(), x.end());
+    printf("noise %-4s n=%zu  min %.3f  med %.3f  max %.3f ns/op  (max/min %.2fx)\n", nm, x.size(), x[0],
+           x[x.size() / 2], x.back(), x.back() / x[0]);
+  };
+  printf("\n"); spread(calC, "cpu"); spread(calM, "mem");
+  printf("steal ticks during run: %llu\n", (unsigned long long)(steal_ticks() - steal0));
+  std::ifstream mi("/proc/meminfo"); std::string line;
+  while (std::getline(mi, line)) if (line.rfind("AnonHugePages", 0) == 0) printf("%s (at exit)\n", line.c_str());
+  return 0;
+}

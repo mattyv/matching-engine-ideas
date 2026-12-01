@@ -1,0 +1,139 @@
+# Designs
+
+All designs share the same outer structure, so only the per-level queue differs:
+
+- **Price ladder**: one flat array of `Level { head, tail, total, pad }` (16 bytes) for all books,
+  128 price levels per book, plus two 64-bit occupancy words per book. Best level = `tzcnt`.
+- **Pool**: fixed-size nodes addressed by 32-bit index, most-recently-freed reuse.
+- **Handle**: what a cancel arrives with. For classic it is the order index. For node designs it
+  is `(node index, tag)`.
+- **Identity**: in the benchmark each order carries one 4-byte external ID. It lives in a separate
+  "cold" array indexed by `node * slots + tag`, or in the node's second cache line for the `x`
+  variants. A real engine would carry 8 to 12 bytes (order ID plus owner).
+
+Worked example used throughout: a queue of sizes **1, 5, 1, 2, 1, 10** (oldest first).
+
+## Classic (baseline)
+
+```
+struct Order { u32 next, prev, qty, level, ext, pad[3]; };   // 32 bytes
+```
+
+Intrusive doubly linked list per level. Add links at the tail, cancel unlinks, match walks from
+the head. About one stalled read per message; the neighbour updates are writes.
+
+## 1. Unary bitmap (Matt's original idea) - `node32`, `node64h`, `node64p`
+
+One bit per lot. A set bit ends an order. Bit position is therefore cumulative quantity.
+
+```
+sizes:   1  5      1  2   1  10
+bitmap:  1  00001  1  01  1  0000000001     -> 10000110110000000001 (20 bits)
+```
+
+- **Order count**: `popcnt(bitmap)`.
+- **Find order N**: `tzcnt(pdep(1 << N, bitmap))`.
+- **Match**: shift the bitmap right by the filled quantity; partial fills are implicit.
+- **Cancel**: cut the order's bits out: `low | (high << start)`. Only that node is rewritten.
+- **Oversize order**: gets a node to itself with `offset = qty - 1` and bit 0 set.
+- **Tags**: one byte per order in queue order. Search with `VPCMPEQB`, close the gap with
+  `VPCOMPRESSB`.
+
+```
+node32:  { u32 bitmap, offset, next, prev, level, freeTags; u8 tags[32]; u8 pad[8]; }   // 64 B
+```
+
+`node64h` is a 64-bit bitmap over two lines (128 B). `node64p` packs 64 six-bit tags into one line
+(needs VBMI). The three were indistinguishable within noise.
+
+**Weakness**: capacity is counted in lots. A 100-lot order does not fit a 32- or 64-bit bitmap,
+so on large orders every node holds one order and the design degenerates.
+
+## 2. Bitmap in units, plus leftovers - `bm16`, `bm256`
+
+Golomb-Rice coding with the remainders split into their own row. Pick a unit (16 or 256). Whole
+units go in the bitmap as zeros followed by a set bit; the remainder goes in a leftover row.
+
+```
+unit 16, sizes:  3    40    1    70
+bitmap:          1    001   1    00001       -> 1001100001 (10 bits)
+leftovers:       3    8     1    6            (4 bits each)
+rebuilt:         0*16+3  2*16+8  0*16+1  4*16+6
+```
+
+The Nth leftover belongs to the Nth set bit. Nothing is stored to pair them; both rows are kept
+in step on add and cancel.
+
+```
+bm16:   { u64 bitmap; u32 next, prev, level, freeTags; u8 lo[16] (24 nibbles used); u8 tags[24]; }  // 64 B, 24 orders
+bm256:  { u64 bitmap; u32 next, prev, level, freeTags; u8 lo[20];                   u8 tags[20]; }  // 64 B, 20 orders
+```
+
+- Bit position no longer equals quantity, so match is a loop from the head computing
+  `(zeros << shift) | leftover` per order, and a partial fill rewrites the head order.
+- Inlining the leftover after each set bit (textbook Rice) was rejected: set bits would stop
+  meaning "end of order", so `popcnt` and `pdep` no longer work and finding order N is a walk.
+
+**Weakness of unit 16**: a 250-lot order still uses 16 of the 64 bitmap bits, so about four large
+orders fill a node. Unit 256 fixes that for sizes under 256.
+
+**Idea not built**: digits instead of tallies. The bitmap marks where each order's digits end and
+a large order uses more 4-bit digits (250 = two digits). Stays split, so the bit tricks still
+work. Similar in spirit to Stream VByte.
+
+## 3. Running totals - `rt16`
+
+A row of u16 cumulative sizes. This came out of the "what if quantity were a series of bytes"
+question.
+
+```
+sizes:   1  5  1  2  1   10
+totals:  1  6  7  9  10  20
+```
+
+```
+rt16:  { u32 next, prev, level; u16 freeTags; u8 cnt, pad; u16 cum[16]; u8 tags[16]; }   // 64 B, 16 orders
+```
+
+- **Add**: `cum[cnt] = cum[cnt-1] + qty`.
+- **Match Q lots**: `k = popcnt(cmple_epu16(row, Q))` orders are filled. Then saturating-subtract
+  Q from the whole row and shift down by k. Partial fills fall out of the subtract.
+- **Cancel slot r**: masked subtract of the order's size from lanes above r, then compress out
+  lane r in both the totals and tag rows.
+- Capacity is counted in orders, so order size stops mattering up to 65,535 per node.
+
+u8 totals were considered and dropped: the cap applies to the node's sum, so a node would hold
+only 255 lots.
+
+### Tail cache - `rt16t`
+
+`Level.pad` holds the tail node's last total (high 16 bits) and free-tag mask (low 16 bits).
+An add then only writes to the node. Cancels and matches on the tail node keep the cache current,
+and dropping a tail node reloads it from the previous node.
+
+### 128-byte variants - `*x`
+
+Line 0 as above, line 1 holds 16 four-byte identities. Caps every design at 16 orders per node.
+
+## Discussed, not built
+
+- **Tombstones**: on cancel, subtract the size from later lanes and leave the slot in place with
+  zero size. No tags, no compress, slot index is a stable handle, 24 u16 totals per line. Dead
+  slots are only reclaimed when the whole node empties (or when the newest slot is cancelled),
+  so with about 95% of orders cancelled most slots end up dead. A clean-up pass would move live
+  orders and so needs their ID-map entries rewritten.
+- **Order ID as address** (node, slot, generation): removes the ID map, but a modify that loses
+  priority would change the ID, which real exchanges do not do, and a short generation can wrap.
+- **Home node inside the level line**: each level owns one node in its own cache line so thin
+  levels never touch the pool.
+- **One-line node with IDs replacing tags**: 8 orders per line (16 B header, 8 u16 totals, 8 u32
+  IDs), add/cancel/match each touch one line.
+- **Magic ring buffer** (two mappings of the same pages) for the price ladder, so SIMD scans work
+  across the wrap. Not useful for per-level queues.
+- **Neighbour-first node allocation**, **prefetching targets of queued messages**, **1 GB pages**.
+
+## Diagrams
+
+- `docs/diagrams/encodings.svg`: the same idea in the three encodings.
+- Whiteboard of the original bitmap design: https://claude.ai/artifact/3oH39r5HztX2fWFHrk1eLc
+  (private to Matt; it still labels nodes as "Word").

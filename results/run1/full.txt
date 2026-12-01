@@ -1,0 +1,125 @@
+tsc 2.300 GHz
+
+live=1000 mix=1-lots cancel=uniform  (adds 1100074, cancels 799690, matches 100236)
+  noop     ns/msg min    0.0 med    0.0 max    0.0 | p50 add    19 cxl    19 match    19 | p99 add    37 cxl    37 match    37 | slots 0 OK
+  classic  ns/msg min   12.2 med   12.8 max   15.8 | p50 add    25 cxl    32 match    90 | p99 add    48 cxl    60 match   160 | slots 1020 OK
+  node32   ns/msg min   14.3 med   15.0 max   19.4 | p50 add    28 cxl    37 match    90 | p99 add    57 cxl    99 match   191 | slots 131 OK
+
+live=1000 mix=1-lots cancel=recent  (adds 1100509, cancels 799318, matches 100173)
+  noop     ns/msg min    0.0 med    0.0 max    0.0 | p50 add    15 cxl    15 match    15 | p99 add    18 cxl    18 match    18 | slots 0 OK
+  classic  ns/msg min   12.2 med   14.0 max   18.8 | p50 add    17 cxl    26 match    74 | p99 add    37 cxl    41 match   123 | slots 1021 OK
+  node32   ns/msg min   14.3 med   17.4 max   19.1 | p50 add    19 cxl    30 match    73 | p99 add    40 cxl    47 match   130 | slots 130 OK
+
+live=1000 mix=small cancel=uniform  (adds 1032410, cancels 868527, matches 99063)
+  noop     ns/msg min    0.0 med    0.0 max    0.0 | p50 add    15 cxl    15 match    15 | p99 add    18 cxl    18 match    18 | slots 0 OK
+  classic  ns/msg min   11.2 med   11.2 max   11.5 | p50 add    17 cxl    26 match    57 | p99 add    37 cxl    41 match   117 | slots 1025 OK
+  node32   ns/msg min   14.8 med   14.9 max   17.2 | p50 add    22 cxl    30 match    60 | p99 add    43 cxl    63 match   134 | slots 284 OK
+
+live=1000 mix=small cancel=recent  (adds 1032685, cancels 867548, matches 99767)
+  noop     ns/msg min    0.0 med    0.0 max    0.0 | p50 add    15 cxl    15 match    15 | p99 add    20 cxl    20 match    20 | slots 0 OK
+  classic  ns/msg min   11.2 med   11.2 max   12.1 | p50 add    17 cxl    26 match    58 | p99 add    37 cxl    81 match   149 | slots 1025 OK
+  node32   ns/msg min   15.0 med   15.1 max   16.2 | p50 add    19 cxl    30 match    58 | p99 add    42 cxl    61 match   123 | slots 294 OK
+
+live=1000 mix=large cancel=uniform  (adds 999740, cancels 900011, matches 100249)
+  noop     ns/msg min    0.0 med    0.0 max    0.0 | p50 add    15 cxl    15 match    15 | p99 add    16 cxl    16 match    16 | slots 0 OK
+  classic  ns/msg min   10.4 med   10.5 max   10.6 | p50 add    17 cxl    25 match    43 | p99 add    30 cxl    40 match    86 | slots 1020 OK
+  node32   ns/msg min   13.6 med   13.7 max   13.8 | p50 add    20 cxl    30 match    45 | p99 add    30 cxl    47 match    97 | slots 1020 OK
+
+live=1000 mix=large cancel=recent  (adds 999730, cancels 900447, matches 99823)
+  noop     ns/msg min    0.0 med    0.0 max    0.0 | p50 add    18 cxl    18 match    18 | p99 add    23 cxl    23 match    23 | slots 0 OK
+  classic  ns/msg min   10.4 med   10.4 max   10.5 | p50 add    18 cxl    25 match    43 | p99 add    30 cxl    40 match    87 | slots 1021 OK
+  node32   ns/msg min   13.7 med   13.8 max   17.1 | p50 add    26 cxl    30 match    45 | p99 add    30 cxl    47 match    97 | slots 1021 OK
+
+live=20000 mix=1-lots cancel=uniform  (adds 1100037, cancels 799868, matches 100095)
+  noop     ns/msg min    0.0 med    0.0 max    0.0 | p50 add    15 cxl    15 match    15 | p99 add    16 cxl    16 match    16 | slots 0 OK
+  classic  ns/msg min   11.0 med   11.1 max   11.2 | p50 add    17 cxl    26 match    72 | p99 add    37 cxl    33 match   123 | slots 20018 OK
+  node32   ns/msg min   14.3 med   14.4 max   14.4 | p50 add    19 cxl    30 match    71 | p99 add    40 cxl    55 match   128 | slots 2447 OK
+
+live=20000 mix=1-lots cancel=recent  (adds 1099822, cancels 799920, matches 100258)
+  noop     ns/msg min    0.0 med    0.0 max    0.0 | p50 add    15 cxl    15 match    15 | p99 add    16 cxl    16 match    16 | slots 0 OK
+  classic  ns/msg min   11.2 med   11.2 max   11.3 | p50 add    17 cxl    25 match    73 | p99 add    37 cxl    39 match   123 | slots 20019 OK
+  node32   ns/msg min   13.7 med   13.8 max   13.9 | p50 add    19 cxl    30 match    72 | p99 add    40 cxl    54 match   130 | slots 3059 OK
+
+live=20000 mix=small cancel=uniform  (adds 1032700, cancels 867056, matches 100244)
+  noop     ns/msg min    0.0 med    0.0 max    0.0 | p50 add    15 cxl    15 match    15 | p99 add    17 cxl    17 match    16 | slots 0 OK
+  classic  ns/msg min   10.1 med   10.2 max   10.3 | p50 add    17 cxl    25 match    57 | p99 add    37 cxl    32 match   115 | slots 20021 OK
+  node32   ns/msg min   16.2 med   16.3 max   16.4 | p50 add    26 cxl    30 match    57 | p99 add    44 cxl    63 match   126 | slots 6199 OK
+
+live=20000 mix=small cancel=recent  (adds 1032694, cancels 866637, matches 100669)
+  noop     ns/msg min    0.0 med    0.0 max    0.0 | p50 add    15 cxl    15 match    15 | p99 add    17 cxl    17 match    17 | slots 0 OK
+  classic  ns/msg min   10.4 med   10.5 max   10.9 | p50 add    17 cxl    25 match    57 | p99 add    37 cxl    39 match   117 | slots 20026 OK
+  node32   ns/msg min   16.4 med   16.7 max   22.8 | p50 add    19 cxl    30 match    58 | p99 add    43 cxl    79 match   129 | slots 10512 OK
+
+live=20000 mix=large cancel=uniform  (adds 999953, cancels 899590, matches 100457)
+  noop     ns/msg min    0.0 med    0.0 max    0.0 | p50 add    15 cxl    15 match    15 | p99 add    16 cxl    16 match    16 | slots 0 OK
+  classic  ns/msg min    9.4 med    9.4 max    9.5 | p50 add    18 cxl    25 match    43 | p99 add    28 cxl    31 match    85 | slots 20022 OK
+  node32   ns/msg min   14.4 med   14.5 max   14.7 | p50 add    20 cxl    30 match    45 | p99 add    31 cxl    45 match   127 | slots 20022 OK
+
+live=20000 mix=large cancel=recent  (adds 999872, cancels 899813, matches 100315)
+  noop     ns/msg min    0.0 med    0.0 max    0.0 | p50 add    15 cxl    15 match    15 | p99 add    18 cxl    18 match    18 | slots 0 OK
+  classic  ns/msg min    9.6 med    9.9 max   10.2 | p50 add    18 cxl    25 match    43 | p99 add    29 cxl    38 match    88 | slots 20020 OK
+  node32   ns/msg min   14.4 med   14.9 max   19.3 | p50 add    26 cxl    30 match    50 | p99 add    43 cxl    57 match   150 | slots 20020 OK
+
+live=200000 mix=1-lots cancel=uniform  (adds 1099980, cancels 800060, matches 99960)
+  noop     ns/msg min    0.0 med    0.0 max    0.0 | p50 add    15 cxl    15 match    15 | p99 add    23 cxl    23 match    23 | slots 0 OK
+  classic  ns/msg min   14.0 med   14.1 max   14.7 | p50 add    17 cxl    26 match    77 | p99 add    38 cxl    37 match   203 | slots 200019 OK
+  node32   ns/msg min   15.4 med   15.6 max   19.2 | p50 add    19 cxl    30 match    72 | p99 add    45 cxl    74 match   198 | slots 24016 OK
+
+live=200000 mix=1-lots cancel=recent  (adds 1100036, cancels 799855, matches 100109)
+  noop     ns/msg min    0.0 med    0.0 max    0.0 | p50 add    18 cxl    18 match    18 | p99 add    23 cxl    23 match    22 | slots 0 OK
+  classic  ns/msg min   16.8 med   19.7 max   21.6 | p50 add    24 cxl    32 match    94 | p99 add    51 cxl    53 match   394 | slots 200021 OK
+  node32   ns/msg min   20.0 med   20.1 max   20.9 | p50 add    29 cxl    38 match    93 | p99 add    56 cxl    81 match   235 | slots 15586 OK
+
+live=200000 mix=small cancel=uniform  (adds 1032633, cancels 867809, matches 99558)
+  noop     ns/msg min    0.0 med    0.0 max    0.0 | p50 add    15 cxl    15 match    15 | p99 add    19 cxl    19 match    19 | slots 0 OK
+  classic  ns/msg min   13.9 med   14.9 max   19.4 | p50 add    17 cxl    25 match    57 | p99 add    37 cxl    34 match   228 | slots 200021 OK
+  node32   ns/msg min   20.8 med   22.0 max   29.2 | p50 add    26 cxl    30 match    58 | p99 add    50 cxl   163 match   242 | slots 61636 OK
+
+live=200000 mix=small cancel=recent  (adds 1032617, cancels 867451, matches 99932)
+  noop     ns/msg min    0.0 med    0.0 max    0.0 | p50 add    15 cxl    15 match    15 | p99 add    17 cxl    17 match    17 | slots 0 OK
+  classic  ns/msg min   11.9 med   12.2 max   12.7 | p50 add    17 cxl    25 match    57 | p99 add    37 cxl    39 match   279 | slots 200021 OK
+  node32   ns/msg min   17.3 med   17.8 max   19.8 | p50 add    30 cxl    37 match    75 | p99 add    63 cxl   164 match   284 | slots 78662 OK
+
+live=200000 mix=large cancel=uniform  (adds 999906, cancels 900093, matches 100001)
+  noop     ns/msg min    0.0 med    0.0 max    0.0 | p50 add    15 cxl    15 match    15 | p99 add    18 cxl    18 match    18 | slots 0 OK
+  classic  ns/msg min   11.8 med   11.9 max   12.3 | p50 add    18 cxl    25 match    43 | p99 add    29 cxl    30 match   117 | slots 200022 OK
+  node32   ns/msg min   20.8 med   22.0 max   23.2 | p50 add    22 cxl    30 match    45 | p99 add    37 cxl    44 match   317 | slots 200022 OK
+
+live=200000 mix=large cancel=recent  (adds 999780, cancels 900279, matches 99941)
+  noop     ns/msg min    0.0 med    0.0 max    0.0 | p50 add    18 cxl    18 match    18 | p99 add    36 cxl    36 match    35 | slots 0 OK
+  classic  ns/msg min   11.0 med   11.3 max   14.7 | p50 add    18 cxl    25 match    43 | p99 add    29 cxl    38 match   144 | slots 200022 OK
+  node32   ns/msg min   22.7 med   23.5 max   39.1 | p50 add    22 cxl    30 match    45 | p99 add    37 cxl    47 match   389 | slots 200022 OK
+
+live=2000000 mix=1-lots cancel=uniform  (adds 1100749, cancels 798830, matches 100421)
+  noop     ns/msg min    0.0 med    0.0 max    0.0 | p50 add    15 cxl    15 match    15 | p99 add    17 cxl    17 match    17 | slots 0 OK
+  classic  ns/msg min   29.5 med   33.8 max   45.0 | p50 add    17 cxl    26 match   136 | p99 add    30 cxl    32 match   587 | slots 2000018 OK
+  node32   ns/msg min   18.1 med   22.8 max   25.9 | p50 add    19 cxl    30 match    56 | p99 add    43 cxl    77 match   310 | slots 86059 OK
+
+live=2000000 mix=1-lots cancel=recent  (adds 1100496, cancels 799160, matches 100344)
+  noop     ns/msg min    0.0 med    0.0 max    0.0 | p50 add    15 cxl    15 match    15 | p99 add    19 cxl    19 match    18 | slots 0 OK
+  classic  ns/msg min   22.8 med   23.5 max   24.7 | p50 add    17 cxl    25 match   133 | p99 add    30 cxl    39 match   577 | slots 2000018 OK
+  node32   ns/msg min   16.0 med   16.4 max   18.0 | p50 add    25 cxl    30 match    65 | p99 add    48 cxl    63 match   384 | slots 73574 OK
+
+live=2000000 mix=small cancel=uniform  (adds 1032353, cancels 867409, matches 100238)
+  noop     ns/msg min    0.0 med    0.0 max    0.0 | p50 add    15 cxl    15 match    15 | p99 add    17 cxl    17 match    17 | slots 0 OK
+  classic  ns/msg min   28.0 med   31.5 max   34.9 | p50 add    19 cxl    25 match   146 | p99 add    31 cxl    33 match   697 | slots 2000022 OK
+  node32   ns/msg min   28.5 med   30.8 max   32.7 | p50 add    25 cxl    30 match    56 | p99 add    49 cxl   265 match   424 | slots 316830 OK
+
+live=2000000 mix=small cancel=recent  (adds 1032482, cancels 867662, matches 99856)
+  noop     ns/msg min    0.0 med    0.0 max    0.0 | p50 add    15 cxl    15 match    15 | p99 add    16 cxl    16 match    16 | slots 0 OK
+  classic  ns/msg min   20.2 med   20.8 max   21.2 | p50 add    17 cxl    25 match    68 | p99 add    30 cxl    39 match   642 | slots 2000018 OK
+  node32   ns/msg min   21.5 med   21.8 max   22.2 | p50 add    23 cxl    30 match    55 | p99 add    49 cxl   174 match   409 | slots 298549 OK
+
+live=2000000 mix=large cancel=uniform  (adds 1000164, cancels 900146, matches 99690)
+  noop     ns/msg min    0.0 med    0.0 max    0.0 | p50 add    15 cxl    15 match    15 | p99 add    16 cxl    16 match    16 | slots 0 OK
+  classic  ns/msg min   26.5 med   33.0 max   50.6 | p50 add    20 cxl    25 match    43 | p99 add    29 cxl    30 match   376 | slots 2000021 OK
+  node32   ns/msg min   48.8 med   62.8 max   79.3 | p50 add    22 cxl    30 match    45 | p99 add    30 cxl    35 match   548 | slots 2000021 OK
+
+live=2000000 mix=large cancel=recent  (adds 1000055, cancels 899790, matches 100155)
+  noop     ns/msg min    0.0 med    0.0 max    0.0 | p50 add    15 cxl    15 match    15 | p99 add    17 cxl    17 match    17 | slots 0 OK
+  classic  ns/msg min   19.0 med   19.7 max   23.1 | p50 add    19 cxl    25 match    43 | p99 add    30 cxl    38 match   377 | slots 2000024 OK
+  node32   ns/msg min   33.3 med   34.5 max   40.1 | p50 add    22 cxl    30 match    45 | p99 add    33 cxl    49 match   538 | slots 2000024 OK
+
+noise cpu  n=34  min 1.970  med 1.984  max 2.108 ns/op  (max/min 1.07x)
+noise mem  n=34  min 92.063  med 113.282  max 129.798 ns/op  (max/min 1.41x)
+steal ticks during run: 35

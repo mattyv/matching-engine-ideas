@@ -1,0 +1,69 @@
+tsc 2.300 GHz, 10000 orders per book, 2000000 timed messages
+
+books=1 live=10000 mix=1-lots  (timed adds 1100278, cancels 799476, matches 100246; 52000 warm-up msgs)
+  noop     thr ns/msg min    6.3 med    6.3 max    7.0 | lat mean   38.5  p50 add    37 cxl    37 match    44 | p99 add    52 cxl    53 match    63 |        0 slots     0.0 MB OK
+  classic  thr ns/msg min   11.1 med   11.3 max   12.0 | lat mean   43.0  p50 add    32 cxl    44 match    87 | p99 add    50 cxl    56 match   134 |    10018 slots     0.3 MB OK
+  node32   thr ns/msg min   14.1 med   14.5 max   14.9 | lat mean   49.7  p50 add    38 cxl    48 match    88 | p99 add    55 cxl    72 match   145 |     1324 slots     0.3 MB OK
+  node64h  thr ns/msg min   15.2 med   15.5 max   15.9 | lat mean   58.9  p50 add    48 cxl    59 match   105 | p99 add    73 cxl    93 match   190 |      577 slots     0.2 MB OK
+  node64p  thr ns/msg min   19.4 med   20.6 max   22.1 | lat mean   59.3  p50 add    50 cxl    54 match    93 | p99 add   102 cxl    85 match   181 |      631 slots     0.2 MB OK
+
+books=1 live=10000 mix=small  (timed adds 1032903, cancels 866751, matches 100346; 52000 warm-up msgs)
+  noop     thr ns/msg min    6.5 med    6.6 max    7.9 | lat mean   36.6  p50 add    36 cxl    34 match    41 | p99 add    52 cxl    51 match    61 |        0 slots     0.0 MB OK
+  classic  thr ns/msg min   10.3 med   10.5 max   13.1 | lat mean   44.0  p50 add    33 cxl    43 match    69 | p99 add    50 cxl    70 match   132 |    10024 slots     0.3 MB OK
+  node32   thr ns/msg min   15.8 med   16.0 max   20.7 | lat mean   49.9  p50 add    44 cxl    50 match    76 | p99 add    60 cxl    90 match   148 |     4112 slots     0.8 MB OK
+  node64h  thr ns/msg min   13.9 med   16.5 max   19.1 | lat mean   51.5  p50 add    42 cxl    48 match    76 | p99 add    58 cxl    88 match   144 |     2317 slots     0.9 MB OK
+  node64p  thr ns/msg min   16.3 med   21.2 max   23.2 | lat mean   52.0  p50 add    44 cxl    53 match    73 | p99 add    57 cxl    80 match   139 |     2317 slots     0.7 MB OK
+
+books=1 live=10000 mix=large  (timed adds 999954, cancels 899651, matches 100395; 52000 warm-up msgs)
+  noop     thr ns/msg min    6.6 med    6.7 max    6.8 | lat mean   35.5  p50 add    36 cxl    34 match    41 | p99 add    54 cxl    50 match    59 |        0 slots     0.0 MB OK
+  classic  thr ns/msg min    9.5 med    9.8 max   11.5 | lat mean   41.6  p50 add    37 cxl    41 match    60 | p99 add    47 cxl    53 match   109 |    10020 slots     0.3 MB OK
+  node32   thr ns/msg min   14.1 med   14.2 max   17.4 | lat mean   49.2  p50 add    41 cxl    52 match    66 | p99 add    63 cxl    97 match   168 |    10020 slots     1.9 MB OK
+  node64h  thr ns/msg min   15.5 med   17.4 max   24.0 | lat mean   56.6  p50 add    42 cxl    53 match    77 | p99 add    90 cxl   137 match   226 |     9848 slots     3.8 MB OK
+  node64p  thr ns/msg min   17.0 med   17.5 max   26.1 | lat mean   56.1  p50 add    43 cxl    55 match    83 | p99 add    71 cxl   165 match   272 |     9848 slots     3.2 MB OK
+
+books=10 live=100000 mix=1-lots  (timed adds 1099736, cancels 800525, matches 99739; 520000 warm-up msgs)
+  noop     thr ns/msg min    6.3 med    6.5 max    6.8 | lat mean   32.8  p50 add    29 cxl    34 match    41 | p99 add    38 cxl    40 match    46 |        0 slots     0.0 MB OK
+  classic  thr ns/msg min   13.6 med   14.3 max   16.0 | lat mean   50.4  p50 add    37 cxl    50 match    94 | p99 add    62 cxl   156 match   183 |   100018 slots     3.2 MB OK
+  node32   thr ns/msg min   14.8 med   15.1 max   15.5 | lat mean   52.0  p50 add    44 cxl    51 match    90 | p99 add    60 cxl   134 match   164 |    11374 slots     2.2 MB OK
+  node64h  thr ns/msg min   16.5 med   17.0 max   22.1 | lat mean   54.8  p50 add    44 cxl    56 match    93 | p99 add    62 cxl    95 match   169 |     5239 slots     2.0 MB OK
+  node64p  thr ns/msg min   21.3 med   21.6 max   22.1 | lat mean   61.6  p50 add    50 cxl    57 match    89 | p99 add   100 cxl   101 match   185 |     5674 slots     1.8 MB OK
+
+books=10 live=100000 mix=small  (timed adds 1032554, cancels 867883, matches 99563; 520000 warm-up msgs)
+  noop     thr ns/msg min    6.4 med    6.5 max    6.9 | lat mean   34.5  p50 add    30 cxl    34 match    41 | p99 add    45 cxl    43 match    53 |        0 slots     0.0 MB OK
+  classic  thr ns/msg min   12.6 med   12.8 max   17.3 | lat mean   48.6  p50 add    37 cxl    49 match    72 | p99 add    50 cxl   130 match   167 |   100021 slots     3.2 MB OK
+  node32   thr ns/msg min   17.6 med   17.7 max   19.2 | lat mean   57.8  p50 add    45 cxl    52 match    77 | p99 add    66 cxl   166 match   241 |    33521 slots     6.4 MB OK
+  node64h  thr ns/msg min   15.6 med   16.2 max   18.0 | lat mean   55.2  p50 add    45 cxl    51 match    78 | p99 add    66 cxl   151 match   192 |    18803 slots     7.2 MB OK
+  node64p  thr ns/msg min   18.5 med   19.5 max   21.1 | lat mean   62.9  p50 add    49 cxl    57 match    80 | p99 add    93 cxl   204 match   227 |    18803 slots     6.0 MB OK
+
+books=10 live=100000 mix=large  (timed adds 999675, cancels 900196, matches 100129; 520000 warm-up msgs)
+  noop     thr ns/msg min    6.4 med    6.5 max    6.5 | lat mean   33.1  p50 add    30 cxl    33 match    39 | p99 add    38 cxl    40 match    44 |        0 slots     0.0 MB OK
+  classic  thr ns/msg min   11.9 med   12.0 max   12.3 | lat mean   47.9  p50 add    37 cxl    48 match    63 | p99 add    48 cxl    86 match   147 |   100025 slots     3.2 MB OK
+  node32   thr ns/msg min   18.8 med   18.9 max   19.8 | lat mean   55.6  p50 add    40 cxl    53 match    70 | p99 add    55 cxl   161 match   281 |   100025 slots    19.2 MB OK
+  node64h  thr ns/msg min   19.1 med   19.5 max   20.3 | lat mean   59.7  p50 add    43 cxl    57 match    72 | p99 add    75 cxl   223 match   315 |    97992 slots    37.6 MB OK
+  node64p  thr ns/msg min   22.0 med   22.7 max   23.6 | lat mean   73.7  p50 add    44 cxl    65 match    89 | p99 add    80 cxl   383 match   396 |    97992 slots    31.4 MB OK
+
+books=100 live=1000000 mix=1-lots  (timed adds 1100063, cancels 800207, matches 99730; 5200000 warm-up msgs)
+  noop     thr ns/msg min    6.1 med    6.3 max    6.5 | lat mean   32.7  p50 add    29 cxl    34 match    41 | p99 add    38 cxl    40 match    44 |        0 slots     0.0 MB OK
+  classic  thr ns/msg min   18.5 med   20.8 max   25.2 | lat mean   67.0  p50 add    38 cxl    60 match   109 | p99 add    80 cxl   337 match   490 |  1000018 slots    32.0 MB OK
+  node32   thr ns/msg min   17.8 med   20.6 max   25.3 | lat mean   68.9  p50 add    51 cxl    58 match   103 | p99 add   118 cxl   250 match   299 |    63659 slots    12.2 MB OK
+  node64h  thr ns/msg min   20.2 med   20.6 max   27.4 | lat mean   64.4  p50 add    52 cxl    61 match   103 | p99 add    97 cxl   148 match   248 |    29598 slots    11.4 MB OK
+  node64p  thr ns/msg min   25.5 med   25.9 max   31.7 | lat mean   66.7  p50 add    57 cxl    57 match    96 | p99 add   117 cxl   110 match   231 |    31698 slots    10.1 MB OK
+
+books=100 live=1000000 mix=small  (timed adds 1032600, cancels 867293, matches 100107; 5200000 warm-up msgs)
+  noop     thr ns/msg min    6.4 med    6.5 max    6.9 | lat mean   33.7  p50 add    30 cxl    34 match    41 | p99 add    46 cxl    45 match    53 |        0 slots     0.0 MB OK
+  classic  thr ns/msg min   19.3 med   20.1 max   27.8 | lat mean   63.7  p50 add    42 cxl    59 match    88 | p99 add    84 cxl   315 match   400 |  1000026 slots    32.0 MB OK
+  node32   thr ns/msg min   23.1 med   24.1 max   26.3 | lat mean   75.0  p50 add    54 cxl    64 match    90 | p99 add   138 cxl   332 match   394 |   241266 slots    46.3 MB OK
+  node64h  thr ns/msg min   19.9 med   22.2 max   27.2 | lat mean   72.7  p50 add    55 cxl    63 match    90 | p99 add   136 cxl   314 match   336 |   119005 slots    45.7 MB OK
+  node64p  thr ns/msg min   24.2 med   25.6 max   26.0 | lat mean   77.1  p50 add    57 cxl    65 match    89 | p99 add   132 cxl   340 match   377 |   119005 slots    38.1 MB OK
+
+books=100 live=1000000 mix=large  (timed adds 998981, cancels 901207, matches 99812; 5200000 warm-up msgs)
+  noop     thr ns/msg min    6.4 med    6.5 max    6.8 | lat mean   33.3  p50 add    32 cxl    33 match    37 | p99 add    38 cxl    40 match    44 |        0 slots     0.0 MB OK
+  classic  thr ns/msg min   16.6 med   18.6 max   29.0 | lat mean   65.9  p50 add    43 cxl    58 match    74 | p99 add    81 cxl   322 match   343 |  1000027 slots    32.0 MB OK
+  node32   thr ns/msg min   34.9 med   38.2 max   39.5 | lat mean   94.9  p50 add    48 cxl    98 match   104 | p99 add   149 cxl   391 match   662 |  1000027 slots   192.0 MB OK
+  node64h  thr ns/msg min   38.1 med   39.1 max   41.6 | lat mean   82.7  p50 add    46 cxl    77 match    97 | p99 add   134 cxl   363 match   577 |   969575 slots   372.3 MB OK
+  node64p  thr ns/msg min   47.6 med   50.0 max   67.5 | lat mean  125.4  p50 add    53 cxl   115 match   110 | p99 add   246 cxl   529 match   665 |   969575 slots   310.3 MB OK
+
+noise cpu  n=19  min 1.968  med 1.975  max 2.197 ns/op  (max/min 1.12x)
+noise mem  n=19  min 69.833  med 104.909  max 123.152 ns/op  (max/min 1.76x)
+steal ticks during run: 40
+AnonHugePages:     32768 kB (at exit)
