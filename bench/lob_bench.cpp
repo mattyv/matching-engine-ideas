@@ -7,6 +7,7 @@
 //        ./lob_bench 100 only=classic,rt16t           (chosen variants)
 //        ./lob_bench 100 only=all                     (every variant)
 // Options: per=N orders per book (10000), timed=N timed messages (2000000), csv=FILE, only=LIST|all
+// Also writes FILE.bins.csv: latency by message type, order size, book depth and queue position.
 // Run 6 additions (not in the default set): rt8, rt8t, and prefetching versions NAME+pfc (light) and
 // NAME+pf (two-stage) of classic, rt16 and rt8.
 // Needs AVX-512 (BW, VL, VBMI2) and BMI2 for the node variants. See docs/design.md for the layouts.
@@ -810,7 +811,23 @@ template <int SH, bool X> struct BmT {
 };
 
 // ------------------------------------------------------ workload + reference
+// Latency bins (run 7): every message is labelled when it is generated, so latency can be reported
+// by order size and by where the order sits in the book.
+//   size  : lots in the add, in the cancelled order, or in the match
+//   depth : price level counted from the top of the book (matches always start at the top)
+//   queue : add    = orders already resting at that level
+//           cancel = where the order sits in its level's queue
+//           match  = resting orders the match touched
+static const char* const kSizeBin[5] = {"1", "2-4", "5-19", "20-99", "100+"};
+static const char* const kDepthBin[4] = {"top", "1-7", "8-31", "32+"};
+static const char* const kQueueBin[3][4] = {{"empty", "1-15", "16-63", "64+"},
+                                            {"oldest", "front half", "back half", "newest"},
+                                            {"1", "2-3", "4-7", "8+"}};
+static inline u8 size_bin(u32 q) { return q <= 1 ? 0 : q <= 4 ? 1 : q <= 19 ? 2 : q <= 99 ? 3 : 4; }
+static inline u8 depth_bin(u32 p) { return p == 0 ? 0 : p <= 7 ? 1 : p <= 31 ? 2 : 3; }
+static inline u8 make_bin(u8 sz, u8 dp, u8 qu) { return (u8)(sz | (dp << 3) | (qu << 5)); }
 struct Workload {
+  std::vector<u8> bin;  // one label per message, parallel to msgs
   std::vector<Msg> msgs; size_t timedFrom = 0; u32 nAdds = 0, nBooks = 0, liveTarget = 0;
   u64 refCks = 0, refLots = 0; size_t nAdd = 0, nCancel = 0, nMatch = 0;
 };
@@ -832,18 +849,20 @@ static Workload generate(const Cfg& c) {
   Workload w; w.nBooks = c.nBooks; Rng r(c.seed);
   u32 target = c.nBooks * c.perBook; w.liveTarget = target;
   size_t G = (size_t)c.nBooks * P;
-  std::vector<RO> o; std::vector<std::deque<u32>> q(G); std::vector<u64> tot(G, 0);
+  std::vector<RO> o; std::vector<std::deque<u32>> q(G); std::vector<u64> tot(G, 0); std::vector<u32> cnt(G, 0);
   std::vector<u32> live, pos; std::vector<u32> recent(4096, NIL); u32 rc = 0;
   auto pick_book = [&]() { double u = r.uni(); u32 b = (u32)(c.nBooks * u * u); return b >= c.nBooks ? c.nBooks - 1 : b; };
   auto kill = [&](u32 e) {
     u32 p = pos[e], last = live.back();
-    live[p] = last; pos[last] = p; live.pop_back(); pos[e] = NIL; o[e].alive = false;
+    live[p] = last; pos[last] = p; live.pop_back(); pos[e] = NIL; o[e].alive = false; --cnt[o[e].g];
   };
   auto do_add = [&]() {
     u32 book = pick_book(); double u = r.uni(); u32 price = (u32)(P * u * u); if (price >= P) price = P - 1;
     u32 g = book * P + price, qty = draw_qty(r, c.mix), e = (u32)o.size();
     o.push_back({g, qty, true}); q[g].push_back(e); tot[g] += qty;
     pos.push_back((u32)live.size()); live.push_back(e); recent[rc++ & 4095] = e;
+    u32 n = cnt[g]++;
+    w.bin.push_back(make_bin(size_bin(qty), depth_bin(price), n == 0 ? 0 : n <= 15 ? 1 : n <= 63 ? 2 : 3));
     w.msgs.push_back({ADD, book, price, qty, e}); w.refLots += qty;
   };
   auto do_cancel = [&]() {
@@ -851,21 +870,31 @@ static Workload generate(const Cfg& c) {
     if (c.loc > 0 && r.uni() < c.loc)
       for (int k = 0; k < 4 && e == NIL; ++k) { u32 cand = recent[r.below(4096)]; if (cand != NIL && o[cand].alive) e = cand; }
     if (e == NIL) e = live[r.below((u32)live.size())];
+    {  // order indices rise with arrival, so within a level they give the queue order
+      auto& dq = q[o[e].g];
+      while (!o[dq.front()].alive) dq.pop_front();
+      while (!o[dq.back()].alive) dq.pop_back();
+      u32 f = dq.front(), b = dq.back();
+      u8 where = e == f ? 0 : e == b ? 3 : (u64)(e - f) * 2 < (u64)(b - f) ? 1 : 2;
+      w.bin.push_back(make_bin(size_bin(o[e].qty), depth_bin(o[e].g % P), where));
+    }
     tot[o[e].g] -= o[e].qty; w.refLots -= o[e].qty; kill(e);
     w.msgs.push_back({CANCEL, 0, 0, 0, e});
   };
   auto do_match = [&]() {
     u32 book = pick_book(), Q = draw_match(r, c.mix); w.msgs.push_back({MATCH, book, 0, Q, 0});
+    u32 touched = 0; u8 szb = size_bin(Q); size_t at = w.bin.size(); w.bin.push_back(0);
     for (u32 p = 0; p < P && Q; ++p) {
       size_t g = (size_t)book * P + p;
       while (tot[g] && Q) {
         u32 e = q[g].front();
         if (!o[e].alive) { q[g].pop_front(); continue; }
         u32 t = Q < o[e].qty ? Q : o[e].qty;
-        w.refCks += mix(e) * t; o[e].qty -= t; tot[g] -= t; w.refLots -= t; Q -= t;
+        w.refCks += mix(e) * t; o[e].qty -= t; tot[g] -= t; w.refLots -= t; Q -= t; ++touched;
         if (o[e].qty == 0) { kill(e); q[g].pop_front(); }
       }
     }
+    w.bin[at] = make_bin(szb, 0, touched <= 1 ? 0 : touched <= 3 ? 1 : touched <= 7 ? 2 : 3);
   };
   auto step = [&](bool count) {
     double u = r.uni();
@@ -902,7 +931,8 @@ static double now_ns() {
              std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 // mu = mean per message type. On AMD Zen, RDTSC ticks in ~10 ns steps, so p50/p99 are coarse there; use mu.
-struct OpLat { double p50[3] = {0, 0, 0}, p99[3] = {0, 0, 0}, mu[3] = {0, 0, 0}, mean = 0; };
+struct BinStat { u8 type, bin; u32 n; double mean, p50, p99; };
+struct OpLat { double p50[3] = {0, 0, 0}, p99[3] = {0, 0, 0}, mu[3] = {0, 0, 0}, mean = 0; std::vector<BinStat> bins; };
 struct Variant {
   const char* name; std::vector<u64> hnd; u32 hw = 0; bool ok = false; double mb = 0;
   std::function<void(const Workload&)> rec; std::function<double(const Workload&)> thr;
@@ -942,12 +972,14 @@ template <class B> static void bind(Variant& v) {
     for (size_t i = 0; i < w.timedFrom; ++i) apply(b, m[i], h[i]);
     std::vector<u32> lat[3]; for (auto& x : lat) x.reserve(n - w.timedFrom);
     double sum = 0, sumk[3] = {0, 0, 0};
+    std::vector<std::vector<u32>> binned[3]; for (auto& x : binned) x.resize(128);
     for (size_t i = w.timedFrom; i < n; ++i) {
       _mm_lfence(); u64 t0 = __rdtsc(); _mm_lfence();
       pf_hook(b, m, h, i, n);  // inside the timed window: the prefetch cost is charged to this message
       apply(b, m[i], h[i]);
       _mm_lfence(); u64 t1 = __rdtsc(); _mm_lfence();
       lat[m[i].type].push_back((u32)(t1 - t0)); sum += (double)(t1 - t0); sumk[m[i].type] += (double)(t1 - t0);
+      binned[m[i].type][w.bin[i] & 127].push_back((u32)(t1 - t0));
     }
     OpLat r; r.mean = sum / (double)(n - w.timedFrom) * nsPerTick;
     for (int k = 0; k < 3; ++k) {
@@ -957,6 +989,15 @@ template <class B> static void bind(Variant& v) {
       std::nth_element(x.begin(), x.begin() + a, x.end()); r.p50[k] = x[a] * nsPerTick;
       std::nth_element(x.begin(), x.begin() + z, x.end()); r.p99[k] = x[z] * nsPerTick;
     }
+    for (int k = 0; k < 3; ++k)
+      for (int bi = 0; bi < 128; ++bi) {
+        auto& x = binned[k][bi]; if (x.size() < 50) continue;  // too few to mean anything
+        double sm = 0; for (u32 t : x) sm += t;
+        size_t a = x.size() / 2, z = (size_t)(x.size() * 0.99);
+        std::nth_element(x.begin(), x.begin() + a, x.end()); double p50 = x[a] * nsPerTick;
+        std::nth_element(x.begin(), x.begin() + z, x.end());
+        r.bins.push_back({(u8)k, (u8)bi, (u32)x.size(), sm / (double)x.size() * nsPerTick, p50, x[z] * nsPerTick});
+      }
     return r;
   };
 }
@@ -1010,6 +1051,8 @@ int main(int argc, char** argv) {
   const char* mixName[3] = {"1-lots", "small", "large"};
   const int R = 5, MAXV = 32;
   FILE* csv = fopen(csvName, "w");
+  FILE* bcsv = fopen((std::string(csvName) + ".bins.csv").c_str(), "w");
+  fprintf(bcsv, "books,mix,variant,type,size,depth,queue,count,mean,p50,p99\n");
   fprintf(csv, "books,live,mix,variant,thr_min,thr_med,thr_max,lat_mean,add_p50,cancel_p50,match_p50,add_p99,cancel_p99,match_p99,slots,mb,ok,add_mean,cancel_mean,match_mean\n");
   for (u32 nb : books)
     for (int mixi = 0; mixi < 3; ++mixi) {
@@ -1066,9 +1109,14 @@ int main(int argc, char** argv) {
                 ol[k].p50[2], ol[k].p99[0], ol[k].p99[1], ol[k].p99[2], v[k].hw, v[k].mb, (int)v[k].ok, ol[k].mu[0], ol[k].mu[1],
                 ol[k].mu[2]);
       }
-      fflush(stdout); fflush(csv);
+      for (int k = 0; k < NV; ++k)
+        for (const BinStat& b : ol[k].bins)
+          fprintf(bcsv, "%u,%s,%s,%s,%s,%s,%s,%u,%.2f,%.1f,%.1f\n", nb, mixName[mixi], v[k].name,
+                  b.type == ADD ? "add" : b.type == CANCEL ? "cancel" : "match", kSizeBin[b.bin & 7],
+                  kDepthBin[(b.bin >> 3) & 3], kQueueBin[b.type][(b.bin >> 5) & 3], b.n, b.mean, b.p50, b.p99);
+      fflush(stdout); fflush(csv); fflush(bcsv);
     }
-  fclose(csv);
+  fclose(csv); fclose(bcsv);
   for (int i = 0; i < 5; ++i) calibrate();
   auto spread = [](std::vector<double> x, const char* nm) {
     std::sort(x.begin(), x.end());
