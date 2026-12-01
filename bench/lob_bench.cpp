@@ -1041,6 +1041,7 @@ static u64 steal_ticks() {
   return v[7];
 }
 
+#ifndef LOB_NO_MAIN  // bench/lob_gbench.cpp includes this file for the books and the workload
 int main(int argc, char** argv) {
   std::vector<u32> books; u32 perBook = 10000; size_t timed = 2000000; const char* csvName = "results.csv"; std::string only; double churn = 2.0;
   for (int i = 1; i < argc; ++i) {
@@ -1145,3 +1146,4 @@ int main(int argc, char** argv) {
   while (std::getline(mi, line)) if (line.rfind("AnonHugePages", 0) == 0) printf("%s (at exit)\n", line.c_str());
   return 0;
 }
+#endif
