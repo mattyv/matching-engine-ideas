@@ -42,11 +42,29 @@ So the design runs on machines without AVX-512. The compare, subtract and tag se
 forms; the "close the gap" step needs a shuffle table in place of `VPCOMPRESSB`/`VPCOMPRESSW`.
 Measure what it costs.
 
+## 3a. What the benchmark needs next (after run 7 and the research in `docs/references.md`)
+
+1. **A load test.** Fixed arrival rate with bursts, timing arrival to completion, reporting p99,
+   p99.9 and max. Venues are judged on variability, and so far every message is timed alone or
+   flat out.
+2. **An order-ID lookup in the timed path**, for every design, and prefetch tested with it.
+3. **Modifies** at about 5% of messages: quantity-down in place, anything else as remove and
+   re-append under the same ID. Iceberg refresh is the same re-append.
+4. **Thousands of books with heavily skewed activity**, not 500. One core runs a whole exchange.
+5. **A heavier size tail** (power law near exponent 1), with the oversize path timed.
+6. **Executions at 1 to 4%** of messages rather than 5%.
+7. **Churn to a real steady state.** Run 7 tried one level (five times the default).
+
+`bench/lob_gbench.cpp` is the place for throughput and counters from now on. The latency pass,
+the bins and the correctness check stay in `lob_bench.cpp`.
+
 ## 4. Ideas worth a variant
 
-Run 6 changed the order. Roughly by expected value:
+Runs 6 and 7 changed the order. Run 7 moved slot reuse or node packing to the top: without it
+the node designs lose about half their cold lead at five times the churn. Roughly by expected
+value:
 
-0. **Churn every book to a steady state first.** Node fill falls with churn: `rt16` holds 8.9
+0. **Done in run 7 at one level; see above.** Original note: churn every book to a steady state first. Node fill falls with churn: `rt16` holds 8.9
    live orders per node at 500 books but 3.8 on the single book, where its hot bytes per order
    equal `classic16`'s. The cold-book lead measured in run 6 may be partly an artefact of books
    that were barely churned. Add a churn option, report live orders per node, and rerun.

@@ -1,0 +1,218 @@
+<title>Order Book Layouts, Run 7</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@600&display=swap">
+<style>
+/* Layout: a lab report. One reading column; charts and tables break out to a wider measure. */
+:root{
+  --bg:#f6f7f9; --surface:#ffffff; --fg:#16191d; --muted:#5b6470; --rule:#d9dde3; --accent:#1757ac;
+  --s1:#257de0; --s2:#f47230; --s3:#00b894; --s4:#f2a600; --s5:#ee7fac; --c1:#84b9f3; --c2:#1757ac;
+  --good:#006c10; --bad:#b3261e;
+  --display:"IBM Plex Sans Condensed","Arial Narrow",system-ui,sans-serif;
+  --body:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#121417; --surface:#191c20; --fg:#eceef1; --muted:#9aa3ae; --rule:#2e333a; --accent:#84b9f3;
+  --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --s5:#e24d8b; --c1:#9dc8f7; --c2:#257de0; --good:#3ecf5a; --bad:#f08a84; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#121417; --surface:#191c20; --fg:#eceef1; --muted:#9aa3ae; --rule:#2e333a; --accent:#84b9f3;
+  --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --s5:#e24d8b; --c1:#9dc8f7; --c2:#257de0; --good:#3ecf5a; --bad:#f08a84; color-scheme:dark }
+body{background:var(--bg);color:var(--fg);font:16px/1.55 var(--body);padding-block:2.5rem 4rem;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+main{max-width:60rem;margin:0 auto;display:flex;flex-direction:column;gap:2.75rem}
+section{display:flex;flex-direction:column;gap:1rem;min-width:0}
+.prose{max-width:42rem;display:flex;flex-direction:column;gap:.75rem}
+h1{font:600 clamp(2rem,5vw,3rem)/1.05 var(--display);letter-spacing:-.01em;margin:0;text-wrap:balance}
+h2{font:600 1.5rem/1.2 var(--display);margin:0;text-wrap:balance}
+p,ul{margin:0} ul{padding-left:1.2rem;display:flex;flex-direction:column;gap:.4rem}
+a{color:var(--accent)}
+.eyebrow{font:500 .75rem/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.lede{font-size:1.15rem;line-height:1.5}
+.muted{color:var(--muted)} td.n,th.n{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:1px;background:var(--rule);border:1px solid var(--rule)}
+.tile{background:var(--surface);padding:1rem 1.1rem;display:flex;flex-direction:column;gap:.35rem}
+.tile b{font:500 1.9rem/1 var(--mono);font-variant-numeric:tabular-nums}
+.tile span{font-size:.85rem;color:var(--muted)}
+.tile .k{font:500 .72rem/1.2 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.panel{background:var(--surface);border:1px solid var(--rule);padding:1.1rem;display:flex;flex-direction:column;gap:.9rem;min-width:0}
+.ctl{display:flex;flex-wrap:wrap;gap:1rem 1.5rem;align-items:center}
+.seg{display:inline-flex;border:1px solid var(--rule)}
+.seg button{font:500 .8rem/1 var(--mono);padding:.5rem .75rem;background:transparent;color:var(--muted);border:0;border-right:1px solid var(--rule);cursor:pointer}
+.seg button:last-child{border-right:0}
+.seg button[aria-pressed="true"]{background:var(--fg);color:var(--bg)}
+.seg button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.ctl label{font:500 .72rem/1 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-right:.5rem}
+.legend{display:flex;flex-wrap:wrap;gap:.4rem 1.1rem;font-size:.85rem}
+.legend i{display:inline-block;width:.8rem;height:.8rem;border-radius:2px;margin-right:.4rem;vertical-align:-1px}
+.chart{position:relative;overflow-x:auto}
+.chart svg{display:block;width:100%;min-width:34rem;height:auto}
+.chart text{font-family:var(--mono);fill:var(--muted);font-size:11px}
+.chart text.v{fill:var(--fg);font-size:10.5px}
+.chart text.g{fill:var(--fg);font-size:12px;font-family:var(--body);font-weight:500}
+.tip{position:absolute;pointer-events:none;background:var(--fg);color:var(--bg);font:500 .78rem/1.4 var(--mono);padding:.4rem .55rem;border-radius:3px;white-space:pre;transform:translate(-50%,-110%);z-index:2}
+.cap{font-size:.85rem;color:var(--muted);max-width:46rem}
+.tw{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:.9rem}
+th,td{padding:.45rem .6rem;border-bottom:1px solid var(--rule);text-align:left;vertical-align:top}
+th{font:500 .72rem/1.3 var(--mono);letter-spacing:.05em;text-transform:uppercase;color:var(--muted)}
+td.n,th.n{text-align:right;white-space:nowrap}
+.tag{font:500 .68rem/1 var(--mono);letter-spacing:.06em;text-transform:uppercase;padding:.25rem .4rem;border:1px solid var(--rule);color:var(--muted);white-space:nowrap}
+.tag.y{border-color:var(--good);color:var(--good)} .tag.x{border-color:var(--bad);color:var(--bad)}
+details summary{cursor:pointer;font-size:.85rem;color:var(--muted)}
+details[open] summary{margin-bottom:.6rem}
+code{font-family:var(--mono);font-size:.88em}
+pre{font:400 .82rem/1.5 var(--mono);background:var(--surface);border:1px solid var(--rule);padding:.8rem 1rem;margin:0;overflow-x:auto}
+</style>
+<main>
+<header class="prose">
+  <div class="eyebrow">matching-engine-ideas · run 7 · 1 Dec 2026</div>
+  <h1>What decides latency: position, sweeps and churn</h1>
+  <p class="lede">Order size barely matters. Where an order sits in the queue, and how many orders a match crosses, decide the latency. The node designs' cold-book lead shrinks by about half when the books are churned five times harder, while classic does not degrade at all.</p>
+  <p class="muted">Same machine as run 6: one pinned core of an AMD Threadripper PRO 7965WX, 32&nbsp;MB L3. New in this run: a mixed order-size mix, latency binned by size and position, cancel prefetch on the bitmap designs, a churn test, and a Google Benchmark front end. Every variant matched the reference model (224 of 224 rows). Run 6 is in the <a href="https://claude.ai/artifact/WVapXWAuMciYLLcJxxDykj">main report</a> and the <a href="https://claude.ai/artifact/53Bq6q8SgYMdeEs75PceHF">experiments page</a>.</p>
+</header>
+
+<section>
+  <div class="tiles">
+    <div class="tile"><div class="k">Sweep of 8+ orders</div><b>1,292 / 286</b><span>ns per match at 500 books, classic against <code>bm256</code>.</span></div>
+    <div class="tile"><div class="k">Cancel deep in the queue</div><b>106 → 14</b><span>ns for classic, without and with the target prefetched.</span></div>
+    <div class="tile"><div class="k">Lead after 5x churn</div><b>30% → 15%</b><span><code>rt16</code> over classic at 500 books, mixed sizes, no prefetch.</span></div>
+    <div class="tile"><div class="k">Node fill after 5x churn</div><b>8.6 → 5.1</b><span>live orders per 16-slot <code>rt16</code> node.</span></div>
+  </div>
+</section>
+
+<section>
+  <h2>Matches: the cost is in how many orders are crossed</h2>
+  <div class="prose"><p>A match that touches one resting order is quickest in classic. As a match sweeps more orders, classic walks a chain of cold lines one at a time and its cost runs away. The contiguous designs read the next orders from the same line.</p></div>
+  <div class="panel">
+    <div class="ctl"><div><label>Books</label><span class="seg" id="mb"></span></div><div class="legend" id="lg1"></div></div>
+    <div class="chart" id="c1"></div>
+    <p class="cap">Mean ns per match, net of timer overhead, by resting orders touched. Mixed sizes. The vertical axis is logarithmic. At 500 books 60% of matches touch one order and 6% touch eight or more.</p>
+    <details><summary>Table view</summary><div class="tw" id="t1"></div></details>
+  </div>
+</section>
+
+<section>
+  <h2>Cancels: position in the queue, and one prefetch</h2>
+  <div class="prose"><p>Cancelling the newest order at a level is cheap in every design, because its line is still in cache. Deeper in the queue it costs about 100 ns for everyone. Prefetching the target eight messages ahead flattens every position to 12 to 22 ns.</p></div>
+  <div class="panel">
+    <div class="ctl"><div><label>Prefetch</label><span class="seg" id="pf2"></span></div><div class="legend" id="lg2"></div></div>
+    <div class="chart" id="c2"></div>
+    <p class="cap">Mean ns per cancel, net of timer overhead, 500 books, mixed sizes. Share of cancels: oldest 4%, front half 22%, back half 30%, newest 44%. "Front half" and "back half" are approximate.</p>
+    <details><summary>Table view</summary><div class="tw" id="t2"></div></details>
+  </div>
+</section>
+
+<section>
+  <h2>Order size does not matter</h2>
+  <div class="prose"><p>With half the orders at one lot and a tail out to 1,000, add and cancel latency is flat across size for every design except the unary bitmap, which gives a large order a node to itself.</p></div>
+  <div class="tw"><table>
+    <thead><tr><th rowspan="2">Size</th><th class="n" rowspan="2">Share</th><th class="n" colspan="5">Cancel</th><th class="n" colspan="4">Add</th></tr>
+    <tr><th class="n">classic</th><th class="n">bm256</th><th class="n">rt16</th><th class="n">rt8t</th><th class="n">node32</th><th class="n">classic</th><th class="n">rt16</th><th class="n">rt8t</th><th class="n">node32</th></tr></thead>
+    <tbody><tr><td>1 lots</td><td class="n">50%</td><td class="n">61.1</td><td class="n">49.3</td><td class="n">42.9</td><td class="n">52.6</td><td class="n">57.5</td><td class="n">14.9</td><td class="n">24.3</td><td class="n">14.2</td><td class="n">30.7</td></tr><tr><td>2-4 lots</td><td class="n">19%</td><td class="n">61.4</td><td class="n">49.4</td><td class="n">43.2</td><td class="n">52.6</td><td class="n">58.1</td><td class="n">15.0</td><td class="n">24.4</td><td class="n">14.2</td><td class="n">31.0</td></tr><tr><td>5-19 lots</td><td class="n">18%</td><td class="n">61.3</td><td class="n">49.3</td><td class="n">42.9</td><td class="n">52.6</td><td class="n">59.4</td><td class="n">14.9</td><td class="n">24.4</td><td class="n">14.2</td><td class="n">31.9</td></tr><tr><td>20-99 lots</td><td class="n">10%</td><td class="n">60.9</td><td class="n">49.2</td><td class="n">42.8</td><td class="n">52.4</td><td class="n">62.6</td><td class="n">14.9</td><td class="n">24.2</td><td class="n">14.1</td><td class="n">25.6</td></tr><tr><td>100+ lots</td><td class="n">4%</td><td class="n">60.8</td><td class="n">49.1</td><td class="n">42.5</td><td class="n">52.2</td><td class="n">62.5</td><td class="n">14.9</td><td class="n">24.4</td><td class="n">14.2</td><td class="n">15.2</td></tr></tbody>
+  </table></div>
+  <p class="cap">Mean ns net of timer overhead, 500 books, mixed sizes. The mix is an assumption, not fitted to data: median 1 lot, mean about 20, clustered on round numbers.</p>
+</section>
+
+<section>
+  <h2>The tail</h2>
+  <div class="tw"><table>
+    <thead><tr><th>500 books, mixed</th><th class="n">Add p50 / p99</th><th class="n">Cancel p50 / p99</th><th class="n">Match p50 / p99</th></tr></thead>
+    <tbody><tr><td><code>classic</code></td><td class="n">30 / 100</td><td class="n">50 / 240</td><td class="n">60 / 2,454</td></tr><tr><td><code>classic+pfc</code></td><td class="n">30 / 100</td><td class="n">30 / 100</td><td class="n">60 / 2,474</td></tr><tr><td><code>rt16</code></td><td class="n">40 / 140</td><td class="n">40 / 220</td><td class="n">70 / 501</td></tr><tr><td><code>rt16+pfc</code></td><td class="n">50 / 130</td><td class="n">30 / 50</td><td class="n">70 / 511</td></tr><tr><td><code>bm256</code></td><td class="n">40 / 110</td><td class="n">50 / 240</td><td class="n">70 / 481</td></tr><tr><td><code>bm256+pfc</code></td><td class="n">50 / 140</td><td class="n">30 / 60</td><td class="n">70 / 501</td></tr><tr><td><code>rt8t</code></td><td class="n">40 / 50</td><td class="n">40 / 230</td><td class="n">60 / 881</td></tr><tr><td><code>rt8t+pfc</code></td><td class="n">40 / 50</td><td class="n">30 / 50</td><td class="n">60 / 871</td></tr></tbody>
+  </table></div>
+  <p class="cap">Raw ns including about 21 ns of timer overhead. The timer ticks in 10 ns steps on this chip. Medians are nearly the same across designs; the 99th percentiles are not. One pass.</p>
+</section>
+
+<section>
+  <h2>Churn takes back about half the node designs' lead</h2>
+  <div class="prose"><p>Only the tail node of a level accepts new orders, so every other node just empties until it is freed. Five times the warm-up churn drops <code>rt16</code> from 8.6 to 5.1 live orders per node and grows its memory from 75 to 125 MB. Classic uses 32 bytes per live order whatever the churn.</p></div>
+  <div class="panel">
+    <div class="ctl"><div class="legend"><span><i style="background:var(--c1)"></i>default churn</span><span><i style="background:var(--c2)"></i>five times the churn</span></div></div>
+    <div class="chart" id="c3"></div>
+    <p class="cap">Throughput, median ns per message, 500 books, mixed sizes. Default is the mean of two passes; the churned run is one pass. <code>rt16</code>'s lead over classic goes from 30% to 15%, and with prefetch on both from 25% to 12%.</p>
+  </div>
+  <div class="tw"><table>
+    <thead><tr><th>500 books, mixed</th><th class="n">Orders per node</th><th class="n">after 5x churn</th><th class="n">MB</th><th class="n">after 5x churn</th></tr></thead>
+    <tbody><tr><td><code>classic</code></td><td class="n">1.00</td><td class="n">1.00</td><td class="n">160</td><td class="n">160</td></tr><tr><td><code>classic16</code></td><td class="n">1.00</td><td class="n">1.00</td><td class="n">100</td><td class="n">100</td></tr><tr><td><code>bm256</code></td><td class="n">10.70</td><td class="n">6.15</td><td class="n">67</td><td class="n">117</td></tr><tr><td><code>rt16</code></td><td class="n">8.55</td><td class="n">5.12</td><td class="n">75</td><td class="n">125</td></tr><tr><td><code>rt8t</code></td><td class="n">3.24</td><td class="n">2.27</td><td class="n">99</td><td class="n">141</td></tr><tr><td><code>node32</code></td><td class="n">3.24</td><td class="n">2.54</td><td class="n">296</td><td class="n">378</td></tr></tbody>
+  </table></div>
+  <p class="cap">Where it settles with more churn was not measured. On the single book, which gets the most churn of all, <code>rt16</code> holds 3.8 orders per node.</p>
+</section>
+
+<section>
+  <h2>Google Benchmark agrees, and adds counters for the timed region</h2>
+  <div class="prose"><p>The front end replays the same workload with a warm-up, five repetitions in random order, and six hardware counters measured over the timed messages only. It agrees with our own harness to within 6% everywhere, typically 1.2%, and its repetitions vary by 0.4% typically.</p></div>
+  <div class="tw"><table>
+    <thead><tr><th>500 books, mixed</th><th class="n">gbench ns</th><th class="n">ours ns</th><th class="n">cv</th><th class="n">Instr.</th><th class="n">Cycles</th><th class="n">Branch misses</th><th class="n">DRAM reads</th><th class="n">Prefetched from DRAM</th></tr></thead>
+    <tbody><tr><td><code>classic</code></td><td class="n">24.67</td><td class="n">24.9</td><td class="n">0.4%</td><td class="n">34.7</td><td class="n">103.6</td><td class="n">0.33</td><td class="n">0.629</td><td class="n">0.000</td></tr><tr><td><code>node32</code></td><td class="n">24.15</td><td class="n">24.7</td><td class="n">0.2%</td><td class="n">69.0</td><td class="n">101.0</td><td class="n">0.48</td><td class="n">0.329</td><td class="n">0.000</td></tr><tr><td><code>bm256</code></td><td class="n">19.10</td><td class="n">19.3</td><td class="n">0.8%</td><td class="n">77.7</td><td class="n">76.9</td><td class="n">0.21</td><td class="n">0.175</td><td class="n">0.000</td></tr><tr><td><code>rt16</code></td><td class="n">17.75</td><td class="n">17.4</td><td class="n">0.4%</td><td class="n">69.9</td><td class="n">70.5</td><td class="n">0.23</td><td class="n">0.125</td><td class="n">0.000</td></tr><tr><td><code>rt8t</code></td><td class="n">19.21</td><td class="n">20.1</td><td class="n">0.4%</td><td class="n">57.8</td><td class="n">77.5</td><td class="n">0.53</td><td class="n">0.208</td><td class="n">0.000</td></tr><tr><td><code>classic+pfc</code></td><td class="n">18.45</td><td class="n">18.1</td><td class="n">1.5%</td><td class="n">42.2</td><td class="n">73.9</td><td class="n">0.34</td><td class="n">0.464</td><td class="n">0.178</td></tr><tr><td><code>bm256+pfc</code></td><td class="n">14.19</td><td class="n">14.2</td><td class="n">0.9%</td><td class="n">85.7</td><td class="n">53.5</td><td class="n">0.21</td><td class="n">0.040</td><td class="n">0.068</td></tr><tr><td><code>rt16+pfc</code></td><td class="n">13.22</td><td class="n">13.5</td><td class="n">0.8%</td><td class="n">77.9</td><td class="n">48.9</td><td class="n">0.23</td><td class="n">0.028</td><td class="n">0.095</td></tr><tr><td><code>rt8t+pfc</code></td><td class="n">13.84</td><td class="n">14.2</td><td class="n">0.3%</td><td class="n">65.2</td><td class="n">51.9</td><td class="n">0.53</td><td class="n">0.070</td><td class="n">0.146</td></tr></tbody>
+  </table></div>
+  <div class="tw"><table>
+    <thead><tr><th>1 book, mixed</th><th class="n">gbench ns</th><th class="n">ours ns</th><th class="n">cv</th><th class="n">Instr.</th><th class="n">Cycles</th><th class="n">Branch misses</th><th class="n">DRAM reads</th><th class="n">Prefetched from DRAM</th></tr></thead>
+    <tbody><tr><td><code>classic</code></td><td class="n">5.01</td><td class="n">5.3</td><td class="n">0.4%</td><td class="n">34.5</td><td class="n">9.7</td><td class="n">0.09</td><td class="n">0.000</td><td class="n">0.000</td></tr><tr><td><code>node32</code></td><td class="n">9.60</td><td class="n">10.1</td><td class="n">2.5%</td><td class="n">68.0</td><td class="n">31.6</td><td class="n">0.48</td><td class="n">0.000</td><td class="n">0.000</td></tr><tr><td><code>bm256</code></td><td class="n">8.24</td><td class="n">8.4</td><td class="n">0.1%</td><td class="n">76.7</td><td class="n">25.1</td><td class="n">0.17</td><td class="n">0.000</td><td class="n">0.000</td></tr><tr><td><code>rt16</code></td><td class="n">7.69</td><td class="n">7.9</td><td class="n">1.0%</td><td class="n">69.0</td><td class="n">22.4</td><td class="n">0.20</td><td class="n">0.000</td><td class="n">0.000</td></tr><tr><td><code>rt8t</code></td><td class="n">7.86</td><td class="n">8.3</td><td class="n">0.6%</td><td class="n">56.2</td><td class="n">23.3</td><td class="n">0.34</td><td class="n">0.000</td><td class="n">0.000</td></tr><tr><td><code>classic+pfc</code></td><td class="n">5.34</td><td class="n">5.4</td><td class="n">0.1%</td><td class="n">42.1</td><td class="n">11.2</td><td class="n">0.10</td><td class="n">0.000</td><td class="n">0.000</td></tr><tr><td><code>bm256+pfc</code></td><td class="n">8.11</td><td class="n">8.7</td><td class="n">0.0%</td><td class="n">84.7</td><td class="n">24.5</td><td class="n">0.17</td><td class="n">0.000</td><td class="n">0.000</td></tr><tr><td><code>rt16+pfc</code></td><td class="n">7.63</td><td class="n">8.0</td><td class="n">0.3%</td><td class="n">77.0</td><td class="n">22.2</td><td class="n">0.20</td><td class="n">0.000</td><td class="n">0.000</td></tr><tr><td><code>rt8t+pfc</code></td><td class="n">7.67</td><td class="n">8.1</td><td class="n">0.0%</td><td class="n">63.7</td><td class="n">22.3</td><td class="n">0.34</td><td class="n">0.000</td><td class="n">0.000</td></tr></tbody>
+  </table></div>
+  <p class="cap">Counters are per message, net of the <code>noop</code> benchmark. The prefetch costs about 8 instructions per message and moves DRAM reads from the demand column to the prefetched one. Ubuntu's packaged library has no counter support; it was built from source with libpfm.</p>
+</section>
+
+<section>
+  <h2>What it means</h2>
+  <div class="prose"><ul>
+    <li><b>Judge on the tail.</b> Classic has the best medians and by far the worst match tail. Venues publish and stress variability, so that counts against it more than its averages suggest.</li>
+    <li><b>The cancel prefetch is the cheapest win found so far,</b> and it applies to every design.</li>
+    <li><b>The node designs' footprint advantage is not stable.</b> It needs slots that are reused or nodes that are packed. Without that, enough churn should bring them back to classic's footprint. That last step is inference; only one higher churn level was measured.</li>
+    <li><b>The unary bitmap does not survive mixed sizes.</b> A byte of quantity per order (<code>bm256</code>) and running totals do.</li>
+  </ul></div>
+</section>
+
+<section>
+  <h2>Caveats</h2>
+  <div class="prose"><ul>
+    <li>One machine, one core, AMD. The size mix is assumed.</li>
+    <li>Each message is timed in isolation or flat out. Latency under a fixed arrival rate with bursts was not measured.</li>
+    <li>The benchmark knows every order's handle in advance, has no modifies, and has executions at 5% of messages against 1 to 4% on real venues.</li>
+    <li>The churned run and the percentile table are single passes.</li>
+  </ul></div>
+</section>
+</main>
+
+<script>
+const S={"match_touched":{"order":["1","2-3","4-7","8+"],"share":[60.3,24.6,9.1,6.1],"v":{"classic":[28.3,57.7,133.7,1292.2],"classic16":[29.2,62.8,145.2,1276.6],"node32":[38.2,73.3,128.3,569.9],"bm256":[33.0,63.1,97.4,285.7],"rt16":[37.7,64.1,98.3,296.8],"rt8t":[32.2,57.6,106.3,506.9]}},"match_touched_hot":{"order":["1","2-3","4-7","8+"],"share":[66.5,19.1,8.1,6.3],"v":{"classic":[9.7,24.6,41.7,129.8],"classic16":[10.0,22.9,38.0,112.0],"node32":[13.9,29.9,45.4,124.3],"bm256":[14.0,33.7,46.9,98.7],"rt16":[17.4,30.7,44.2,89.2],"rt8t":[17.7,29.4,47.0,129.7]}},"cancel_queue":{"order":["oldest","front half","back half","newest"],"share":[3.6,21.8,30.5,44.1],"v":{"classic":[35.4,106.0,93.4,18.8],"classic16":[34.4,97.2,86.8,19.8],"node32":[43.3,112.5,77.2,20.4],"bm256":[43.2,103.3,52.6,20.9],"rt16":[36.9,90.2,46.6,17.5],"rt8t":[33.1,100.8,72.6,16.4]}},"cancel_queue_pfc":{"order":["oldest","front half","back half","newest"],"share":[3.6,21.8,30.5,44.1],"v":{"classic+pfc":[14.9,14.3,14.0,11.7],"node32+pfc":[22.2,15.9,14.9,13.5],"bm256+pfc":[21.6,15.4,15.0,14.6],"rt16+pfc":[20.0,14.3,13.9,12.8],"rt8t+pfc":[17.1,13.7,13.2,12.1]}},"churn":{"1-lots":{"classic":[24.4,23.3],"classic16":[23.7,22.7],"node32":[14.5,16.8],"bm256":[20.1,22.9],"rt16":[18.6,21.2],"rt8t":[20.6,22.5],"classic+pfc":[17.7,16.3],"rt16+pfc":[14.5,15.4],"rt8t+pfc":[14.7,15.8]},"small":{"classic":[23.1,22.6],"classic16":[22.4,22.2],"node32":[21.6,22.9],"bm256":[19.4,22.5],"rt16":[17.8,20.5],"rt8t":[20.0,22.2],"classic+pfc":[16.2,15.4],"rt16+pfc":[13.8,15.1],"rt8t+pfc":[13.9,15.3]},"large":{"classic":[21.4,21.3],"classic16":[21.1,20.9],"node32":[35.7,34.6],"bm256":[18.6,22.0],"rt16":[17.3,19.9],"rt8t":[19.3,21.7],"classic+pfc":[14.8,14.4],"rt16+pfc":[12.7,14.1],"rt8t+pfc":[12.9,14.0]},"mixed":{"classic":[24.9,24.0],"classic16":[24.2,23.4],"node32":[24.7,25.8],"bm256":[19.3,22.3],"rt16":[17.4,20.4],"rt8t":[20.1,22.3],"classic+pfc":[18.1,17.2],"rt16+pfc":[13.5,15.1],"rt8t+pfc":[14.2,14.9]}}};
+const COL={classic:'--s1',node32:'--s2',rt16:'--s3',rt8t:'--s4',bm256:'--s5'};
+const NAME={classic:'classic',node32:'node32 (unary bitmap)',rt16:'rt16 (running totals)',rt8t:'rt8t (one-line tombstone)',bm256:'bm256 (byte quantities)'};
+const base=k=>k.replace('+pfc','');
+function legend(id,keys){document.getElementById(id).innerHTML=keys.map(k=>`<span><i style="background:var(${COL[base(k)]})"></i>${NAME[base(k)]}</span>`).join('')}
+function seg(id,opts,cur,cb){const el=document.getElementById(id);el.innerHTML=opts.map(o=>`<button type="button" id="${id}-${o[0]}" data-v="${o[0]}" aria-pressed="${o[0]===cur}">${o[1]}</button>`).join('');
+  el.onclick=e=>{const b=e.target.closest('button');if(!b)return;[...el.children].forEach(c=>c.setAttribute('aria-pressed',c===b));cb(b.dataset.v)}}
+function tipFor(el){let t=el.querySelector('.tip');if(!t){t=document.createElement('div');t.className='tip';t.hidden=true;el.appendChild(t)}return t}
+function hover(el){const tip=tipFor(el);el.onmousemove=e=>{const t=e.target.getAttribute&&e.target.getAttribute('data-t');if(!t){tip.hidden=true;return}
+  const r=el.getBoundingClientRect();tip.hidden=false;tip.textContent=t;tip.style.left=(e.clientX-r.left+el.scrollLeft)+'px';tip.style.top=(e.clientY-r.top)+'px'};el.onmouseleave=()=>{tip.hidden=true}}
+function table(id,head,rows,keys,get){document.getElementById(id).innerHTML=`<table><thead><tr><th>${head}</th>${keys.map(k=>`<th class="n">${k}</th>`).join('')}</tr></thead><tbody>`+rows.map((r,i)=>`<tr><td>${r}</td>${keys.map(k=>`<td class="n">${get(k,i).toFixed(1)}</td>`).join('')}</tr>`).join('')+'</tbody></table>'}
+function logLines(id,d,keys){const W=920,H=340,L=52,R=104,T=18,B=40,lo=20,hi=1500,ord=d.order;
+  const x=i=>L+(W-L-R)*(i+0.5)/ord.length,y=v=>T+(H-T-B)*(1-Math.log(v/lo)/Math.log(hi/lo));
+  let s=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="match latency by orders touched, log scale">`;
+  [20,50,100,200,500,1000].forEach(t=>{s+=`<line x1="${L}" x2="${W-R}" y1="${y(t)}" y2="${y(t)}" stroke="var(--rule)"/><text x="${L-6}" y="${y(t)+4}" text-anchor="end">${t}</text>`});
+  ord.forEach((o,i)=>{s+=`<text class="g" x="${x(i)}" y="${H-14}" text-anchor="middle">${o} order${o==='1'?'':'s'}</text>`});
+  s+=`<text x="${L}" y="11">ns per match (log scale)</text>`;
+  const ends=keys.map(k=>({k,v:d.v[k][ord.length-1],yy:y(Math.max(d.v[k][ord.length-1],lo))})).sort((a,b)=>a.yy-b.yy);
+  for(let i=1;i<ends.length;i++)if(ends[i].yy-ends[i-1].yy<13)ends[i].yy=ends[i-1].yy+13;
+  keys.forEach(k=>{const v=d.v[k];s+=`<polyline fill="none" stroke="var(${COL[k]})" stroke-width="2" stroke-linejoin="round" points="${v.map((q,i)=>x(i)+','+y(Math.max(q,lo))).join(' ')}"/>`;
+    v.forEach((q,i)=>{s+=`<circle cx="${x(i)}" cy="${y(Math.max(q,lo))}" r="5" fill="var(${COL[k]})" stroke="var(--surface)" stroke-width="2" data-t="${ord[i]} touched · ${k}: ${q.toFixed(1)} ns"/>`})});
+  ends.forEach(e=>{s+=`<text class="v" x="${x(ord.length-1)+12}" y="${e.yy+4}">${e.k} ${e.v.toFixed(0)}</text>`});
+  s+='</svg>';const el=document.getElementById(id);el.innerHTML=s;hover(el);
+  table('t1','Orders touched',ord,keys,(k,i)=>d.v[k][i])}
+function bars(id,groups,keys,get,cols,max,step,tid){const W=920,H=340,L=44,Rr=10,T=18,B=40;
+  const y=v=>T+(H-T-B)*(1-v/max),gw=(W-L-Rr)/groups.length,n=keys.length,bw=Math.min(40,(gw-24)/n-2);
+  let s=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="grouped bar chart">`;
+  for(let t=0;t<=max;t+=step)s+=`<line x1="${L}" x2="${W-Rr}" y1="${y(t)}" y2="${y(t)}" stroke="var(--rule)"/><text x="${L-6}" y="${y(t)+4}" text-anchor="end">${t}</text>`;
+  groups.forEach((g,gi)=>{const x0=L+gw*gi+(gw-n*(bw+2))/2;
+    keys.forEach((k,i)=>{const v=get(k,gi),xx=x0+i*(bw+2),yy=y(v);
+      s+=`<path d="M${xx},${y(0)}V${yy+3}q0,-3 3,-3h${bw-6}q3,0 3,3V${y(0)}z" fill="var(${cols(k)})" data-t="${g} · ${k}: ${v.toFixed(1)} ns"/><text class="v" x="${xx+bw/2}" y="${yy-4}" text-anchor="middle">${v.toFixed(v>=100?0:1)}</text>`});
+    s+=`<text class="g" x="${L+gw*gi+gw/2}" y="${H-14}" text-anchor="middle">${g}</text>`});
+  s+=`<text x="${L}" y="11">ns</text></svg>`;const el=document.getElementById(id);el.innerHTML=s;hover(el);
+  if(tid)table(tid,'',groups,keys,get)}
+const MK=['classic','node32','bm256','rt16','rt8t'];
+function d1(b){logLines('c1',b==='500'?S.match_touched:S.match_touched_hot,MK)}
+legend('lg1',MK);seg('mb',[['500','500'],['1','1']],'500',d1);d1('500');
+function d2(m){const d=m==='pfc'?S.cancel_queue_pfc:S.cancel_queue,keys=Object.keys(d.v).filter(k=>MK.includes(base(k))&&base(k)!=='node32');
+  bars('c2',d.order,keys,(k,i)=>d.v[k][i],k=>COL[base(k)],120,20,'t2');legend('lg2',keys)}
+seg('pf2',[['plain','off'],['pfc','on']],'plain',d2);d2('plain');
+(function(){const g=['classic','bm256','rt16','rt8t','classic+pfc','rt16+pfc','rt8t+pfc'],c=S.churn.mixed;
+  bars('c3',g,['default churn','5x churn'],(k,i)=>c[g[i]][k==='default churn'?0:1],k=>k==='default churn'?'--c1':'--c2',30,5)})();
+</script>

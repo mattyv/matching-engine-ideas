@@ -40,7 +40,10 @@ workload in every run.
 | Cold, match latency | Running totals 14 to 32% quicker at 500 books | High |
 | Cold, cancel latency | Running totals about 30% quicker; level once the target is prefetched | High |
 | Prefetching the cancel target | Nearly free hot; 25 to 30% less time per message cold, for every design | Medium |
-| Memory | Node designs use under half of classic's | High |
+| Churn | Five times the churn halves the node designs' cold lead; classic is unaffected (run 7) | Medium |
+| What drives latency | Queue position and orders swept, not order size (run 7) | High |
+| Match tail | Classic's p99 is about five times the contiguous designs' at 500 books (run 7) | Medium |
+| Memory | Node designs use under half of classic's at default churn; the gap closes with churn | High |
 | Bitmap variants | None beat running totals; two lose badly on large orders | High |
 
 ## Run by run
@@ -355,6 +358,132 @@ the cold win is an inference from the counters and the sweep; no run varied foot
 prefetch results use a recorded message stream in which every future handle is known, which is
 kinder than a real feed. Intel bare metal and a second core sharing the L3 are untested.
 
+### Run 7 (`results/run7`) - bins, mixed sizes, churn, Google Benchmark
+
+Same machine and prep as run 6, rented for 57 minutes later the same day (one billed hour).
+All 28 variants matched the reference on all four size mixes (224 of 224 rows).
+
+New in the benchmark:
+
+- **`mixed` size mix.** Assumed, not fitted: half the orders are 1 lot, sizes cluster on round
+  numbers, 2% are 200 to 1,000 lots. Median 1, mean about 20.
+- **Latency bins** (`FILE.bins.csv`): mean, p50 and p99 by message type, order size, price depth
+  and queue position.
+- **`churn=`** option, and `+pfc` versions of `node32` and `bm256`.
+- **`bench/lob_gbench.cpp`**: a Google Benchmark front end for the replay.
+
+**Throughput on the mixed sizes**, median ns per message, mean of two passes:
+
+| Workload | classic | classic16 | node32 | bm256 | rt16 | rt16t | rt8t |
+|---|---|---|---|---|---|---|---|
+| 1 book, mixed | 5.3 | 5.2 | 10.1 | 8.4 | 7.9 | 9.3 | 8.3 |
+| 1 book, mixed, +pfc | 5.4 | 5.5 | 9.6 | 8.7 | 8.0 | 9.3 | 8.1 |
+| 100 books, mixed | 12.0 | 8.4 | 15.5 | 10.5 | 10.0 | 12.1 | 10.1 |
+| 100 books, mixed, +pfc | 10.5 | 7.9 | 13.9 | 10.6 | 10.2 | 11.3 | 9.9 |
+| 500 books, mixed | 24.9 | 24.2 | 24.7 | 19.3 | 17.4 | 20.0 | 20.1 |
+| 500 books, mixed, +pfc | 18.1 | 18.2 | 19.3 | 14.2 | 13.5 | 14.5 | 14.2 |
+
+`node32` falls away on mixed sizes, as expected. `bm256` and `rt16` keep their lead at 500 books.
+Pass 1 and pass 2 differed by 0.6% typically and 7.0% at worst.
+
+**Order size does not matter.** At 500 books on mixed sizes, mean add and cancel latency is the
+same to within 1 ns across all five size bins for classic, `classic16`, `bm256`, `rt16` and
+`rt8t`. Only `node32` varies with size.
+
+**Queue position does.** Mean cancel latency, ns net of harness, 500 books, mixed:
+
+| Position | Share | classic | classic16 | node32 | bm256 | rt16 | rt8t | classic+pfc | rt16+pfc | rt8t+pfc |
+|---|---|---|---|---|---|---|---|---|---|---|
+| oldest | 4% | 35 | 34 | 43 | 43 | 37 | 33 | 15 | 20 | 17 |
+| front half | 22% | 106 | 97 | 112 | 103 | 90 | 101 | 14 | 14 | 14 |
+| back half | 30% | 93 | 87 | 77 | 53 | 47 | 73 | 14 | 14 | 13 |
+| newest | 44% | 19 | 20 | 20 | 21 | 18 | 16 | 12 | 13 | 12 |
+
+The newest order is cheap for everyone because its line is still cached. With the target
+prefetched, position stops mattering. "Front half" and "back half" are approximate: they split
+the level's span of arrival numbers, not its count of live orders.
+
+**Matches depend on orders touched.** Mean ns net of harness, 500 books, mixed:
+
+| Orders touched | Share | classic | classic16 | node32 | bm256 | rt16 | rt8t |
+|---|---|---|---|---|---|---|---|
+| 1 | 60% | 28 | 29 | 38 | 33 | 38 | 32 |
+| 2-3 | 25% | 58 | 63 | 73 | 63 | 64 | 58 |
+| 4-7 | 9% | 134 | 145 | 128 | 97 | 98 | 106 |
+| 8+ | 6% | 1292 | 1277 | 570 | 286 | 297 | 507 |
+
+Classic is quickest when one order is touched and four to five times slower than `bm256` and
+`rt16` on a sweep of eight or more. On a hot single book the same shape is there but mild
+(8+ orders: classic 130, `rt16` 89).
+
+**Percentiles**, raw ns including about 21 of harness, pass 1 only:
+
+| 500 books, mixed | Add p50 / p99 | Cancel p50 / p99 | Match p50 / p99 |
+|---|---|---|---|
+| classic | 30 / 100 | 50 / 240 | 60 / 2454 |
+| classic+pfc | 30 / 100 | 30 / 100 | 60 / 2474 |
+| rt16 | 40 / 140 | 40 / 220 | 70 / 501 |
+| rt16+pfc | 50 / 130 | 30 / 50 | 70 / 511 |
+| bm256 | 40 / 110 | 50 / 240 | 70 / 481 |
+| bm256+pfc | 50 / 140 | 30 / 60 | 70 / 501 |
+| rt8t | 40 / 50 | 40 / 230 | 60 / 881 |
+| rt8t+pfc | 40 / 50 | 30 / 50 | 60 / 871 |
+
+Medians are close; the 99th percentiles are not. Classic's match p99 is about five times
+`rt16`'s, and the cancel prefetch takes cancel p99 from 220 to 240 down to 50 to 100.
+
+**Churn test.** Throughput at 500 books, default churn (two passes) against `churn=10`, five
+times the default (one pass):
+
+| 500 books, default → 5x churn | classic | classic16 | node32 | bm256 | rt16 | rt8t | classic+pfc | rt16+pfc | rt8t+pfc |
+|---|---|---|---|---|---|---|---|---|---|
+| 1-lots | 24.4 → 23.3 | 23.7 → 22.7 | 14.5 → 16.8 | 20.1 → 22.9 | 18.6 → 21.2 | 20.6 → 22.5 | 17.7 → 16.3 | 14.5 → 15.4 | 14.7 → 15.8 |
+| small | 23.1 → 22.6 | 22.4 → 22.2 | 21.6 → 22.9 | 19.4 → 22.5 | 17.8 → 20.5 | 20.0 → 22.2 | 16.2 → 15.4 | 13.8 → 15.1 | 13.9 → 15.3 |
+| large | 21.4 → 21.3 | 21.1 → 20.9 | 35.7 → 34.6 | 18.6 → 22.0 | 17.3 → 19.9 | 19.3 → 21.7 | 14.8 → 14.4 | 12.7 → 14.1 | 12.9 → 14.0 |
+| mixed | 24.9 → 24.0 | 24.2 → 23.4 | 24.7 → 25.8 | 19.3 → 22.3 | 17.4 → 20.4 | 20.1 → 22.3 | 18.1 → 17.2 | 13.5 → 15.1 | 14.2 → 14.9 |
+
+| 500 books, mixed | Orders per node | after 5x churn | MB | after 5x churn |
+|---|---|---|---|---|
+| classic | 1.00 | 1.00 | 160 | 160 |
+| classic16 | 1.00 | 1.00 | 100 | 100 |
+| bm256 | 10.70 | 6.15 | 67 | 117 |
+| rt16 | 8.55 | 5.12 | 75 | 125 |
+| rt8t | 3.24 | 2.27 | 99 | 141 |
+| node32 | 3.24 | 2.54 | 296 | 378 |
+
+`rt16`'s lead over classic on mixed sizes goes from 30% to 15%, and with prefetch on both from
+25% to 12%. Classic gets slightly faster. This confirms the inference at the end of
+run 6: node fill, and with it the cold-book lead, falls as books age. Where it settles was not
+measured. The single book's 3.8 orders per node suggests it has further to fall.
+
+**Google Benchmark.** Warm-up, five repetitions in random order, six counters over the timed
+messages only. Against our harness its throughput differs by -1.2% typically (-6.3% to
++2.1%), and its repetitions vary by 0.44% typically (8.3% at worst). Per message, net of `noop`:
+
+| 500 books, mixed | gbench ns | ours ns | Instr. | Cycles | Branch misses | DRAM reads | Prefetched from DRAM |
+|---|---|---|---|---|---|---|---|
+| classic | 24.67 | 24.9 | 35 | 104 | 0.33 | 0.629 | 0.000 |
+| classic+pfc | 18.45 | 18.1 | 42 | 74 | 0.34 | 0.464 | 0.178 |
+| bm256 | 19.10 | 19.3 | 78 | 77 | 0.21 | 0.175 | 0.000 |
+| bm256+pfc | 14.19 | 14.2 | 86 | 53 | 0.21 | 0.040 | 0.068 |
+| rt16 | 17.75 | 17.4 | 70 | 71 | 0.23 | 0.125 | 0.000 |
+| rt16+pfc | 13.22 | 13.5 | 78 | 49 | 0.23 | 0.028 | 0.095 |
+| rt8t | 19.21 | 20.1 | 58 | 77 | 0.53 | 0.208 | 0.000 |
+| rt8t+pfc | 13.84 | 14.2 | 65 | 52 | 0.53 | 0.070 | 0.146 |
+| node32 | 24.15 | 24.7 | 69 | 101 | 0.48 | 0.329 | 0.000 |
+
+On the hot single book (mixed sizes): classic 35 instructions, 10 cycles, 0.09 branch misses;
+`rt16` 69, 22, 0.20; `rt8t` 56, 23, 0.34; `rt16t` 73, 30, 0.36. These replace the ad hoc
+figures quoted in run 6. The tail cache's extra branch misses show up directly (`rt16t` against
+`rt16`). The prefetch costs about 8 instructions per message.
+
+Notes: Ubuntu's `libbenchmark-dev` has no perf-counter support, so the library was built from
+source with libpfm (`scripts/run7_gbench.sh`). libpfm's event names differ from `perf`'s. The
+library prints `ns_per_msg` with an "s" suffix; the number is nanoseconds.
+
+**Not measured**: latency at a fixed arrival rate or under bursts, p99.9 and max, modifies, an
+order-ID lookup in the path, and more than one level of extra churn.
+
 ## Why classic is hard to beat
 
 A classic cancel touches the order, both neighbours and the level, but only the order is a read
@@ -389,8 +518,9 @@ node add had to read the tail node first. The tail cache removes that read.
 ## Still open
 
 - The outlier add latency for `rt16xt` at 500 books, large orders. Not tested in run 6.
-- How far node fill falls when every book is churned to a steady state, and what that does to the
-  cold-book lead.
+- Where node fill settles with still more churn. Five times the default took `rt16` from 8.9 to
+  5.1 orders per node and halved its lead; the single book sits at 3.8.
+- Latency at a fixed arrival rate and under bursts, with p99.9 and max.
 - Whether packing the nodes, or a design whose slots are reused, keeps the hot lines inside the
   L3 regardless of churn.
 - Whether the prefetch gains survive a real feed, where the handle is only known after an ID

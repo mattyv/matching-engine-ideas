@@ -1,0 +1,18 @@
+tsc 4.194 GHz, 10000 orders per book, 2000000 timed messages
+
+books=500 live=5000000 mix=1-lots  (timed adds 1099610, cancels 800621, matches 99769; 26000000 warm-up msgs)
+  node32        thr ns/msg min   14.4 med   14.5 max   15.0 | lat mean   47.8  p50 add    40 cxl    40 match    80 | p99 add    60 cxl   140 match   270 | mean add  44.2 cxl  47.4 match  90.8 |   280843 slots    53.9 MB OK
+
+books=500 live=5000000 mix=small  (timed adds 1032716, cancels 867576, matches 99708; 26000000 warm-up msgs)
+  node32        thr ns/msg min   21.7 med   21.8 max   21.8 | lat mean   62.6  p50 add    50 cxl    50 match    70 | p99 add   140 cxl   240 match   381 | mean add  48.5 cxl  74.8 match 102.6 |  1055953 slots   202.7 MB OK
+
+books=500 live=5000000 mix=large  (timed adds 999368, cancels 900272, matches 100360; 26000000 warm-up msgs)
+  node32        thr ns/msg min   35.6 med   35.6 max   35.7 | lat mean   68.7  p50 add    40 cxl   110 match   160 | p99 add   120 cxl   260 match   531 | mean add  37.3 cxl  91.1 match 181.4 |  5000026 slots   960.0 MB OK
+
+books=500 live=5000000 mix=mixed  (timed adds 1053601, cancels 846534, matches 99865; 26000000 warm-up msgs)
+  node32        thr ns/msg min   24.6 med   24.7 max   24.8 | lat mean   65.7  p50 add    50 cxl    50 match    70 | p99 add   150 cxl   240 match  1022 | mean add  50.6 cxl  79.0 match 112.5 |  1541732 slots   296.0 MB OK
+
+noise cpu  n=14  min 1.256  med 1.256  max 1.260 ns/op  (max/min 1.00x)
+noise mem  n=14  min 10.631  med 11.453  max 28.998 ns/op  (max/min 2.73x)
+steal ticks during run: 0
+AnonHugePages:    137216 kB (at exit)
