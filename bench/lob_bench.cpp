@@ -836,12 +836,22 @@ struct Cfg { u32 nBooks, perBook; int mix; double loc; size_t timed; double chur
 static u32 draw_qty(Rng& r, int mix) {
   if (mix == 0) return 1;
   if (mix == 1) { u32 q = 1; while (q < 20 && r.uni() < 0.7) ++q; return q; }
-  return 40 + r.below(361);
+  if (mix == 2) return 40 + r.below(361);
+  // mix 3, "mixed": an assumed exchange-like spread, not fitted to any data. Half the orders are one
+  // lot, sizes cluster on round numbers, and a 2% tail of 200 to 1000 lots carries half the volume.
+  // Median 1 lot, mean about 15.
+  double u = r.uni();
+  if (u < 0.50) return 1;
+  if (u < 0.75) return 2 + r.below(4);                                              // 2-5
+  if (u < 0.90) { u32 k = r.below(5); return k < 2 ? 10 : k == 2 ? 20 : 6 + r.below(15); }   // 6-20
+  if (u < 0.98) { u32 k = r.below(5); return k == 0 ? 25 : k == 1 ? 50 : k == 2 ? 100 : 21 + r.below(80); }  // 21-100
+  return 100 * (2 + r.below(9));                                                    // 200-1000
 }
 static u32 draw_match(Rng& r, int mix) {
   if (mix == 0) return 1 + r.below(5);
   if (mix == 1) return 1 + r.below(10);
-  return 40 + r.below(361);
+  if (mix == 2) return 40 + r.below(361);
+  return draw_qty(r, 3) + draw_qty(r, 3);  // aggressors run a little larger than resting orders
 }
 
 static Workload generate(const Cfg& c) {
@@ -1048,14 +1058,14 @@ int main(int argc, char** argv) {
   auto calibrate = [&]() { calC.push_back(cal_cpu()); calM.push_back(cal_mem()); };
   for (int i = 0; i < 5; ++i) calibrate();
 
-  const char* mixName[3] = {"1-lots", "small", "large"};
+  const char* mixName[4] = {"1-lots", "small", "large", "mixed"};
   const int R = 5, MAXV = 32;
   FILE* csv = fopen(csvName, "w");
   FILE* bcsv = fopen((std::string(csvName) + ".bins.csv").c_str(), "w");
   fprintf(bcsv, "books,mix,variant,type,size,depth,queue,count,mean,p50,p99\n");
   fprintf(csv, "books,live,mix,variant,thr_min,thr_med,thr_max,lat_mean,add_p50,cancel_p50,match_p50,add_p99,cancel_p99,match_p99,slots,mb,ok,add_mean,cancel_mean,match_mean\n");
   for (u32 nb : books)
-    for (int mixi = 0; mixi < 3; ++mixi) {
+    for (int mixi = 0; mixi < 4; ++mixi) {
       Cfg c{nb, perBook, mixi, 0.5, timed, 2.0, 99 + nb * 7 + mixi};
       Workload w = generate(c);
       Variant v[MAXV]; int NV = 0;
