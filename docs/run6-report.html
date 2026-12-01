@@ -1,0 +1,265 @@
+<title>Order Book Layouts, Run 6</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@600&display=swap">
+<style>
+/* Layout: a lab report. One reading column; charts and tables break out to a wider measure. */
+:root{
+  --bg:#f6f7f9; --surface:#ffffff; --fg:#16191d; --muted:#5b6470; --rule:#d9dde3; --accent:#1757ac;
+  --s1:#257de0; --s2:#f47230; --s3:#00b894; --s4:#f2a600; --s5:#ee7fac;
+  --good:#006c10; --bad:#b3261e;
+  --display:"IBM Plex Sans Condensed","Arial Narrow",system-ui,sans-serif;
+  --body:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#121417; --surface:#191c20; --fg:#eceef1; --muted:#9aa3ae; --rule:#2e333a; --accent:#84b9f3;
+  --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --s5:#e24d8b; --good:#3ecf5a; --bad:#f08a84; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#121417; --surface:#191c20; --fg:#eceef1; --muted:#9aa3ae; --rule:#2e333a; --accent:#84b9f3;
+  --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --s5:#e24d8b; --good:#3ecf5a; --bad:#f08a84; color-scheme:dark }
+body{background:var(--bg);color:var(--fg);font:16px/1.55 var(--body);padding-block:2.5rem 4rem;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+main{max-width:60rem;margin:0 auto;display:flex;flex-direction:column;gap:2.75rem}
+section{display:flex;flex-direction:column;gap:1rem;min-width:0}
+.prose{max-width:42rem;display:flex;flex-direction:column;gap:.75rem}
+h1{font:600 clamp(2rem,5vw,3rem)/1.05 var(--display);letter-spacing:-.01em;margin:0;text-wrap:balance}
+h2{font:600 1.5rem/1.2 var(--display);margin:0;text-wrap:balance}
+h3{font:600 1rem/1.3 var(--body);margin:0}
+p,ul{margin:0} ul{padding-left:1.2rem;display:flex;flex-direction:column;gap:.4rem}
+.eyebrow{font:500 .75rem/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.lede{font-size:1.15rem;line-height:1.5}
+.muted{color:var(--muted)} .mono,td.n,th.n{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:1px;background:var(--rule);border:1px solid var(--rule)}
+.tile{background:var(--surface);padding:1rem 1.1rem;display:flex;flex-direction:column;gap:.35rem}
+.tile b{font:500 1.9rem/1 var(--mono);font-variant-numeric:tabular-nums}
+.tile span{font-size:.85rem;color:var(--muted)}
+.tile .k{font:500 .72rem/1.2 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.panel{background:var(--surface);border:1px solid var(--rule);padding:1.1rem;display:flex;flex-direction:column;gap:.9rem;min-width:0}
+.ctl{display:flex;flex-wrap:wrap;gap:1rem 1.5rem;align-items:center}
+.seg{display:inline-flex;border:1px solid var(--rule)}
+.seg button{font:500 .8rem/1 var(--mono);padding:.5rem .75rem;background:transparent;color:var(--muted);border:0;border-right:1px solid var(--rule);cursor:pointer}
+.seg button:last-child{border-right:0}
+.seg button[aria-pressed="true"]{background:var(--fg);color:var(--bg)}
+.seg button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.ctl label{font:500 .72rem/1 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-right:.5rem}
+.legend{display:flex;flex-wrap:wrap;gap:.4rem 1.1rem;font-size:.85rem}
+.legend i{display:inline-block;width:.8rem;height:.8rem;border-radius:2px;margin-right:.4rem;vertical-align:-1px}
+.chart{position:relative;overflow-x:auto}
+.chart svg{display:block;width:100%;min-width:34rem;height:auto}
+.chart text{font-family:var(--mono);fill:var(--muted);font-size:11px}
+.chart text.v{fill:var(--fg);font-size:10.5px}
+.chart text.g{fill:var(--fg);font-size:12px;font-family:var(--body);font-weight:500}
+.tip{position:absolute;pointer-events:none;background:var(--fg);color:var(--bg);font:500 .78rem/1.35 var(--mono);padding:.4rem .55rem;border-radius:3px;white-space:nowrap;transform:translate(-50%,-115%);z-index:2}
+.cap{font-size:.85rem;color:var(--muted);max-width:46rem}
+.tw{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:.9rem}
+th,td{padding:.45rem .6rem;border-bottom:1px solid var(--rule);text-align:left;vertical-align:top}
+th{font:500 .72rem/1.3 var(--mono);letter-spacing:.05em;text-transform:uppercase;color:var(--muted)}
+td.n,th.n{text-align:right;white-space:nowrap}
+.up{color:var(--bad)} .down{color:var(--good)}
+.tag{font:500 .68rem/1 var(--mono);letter-spacing:.06em;text-transform:uppercase;padding:.25rem .4rem;border:1px solid var(--rule);color:var(--muted);white-space:nowrap}
+.tag.m{border-color:var(--accent);color:var(--accent)}
+details summary{cursor:pointer;font-size:.85rem;color:var(--muted)}
+details[open] summary{margin-bottom:.6rem}
+code{font-family:var(--mono);font-size:.88em}
+hr{border:0;border-top:1px solid var(--rule);margin:0}
+</style>
+
+<main>
+<header class="prose">
+  <div class="eyebrow">matching-engine-ideas · run 6 · 1 Dec 2026</div>
+  <h1>Order book layouts on bare metal</h1>
+  <p class="lede">With a normal-sized cache, the node designs beat the classic linked list once the book is cold. Running totals are 21 to 33% faster at 500 books, depending on the build, and read from memory about five times less often. On a hot single book, classic still wins.</p>
+  <p class="muted">AMD Threadripper PRO 7965WX (Zen 4), one pinned core, 32&nbsp;MB of L3 shared by its six-core group, 1&nbsp;MB L2. Ubuntu 24.04, kernel 6.8, g++ 13.3 <code>-O2 -march=native</code>. Every variant matched the reference model on every workload: 126 of 126 rows on all 14 variants, and no mismatch in any timed pass.</p>
+</header>
+
+<section>
+  <div class="tiles">
+    <div class="tile"><div class="k">Hot, 1 book</div><b>6.3 / 8.3</b><span>ns per message, classic against running totals. Classic wins by 31%.</span></div>
+    <div class="tile"><div class="k">Cold, 500 books</div><b>27.1 / 18.2</b><span>ns per message, classic against running totals. Running totals win by 33%.</span></div>
+    <div class="tile"><div class="k">Reads from DRAM</div><b>0.55 / 0.11</b><span>per message at 500 books, classic against running totals.</span></div>
+    <div class="tile"><div class="k">Memory, 500 books</div><b>160 / 72</b><span>MB, classic against running totals.</span></div>
+  </div>
+  <p class="cap">All four figures are for the 1-lot size mix. Throughput is the mean of the median across four passes. "Running totals" here is <code>rt16</code>, the version without the tail cache. A later build of the same source, with more variants in the binary, measured classic at 23.9 and <code>rt16</code> at 18.9, a 21% lead. Compare variants within one build.</p>
+</section>
+
+<section>
+  <h2>Throughput</h2>
+  <div class="prose"><p>Back-to-back messages, lower is better. The crossover is between 1 and 100 books. By 500 books every node design except the original bitmap on larger orders is ahead of classic.</p></div>
+  <div class="panel">
+    <div class="ctl"><div><label>Size mix</label><span class="seg" id="mix1"></span></div><div class="legend" id="lg1"></div></div>
+    <div class="chart" id="c1"></div>
+    <p class="cap">Mean of the median ns per message over four passes with huge pages on. The four passes agree to within 1.5% typically and 10.3% at worst.</p>
+    <details><summary>Table view</summary><div class="tw" id="t1"></div></details>
+  </div>
+</section>
+
+<section>
+  <h2>Latency by message type</h2>
+  <div class="prose"><p>One message at a time, serialised with <code>lfence; rdtsc; lfence</code>. These are means, not medians, for a reason given under Surprises. Each bar includes about 21 to 24&nbsp;ns of timer overhead, the same for every variant.</p>
+  <p>At 500 books classic keeps the quickest add, and loses cancels and matches by about a third.</p></div>
+  <div class="panel">
+    <div class="ctl"><div><label>Size mix</label><span class="seg" id="mix2"></span></div><div><label>Books</label><span class="seg" id="bk2"></span></div><div class="legend" id="lg2"></div></div>
+    <div class="chart" id="c2"></div>
+    <p class="cap">Mean ns per message, average of passes 3 and 4 (the two passes that recorded per-type means).</p>
+    <details><summary>Table view</summary><div class="tw" id="t2"></div></details>
+  </div>
+  <div class="tw"><table>
+    <thead><tr><th>500 books, net of timer overhead</th><th class="n">classic</th><th class="n">rt16</th><th class="n">rt16t</th><th class="n">bm256</th></tr></thead>
+    <tbody><tr><td>1-lots, add</td><td class="n">13.9</td><td class="n">23.1 <span class="up">+66%</span></td><td class="n">17.4 <span class="up">+25%</span></td><td class="n">22.3 <span class="up">+60%</span></td></tr><tr><td>1-lots, cancel</td><td class="n">59.1</td><td class="n">40.4 <span class="down">-32%</span></td><td class="n">43.1 <span class="down">-27%</span></td><td class="n">46.8 <span class="down">-21%</span></td></tr><tr><td>1-lots, match</td><td class="n">99.9</td><td class="n">70.6 <span class="down">-29%</span></td><td class="n">70.7 <span class="down">-29%</span></td><td class="n">73.4 <span class="down">-27%</span></td></tr><tr><td>small, add</td><td class="n">14.1</td><td class="n">23.4 <span class="up">+66%</span></td><td class="n">18.8 <span class="up">+33%</span></td><td class="n">23.4 <span class="up">+66%</span></td></tr><tr><td>small, cancel</td><td class="n">58.9</td><td class="n">39.7 <span class="down">-33%</span></td><td class="n">43.0 <span class="down">-27%</span></td><td class="n">46.4 <span class="down">-21%</span></td></tr><tr><td>small, match</td><td class="n">74.0</td><td class="n">63.4 <span class="down">-14%</span></td><td class="n">63.1 <span class="down">-15%</span></td><td class="n">61.3 <span class="down">-17%</span></td></tr><tr><td>large, add</td><td class="n">14.3</td><td class="n">24.4 <span class="up">+71%</span></td><td class="n">18.9 <span class="up">+32%</span></td><td class="n">25.4 <span class="up">+78%</span></td></tr><tr><td>large, cancel</td><td class="n">58.7</td><td class="n">39.2 <span class="down">-33%</span></td><td class="n">42.2 <span class="down">-28%</span></td><td class="n">48.6 <span class="down">-17%</span></td></tr><tr><td>large, match</td><td class="n">69.7</td><td class="n">49.4 <span class="down">-29%</span></td><td class="n">47.3 <span class="down">-32%</span></td><td class="n">51.5 <span class="down">-26%</span></td></tr></tbody>
+  </table></div>
+  <p class="cap">Net figures subtract the <code>noop</code> row (add 20.7, cancel 20.4, match 24.5 ns). Percentages are against classic. Green is quicker than classic, red is slower.</p>
+</section>
+
+<section>
+  <h2>Why: reads that go to memory</h2>
+  <div class="prose"><p>The hardware counters say the same thing as the timings. Classic executes the fewest instructions per message, about 40 against 67 to 74, but at 500 books it waits on DRAM far more often.</p></div>
+  <div class="panel">
+    <div class="ctl"><div class="legend" id="lg3"></div></div>
+    <div class="chart" id="c3"></div>
+    <p class="cap">Demand data-cache fills served from DRAM, per message, after subtracting the <code>noop</code> run. Average of two passes; the passes differ by under 0.011. Counted over the whole process and all three size mixes, so the bitmap's figure is inflated by its large-order blow-up.</p>
+    <details open><summary>Table view, all counters</summary><div class="tw"><table><thead><tr><th>Per message</th><th class="n">classic</th><th class="n">node32</th><th class="n">rt16</th><th class="n">rt16t</th><th class="n">bm256</th></tr></thead><tbody><tr><td>100 books, instructions</td><td class="n">39.7</td><td class="n">68.5</td><td class="n">67.3</td><td class="n">73.3</td><td class="n">74.3</td></tr><tr><td>100 books, cycles</td><td class="n">48.5</td><td class="n">76.9</td><td class="n">39.6</td><td class="n">47.4</td><td class="n">42.7</td></tr><tr><td>100 books, l1 data misses</td><td class="n">2.867</td><td class="n">3.326</td><td class="n">2.736</td><td class="n">2.709</td><td class="n">3.151</td></tr><tr><td>100 books, fills from l3</td><td class="n">0.998</td><td class="n">1.004</td><td class="n">0.921</td><td class="n">0.919</td><td class="n">1.203</td></tr><tr><td>100 books, fills from dram</td><td class="n">0.105</td><td class="n">0.293</td><td class="n">0.009</td><td class="n">0.010</td><td class="n">0.007</td></tr><tr><td>500 books, instructions</td><td class="n">40.3</td><td class="n">68.3</td><td class="n">67.1</td><td class="n">73.1</td><td class="n">73.9</td></tr><tr><td>500 books, cycles</td><td class="n">100.9</td><td class="n">105.7</td><td class="n">75.3</td><td class="n">80.9</td><td class="n">77.2</td></tr><tr><td>500 books, l1 data misses</td><td class="n">2.960</td><td class="n">3.529</td><td class="n">2.916</td><td class="n">2.889</td><td class="n">3.308</td></tr><tr><td>500 books, fills from l3</td><td class="n">1.218</td><td class="n">1.586</td><td class="n">1.686</td><td class="n">1.669</td><td class="n">1.978</td></tr><tr><td>500 books, fills from dram</td><td class="n">0.550</td><td class="n">0.493</td><td class="n">0.113</td><td class="n">0.116</td><td class="n">0.144</td></tr></tbody></table></div></details>
+  </div>
+  <div class="prose"><p class="muted">AMD has no <code>LLC-load-misses</code> event. The DRAM count used here is <code>ls_dmnd_fills_from_sys.dram_io_near</code>, and the L3 count is <code>.local_ccx</code>. Hardware-prefetch fills are not included. Six events were counted, so none were multiplexed.</p></div>
+</section>
+
+<section>
+  <h2>Bare metal against the VM</h2>
+  <div class="tw"><table>
+    <thead><tr><th>Question</th><th>VM, runs 1 to 5</th><th>Bare metal, run 6</th><th>Agree?</th></tr></thead>
+    <tbody>
+      <tr><td>Hot single book</td><td>Classic wins by 20 to 40%</td><td>Classic wins by 31 to 70%</td><td>Yes, and the gap is wider</td></tr>
+      <tr><td>Cold throughput, 500 books</td><td>Level (39.2 against 42.1, 1-lots)</td><td>Running totals 31 to 33% faster</td><td><b>No</b></td></tr>
+      <tr><td>Cold throughput, 100 books</td><td>Running totals ahead on 1-lots only</td><td><code>rt16</code> about 20% faster; <code>rt16t</code> level</td><td>Partly</td></tr>
+      <tr><td>Cold cancel latency</td><td>Could not be ranked</td><td>Running totals about a third quicker</td><td>Now answered</td></tr>
+      <tr><td>Cold match latency</td><td>Running totals 15 to 40% quicker</td><td>14 to 32% quicker</td><td>Yes</td></tr>
+      <tr><td>Cold add latency</td><td>Level with the tail cache</td><td>Classic quicker by 25 to 33%, about 4 ns</td><td><b>No</b></td></tr>
+      <tr><td>Bitmap cancels twice as slow when cold</td><td>Yes (about 90 against 44)</td><td>17 to 21% slower than <code>rt16</code>, not twice</td><td><b>No</b></td></tr>
+      <tr><td>Run-to-run spread, cold</td><td>1.4x to 2.5x</td><td>1.5% typical, 10.3% worst</td><td>As hoped</td></tr>
+    </tbody>
+  </table></div>
+  <p class="cap">The VM was Intel with a 260 MB L3 and no huge pages. This machine is AMD, where PDEP and the compress instructions have different costs, so the two differ in more than cache size. I did not isolate those instructions.</p>
+</section>
+
+<section>
+  <h2>Huge pages</h2>
+  <div class="prose"><p>Turning transparent huge pages off slows everything by 8 to 14% at 500 books and does not change the order. Without them, page-table walks appear: about 1.2 per message for classic and 0.64 for running totals.</p></div>
+  <div class="tw"><table><thead><tr><th>500 books</th><th class="n">classic</th><th class="n">rt16</th><th class="n">rt16t</th></tr></thead><tbody><tr><td>Throughput, 1-lots: on / off</td><td class="n">27.1 / 29.6 <span class="up">+9%</span></td><td class="n">18.2 / 20.6 <span class="up">+14%</span></td><td class="n">20.6 / 23.1 <span class="up">+12%</span></td></tr><tr><td>Throughput, small: on / off</td><td class="n">25.9 / 28.2 <span class="up">+9%</span></td><td class="n">17.7 / 19.9 <span class="up">+12%</span></td><td class="n">20.5 / 22.8 <span class="up">+11%</span></td></tr><tr><td>Throughput, large: on / off</td><td class="n">24.7 / 26.6 <span class="up">+8%</span></td><td class="n">16.9 / 19.3 <span class="up">+14%</span></td><td class="n">19.8 / 22.1 <span class="up">+12%</span></td></tr><tr><td>Page walks per message: on / off</td><td class="n">0.00 / 1.20</td><td class="n">0.00 / 0.64</td><td class="n">0.00 / 0.64</td></tr><tr><td>DRAM reads per message: on / off</td><td class="n">0.55 / 0.60</td><td class="n">0.11 / 0.14</td><td class="n">0.12 / 0.14</td></tr><tr><td>Cycles per message: on / off</td><td class="n">100.87 / 121.23</td><td class="n">75.30 / 88.77</td><td class="n">80.86 / 95.82</td></tr></tbody></table></div>
+  <p class="cap">One pass with huge pages off, so treat differences of a few percent as unconfirmed. With huge pages on, 2.9 GB of the process was huge-page backed during the 500-book stage.</p>
+</section>
+
+<section>
+  <h2>Experiments after the main run</h2>
+  <div class="prose"><p>With the planned passes done, I used the same machine to try to beat classic. Five things were built and measured. All 24 variants matched the reference model (216 of 216 rows).</p>
+  <ul>
+    <li><b>One-line tombstone node (<code>rt8</code>, <code>rt8t</code>).</b> Eight running totals and eight identities in one 64-byte line. A cancel zeroes its slot in place, so there is no tag search and no compress. Quicker than <code>rt16</code> hot, slightly slower cold because it needs 2.6 times as many nodes. <code>rt8t</code> is the first node design to tie classic on cold add latency.</li>
+    <li><b>Prefetching a cancel's target (<code>+pfc</code>).</b> One prefetch, 8 messages ahead, no branch. It costs 0.3 ns or less on a hot book and takes 25 to 30% off every design at 500 books. Cancel latency drops to 11 to 16 ns for all of them, which removes classic's cold-cancel handicap.</li>
+    <li><b>Two-stage prefetch (<code>+pf</code>).</b> Helps latency and matches, costs about 8 ns per message on a hot book. Not worth it for throughput.</li>
+    <li><b>A 16-byte classic order (<code>classic16</code>).</b> The control experiment: is the cold win about nodes, or only about bytes per order? Fastest of everything at 100 books, no better than classic at 500.</li>
+    <li><b>Whole-row vector stores on add.</b> A guess about store forwarding. No effect; removed.</li>
+  </ul></div>
+  <div class="tw"><table>
+    <thead><tr><th>500 books, 1-lots</th><th class="n">Throughput</th><th class="n">Add</th><th class="n">Cancel</th><th class="n">Match</th><th class="n">MB</th></tr></thead>
+    <tbody><tr><td><code>classic</code></td><td class="n">23.9</td><td class="n">12.9</td><td class="n">59.4</td><td class="n">96.6</td><td class="n">160</td></tr><tr><td><code>classic16</code></td><td class="n">24.0</td><td class="n">13.3</td><td class="n">55.8</td><td class="n">121.6</td><td class="n">100</td></tr><tr><td><code>rt16</code></td><td class="n">18.9</td><td class="n">22.3</td><td class="n">42.6</td><td class="n">68.6</td><td class="n">72</td></tr><tr><td><code>rt16t</code></td><td class="n">21.2</td><td class="n">15.4</td><td class="n">46.6</td><td class="n">66.7</td><td class="n">72</td></tr><tr><td><code>rt8</code></td><td class="n">19.3</td><td class="n">20.8</td><td class="n">51.4</td><td class="n">71.0</td><td class="n">94</td></tr><tr><td><code>rt8t</code></td><td class="n">20.4</td><td class="n">13.4</td><td class="n">50.2</td><td class="n">75.4</td><td class="n">94</td></tr><tr><td><code>classic+pfc</code></td><td class="n">17.4</td><td class="n">13.9</td><td class="n">12.5</td><td class="n">99.0</td><td class="n">160</td></tr><tr><td><code>classic16+pfc</code></td><td class="n">17.7</td><td class="n">14.3</td><td class="n">13.0</td><td class="n">110.4</td><td class="n">100</td></tr><tr><td><code>rt16+pfc</code></td><td class="n">14.1</td><td class="n">22.5</td><td class="n">13.0</td><td class="n">67.6</td><td class="n">72</td></tr><tr><td><code>rt16t+pfc</code></td><td class="n">15.2</td><td class="n">18.3</td><td class="n">15.6</td><td class="n">70.6</td><td class="n">72</td></tr><tr><td><code>rt8+pfc</code></td><td class="n">14.8</td><td class="n">22.3</td><td class="n">11.5</td><td class="n">74.6</td><td class="n">94</td></tr><tr><td><code>rt8t+pfc</code></td><td class="n">14.5</td><td class="n">13.8</td><td class="n">12.1</td><td class="n">76.1</td><td class="n">94</td></tr><tr><td><code>classic+pf</code></td><td class="n">22.6</td><td class="n">13.2</td><td class="n">15.9</td><td class="n">93.0</td><td class="n">160</td></tr><tr><td><code>rt16+pf</code></td><td class="n">19.0</td><td class="n">16.1</td><td class="n">18.6</td><td class="n">64.2</td><td class="n">72</td></tr><tr><td><code>rt8+pf</code></td><td class="n">19.5</td><td class="n">14.7</td><td class="n">15.7</td><td class="n">69.6</td><td class="n">94</td></tr></tbody>
+  </table></div>
+  <p class="cap">Throughput is median ns per message; latencies are mean ns net of timer overhead; mean of two passes. With prefetch on both sides, <code>rt8t</code> equals classic on add and cancel and leads by 17% on throughput and 23% on matches.</p>
+  <h3>Who wins depends on what fits in the cache</h3>
+  <div class="tw"><table>
+    <thead><tr><th>Books</th><th class="n">classic</th><th class="n">classic16</th><th class="n">rt16</th><th class="n">rt8t</th><th class="n">classic16+pfc</th><th class="n">rt16+pfc</th><th class="n">rt8t+pfc</th></tr></thead>
+    <tbody><tr><td>1</td><td class="n"><b>6.0</b></td><td class="n"><b>6.0</b></td><td class="n">9.0</td><td class="n">8.5</td><td class="n"><b>6.3</b></td><td class="n">9.0</td><td class="n">8.6</td></tr><tr><td>50</td><td class="n"><b>8.1</b></td><td class="n">8.3</td><td class="n">10.3</td><td class="n">9.7</td><td class="n"><b>7.9</b></td><td class="n">10.3</td><td class="n">9.6</td></tr><tr><td>100</td><td class="n">12.3</td><td class="n"><b>9.1</b></td><td class="n">11.0</td><td class="n">10.5</td><td class="n"><b>8.4</b></td><td class="n">11.1</td><td class="n">10.2</td></tr><tr><td>200</td><td class="n">20.4</td><td class="n">17.0</td><td class="n"><b>12.1</b></td><td class="n">15.0</td><td class="n">14.0</td><td class="n">12.5</td><td class="n"><b>12.1</b></td></tr><tr><td>300</td><td class="n">22.6</td><td class="n">21.3</td><td class="n"><b>14.2</b></td><td class="n">17.8</td><td class="n">16.6</td><td class="n"><b>13.1</b></td><td class="n">13.4</td></tr><tr><td>500</td><td class="n">24.1</td><td class="n">24.0</td><td class="n"><b>18.6</b></td><td class="n">20.3</td><td class="n">17.7</td><td class="n">14.5</td><td class="n"><b>14.3</b></td></tr><tr><td>1000</td><td class="n">25.7</td><td class="n">25.8</td><td class="n">24.0</td><td class="n"><b>22.1</b></td><td class="n">19.4</td><td class="n">18.4</td><td class="n"><b>15.8</b></td></tr></tbody>
+  </table></div>
+  <p class="cap">Throughput on 1-lots, ns per message. Bold marks the quickest without prefetch and the quickest with it. The 50, 200, 300 and 1,000 rows are a single pass. My reading, not a measurement: the winner at each size is the design whose hot lines fit in the 32 MB L3. Classic fits to about 50 books, <code>classic16</code> to about 100, <code>rt16</code> to roughly 300. At 1,000 books nothing fits and they converge.</p>
+  <div class="prose"><p><b>Hot book.</b> Classic still wins by about 35% against the best node design. An ad hoc counter run gave classic 33 instructions and 0.13 branch misses per message, against 53 and 0.36 for <code>rt8</code>. The extra misses are at node boundaries: starting a node on add and freeing one on cancel.</p>
+  <p><b>What to build next.</b> Nodes are mostly empty: <code>rt16</code> averages 3.8 live orders in a 16-slot node. Packing them would keep the node designs inside the cache at higher book counts. The prefetch result also needs testing with a real ID lookup in the path, since this benchmark knows every future handle.</p></div>
+</section>
+
+<section>
+  <h2>Open questions from the findings</h2>
+  <div class="tw"><table>
+    <thead><tr><th>Question</th><th>Status</th><th>What the run shows</th></tr></thead>
+    <tbody>
+      <tr><td>Does half the memory become fewer misses with a normal L3?</td><td><span class="tag m">Answered</span></td><td>Yes. 0.55 against 0.11 DRAM reads per message at 500 books; 0.105 against 0.009 at 100.</td></tr>
+      <tr><td>Cold cancel latency ranking</td><td><span class="tag m">Answered</span></td><td>At 500 books: <code>rt16</code>, then <code>rt16t</code>, then <code>bm256</code>, then classic, on every size mix.</td></tr>
+      <tr><td>Does the cold match advantage hold?</td><td><span class="tag m">Answered</span></td><td>Yes, 14 to 32% at 500 books. At 100 books it holds on 1-lots only.</td></tr>
+      <tr><td>Do huge pages change the ordering?</td><td><span class="tag m">Answered</span></td><td>No.</td></tr>
+      <tr><td>Why do the bitmap cancels slow down when cold?</td><td><span class="tag">Did not reproduce</span></td><td>The 2x gap is not there on this machine. Probably a VM artefact.</td></tr>
+      <tr><td>The <code>rt16xt</code> add-latency outlier</td><td><span class="tag">Not tested</span></td><td><code>rt16xt</code> is not in the default set, so it only ran in the short correctness pass.</td></tr>
+      <tr><td>Tombstones against tags plus compress</td><td><span class="tag m">Answered</span></td><td>Built as <code>rt8</code> after the main run. Better hot, slightly worse cold.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section>
+  <h2>Surprises</h2>
+  <div class="prose"><ul>
+    <li><b>The tail cache costs more than it buys here.</b> <code>rt16t</code> is 12 to 28% slower than plain <code>rt16</code> on throughput at every book count, and saves about 5 ns on a cold add. On the VM it looked essential, because plain <code>rt16</code> adds were two to three times slower there.</li>
+    <li><b>The timestamp counter ticks in 10 ns steps on this chip.</b> Every latency median came out as 20, 30, 40 and so on, which is too coarse to rank designs. I added per-type mean latency to the benchmark output and ran two more passes to get usable numbers.</li>
+    <li><b>The benchmark's memory-noise probe is not valid on this machine.</b> It chases pointers through a 32 MB array, which is exactly the size of the L3, so it reads 10 to 28 ns depending on what else is in the cache. The throughput spread is the real repeatability figure.</li>
+    <li><b>The original bitmap is the fastest design on 1-lots at 500 books</b>, 48% ahead of classic, and the slowest on large orders. That is the same niche the VM showed, more sharply.</li>
+  </ul></div>
+</section>
+
+<section>
+  <h2>Measured, and interpreted</h2>
+  <div class="tw"><table>
+    <thead><tr><th>Kind</th><th>Statement</th></tr></thead>
+    <tbody>
+      <tr><td><span class="tag m">Measured</span></td><td>Every timing, counter and memory figure on this page, on one machine and one core.</td></tr>
+      <tr><td><span class="tag">Interpretation</span></td><td>That the cold-book win is caused by the smaller footprint. The counters fit, but the run did not vary footprint on its own.</td></tr>
+      <tr><td><span class="tag">Interpretation</span></td><td>That the VM's level result came from its 260 MB L3. The vendor and the missing huge pages also differ.</td></tr>
+      <tr><td><span class="tag">Interpretation</span></td><td>That the DRAM-fill count stands in for "stalled reads". It excludes prefetch fills and is counted over warm-up as well as the timed section.</td></tr>
+      <tr><td><span class="tag">Untested</span></td><td>Intel bare metal, more than 500 books, a second core sharing the L3, and any real message flow.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section>
+  <h2>How it was run</h2>
+  <div class="prose"><ul>
+    <li><b>Workload:</b> 128 price levels and about 10,000 resting orders per book, 2,000,000 timed messages, about 5% matches, three size mixes. Unchanged from runs 3 to 5.</li>
+    <li><b>Machine prep:</b> governor set to performance, huge pages set to always, pinned to core 23 with its SMT sibling offline, <code>irqbalance</code> stopped, a background RAID resync throttled. The core was not isolated with <code>isolcpus</code>, which needs a reboot.</li>
+    <li><b>Passes:</b> two full passes with counters as planned, two more with per-type mean latency, one with huge pages off, then two passes each for the experiments and one for the book-count sweep.</li>
+    <li><b>Cost:</b> the server ran for 92 minutes and was billed as two hours, $3.92.</li>
+    <li><b>Where the data is:</b> <code>results/run6/</code> holds every CSV, the raw output, the perf files and the machine details.</li>
+  </ul></div>
+</section>
+</main>
+
+<script>
+const D={"variants":["classic","node32","rt16","rt16t","bm256"],"mixes":["1-lots","small","large"],"books":["1","100","500"],"thr":{"1-lots":[[6.35,7.72,8.29,9.47,8.7],[12.89,9.97,10.4,12.85,11.16],[27.06,14.15,18.16,20.63,19.53]],"small":[[5.69,8.69,7.97,9.25,8.33],[12.46,12.18,9.97,12.54,10.51],[25.93,21.05,17.71,20.47,18.96]],"large":[[5.25,7.36,7.59,8.94,8.06],[11.76,29.19,9.27,11.82,9.91],[24.73,35.61,16.95,19.81,18.41]]},"lat":{"1-lots|1":[[25.5,27.4,27.7,26.9,27.6],[29.5,30.9,31.6,32.4,35.0],[54.5,55.2,55.2,55.3,57.9]],"1-lots|100":[[30.4,36.6,37.3,33.5,36.7],[41.1,36.6,38.7,41.3,45.4],[73.1,66.4,67.8,67.3,70.5]],"1-lots|500":[[34.6,43.5,43.8,38.1,43.0],[79.5,48.0,60.8,63.5,67.2],[124.4,90.2,95.1,95.2,97.9]],"small|1":[[25.6,28.1,28.0,27.1,27.9],[29.1,32.7,31.2,32.0,34.5],[45.0,50.7,52.9,52.1,54.3]],"small|100":[[30.7,39.5,38.0,34.7,37.0],[40.6,40.4,37.3,40.2,40.6],[59.4,67.7,66.0,64.9,64.3]],"small|500":[[34.8,48.1,44.1,39.5,44.1],[79.3,73.7,60.1,63.4,66.8],[98.5,100.9,87.9,87.6,85.8]],"large|1":[[25.7,26.5,28.1,27.3,28.0],[28.9,32.7,30.9,31.8,34.2],[40.1,45.2,46.8,45.0,51.1]],"large|100":[[30.6,37.2,38.5,34.9,37.3],[40.5,73.0,38.1,39.9,40.1],[53.0,104.8,58.0,56.1,60.8]],"large|500":[[35.0,40.8,45.1,39.6,46.1],[79.1,92.7,59.6,62.6,69.0],[94.2,183.3,73.9,71.8,76.0]]},"perf":{"dram":{"100":[[0.105,0.105],[0.294,0.292],[0.009,0.008],[0.01,0.01],[0.006,0.007]],"500":[[0.554,0.546],[0.497,0.49],[0.119,0.108],[0.121,0.111],[0.146,0.142]]},"l3":{"100":[[0.996,1.0],[1.0,1.009],[0.93,0.913],[0.917,0.922],[1.2,1.205]],"500":[[1.216,1.219],[1.587,1.585],[1.682,1.69],[1.667,1.671],[1.976,1.98]]},"l1":{"100":[[2.864,2.87],[3.329,3.323],[2.734,2.739],[2.708,2.71],[3.153,3.15]],"500":[[2.961,2.96],[3.526,3.532],[2.915,2.917],[2.89,2.889],[3.309,3.308]]},"cyc":{"100":[[48.376,48.583],[77.113,76.663],[39.999,39.124],[46.851,47.948],[41.849,43.562]],"500":[[100.959,100.782],[105.987,105.441],[76.061,74.529],[82.118,79.597],[77.131,77.316]]},"ins":{"100":[[39.812,39.491],[68.695,68.404],[67.435,67.155],[73.346,73.324],[74.353,74.148]],"500":[[40.299,40.33],[68.301,68.332],[67.158,67.124],[73.04,73.067],[73.867,73.875]]},"tlb":{"100":[[-0.015,-0.015],[-0.0,-0.002],[0.002,-0.011],[-0.001,0.001],[-0.006,-0.008]],"500":[[-0.006,-0.009],[-0.003,-0.009],[-0.006,-0.009],[-0.005,-0.008],[-0.018,-0.011]]}}};
+const V=D.variants, COL=['--s1','--s2','--s3','--s4','--s5'];
+const NAME={classic:'classic (linked list)',node32:'node32 (bitmap)',rt16:'rt16 (running totals)',rt16t:'rt16t (+ tail cache)',bm256:'bm256 (unit-256 bitmap)'};
+function legend(id){document.getElementById(id).innerHTML=V.map((v,i)=>`<span><i style="background:var(${COL[i]})"></i>${NAME[v]}</span>`).join('')}
+function seg(id,opts,cur,cb){const el=document.getElementById(id);el.innerHTML=opts.map(o=>`<button type="button" id="${id}-${o}" aria-pressed="${o===cur}">${o}</button>`).join('');
+  el.onclick=e=>{const b=e.target.closest('button');if(!b)return;[...el.children].forEach(c=>c.setAttribute('aria-pressed',c===b));cb(b.textContent)}}
+function bars(id,groups,vals,unit,dp,series){series=series||V.map((v,i)=>i);
+  const W=920,H=330,L=44,Rr=10,T=18,B=40,max=Math.max(...vals.flat())*1.12;
+  const step=[1,2,5,10,20,25,50,100,200].map(s=>s*(max>4?1:.1)).find(s=>max/s<=6)||50;
+  const y=v=>T+(H-T-B)*(1-v/max),gw=(W-L-Rr)/groups.length,n=series.length,bw=Math.min(34,(gw-28)/n-2);
+  let s=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="grouped bar chart">`;
+  for(let t=0;t<=max;t+=step){s+=`<line x1="${L}" x2="${W-Rr}" y1="${y(t)}" y2="${y(t)}" stroke="var(--rule)" stroke-width="1"/><text x="${L-6}" y="${y(t)+4}" text-anchor="end">${+t.toFixed(2)}</text>`}
+  groups.forEach((g,gi)=>{const x0=L+gw*gi+(gw-n*(bw+2))/2;
+    series.forEach((si,k)=>{const v=vals[gi][k],x=x0+k*(bw+2),yy=y(v);
+      s+=`<path d="M${x},${y(0)}V${yy+3}q0,-3 3,-3h${bw-6}q3,0 3,3V${y(0)}z" fill="var(${COL[si]})" data-t="${g} · ${V[si]}: ${v.toFixed(dp)} ${unit}"/>`;
+      s+=`<text class="v" x="${x+bw/2}" y="${yy-4}" text-anchor="middle">${v.toFixed(v>=100?0:dp)}</text>`});
+    s+=`<text class="g" x="${L+gw*gi+gw/2}" y="${H-14}" text-anchor="middle">${g}</text>`});
+  s+=`<text x="${L}" y="11">${unit}</text></svg>`;
+  const el=document.getElementById(id);el.innerHTML=s;
+  let tip;el.onmousemove=e=>{const t=e.target.getAttribute&&e.target.getAttribute('data-t');
+    if(!t){tip&&(tip.hidden=true);return}
+    if(!tip){tip=document.createElement('div');tip.className='tip';el.appendChild(tip)}
+    const r=el.getBoundingClientRect();tip.hidden=false;tip.textContent=t;tip.style.left=(e.clientX-r.left+el.scrollLeft)+'px';tip.style.top=(e.clientY-r.top)+'px'};
+  el.onmouseleave=()=>{tip&&(tip.hidden=true)}}
+function table(id,rowh,groups,vals,dp,series){series=series||V.map((v,i)=>i);
+  document.getElementById(id).innerHTML=`<table><thead><tr><th>${rowh}</th>${series.map(i=>`<th class="n">${V[i]}</th>`).join('')}</tr></thead><tbody>`+
+   groups.map((g,gi)=>`<tr><td>${g}</td>${vals[gi].map(v=>`<td class="n">${v.toFixed(dp)}</td>`).join('')}</tr>`).join('')+'</tbody></table>'}
+let m1='1-lots',m2='1-lots',b2='500';
+function d1(){const g=D.books.map(b=>b+(b==='1'?' book':' books'));bars('c1',g,D.thr[m1],'ns per message',1);table('t1','Books',g,D.thr[m1],2)}
+function d2(){const g=['add','cancel','match'],v=D.lat[m2+'|'+b2];bars('c2',g,v,'mean ns per message',1);table('t2','Message',g,v,1)}
+function d3(){const ix=[0,2,3,4],g=['100 books','500 books'],v=['100','500'].map(b=>ix.map(i=>(D.perf.dram[b][i][0]+D.perf.dram[b][i][1])/2));
+  bars('c3',g,v,'DRAM reads per message',3,ix);
+  document.getElementById('lg3').innerHTML=ix.map(i=>`<span><i style="background:var(${COL[i]})"></i>${NAME[V[i]]}</span>`).join('')}
+legend('lg1');legend('lg2');
+seg('mix1',D.mixes,m1,v=>{m1=v;d1()});seg('mix2',D.mixes,m2,v=>{m2=v;d2()});seg('bk2',D.books,b2,v=>{b2=v;d2()});
+d1();d2();d3();
+</script>

@@ -1,12 +1,20 @@
 # Findings
 
-Everything here was measured on one machine: a 2-vCPU Intel Xeon VM at 2.3 GHz with AVX-512
+Runs 1 to 5 were measured on one machine: a 2-vCPU Intel Xeon VM at 2.3 GHz with AVX-512
 (BW, VBMI, VBMI2, VL) and BMI2, g++ 13.3, a 260 MB L3 (far larger than a normal per-core share),
 and transparent huge pages not actually granted. No hardware counters were available.
 
-**Noise on that VM**: CPU-bound work varied 1.05x to 1.18x between runs. Memory-bound work varied
+Run 6 was measured on rented bare metal: an AMD Threadripper PRO 7965WX (Zen 4) with a 32 MB L3
+per six-core group, huge pages on, and hardware counters. Where the two disagree, run 6 is the
+one to believe; the disagreements are listed under Run 6.
+
+**Noise on the VM**: CPU-bound work varied 1.05x to 1.18x between runs. Memory-bound work varied
 1.4x to 2.5x. Hot single-book throughput repeats to a few percent. Cold-book gaps under about 30%
 are not reliable, and cold-book latency medians moved by up to 2x between runs for identical code.
+
+**Noise on bare metal**: median throughput repeats to 1.5% typically and 10% at worst across four
+passes of one binary. Rebuilding the binary with more variants in it moved classic's 500-book
+figure by 12% with no change to classic's source, so compare variants within one build.
 
 All timings are nanoseconds per message. Every variant matched the reference model on every
 workload in every run.
@@ -25,11 +33,13 @@ workload in every run.
 
 | Question | Answer | Confidence |
 |---|---|---|
-| Hot single book | Classic wins by 20 to 40% | High |
-| Cold, throughput | Running totals level with classic | Medium |
-| Cold, add latency | Level once the tail cache is in | Medium |
-| Cold, match latency | Running totals 15 to 40% quicker at 500 books, three runs running | Medium |
-| Cold, cancel latency | Cannot be ranked on this VM | Low |
+| Hot single book | Classic wins by 30 to 70% (run 6; the VM said 20 to 40%) | High |
+| Cold, throughput | Running totals 20 to 40% faster from 200 to 500 books; the VM said level | High |
+| Who wins when | Whichever design's hot bytes fit in the L3. See the book-count sweep in run 6 | Medium |
+| Cold, add latency | Classic quickest; `rt8t` ties it, `rt16t` is about 3 ns behind | High |
+| Cold, match latency | Running totals 14 to 32% quicker at 500 books | High |
+| Cold, cancel latency | Running totals about 30% quicker; level once the target is prefetched | High |
+| Prefetching the cancel target | Nearly free hot; 25 to 30% less time per message cold, for every design | Medium |
 | Memory | Node designs use under half of classic's | High |
 | Bitmap variants | None beat running totals; two lose badly on large orders | High |
 
@@ -109,6 +119,203 @@ Median match latency at 500 books, classic vs rt16, across runs 3, 4 and 5:
 | small | 98 vs 87 | 163 vs 97 | 153 vs 106 |
 | large | 97 vs 71 | 119 vs 75 | 96 vs 69 |
 
+### Run 6 (`results/run6`, `bench/lob_bench.cpp`) - bare metal
+
+Rented from Cherry Servers for 92 minutes on 1 Dec 2026.
+
+- **Machine**: AMD Ryzen Threadripper PRO 7965WX, 24 cores, Zen 4. L1d 32 KB, L2 1 MB per core,
+  L3 32 MB shared by each group of six cores. Ubuntu 24.04.5, kernel 6.8.0-149, g++ 13.3 with
+  `-O2 -march=native` (resolves to `znver4`).
+- **Prep** (`scripts/prep_bare_metal.sh`): governor `performance` (driver `amd-pstate-epp`),
+  transparent huge pages `always`, pinned to core 23 with its SMT sibling offline, `irqbalance`
+  stopped, a background RAID resync throttled. The core was not isolated with `isolcpus`.
+- **This is an AMD chip.** The VM was Intel. PDEP and the compress instructions cost differently
+  on the two, so the comparison with runs 1 to 5 changes vendor as well as cache size. The run did
+  not isolate those instructions.
+- **Correctness**: all 14 original variants matched on every workload (126 of 126 rows), and so
+  did all 24 after the additions below (216 of 216).
+
+Passes: two as planned (`pass1`, `pass2`, each a full run plus counters), two more with per-type
+mean latency (`pass3`, `pass4`), one with huge pages off (`thp_never`), then the experiments
+(`exp`, `c16`, `sweep`).
+
+**Throughput**, mean of the four passes' medians:
+
+| Workload | classic | node32 | rt16 | rt16t | bm256 |
+|---|---|---|---|---|---|
+| 1 book, 1-lots | 6.3 | 7.7 | 8.3 | 9.5 | 8.7 |
+| 1 book, small | 5.7 | 8.7 | 8.0 | 9.2 | 8.3 |
+| 1 book, large | 5.2 | 7.4 | 7.6 | 8.9 | 8.1 |
+| 100 books, 1-lots | 12.9 | 10.0 | 10.4 | 12.8 | 11.2 |
+| 100 books, small | 12.5 | 12.2 | 10.0 | 12.5 | 10.5 |
+| 100 books, large | 11.8 | 29.2 | 9.3 | 11.8 | 9.9 |
+| 500 books, 1-lots | 27.1 | 14.2 | 18.2 | 20.6 | 19.5 |
+| 500 books, small | 25.9 | 21.1 | 17.7 | 20.5 | 19.0 |
+| 500 books, large | 24.7 | 35.6 | 16.9 | 19.8 | 18.4 |
+
+- Hot single book: classic wins by 31 to 45% over `rt16` and 49 to 70% over `rt16t`.
+- 500 books: `rt16` is 31 to 33% faster than classic, `rt16t` 20 to 24%.
+- 100 books: `rt16` about 20% faster; `rt16t` level with classic.
+- `node32` is the fastest design on 1-lots at 500 books and the slowest on large orders.
+
+**Latency at 500 books**, mean ns per message, net of the `noop` row (add 20.7, cancel 20.4,
+match 24.5), passes 3 and 4:
+
+| 500 books | classic | rt16 | rt16t | bm256 |
+|---|---|---|---|---|
+| 1-lots, add | 13.9 | 23.1 | 17.4 | 22.3 |
+| 1-lots, cancel | 59.1 | 40.4 | 43.1 | 46.8 |
+| 1-lots, match | 99.9 | 70.6 | 70.7 | 73.4 |
+| small, add | 14.1 | 23.4 | 18.8 | 23.4 |
+| small, cancel | 58.9 | 39.7 | 43.0 | 46.4 |
+| small, match | 74.0 | 63.4 | 63.1 | 61.3 |
+| large, add | 14.3 | 24.4 | 18.9 | 25.4 |
+| large, cancel | 58.7 | 39.2 | 42.2 | 48.6 |
+| large, match | 69.7 | 49.4 | 47.3 | 51.5 |
+
+Classic has the quickest add by 3 to 10 ns. It loses cancels by 27 to 33% and matches by 14 to 32%
+against `rt16` and `rt16t`.
+
+**Hardware counters**, per message, after subtracting the `noop` run, mean of two passes. Counted
+over the whole process and all three size mixes, so `node32` is inflated by its large-order case:
+
+| Per message | classic | node32 | rt16 | rt16t | bm256 |
+|---|---|---|---|---|---|
+| 100 books, instructions | 40 | 69 | 67 | 73 | 74 |
+| 100 books, cycles | 48 | 77 | 40 | 47 | 43 |
+| 100 books, fills from L3 | 1.00 | 1.00 | 0.92 | 0.92 | 1.20 |
+| 100 books, fills from DRAM | 0.105 | 0.293 | 0.009 | 0.010 | 0.007 |
+| 500 books, instructions | 40 | 68 | 67 | 73 | 74 |
+| 500 books, cycles | 101 | 106 | 75 | 81 | 77 |
+| 500 books, fills from L3 | 1.22 | 1.59 | 1.69 | 1.67 | 1.98 |
+| 500 books, fills from DRAM | 0.550 | 0.493 | 0.113 | 0.116 | 0.144 |
+
+Classic runs the fewest instructions and still takes the most cycles at 500 books, because it
+reads from DRAM about five times as often as running totals. AMD has no `LLC-load-misses`; the
+DRAM figure is `ls_dmnd_fills_from_sys.dram_io_near` and excludes hardware-prefetch fills.
+
+**Huge pages**:
+
+| 500 books, huge pages on / off | classic | rt16 | rt16t |
+|---|---|---|---|
+| Throughput, 1-lots | 27.1 / 29.6 | 18.2 / 20.6 | 20.6 / 23.1 |
+| Throughput, small | 25.9 / 28.2 | 17.7 / 19.9 | 20.5 / 22.8 |
+| Throughput, large | 24.7 / 26.6 | 16.9 / 19.3 | 19.8 / 22.1 |
+| Page walks per message | 0 / 1.20 | 0 / 0.64 | 0 / 0.64 |
+
+Off is 8 to 14% slower for every design and the order does not change. One pass only.
+
+**Repeatability**: pass 1 against pass 2 differed by 0.3% typically and 3.9% at worst. Across all
+four passes the spread of the median was 1.5% typically and 10.3% at worst.
+
+**Where run 6 disagrees with the VM**
+
+| Question | VM, runs 1 to 5 | Bare metal, run 6 |
+|---|---|---|
+| Cold throughput, 500 books | Level (39.2 vs 42.1 on 1-lots) | `rt16` 31 to 33% faster |
+| Cold add latency | Level once the tail cache is in | Classic 3 to 5 ns quicker than `rt16t` |
+| `rt16` add without the tail cache | Two to three times classic (medians 77 to 149 vs 37 to 47) | 1.7 times (means net of harness, 23 vs 14) |
+| `bm256` cancel when cold | Twice `rt16` | 16 to 24% slower than `rt16` |
+| Run-to-run spread, cold | 1.4x to 2.5x | 1.5% typical |
+
+It agrees on the hot single book (classic wins, by more here), on the cold match advantage, on
+memory, and on the bitmap family.
+
+#### Experiments on the same machine
+
+Built and measured after the planned passes. Layouts are in `docs/design.md`.
+
+At 500 books, 1-lots; throughput is the median, latencies are means net of `noop`, mean of two
+passes (`results/run6/exp`, `classic16` rows from `results/run6/c16`):
+
+| Variant | Throughput | Add | Cancel | Match | MB |
+|---|---|---|---|---|---|
+| classic | 23.9 | 12.9 | 59.4 | 96.6 | 160 |
+| classic16 | 24.0 | 13.3 | 55.8 | 121.6 | 100 |
+| rt16 | 18.9 | 22.3 | 42.6 | 68.6 | 72 |
+| rt16t | 21.2 | 15.4 | 46.6 | 66.7 | 72 |
+| rt8 | 19.3 | 20.8 | 51.4 | 71.0 | 94 |
+| rt8t | 20.4 | 13.4 | 50.2 | 75.4 | 94 |
+| classic+pfc | 17.4 | 13.9 | 12.5 | 99.0 | 160 |
+| classic16+pfc | 17.7 | 14.3 | 13.0 | 110.4 | 100 |
+| rt16+pfc | 14.1 | 22.5 | 13.0 | 67.6 | 72 |
+| rt16t+pfc | 15.2 | 18.3 | 15.6 | 70.6 | 72 |
+| rt8+pfc | 14.8 | 22.3 | 11.5 | 74.6 | 94 |
+| rt8t+pfc | 14.5 | 13.8 | 12.1 | 76.1 | 94 |
+| classic+pf | 22.6 | 13.2 | 15.9 | 93.0 | 160 |
+| rt16+pf | 19.0 | 16.1 | 18.6 | 64.2 | 72 |
+| rt8+pf | 19.5 | 14.7 | 15.7 | 69.6 | 94 |
+
+Classic reads 23.9 here against 27.1 in the first table. Its source did not change; the binary
+did. So `rt16`'s lead at 500 books is 21% in this build and 33% in the first one.
+
+Hot single book, 1-lots, throughput: classic 5.8, classic16 6.0, classic+pfc 6.1, rt8 7.8,
+rt8t 8.4, rt8t+pfc 8.3, rt16 8.6, rt16t 9.4, classic+pf 13.5.
+
+What each experiment showed:
+
+- **One-line tombstone node (`rt8`, `rt8t`)**. Quicker than `rt16` on a hot book (7.8 vs 8.6) and
+  slightly slower cold (19.3 vs 18.9), because it needs 2.6 times as many nodes. `rt8t` is the
+  first node design to tie classic on cold add latency (13.4 vs 12.9).
+- **Branch in the tail cache**. Updating the cache on cancel with a branch on "was that the tail
+  node" cost `rt8t` about 2 ns per message at 500 books (22.5, then 20.5 without the branch).
+  `rt16t` still has that branch.
+- **Light prefetch (`+pfc`)**. One prefetch of a cancel's target, 8 messages ahead, no branch.
+  Costs 0.3 ns or less on a hot book. At 500 books it takes classic from 23.9 to 17.4 and `rt16`
+  from 18.9 to 14.1, and brings every design's cancel to 11 to 16 ns. With it, `rt8t` equals
+  classic on add and cancel and is 17% ahead on throughput and 23% on matches.
+- **Two-stage prefetch (`+pf`)**. Helps latency and matches, but costs about 8 ns per message on a
+  hot book and gives back most of the throughput gain. Not worth it for throughput.
+- **16-byte classic order (`classic16`)**. Identical to classic on a hot book. Fastest of
+  everything at 100 books (9.1 against 12.3 for classic and 11.0 for `rt16`). No better than
+  classic at 500 books, and slower on matches because the identity is now a second line.
+- **Whole-row vector stores on add** (to help store forwarding into the cancel's vector load).
+  No effect. Removed.
+
+Book-count sweep, throughput on 1-lots. The 50, 200, 300 and 1,000 rows are one pass
+(`results/run6/sweep`); the 1, 100 and 500 rows are the mean of two passes of the same binary
+(`results/run6/c16`):
+
+| Books | classic | classic16 | rt16 | rt8t | classic16+pfc | rt16+pfc | rt8t+pfc |
+|---|---|---|---|---|---|---|---|
+| 1 | 6.0 | 6.0 | 9.0 | 8.5 | 6.3 | 9.0 | 8.6 |
+| 50 | 8.1 | 8.3 | 10.3 | 9.7 | 7.9 | 10.3 | 9.6 |
+| 100 | 12.3 | 9.1 | 11.0 | 10.5 | 8.4 | 11.1 | 10.2 |
+| 200 | 20.4 | 17.0 | 12.1 | 15.0 | 14.0 | 12.5 | 12.1 |
+| 300 | 22.6 | 21.3 | 14.2 | 17.8 | 16.6 | 13.1 | 13.4 |
+| 500 | 24.1 | 24.0 | 18.6 | 20.3 | 17.7 | 14.5 | 14.3 |
+| 1000 | 25.7 | 25.8 | 24.0 | 22.1 | 19.4 | 18.4 | 15.8 |
+
+Interpretation, not measurement: the winner at each size is the design whose hot lines fit in the
+32 MB L3. Classic fits up to about 50 books, `classic16` to about 100, `rt16` (whose node lines
+are half its 72 MB) to roughly 300. At 1,000 books nothing fits and the designs converge to
+within 15% without prefetch. So the cold-book win is about hot bytes per order: about 7 for
+`rt16`, 16 for `classic16`, 32 for classic.
+
+Hot-book counters from an ad hoc `perf stat` (1 book, not saved to `results/`), per message net
+of `noop`: classic 33 instructions, 14 cycles, 0.13 branch misses; `rt8` 53, 24, 0.36; `rt16` 70,
+29, 0.24. The extra branch misses sit at node boundaries: starting a node on add and freeing one
+on cancel.
+
+**Surprises**
+
+- The tail cache costs more than it buys on this machine: `rt16t` is 12 to 28% slower than `rt16`
+  on throughput everywhere, for 3 to 7 ns off a cold add.
+- RDTSC ticks in 10 ns steps on this chip, so every latency median came out as 20, 30, 40.
+  The benchmark now also reports per-type mean latency (`add_mean`, `cancel_mean`, `match_mean`).
+- The benchmark's memory-noise probe chases pointers through a 32 MB array, exactly this L3's
+  size, so it reads 10 to 28 ns depending on what else is cached. It is not a noise measure here.
+- Nodes are mostly empty: `rt16` averages 3.8 live orders in a 16-slot node.
+- `__builtin_prefetch` compiled to nothing in this file under g++ 13.3; `_mm_prefetch` works.
+  Cause not found. Check the disassembly when adding prefetches.
+
+**Measured, and not**
+
+Everything in the tables is measured, on one machine and one core. That footprint is the cause of
+the cold win is an inference from the counters and the sweep; no run varied footprint alone. The
+prefetch results use a recorded message stream in which every future handle is known, which is
+kinder than a real feed. Intel bare metal and a second core sharing the L3 are untested.
+
 ## Why classic is hard to beat
 
 A classic cancel touches the order, both neighbours and the level, but only the order is a read
@@ -122,18 +329,32 @@ node add had to read the tail node first. The tail cache removes that read.
 ## Ruled out
 
 - The bitmap family as a general design. The original bitmap survives only as a 1-lot niche.
-- Beating classic on a hot single book.
+- Beating classic on a hot single book. Run 6 widened the gap and put it down to instruction
+  count and branch misses at node boundaries.
+- A smaller classic order as a way to match the node designs at 500 books (`classic16`, run 6).
+- Whole-row vector stores on add as a fix for the hot-book gap (run 6).
 - "Cold identity line" as the cause of slow adds. Moving identities into the node did nothing.
 - One cache line versus two as a meaningful difference at these sizes.
 
+## Answered by run 6
+
+- Half the memory does turn into fewer misses with a normal-sized L3: 0.55 against 0.11 DRAM
+  reads per message at 500 books.
+- Cold cancel latency ranking at 500 books: `rt16`, `rt16t`, `bm256`, classic.
+- `bm16`/`bm256` cancels slowing down when cold: the 2x gap did not reproduce. Probably a VM
+  artefact.
+- Tombstones against tags plus compress: built as `rt8`. Better hot, slightly worse cold, on this
+  workload's cancel mix.
+- Huge pages do not change the ordering.
+
 ## Still open
 
-- Whether half the memory turns into fewer misses with a normal-sized L3. This VM's 260 MB L3
-  would hide it.
-- Cold-book cancel latency ranking.
-- Why `bm16`/`bm256` cancels slow down when cold.
-- The outlier add latency for `rt16xt` at 500 books, large orders.
-- Whether tombstones beat tags plus compress under a realistic cancel mix (not built).
+- The outlier add latency for `rt16xt` at 500 books, large orders. Not tested in run 6.
+- Whether packing the mostly empty nodes would keep the node designs inside the L3 at 500 books
+  and beyond.
+- Whether the prefetch gains survive a real feed, where the handle is only known after an ID
+  lookup.
+- The same comparison on Intel bare metal.
 
 ## Corrections made along the way
 
@@ -153,6 +374,13 @@ Kept so they are not repeated.
   adjacent.
 - Predicted density (orders per line) would matter. Runs could not separate 16-, 32- and 64-order
   nodes.
+- Reported from the VM that running totals were level with classic when cold and that the tail
+  cache made adds level. Bare metal showed running totals clearly ahead and classic still ahead
+  on adds.
+- Guessed in run 6 that narrow stores followed by a wide load were behind the hot-book gap. A
+  vector-store version measured no different.
+- The first run 6 summary said "a third faster at 500 books". That was one build; a later build
+  of the same source put it at 21%.
 
 ## Novelty (not legal advice)
 

@@ -115,19 +115,56 @@ and dropping a tail node reloads it from the previous node.
 
 Line 0 as above, line 1 holds 16 four-byte identities. Caps every design at 16 orders per node.
 
+## 4. One-line tombstone node - `rt8`, `rt8t` (run 6)
+
+Running totals again, but everything an operation needs is in one 64-byte line, and a cancel
+leaves its slot in place instead of closing the gap.
+
+```
+struct Node {            // 64 bytes
+  u32 next, prev, level; // 12
+  u8  used, dead;        //  2   slots handed out, slots now empty
+  u16 pad;               //  2
+  u16 cum[8];            // 16   running totals
+  u32 ids[8];            // 32   identities, same slot order
+};
+```
+
+Worked example. Three orders of 5, 2 and 4 lots: `cum = 5 7 11`. Cancel the middle one by
+subtracting 2 from its slot and every later slot: `cum = 5 5 9`. A slot whose total equals the one
+before it is a tombstone, and a match walks straight over it. The handle is (node, slot), so there
+is no tag row, no tag search and no compress. A node is freed when `dead == used`.
+
+The cost is slot waste: a tombstone is never refilled, so a node takes at most 8 adds in its life.
+Measured in run 6, a node holds about 3.5 live orders on average and the pool needs about 2.6
+times as many nodes as `rt16`. At 64 bytes a node against `rt16`'s 128 (node plus identity line),
+that is about 1.3 times `rt16`'s memory and 0.6 times classic's.
+
+`rt8t` adds the tail cache: `Level.pad` holds the tail node's last total (high 16 bits) and `used`
+(low 16 bits), so an add only writes to the node. The cancel keeps it current without a branch,
+because "was that the tail node" is close to a coin toss and mispredicts.
+
+## Prefetch variants - `NAME+pfc`, `NAME+pf` (run 6)
+
+These are the same books; the harness calls a prefetch hook for messages further down the queue.
+
+- **`+pfc`** (light): one prefetch, 8 messages ahead, of a cancel's target line (the order for
+  classic, the node for the node designs). No branch.
+- **`+pf`** (two-stage): 8 ahead it prefetches the cancel target or the level line; 4 ahead it
+  reads what arrived to prefetch the next line (tail node for an add, head for a match, level and
+  neighbours for a cancel). Costs about 8 ns per message on a hot book, so it only suits latency.
+
+Built for classic, `rt16` and `rt8` (`+pfc` also for `rt16t` and `rt8t`).
+
 ## Discussed, not built
 
-- **Tombstones**: on cancel, subtract the size from later lanes and leave the slot in place with
-  zero size. No tags, no compress, slot index is a stable handle, 24 u16 totals per line. Dead
-  slots are only reclaimed when the whole node empties (or when the newest slot is cancelled),
-  so with about 95% of orders cancelled most slots end up dead. A clean-up pass would move live
-  orders and so needs their ID-map entries rewritten.
+- **Tombstone clean-up**: tombstones are now built (`rt8`, above) without any clean-up. A pass
+  that moves live orders into fewer nodes would win back the wasted slots, but it changes handles,
+  so their ID-map entries need rewriting.
 - **Order ID as address** (node, slot, generation): removes the ID map, but a modify that loses
   priority would change the ID, which real exchanges do not do, and a short generation can wrap.
 - **Home node inside the level line**: each level owns one node in its own cache line so thin
   levels never touch the pool.
-- **One-line node with IDs replacing tags**: 8 orders per line (16 B header, 8 u16 totals, 8 u32
-  IDs), add/cancel/match each touch one line.
 - **Magic ring buffer** (two mappings of the same pages) for the price ladder, so SIMD scans work
   across the wrap. Not useful for per-level queues.
 - **Neighbour-first node allocation**, **prefetching targets of queued messages**, **1 GB pages**.

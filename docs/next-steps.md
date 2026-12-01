@@ -1,52 +1,39 @@
 # Next steps
 
-## 1. Bare-metal run with hardware counters (the main one)
+## 1. Bare-metal run with hardware counters - done (run 6, 1 Dec 2026)
 
-The sandbox VM cannot separate designs within 30% when cold and has no counters. A real x86 Linux
-server answers the open questions.
-
-**Machine**: any bare-metal x86 with AVX-512. Options looked at on 1 Dec 2026 (check prices):
-AWS `c7i.metal-24xl` (about $4.28/h on demand), Latitude.sh hourly metal, Hetzner monthly
-dedicated. Vast.ai is a poor fit (shared GPU hosts, containers). Matt's Mac is an M2, which
-cannot run this code and has 128-byte cache lines anyway. He expects an x86 Linux box in about a
-week.
-
-**Before running**
+Results are in `docs/findings.md` under Run 6 and in `results/run6/`. To repeat it:
 
 ```
-grep -o -w -E "avx512bw|avx512_vbmi2|bmi2" /proc/cpuinfo | sort -u
-perf stat -e cache-misses true
+scripts/prep_bare_metal.sh out/machine          # as root on the server; prints CORE=N
+scripts/run_bare_metal.sh out N                 # build, correctness pass, two passes + counters
+scripts/run_bare_metal_exp.sh out/exp N         # the rt8 and prefetch variants
 ```
 
-**Run**
+What renting taught us (Cherry Servers):
 
-```
-g++ -O2 -march=native -std=c++20 bench/lob_bench.cpp -o lob_bench
-./lob_bench 1 100 500 csv=bare_metal.csv
-scripts/run_perf.sh ./lob_bench 100 500
-```
+- Two orders for the last unit in stock of a plan never deployed (one sat 87 minutes, then
+  "failed deployment"). A plan with several units in the region came up in 10 minutes.
+- The API refuses an order unless the balance covers some hours at the plan's rate. $10 was
+  accepted for $0.92/h and refused for $1.96/h; $15 was refused for $1.96/h; $22 was accepted.
+  So the minimum is between 7.6 and 11.2 hours of cover. Not documented.
+- Billed in whole hours: 92 minutes at $1.9609/h cost $3.92. Nothing is charged while an order
+  is still provisioning.
+- Vultr Bare Metal (EPYC 4245P at about $0.41/h) was the cheaper alternative found on the day.
+  Not tried.
+- AMD has no `LLC-load-misses`; `scripts/run_perf.sh` now picks AMD event names by vendor.
+- Throttle the RAID resync that runs on a fresh box (`/proc/sys/dev/raid/speed_limit_max`).
 
-`scripts/run_perf.sh` has not been run on real hardware yet. Expect to adjust event names for
-the CPU. Note that `perf stat` counts the whole process, including workload generation and
-warm-up, so the script also runs `noop` alone as a baseline to subtract.
-
-**Set up for a fair run**: pin to one core (`taskset -c N`), isolate it if possible, set the
-governor to performance, and enable huge pages (`echo always > /sys/kernel/mm/transparent_hugepage/enabled`,
-or reserve 1 GB pages). Record the CPU model and cache sizes with the results.
-
-**What to look for**
-
-- Does the smaller footprint cut LLC misses at 100 to 500 books?
-- Does the cold match-latency advantage of running totals hold?
-- Cold cancel latency, which the VM could not rank.
-- Whether huge pages change the ordering.
+Not done on that box, worth doing on the next one: `isolcpus` on the benchmark core, a second
+busy core sharing the L3, an Intel machine, and 1 GB pages.
 
 ## 2. Simulated cache test (can be done anywhere)
 
 Instrument the benchmark to record every cache line each operation touches and feed that through
 a small cache model with realistic sizes (say 48 KB L1, 2 MB L2, 30 MB L3). Reports lines touched
 and modelled misses per add, cancel and match. Noise-free and repeatable. It is a model, not the
-CPU, but it would say whether the bare-metal run is worth paying for. Valgrind's cachegrind cannot
+CPU. Run 6 has now answered the question it was meant to answer, so this is only worth building
+as a way to try layouts without renting a machine. Valgrind's cachegrind cannot
 be used because it does not support AVX-512.
 
 ## 3. AVX2 fallback for running totals
@@ -57,25 +44,39 @@ Measure what it costs.
 
 ## 4. Ideas worth a variant
 
-Roughly in order of expected value.
+Run 6 changed the order. Roughly by expected value:
 
-1. **Prefetch from the inbound queue.** Decode the next few messages early and start their one
-   stalled read in advance. Probably worth more than any layout change, and it helps classic too,
-   so test both.
-2. **One-line node with IDs replacing tags** (8 orders per line). Tests whether one line per
-   operation beats density.
-3. **Tombstones with clean-up** against tags plus compress, on a cancel-heavy mix. Measure slot
-   waste first.
-4. **Home node inside the level line.**
-5. **Digits instead of tallies** for the bitmap family.
-6. **Neighbour-first node allocation.**
+1. **Pack the nodes.** `rt16` averages 3.8 live orders in a 16-slot node, and `rt8` 3.5 in 8. The
+   sweep says the winner is whoever's hot lines fit in the L3, and `rt16` falls out of it at about
+   300 books. Merging neighbouring sparse nodes could halve its hot footprint or better. It moves
+   orders between nodes, so the handle needs an indirection (or the ID map is rewritten on a
+   merge). Measure what that indirection costs against what the packing saves.
+2. **Cut branch misses at node boundaries.** Classic wins a hot book with 33 instructions and
+   0.13 branch misses per message against 53 and 0.36 for `rt8`. The misses are "start a new node"
+   on add and "free this node" on cancel. No fix is known yet.
+3. **Take the branch out of `rt16t`'s tail-cache update**, as was done for `rt8t` (worth about
+   2 ns per message there).
+4. **Prefetch against a real feed.** `+pfc` gave 25 to 30% cold, but the benchmark knows every
+   future handle. In a real engine the handle comes from an ID lookup, which is its own cold read.
+   Test with the lookup in the path. Also sweep the distance; only 8 messages ahead was tried.
+5. **Batch by book.** Messages for different books are independent, so a small batch can be
+   grouped by book before it is executed, turning scattered misses into runs on warm lines.
+   Trades latency for throughput. Not built.
+6. **Orders stored contiguously per level**, in arrival order, with tombstones and no links, so a
+   match walks sequential memory. Not built.
+7. **Home node inside the level line.**
+8. **Digits instead of tallies** for the bitmap family.
+
+Done in run 6: prefetch from the inbound queue (`+pfc`, `+pf`), the one-line node (`rt8`),
+tombstones (`rt8`), and a 16-byte classic order (`classic16`).
 
 ## 5. A better workload
 
 The public Flash One harness (see `docs/references.md`) has a drifting mid-price, power-law
 depth, and a mix of cancels, IOC orders and modifies, plus 34 edge-case tests and a book audit.
 Engines plug in as a shared library behind a C interface. Running classic and `rt16t` through it
-gives an outside yardstick. Modifies matter: they are what breaks "order ID as address".
+gives an outside yardstick. After run 6 the entrants should be classic, `classic16`, `rt16` and
+`rt8t`, each with and without `+pfc`. Modifies matter: they are what breaks "order ID as address".
 
 A drifting mid-price is also needed before the ladder ideas (ring, mirrored mapping, re-basing)
 can be tested at all.

@@ -1,0 +1,78 @@
+tsc 4.194 GHz, 10000 orders per book, 2000000 timed messages
+
+books=1 live=10000 mix=1-lots  (timed adds 1100278, cancels 799476, matches 100246; 52000 warm-up msgs)
+  noop     thr ns/msg min    2.9 med    2.9 max    2.9 | lat mean   20.7  p50 add    20 cxl    20 match    20 | p99 add    30 cxl    30 match    30 | mean add  20.4 cxl  20.6 match  24.7 |        0 slots     0.0 MB OK
+  classic  thr ns/msg min    6.3 med    6.3 max    6.3 | lat mean   28.6  p50 add    30 cxl    30 match    50 | p99 add    40 cxl    40 match    80 | mean add  25.5 cxl  29.5 match  54.5 |    10018 slots     0.3 MB OK
+  node32   thr ns/msg min    7.7 med    7.7 max    7.7 | lat mean   30.2  p50 add    30 cxl    30 match    50 | p99 add    40 cxl    40 match    80 | mean add  27.4 cxl  30.9 match  55.2 |     1324 slots     0.3 MB OK
+  rt16     thr ns/msg min    8.3 med    8.3 max    8.4 | lat mean   30.6  p50 add    30 cxl    30 match    50 | p99 add    40 cxl    50 match    80 | mean add  27.7 cxl  31.6 match  55.3 |     2609 slots     0.3 MB OK
+  rt16t    thr ns/msg min    9.5 med    9.5 max    9.5 | lat mean   30.6  p50 add    30 cxl    30 match    50 | p99 add    40 cxl    50 match    80 | mean add  26.9 cxl  32.4 match  55.3 |     2609 slots     0.3 MB OK
+  bm256    thr ns/msg min    8.7 med    8.7 max    8.7 | lat mean   32.1  p50 add    30 cxl    30 match    60 | p99 add    40 cxl    50 match    90 | mean add  27.6 cxl  35.1 match  58.0 |     2138 slots     0.3 MB OK
+
+books=1 live=10000 mix=small  (timed adds 1032903, cancels 866751, matches 100346; 52000 warm-up msgs)
+  noop     thr ns/msg min    3.0 med    3.0 max    3.0 | lat mean   20.8  p50 add    20 cxl    20 match    20 | p99 add    30 cxl    30 match    30 | mean add  20.8 cxl  20.4 match  24.4 |        0 slots     0.0 MB OK
+  classic  thr ns/msg min    5.6 med    5.6 max    5.6 | lat mean   28.1  p50 add    30 cxl    30 match    40 | p99 add    30 cxl    40 match    80 | mean add  25.6 cxl  29.1 match  44.9 |    10024 slots     0.3 MB OK
+  node32   thr ns/msg min    8.6 med    8.6 max    8.6 | lat mean   31.2  p50 add    30 cxl    30 match    50 | p99 add    40 cxl    50 match    80 | mean add  28.1 cxl  32.7 match  50.7 |     4112 slots     0.8 MB OK
+  rt16     thr ns/msg min    8.0 med    8.0 max    8.0 | lat mean   30.6  p50 add    30 cxl    30 match    50 | p99 add    40 cxl    50 match    90 | mean add  28.0 cxl  31.1 match  53.0 |     2657 slots     0.3 MB OK
+  rt16t    thr ns/msg min    9.2 med    9.3 max    9.3 | lat mean   30.5  p50 add    30 cxl    30 match    50 | p99 add    40 cxl    50 match    90 | mean add  27.0 cxl  32.0 match  52.1 |     2657 slots     0.3 MB OK
+  bm256    thr ns/msg min    8.3 med    8.4 max    8.4 | lat mean   32.1  p50 add    30 cxl    30 match    50 | p99 add    40 cxl    50 match    90 | mean add  27.9 cxl  34.5 match  54.2 |     2175 slots     0.3 MB OK
+
+books=1 live=10000 mix=large  (timed adds 999954, cancels 899651, matches 100395; 52000 warm-up msgs)
+  noop     thr ns/msg min    3.0 med    3.0 max    3.0 | lat mean   20.8  p50 add    20 cxl    20 match    20 | p99 add    30 cxl    30 match    30 | mean add  21.0 cxl  20.3 match  24.2 |        0 slots     0.0 MB OK
+  classic  thr ns/msg min    5.3 med    5.3 max    5.3 | lat mean   27.9  p50 add    30 cxl    30 match    40 | p99 add    30 cxl    40 match    60 | mean add  25.7 cxl  28.9 match  40.0 |    10020 slots     0.3 MB OK
+  node32   thr ns/msg min    7.8 med    7.9 max    7.9 | lat mean   30.3  p50 add    30 cxl    30 match    40 | p99 add    30 cxl    50 match    80 | mean add  26.6 cxl  32.8 match  45.1 |    10020 slots     1.9 MB OK
+  rt16     thr ns/msg min    8.0 med    8.0 max    8.0 | lat mean   30.4  p50 add    30 cxl    30 match    40 | p99 add    40 cxl    50 match    80 | mean add  28.2 cxl  30.9 match  46.9 |     2652 slots     0.3 MB OK
+  rt16t    thr ns/msg min    9.3 med    9.3 max    9.3 | lat mean   30.3  p50 add    30 cxl    30 match    40 | p99 add    40 cxl    50 match    70 | mean add  27.3 cxl  31.9 match  45.0 |     2652 slots     0.3 MB OK
+  bm256    thr ns/msg min    8.4 med    8.4 max    8.4 | lat mean   32.1  p50 add    30 cxl    30 match    50 | p99 add    40 cxl    50 match    80 | mean add  28.1 cxl  34.3 match  51.2 |     2177 slots     0.3 MB OK
+
+books=100 live=1000000 mix=1-lots  (timed adds 1100063, cancels 800207, matches 99730; 5200000 warm-up msgs)
+  noop     thr ns/msg min    2.9 med    2.9 max    2.9 | lat mean   20.7  p50 add    20 cxl    20 match    20 | p99 add    30 cxl    30 match    30 | mean add  20.4 cxl  20.6 match  24.6 |        0 slots     0.0 MB OK
+  classic  thr ns/msg min   12.8 med   12.9 max   13.1 | lat mean   36.8  p50 add    30 cxl    40 match    70 | p99 add    40 cxl   140 match   190 | mean add  30.4 cxl  41.0 match  73.2 |  1000018 slots    32.0 MB OK
+  node32   thr ns/msg min    9.8 med   10.0 max   10.1 | lat mean   38.3  p50 add    40 cxl    40 match    60 | p99 add    50 cxl    50 match   160 | mean add  36.8 cxl  36.8 match  67.4 |    63659 slots    12.2 MB OK
+  rt16     thr ns/msg min   10.4 med   10.4 max   10.6 | lat mean   38.9  p50 add    40 cxl    40 match    60 | p99 add    60 cxl    60 match   170 | mean add  37.3 cxl  37.4 match  68.6 |   130218 slots    16.7 MB OK
+  rt16t    thr ns/msg min   12.6 med   12.8 max   13.4 | lat mean   38.1  p50 add    30 cxl    40 match    60 | p99 add    50 cxl   130 match   120 | mean add  33.5 cxl  41.0 match  66.0 |   130218 slots    16.7 MB OK
+  bm256    thr ns/msg min   11.1 med   11.1 max   11.4 | lat mean   41.7  p50 add    40 cxl    40 match    70 | p99 add    60 cxl   140 match   150 | mean add  36.8 cxl  44.7 match  70.8 |   103776 slots    14.9 MB OK
+
+books=100 live=1000000 mix=small  (timed adds 1032600, cancels 867293, matches 100107; 5200000 warm-up msgs)
+  noop     thr ns/msg min    3.0 med    3.0 max    3.0 | lat mean   20.8  p50 add    20 cxl    20 match    20 | p99 add    30 cxl    30 match    30 | mean add  20.8 cxl  20.4 match  24.3 |        0 slots     0.0 MB OK
+  classic  thr ns/msg min   12.2 med   12.4 max   12.5 | lat mean   36.4  p50 add    30 cxl    40 match    50 | p99 add    40 cxl   140 match   180 | mean add  30.7 cxl  40.4 match  59.3 |  1000026 slots    32.0 MB OK
+  node32   thr ns/msg min   12.0 med   12.0 max   12.8 | lat mean   40.7  p50 add    40 cxl    40 match    60 | p99 add    80 cxl   120 match   200 | mean add  39.5 cxl  39.1 match  67.5 |   241266 slots    46.3 MB OK
+  rt16     thr ns/msg min    9.9 med    9.9 max   10.0 | lat mean   38.7  p50 add    40 cxl    40 match    60 | p99 add    60 cxl    50 match   130 | mean add  38.0 cxl  36.5 match  64.9 |   138105 slots    17.7 MB OK
+  rt16t    thr ns/msg min   12.3 med   12.6 max   13.9 | lat mean   39.0  p50 add    30 cxl    40 match    60 | p99 add    60 cxl   130 match   180 | mean add  34.8 cxl  40.8 match  65.8 |   138105 slots    17.7 MB OK
+  bm256    thr ns/msg min   10.4 med   10.4 max   10.7 | lat mean   40.1  p50 add    40 cxl    40 match    60 | p99 add    50 cxl    60 match   120 | mean add  37.1 cxl  40.8 match  64.4 |   109935 slots    15.8 MB OK
+
+books=100 live=1000000 mix=large  (timed adds 998981, cancels 901207, matches 99812; 5200000 warm-up msgs)
+  noop     thr ns/msg min    3.0 med    3.0 max    3.0 | lat mean   20.8  p50 add    20 cxl    20 match    20 | p99 add    30 cxl    30 match    30 | mean add  20.9 cxl  20.2 match  24.4 |        0 slots     0.0 MB OK
+  classic  thr ns/msg min   11.6 med   11.6 max   15.0 | lat mean   36.1  p50 add    30 cxl    40 match    50 | p99 add    40 cxl   140 match   160 | mean add  30.5 cxl  40.3 match  52.7 |  1000027 slots    32.0 MB OK
+  node32   thr ns/msg min   29.1 med   29.2 max   29.3 | lat mean   56.7  p50 add    30 cxl    40 match    70 | p99 add   120 cxl   230 match   391 | mean add  37.2 cxl  73.1 match 104.9 |  1000027 slots   192.0 MB OK
+  rt16     thr ns/msg min    9.2 med    9.5 max    9.6 | lat mean   39.6  p50 add    40 cxl    40 match    50 | p99 add    70 cxl   130 match   120 | mean add  38.8 cxl  38.4 match  58.0 |   142583 slots    18.3 MB OK
+  rt16t    thr ns/msg min   11.7 med   11.8 max   12.2 | lat mean   38.8  p50 add    30 cxl    40 match    50 | p99 add    60 cxl   130 match   160 | mean add  35.0 cxl  41.1 match  56.5 |   142583 slots    18.3 MB OK
+  bm256    thr ns/msg min    9.8 med    9.9 max   10.4 | lat mean   39.7  p50 add    40 cxl    40 match    60 | p99 add    50 cxl    60 match   120 | mean add  37.3 cxl  40.1 match  60.6 |   113510 slots    16.3 MB OK
+
+books=500 live=5000000 mix=1-lots  (timed adds 1099610, cancels 800621, matches 99769; 26000000 warm-up msgs)
+  noop     thr ns/msg min    2.9 med    2.9 max    2.9 | lat mean   20.7  p50 add    20 cxl    20 match    20 | p99 add    30 cxl    30 match    30 | mean add  20.5 cxl  20.6 match  24.7 |        0 slots     0.0 MB OK
+  classic  thr ns/msg min   27.1 med   27.1 max   27.2 | lat mean   57.2  p50 add    30 cxl    50 match    90 | p99 add    70 cxl   240 match   461 | mean add  34.7 cxl  79.7 match 125.9 |  5000027 slots   160.0 MB OK
+  node32   thr ns/msg min   13.7 med   14.2 max   14.9 | lat mean   47.3  p50 add    40 cxl    40 match    80 | p99 add   120 cxl   140 match   260 | mean add  43.7 cxl  47.0 match  90.2 |   280843 slots    53.9 MB OK
+  rt16     thr ns/msg min   18.1 med   18.2 max   19.2 | lat mean   53.7  p50 add    40 cxl    40 match    80 | p99 add   140 cxl   210 match   310 | mean add  44.4 cxl  61.2 match  95.1 |   564954 slots    72.3 MB OK
+  rt16t    thr ns/msg min   20.5 med   20.6 max   20.9 | lat mean   50.9  p50 add    40 cxl    40 match    80 | p99 add    70 cxl   210 match   300 | mean add  38.1 cxl  63.1 match  95.2 |   564954 slots    72.3 MB OK
+  bm256    thr ns/msg min   19.4 med   19.5 max   20.1 | lat mean   55.7  p50 add    40 cxl    40 match    80 | p99 add   110 cxl   240 match   300 | mean add  43.2 cxl  67.7 match  97.0 |   451816 slots    65.1 MB OK
+
+books=500 live=5000000 mix=small  (timed adds 1032716, cancels 867576, matches 99708; 26000000 warm-up msgs)
+  noop     thr ns/msg min    3.0 med    3.0 max    3.0 | lat mean   20.8  p50 add    20 cxl    20 match    20 | p99 add    30 cxl    30 match    30 | mean add  20.8 cxl  20.3 match  24.4 |        0 slots     0.0 MB OK
+  classic  thr ns/msg min   25.9 med   26.0 max   26.1 | lat mean   57.4  p50 add    30 cxl    50 match    70 | p99 add    70 cxl   240 match   451 | mean add  34.9 cxl  79.5 match  99.1 |  5000030 slots   160.0 MB OK
+  node32   thr ns/msg min   21.0 med   21.0 max   21.0 | lat mean   61.7  p50 add    40 cxl    40 match    70 | p99 add   140 cxl   240 match   381 | mean add  47.6 cxl  73.9 match 101.0 |  1055953 slots   202.7 MB OK
+  rt16     thr ns/msg min   17.6 med   17.7 max   17.8 | lat mean   53.2  p50 add    40 cxl    40 match    70 | p99 add    80 cxl   200 match   300 | mean add  44.2 cxl  59.8 match  88.4 |   596665 slots    76.4 MB OK
+  rt16t    thr ns/msg min   20.3 med   20.3 max   20.7 | lat mean   52.5  p50 add    40 cxl    40 match    70 | p99 add    80 cxl   210 match   300 | mean add  39.6 cxl  63.7 match  88.3 |   596665 slots    76.4 MB OK
+  bm256    thr ns/msg min   18.8 med   19.0 max   19.8 | lat mean   55.5  p50 add    40 cxl    40 match    70 | p99 add    80 cxl   240 match   290 | mean add  43.4 cxl  66.4 match  85.9 |   476144 slots    68.6 MB OK
+
+books=500 live=5000000 mix=large  (timed adds 999368, cancels 900272, matches 100360; 26000000 warm-up msgs)
+  noop     thr ns/msg min    3.0 med    3.0 max    3.0 | lat mean   20.8  p50 add    20 cxl    20 match    20 | p99 add    30 cxl    30 match    30 | mean add  20.9 cxl  20.3 match  24.2 |        0 slots     0.0 MB OK
+  classic  thr ns/msg min   24.7 med   24.7 max   24.8 | lat mean   57.8  p50 add    30 cxl    40 match    60 | p99 add    70 cxl   240 match   351 | mean add  35.0 cxl  79.0 match  94.0 |  5000026 slots   160.0 MB OK
+  node32   thr ns/msg min   35.7 med   35.8 max   35.8 | lat mean   71.3  p50 add    40 cxl    90 match   160 | p99 add   110 cxl   250 match   541 | mean add  40.9 cxl  92.6 match 183.5 |  5000026 slots   960.0 MB OK
+  rt16     thr ns/msg min   17.0 med   17.1 max   17.3 | lat mean   52.9  p50 add    40 cxl    40 match    60 | p99 add   100 cxl   200 match   270 | mean add  44.9 cxl  59.6 match  73.6 |   613537 slots    78.5 MB OK
+  rt16t    thr ns/msg min   19.7 med   19.8 max   20.0 | lat mean   51.7  p50 add    40 cxl    40 match    60 | p99 add    80 cxl   210 match   270 | mean add  39.7 cxl  62.9 match  71.7 |   613537 slots    78.5 MB OK
+  bm256    thr ns/msg min   18.3 med   18.3 max   18.6 | lat mean   58.1  p50 add    40 cxl    40 match    70 | p99 add   140 cxl   240 match   250 | mean add  46.2 cxl  69.1 match  76.3 |   489522 slots    70.5 MB OK
+
+noise cpu  n=19  min 1.255  med 1.256  max 1.259 ns/op  (max/min 1.00x)
+noise mem  n=19  min 10.938  med 22.557  max 28.804 ns/op  (max/min 2.63x)
+steal ticks during run: 0
+AnonHugePages:    135168 kB (at exit)

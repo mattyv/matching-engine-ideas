@@ -11,10 +11,13 @@ tested and ruled out, and a few early claims were wrong and later corrected.
 
 | Path | What |
 |---|---|
-| `bench/lob_bench.cpp` | The benchmark. All 14 variants, one file. |
+| `bench/lob_bench.cpp` | The benchmark. All 24 variants, one file. |
 | `bench/history/` | Earlier versions (1 to 5), kept so old results can be reproduced. |
-| `results/run1` to `run5` | CSV and raw output of every run so far. |
-| `scripts/run_perf.sh` | Runs each variant under `perf stat` (written, not yet run on real hardware). |
+| `results/run1` to `run5` | CSV and raw output of the VM runs. |
+| `results/run6` | The bare-metal run: passes, counters, machine details, experiments. |
+| `scripts/run_perf.sh` | Runs each variant under `perf stat`. Event names for Intel and AMD. |
+| `scripts/prep_bare_metal.sh`, `run_bare_metal*.sh` | Prepare a rented box and run the whole sequence. |
+| `docs/run6-report.html` | The run 6 web report (an artifact page body, published separately). |
 | `docs/design.md` | Every layout, with byte-level structs. |
 | `docs/findings.md` | What each run showed, what is ruled out, what was corrected. |
 | `docs/next-steps.md` | The plan from here. |
@@ -26,7 +29,7 @@ tested and ruled out, and a few early claims were wrong and later corrected.
 g++ -O2 -march=native -std=c++20 bench/lob_bench.cpp -o lob_bench
 ./lob_bench 1 100 500 csv=out.csv        # book counts; default variants
 ./lob_bench 100 only=classic,rt16t       # chosen variants
-./lob_bench 100 only=all                 # all 14
+./lob_bench 100 only=all                 # all 24
 ```
 
 Options: `per=N` orders per book (default 10000), `timed=N` timed messages (default 2000000),
@@ -60,6 +63,9 @@ A full `1 100 500` run of the default set takes about five minutes.
 | `bm256`, `bm256x` | Bitmap counting in units of 256, byte leftovers |
 | `rt16`, `rt16x` | Running totals (u16) plus tags |
 | `rt16t`, `rt16xt` | Running totals plus the tail cache |
+| `rt8`, `rt8t` | One-line node: 8 running totals, identities inline, tombstones (`t` = tail cache) |
+| `classic16` | Classic with a 16-byte order, identity in a separate array |
+| `NAME+pfc`, `NAME+pf` | Same book with prefetching: light (cancel target only) or two-stage |
 
 ## Rules learned the hard way
 
@@ -74,6 +80,13 @@ A full `1 100 500` run of the default set takes about five minutes.
 - A write to a cold cache line is cheap (the CPU queues it). A read of one stalls. Count stalled
   reads per message, not lines touched. Getting this wrong produced a bad prediction.
 - Say plainly when something is untested or a guess.
+- Compare variants within one build. Adding variants to the binary moved classic's 500-book
+  figure by 12% with no change to its source.
+- On AMD, RDTSC ticks in about 10 ns steps, so latency medians are coarse. Use the per-type means.
+- After adding a prefetch, check the disassembly. `__builtin_prefetch` compiled to nothing in this
+  file; `_mm_prefetch` works.
+- Results from the VM's 260 MB L3 did not carry over to a 32 MB L3. Do not rank cold-book designs
+  on a machine with an outsized cache.
 
 ## How Matt likes answers
 
@@ -81,10 +94,21 @@ Concise and punchy. He is a C++ / low-latency engineer with about 20 years in tr
 engineering detail is welcome, but explain new encodings with a small worked example before
 naming them. When he says "diagram time", draw it.
 
-## State of play (1 Dec 2026)
+## State of play (1 Dec 2026, after run 6)
 
-Classic wins a hot single book by 20 to 40%. When the book is cold, running totals with the tail
-cache are level with classic on throughput and on adds, use under half the memory, and looked 15
-to 40% quicker on matches at 500 books in three runs. The bitmap variants are ruled out as a
-general design. The sandbox VM cannot resolve the remaining cold-book questions; the next step is
-a bare-metal x86 run with hardware counters. See `docs/next-steps.md`.
+Run 6 on bare metal (AMD Zen 4, 32 MB L3, hardware counters) replaced the VM's cold-book answers.
+
+- **Hot single book**: classic wins by 30 to 70%. It runs 33 instructions and 0.13 branch misses
+  per message against 53 and 0.36 for the best node design.
+- **Cold**: the winner is whichever design's hot lines fit in the L3. Classic up to about 50
+  books, `classic16` to about 100, running totals from 200 to 500 (20 to 40% faster than
+  classic, with a fifth of the DRAM reads). By 1,000 books nothing fits and they converge.
+- **Prefetching a cancel's target** 8 messages ahead is nearly free hot and cuts 25 to 30% off
+  every design cold. With it, `rt8t` equals classic on add and cancel latency at 500 books and
+  leads on throughput (17%) and matches (23%).
+- **The tail cache** costs throughput on this machine; it only pays for add latency.
+- The bitmap variants stay ruled out as a general design.
+
+The next step is to pack the mostly empty nodes (about 3.8 live orders per 16 slots) so the node
+designs stay inside the L3 at higher book counts, and to test prefetch with a real ID lookup in
+the path. See `docs/next-steps.md`.

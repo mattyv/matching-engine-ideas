@@ -7,6 +7,8 @@
 //        ./lob_bench 100 only=classic,rt16t           (chosen variants)
 //        ./lob_bench 100 only=all                     (every variant)
 // Options: per=N orders per book (10000), timed=N timed messages (2000000), csv=FILE, only=LIST|all
+// Run 6 additions (not in the default set): rt8, rt8t, and prefetching versions NAME+pfc (light) and
+// NAME+pf (two-stage) of classic, rt16 and rt8.
 // Needs AVX-512 (BW, VL, VBMI2) and BMI2 for the node variants. See docs/design.md for the layouts.
 
 #include <algorithm>
@@ -19,6 +21,7 @@
 #include <fstream>
 #include <functional>
 #include <string>
+#include <type_traits>
 #include <vector>
 #include <immintrin.h>
 #include <x86intrin.h>
@@ -83,17 +86,24 @@ struct NoopBook {
 };
 
 // ------------------------------------------------------------- classic
-struct ClassicBook {
-  static const char* name() { return "classic"; }
-  struct Order { u32 next, prev, qty, level, ext, pad[3]; };  // 32 bytes
-  Arena A; Order* pool; Ladder L_;
+// C16 (run 6): the same list with a 16-byte order. The identity moves to its own array, as the node
+// designs already do, and the padding goes. Four orders per line instead of two.
+template <bool C16> struct ClassicT {
+  static const char* name() { return C16 ? "classic16" : "classic"; }
+  struct Order32 { u32 next, prev, qty, level, ext, pad[3]; };  // 32 bytes
+  struct Order16 { u32 next, prev, qty, level; };               // 16 bytes
+  using Order = std::conditional_t<C16, Order16, Order32>;
+  Arena A, I; Order* pool; u32* ids = nullptr; Ladder L_;
   u32 freeHead = NIL, fresh = 0, cap; u64 cks = 0, totalLots = 0;
-  ClassicBook(u32 nBooks, u32 capacity, bool touch) : cap(capacity) {
+  ClassicT(u32 nBooks, u32 capacity, bool touch) : cap(capacity) {
     A.init((size_t)cap * sizeof(Order), touch); pool = (Order*)A.p; L_.init(nBooks);
+    if constexpr (C16) { I.init((size_t)cap * 4, touch); ids = (u32*)I.p; }
   }
+  void set_id(u32 i, Order& o, u32 ext) { if constexpr (C16) ids[i] = ext; else o.ext = ext; }
+  u32 get_id(u32 i, const Order& o) const { if constexpr (C16) return ids[i]; else return o.ext; }
   u32 high_water() const { return fresh; }
   u64 lots() const { return totalLots; }
-  double mb() const { return fresh * 32.0 / 1e6; }
+  double mb() const { return fresh * (C16 ? 20.0 : 32.0) / 1e6; }
   u32 alloc() {
     if (freeHead != NIL) { u32 i = freeHead; freeHead = pool[i].next; return i; }
     if (fresh >= cap) { fprintf(stderr, "classic pool full\n"); exit(1); }
@@ -101,7 +111,7 @@ struct ClassicBook {
   }
   u64 add(u32 g, u32 qty, u32 ext) {
     u32 i = alloc(); Order& o = pool[i]; Level& L = L_.lv[g];
-    o.qty = qty; o.level = g; o.ext = ext; o.next = NIL; o.prev = L.tail;
+    o.qty = qty; o.level = g; set_id(i, o, ext); o.next = NIL; o.prev = L.tail;
     if (L.tail != NIL) pool[L.tail].next = i; else { L.head = i; L_.set(g); }
     L.tail = i; L.total += qty; totalLots += qty;
     return i;
@@ -116,16 +126,33 @@ struct ClassicBook {
     u32 i = (u32)h; Order& o = pool[i]; Level& L = L_.lv[o.level];
     L.total -= o.qty; totalLots -= o.qty; unlink(i, o, L);
   }
+  // Prefetch hooks for the "+pf" variants: pf1 runs 8 messages ahead, pf2 runs 4 ahead and may
+  // read what pf1 fetched to find the next line.
+  void pfc(u64 h) { _mm_prefetch((const char*)(&pool[(u32)h]), _MM_HINT_T0); }
+  void pf1(const Msg& m, u64 h) {
+    if (m.type == CANCEL) _mm_prefetch((const char*)(&pool[(u32)h]), _MM_HINT_T0);
+    else if (m.type == ADD) _mm_prefetch((const char*)(&L_.lv[m.book * P + m.price]), _MM_HINT_T0);
+    else { u32 g = L_.best(m.book); if (g != NIL) _mm_prefetch((const char*)(&L_.lv[g]), _MM_HINT_T0); }
+  }
+  void pf2(const Msg& m, u64 h) {
+    if (m.type == CANCEL) {
+      const Order& o = pool[(u32)h]; _mm_prefetch((const char*)(&L_.lv[o.level]), _MM_HINT_T0);
+      if (o.prev != NIL) _mm_prefetch((const char*)(&pool[o.prev]), _MM_HINT_T0);
+      if (o.next != NIL) _mm_prefetch((const char*)(&pool[o.next]), _MM_HINT_T0);
+    } else if (m.type == ADD) { u32 t = L_.lv[m.book * P + m.price].tail; if (t != NIL) _mm_prefetch((const char*)(&pool[t]), _MM_HINT_T0); }
+    else { u32 g = L_.best(m.book); if (g != NIL) { u32 i = L_.lv[g].head; if (i != NIL) _mm_prefetch((const char*)(&pool[i]), _MM_HINT_T0); } }
+  }
   void match(u32 book, u32 Q) {
     while (Q) {
       u32 g = L_.best(book); if (g == NIL) break;
       Level& L = L_.lv[g]; u32 i = L.head; Order& o = pool[i];
       u32 t = Q < o.qty ? Q : o.qty;
-      cks += mix(o.ext) * t; o.qty -= t; L.total -= t; totalLots -= t; Q -= t;
+      cks += mix(get_id(i, o)) * t; o.qty -= t; L.total -= t; totalLots -= t; Q -= t;
       if (o.qty == 0) unlink(i, o, L);
     }
   }
 };
+using ClassicBook = ClassicT<false>;
 
 // -------------------------------------------------------------- node32
 template <bool X> struct Node32T {
@@ -499,6 +526,17 @@ template <bool X, bool TC> struct RT16T {
     if constexpr (TC) L.pad = (qty << 16) | 0xFFFEu;
     return (u64)m << 4;
   }
+  void pfc(u64 h) { _mm_prefetch((const char*)(&nodes[(u32)(h >> 4)]), _MM_HINT_T0); }
+  void pf1(const Msg& m, u64 h) {
+    if (m.type == CANCEL) _mm_prefetch((const char*)(&nodes[(u32)(h >> 4)]), _MM_HINT_T0);
+    else if (m.type == ADD) _mm_prefetch((const char*)(&L_.lv[m.book * P + m.price]), _MM_HINT_T0);
+    else { u32 g = L_.best(m.book); if (g != NIL) _mm_prefetch((const char*)(&L_.lv[g]), _MM_HINT_T0); }
+  }
+  void pf2(const Msg& m, u64 h) {
+    if (m.type == CANCEL) _mm_prefetch((const char*)(&L_.lv[nodes[(u32)(h >> 4)].level]), _MM_HINT_T0);
+    else if (m.type == ADD) { u32 t = L_.lv[m.book * P + m.price].tail; if (t != NIL) _mm_prefetch((const char*)(&nodes[t]), _MM_HINT_T0); }
+    else { u32 g = L_.best(m.book); if (g != NIL) { u32 i = L_.lv[g].head; if (i != NIL) { _mm_prefetch((const char*)(&nodes[i]), _MM_HINT_T0); _mm_prefetch((const char*)idp(i), _MM_HINT_T0); } } }
+  }
   void cancel(u64 h) {
     u32 n = (u32)(h >> 4), tag = (u32)(h & 15);
     Node& N = nodes[n]; Level& L = L_.lv[N.level];
@@ -549,6 +587,116 @@ template <bool X, bool TC> struct RT16T {
     }
   }
 };
+
+// --------------- rt8 (run 6): one 64-byte line per node, 8 orders, identities inline, tombstones
+// Running totals as in rt16, but a cancel leaves its slot in place with zero size, so there is no
+// tag row, no tag search and no compress. The handle is (node, slot). A node is freed when every
+// used slot is dead. Worked example, three orders of 5, 2 and 4 lots: cum = 5 7 11.
+// Cancel the middle one: subtract 2 from its slot and every later slot -> cum = 5 5 9.
+// A slot whose total equals the one before it is dead; a match walks straight over it.
+template <bool TC> struct RT8T {
+  static const char* name() { return TC ? "rt8t" : "rt8"; }
+  struct alignas(64) Node { u32 next, prev, level; u8 used, dead; u16 pad; u16 cum[8]; u32 ids[8]; };
+  Arena A; Node* nodes; Ladder L_;
+  u32 freeHead = NIL, fresh = 0, cap; u64 cks = 0, totalLots = 0;
+  RT8T(u32 nBooks, u32 capacity, bool touch) : cap(capacity) {
+    static_assert(sizeof(Node) == 64);
+    A.init((size_t)cap * sizeof(Node), touch); nodes = (Node*)A.p; L_.init(nBooks);
+  }
+  u32 high_water() const { return fresh; }
+  u64 lots() const { return totalLots; }
+  double mb() const { return fresh * 64.0 / 1e6; }
+  u32 alloc() {
+    if (freeHead != NIL) { u32 i = freeHead; freeHead = nodes[i].next; return i; }
+    if (fresh >= cap) { fprintf(stderr, "rt8 pool full\n"); exit(1); }
+    return fresh++;
+  }
+  void drop_node(u32 n, Node& N, Level& L) {
+    if (N.prev != NIL) nodes[N.prev].next = N.next; else L.head = N.next;
+    if (N.next != NIL) nodes[N.next].prev = N.prev; else L.tail = N.prev;
+    if (L.head == NIL) L_.clr(N.level);
+    if constexpr (TC) if (N.next == NIL && N.prev != NIL) { Node& Pn = nodes[N.prev]; L.pad = ((u32)Pn.cum[Pn.used - 1] << 16) | Pn.used; }
+    N.next = freeHead; freeHead = n;
+  }
+  u64 add(u32 g, u32 qty, u32 ext) {
+    Level& L = L_.lv[g]; u32 n = L.tail; L.total += qty; totalLots += qty;
+    if (n != NIL) {
+      Node& N = nodes[n]; u32 c, last;
+      if constexpr (TC) { c = L.pad & 0xFFFFu; last = L.pad >> 16; } else { c = N.used; last = N.cum[c - 1]; }
+      if (c < 8 && last + qty <= 65535) {
+        N.cum[c] = (u16)(last + qty); N.ids[c] = ext; N.used = (u8)(c + 1);
+        if constexpr (TC) L.pad = ((last + qty) << 16) | (c + 1);
+        return ((u64)n << 3) | c;
+      }
+    }
+    if (qty > 65535) { fprintf(stderr, "rt8 qty too large\n"); exit(1); }
+    u32 m = alloc(); Node& N = nodes[m];
+    N.cum[0] = (u16)qty; N.ids[0] = ext; N.used = 1; N.dead = 0; N.level = g; N.next = NIL; N.prev = n;
+    if (n != NIL) nodes[n].next = m; else { L.head = m; L_.set(g); }
+    L.tail = m;
+    if constexpr (TC) L.pad = (qty << 16) | 1u;
+    return (u64)m << 3;
+  }
+  void pfc(u64 h) { _mm_prefetch((const char*)(&nodes[(u32)(h >> 3)]), _MM_HINT_T0); }
+  void pf1(const Msg& m, u64 h) {
+    if (m.type == CANCEL) _mm_prefetch((const char*)(&nodes[(u32)(h >> 3)]), _MM_HINT_T0);
+    else if (m.type == ADD) _mm_prefetch((const char*)(&L_.lv[m.book * P + m.price]), _MM_HINT_T0);
+    else { u32 g = L_.best(m.book); if (g != NIL) _mm_prefetch((const char*)(&L_.lv[g]), _MM_HINT_T0); }
+  }
+  void pf2(const Msg& m, u64 h) {
+    if (m.type == CANCEL) _mm_prefetch((const char*)(&L_.lv[nodes[(u32)(h >> 3)].level]), _MM_HINT_T0);
+    else if (m.type == ADD) { u32 t = L_.lv[m.book * P + m.price].tail; if (t != NIL) _mm_prefetch((const char*)(&nodes[t]), _MM_HINT_T0); }
+    else { u32 g = L_.best(m.book); if (g != NIL) { u32 i = L_.lv[g].head; if (i != NIL) _mm_prefetch((const char*)(&nodes[i]), _MM_HINT_T0); } }
+  }
+  void cancel(u64 h) {
+    u32 n = (u32)(h >> 3), s = (u32)(h & 7);
+    Node& N = nodes[n]; Level& L = L_.lv[N.level];
+    u32 qty = (u32)N.cum[s] - (s ? (u32)N.cum[s - 1] : 0u);
+    __m128i row = _mm_loadu_si128((const __m128i*)N.cum);
+    row = _mm_mask_sub_epi16(row, (__mmask8)(0xFFu << s), row, _mm_set1_epi16((short)qty));
+    _mm_storeu_si128((__m128i*)N.cum, row);
+    L.total -= qty; totalLots -= qty;
+    u32 d = (u32)N.dead + 1, c = N.used; N.dead = (u8)d;
+    if (d == c) { drop_node(n, N, L); return; }
+    if constexpr (TC) L.pad -= (qty << 16) & (0u - (u32)(L.tail == n));  // no branch: tail or not is a coin toss
+  }
+  void match(u32 book, u32 Q) {
+    while (Q) {
+      u32 g = L_.best(book); if (g == NIL) break;
+      Level& L = L_.lv[g]; u32 n = L.head; Node& N = nodes[n];
+      u32 c = N.used, T = N.cum[c - 1], prev = 0;
+      if (Q >= T) {
+        for (u32 i = 0; i < c; ++i) { u32 e = N.cum[i]; if (e != prev) { cks += mix(N.ids[i]) * (u64)(e - prev); prev = e; } }
+        Q -= T; L.total -= T; totalLots -= T; drop_node(n, N, L);
+      } else {
+        __m128i row = _mm_loadu_si128((const __m128i*)N.cum), q = _mm_set1_epi16((short)Q);
+        u32 k = _mm_popcnt_u32((u32)_mm_cmple_epu16_mask(row, q) & ((1u << c) - 1)), killed = 0;
+        for (u32 i = 0; i < k; ++i) { u32 e = N.cum[i]; if (e != prev) { cks += mix(N.ids[i]) * (u64)(e - prev); prev = e; ++killed; } }
+        u32 rem = Q - prev; if (rem) cks += mix(N.ids[k]) * (u64)rem;
+        _mm_storeu_si128((__m128i*)N.cum, _mm_subs_epu16(row, q));
+        N.dead = (u8)(N.dead + killed);
+        if constexpr (TC) if (L.tail == n) L.pad -= Q << 16;
+        L.total -= Q; totalLots -= Q; Q = 0;
+      }
+    }
+  }
+};
+
+// "+pf" wrapper: same book, but the harness calls its prefetch hooks for upcoming messages.
+template <class B> struct PF : B {
+  using B::B;
+  static const char* name() { static std::string s = std::string(B::name()) + "+pf"; return s.c_str(); }
+};
+template <class T> struct IsPF : std::false_type {};
+template <class B> struct IsPF<PF<B>> : std::true_type {};
+// "+pfc": the light version. One prefetch, 8 messages ahead, of a cancel's target line only.
+// No branch: the recorded handle is 0 for adds and matches, so those prefetch line 0, which is hot.
+template <class B> struct PFC : B {
+  using B::B;
+  static const char* name() { static std::string s = std::string(B::name()) + "+pfc"; return s.c_str(); }
+};
+template <class T> struct IsPFC : std::false_type {};
+template <class B> struct IsPFC<PFC<B>> : std::true_type {};
 
 // ------------------------- bm16 / bm256 (bitmap in units + leftover row + tags)
 template <int SH, bool X> struct BmT {
@@ -735,6 +883,13 @@ static Workload generate(const Cfg& c) {
 }
 
 // -------------------------------------------------------------- harness
+template <class B> static inline void pf_hook(B& b, const Msg* m, const u64* h, size_t i, size_t n) {
+  if constexpr (IsPFC<B>::value) { if (i + 8 < n) b.pfc(h[i + 8]); }
+  if constexpr (IsPF<B>::value) {
+    if (i + 8 < n) b.pf1(m[i + 8], h[i + 8]);
+    if (i + 4 < n) b.pf2(m[i + 4], h[i + 4]);
+  }
+}
 template <class B> static inline void apply(B& b, const Msg& m, u64 h) {
   switch (m.type) {
     case ADD: b.add(m.book * P + m.price, m.qty, m.ext); break;
@@ -746,7 +901,8 @@ static double now_ns() {
   return (double)std::chrono::duration_cast<std::chrono::nanoseconds>(
              std::chrono::steady_clock::now().time_since_epoch()).count();
 }
-struct OpLat { double p50[3] = {0, 0, 0}, p99[3] = {0, 0, 0}, mean = 0; };
+// mu = mean per message type. On AMD Zen, RDTSC ticks in ~10 ns steps, so p50/p99 are coarse there; use mu.
+struct OpLat { double p50[3] = {0, 0, 0}, p99[3] = {0, 0, 0}, mu[3] = {0, 0, 0}, mean = 0; };
 struct Variant {
   const char* name; std::vector<u64> hnd; u32 hw = 0; bool ok = false; double mb = 0;
   std::function<void(const Workload&)> rec; std::function<double(const Workload&)> thr;
@@ -776,7 +932,7 @@ template <class B> static void bind(Variant& v) {
     const Msg* m = w.msgs.data(); const u64* h = v.hnd.data(); size_t n = w.msgs.size();
     for (size_t i = 0; i < w.timedFrom; ++i) apply(b, m[i], h[i]);
     double t0 = now_ns();
-    for (size_t i = w.timedFrom; i < n; ++i) apply(b, m[i], h[i]);
+    for (size_t i = w.timedFrom; i < n; ++i) { pf_hook(b, m, h, i, n); apply(b, m[i], h[i]); }
     double t1 = now_ns(); keep(b.cks);
     return (t1 - t0) / (double)(n - w.timedFrom);
   };
@@ -785,16 +941,18 @@ template <class B> static void bind(Variant& v) {
     const Msg* m = w.msgs.data(); const u64* h = v.hnd.data(); size_t n = w.msgs.size();
     for (size_t i = 0; i < w.timedFrom; ++i) apply(b, m[i], h[i]);
     std::vector<u32> lat[3]; for (auto& x : lat) x.reserve(n - w.timedFrom);
-    double sum = 0;
+    double sum = 0, sumk[3] = {0, 0, 0};
     for (size_t i = w.timedFrom; i < n; ++i) {
       _mm_lfence(); u64 t0 = __rdtsc(); _mm_lfence();
+      pf_hook(b, m, h, i, n);  // inside the timed window: the prefetch cost is charged to this message
       apply(b, m[i], h[i]);
       _mm_lfence(); u64 t1 = __rdtsc(); _mm_lfence();
-      lat[m[i].type].push_back((u32)(t1 - t0)); sum += (double)(t1 - t0);
+      lat[m[i].type].push_back((u32)(t1 - t0)); sum += (double)(t1 - t0); sumk[m[i].type] += (double)(t1 - t0);
     }
     OpLat r; r.mean = sum / (double)(n - w.timedFrom) * nsPerTick;
     for (int k = 0; k < 3; ++k) {
       auto& x = lat[k]; if (x.empty()) continue;
+      r.mu[k] = sumk[k] / (double)x.size() * nsPerTick;
       size_t a = x.size() / 2, z = (size_t)(x.size() * 0.99);
       std::nth_element(x.begin(), x.begin() + a, x.end()); r.p50[k] = x[a] * nsPerTick;
       std::nth_element(x.begin(), x.begin() + z, x.end()); r.p99[k] = x[z] * nsPerTick;
@@ -850,9 +1008,9 @@ int main(int argc, char** argv) {
   for (int i = 0; i < 5; ++i) calibrate();
 
   const char* mixName[3] = {"1-lots", "small", "large"};
-  const int R = 5, MAXV = 16;
+  const int R = 5, MAXV = 32;
   FILE* csv = fopen(csvName, "w");
-  fprintf(csv, "books,live,mix,variant,thr_min,thr_med,thr_max,lat_mean,add_p50,cancel_p50,match_p50,add_p99,cancel_p99,match_p99,slots,mb,ok\n");
+  fprintf(csv, "books,live,mix,variant,thr_min,thr_med,thr_max,lat_mean,add_p50,cancel_p50,match_p50,add_p99,cancel_p99,match_p99,slots,mb,ok,add_mean,cancel_mean,match_mean\n");
   for (u32 nb : books)
     for (int mixi = 0; mixi < 3; ++mixi) {
       Cfg c{nb, perBook, mixi, 0.5, timed, 2.0, 99 + nb * 7 + mixi};
@@ -873,6 +1031,18 @@ int main(int argc, char** argv) {
       if (want("rt16t", true)) bind<RT16T<false, true>>(v[NV++]);
       if (want("rt16x", false)) bind<RT16T<true, false>>(v[NV++]);
       if (want("rt16xt", false)) bind<RT16T<true, true>>(v[NV++]);
+      if (want("classic16", false)) bind<ClassicT<true>>(v[NV++]);
+      if (want("classic16+pfc", false)) bind<PFC<ClassicT<true>>>(v[NV++]);
+      if (want("classic+pfc", false)) bind<PFC<ClassicBook>>(v[NV++]);
+      if (want("rt16+pfc", false)) bind<PFC<RT16T<false, false>>>(v[NV++]);
+      if (want("rt16t+pfc", false)) bind<PFC<RT16T<false, true>>>(v[NV++]);
+      if (want("rt8+pfc", false)) bind<PFC<RT8T<false>>>(v[NV++]);
+      if (want("rt8t+pfc", false)) bind<PFC<RT8T<true>>>(v[NV++]);
+      if (want("rt8", false)) bind<RT8T<false>>(v[NV++]);
+      if (want("rt8t", false)) bind<RT8T<true>>(v[NV++]);
+      if (want("classic+pf", false)) bind<PF<ClassicBook>>(v[NV++]);
+      if (want("rt16+pf", false)) bind<PF<RT16T<false, false>>>(v[NV++]);
+      if (want("rt8+pf", false)) bind<PF<RT8T<false>>>(v[NV++]);
       if (want("bm16", false)) bind<BmT<4, false>>(v[NV++]);
       if (want("bm16x", false)) bind<BmT<4, true>>(v[NV++]);
       if (want("bm256", true)) bind<BmT<8, false>>(v[NV++]);
@@ -887,12 +1057,14 @@ int main(int argc, char** argv) {
              w.liveTarget, mixName[mixi], w.nAdd, w.nCancel, w.nMatch, w.timedFrom);
       for (int k = 0; k < NV; ++k) {
         std::sort(t[k].begin(), t[k].end());
-        printf("  %-8s thr ns/msg min %6.1f med %6.1f max %6.1f | lat mean %6.1f  p50 add %5.0f cxl %5.0f match %5.0f | p99 add %5.0f cxl %5.0f match %5.0f | %8u slots %7.1f MB %s\n",
+        printf("  %-13s thr ns/msg min %6.1f med %6.1f max %6.1f | lat mean %6.1f  p50 add %5.0f cxl %5.0f match %5.0f | p99 add %5.0f cxl %5.0f match %5.0f | mean add %5.1f cxl %5.1f match %5.1f | %8u slots %7.1f MB %s\n",
                v[k].name, t[k][0], t[k][R / 2], t[k][R - 1], ol[k].mean, ol[k].p50[0], ol[k].p50[1], ol[k].p50[2],
-               ol[k].p99[0], ol[k].p99[1], ol[k].p99[2], v[k].hw, v[k].mb, v[k].ok ? "OK" : "MISMATCH");
-        fprintf(csv, "%u,%u,%s,%s,%.2f,%.2f,%.2f,%.2f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%u,%.1f,%d\n", nb, w.liveTarget,
+               ol[k].p99[0], ol[k].p99[1], ol[k].p99[2], ol[k].mu[0], ol[k].mu[1], ol[k].mu[2], v[k].hw, v[k].mb,
+               v[k].ok ? "OK" : "MISMATCH");
+        fprintf(csv, "%u,%u,%s,%s,%.2f,%.2f,%.2f,%.2f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%u,%.1f,%d,%.2f,%.2f,%.2f\n", nb, w.liveTarget,
                 mixName[mixi], v[k].name, t[k][0], t[k][R / 2], t[k][R - 1], ol[k].mean, ol[k].p50[0], ol[k].p50[1],
-                ol[k].p50[2], ol[k].p99[0], ol[k].p99[1], ol[k].p99[2], v[k].hw, v[k].mb, (int)v[k].ok);
+                ol[k].p50[2], ol[k].p99[0], ol[k].p99[1], ol[k].p99[2], v[k].hw, v[k].mb, (int)v[k].ok, ol[k].mu[0], ol[k].mu[1],
+                ol[k].mu[2]);
       }
       fflush(stdout); fflush(csv);
     }
