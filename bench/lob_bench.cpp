@@ -838,8 +838,8 @@ static u32 draw_qty(Rng& r, int mix) {
   if (mix == 1) { u32 q = 1; while (q < 20 && r.uni() < 0.7) ++q; return q; }
   if (mix == 2) return 40 + r.below(361);
   // mix 3, "mixed": an assumed exchange-like spread, not fitted to any data. Half the orders are one
-  // lot, sizes cluster on round numbers, and a 2% tail of 200 to 1000 lots carries half the volume.
-  // Median 1 lot, mean about 15.
+  // lot, sizes cluster on round numbers, and a 2% tail of 200 to 1000 lots carries about 60% of the
+  // volume. Median 1 lot, mean about 20, 98% of orders under 256 lots.
   double u = r.uni();
   if (u < 0.50) return 1;
   if (u < 0.75) return 2 + r.below(4);                                              // 2-5
