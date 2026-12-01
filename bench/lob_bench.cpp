@@ -6,7 +6,8 @@
 // Run:   ./lob_bench 1 100 500 csv=out.csv            (book counts; default set of variants)
 //        ./lob_bench 100 only=classic,rt16t           (chosen variants)
 //        ./lob_bench 100 only=all                     (every variant)
-// Options: per=N orders per book (10000), timed=N timed messages (2000000), csv=FILE, only=LIST|all
+// Options: per=N orders per book (10000), timed=N timed messages (2000000), csv=FILE, only=LIST|all,
+//          churn=X warm-up churn as a multiple of the default (2.0); raise it to age every book
 // Also writes FILE.bins.csv: latency by message type, order size, book depth and queue position.
 // Run 6 additions (not in the default set): rt8, rt8t, and prefetching versions NAME+pfc (light) and
 // NAME+pf (two-stage) of classic, rt16 and rt8.
@@ -1039,12 +1040,13 @@ static u64 steal_ticks() {
 }
 
 int main(int argc, char** argv) {
-  std::vector<u32> books; u32 perBook = 10000; size_t timed = 2000000; const char* csvName = "results.csv"; std::string only;
+  std::vector<u32> books; u32 perBook = 10000; size_t timed = 2000000; const char* csvName = "results.csv"; std::string only; double churn = 2.0;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     if (a.rfind("per=", 0) == 0) perBook = (u32)atoi(a.c_str() + 4);
     else if (a.rfind("timed=", 0) == 0) timed = (size_t)atol(a.c_str() + 6);
     else if (a.rfind("csv=", 0) == 0) csvName = argv[i] + 4;
+    else if (a.rfind("churn=", 0) == 0) churn = atof(a.c_str() + 6);
     else if (a.rfind("only=", 0) == 0) only = a.substr(5);
     else books.push_back((u32)atoi(a.c_str()));
   }
@@ -1066,7 +1068,7 @@ int main(int argc, char** argv) {
   fprintf(csv, "books,live,mix,variant,thr_min,thr_med,thr_max,lat_mean,add_p50,cancel_p50,match_p50,add_p99,cancel_p99,match_p99,slots,mb,ok,add_mean,cancel_mean,match_mean\n");
   for (u32 nb : books)
     for (int mixi = 0; mixi < 4; ++mixi) {
-      Cfg c{nb, perBook, mixi, 0.5, timed, 2.0, 99 + nb * 7 + mixi};
+      Cfg c{nb, perBook, mixi, 0.5, timed, churn, 99 + nb * 7 + mixi};
       Workload w = generate(c);
       Variant v[MAXV]; int NV = 0;
       auto want = [&](const char* nm, bool dflt) {
