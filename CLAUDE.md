@@ -17,7 +17,7 @@ tested and ruled out, and a few early claims were wrong and later corrected.
 | `results/run6` | The bare-metal run: passes, counters, machine details, experiments. |
 | `scripts/run_perf.sh` | Runs each variant under `perf stat`. Event names for Intel and AMD. |
 | `scripts/prep_bare_metal.sh`, `run_bare_metal*.sh` | Prepare a rented box and run the whole sequence. |
-| `docs/run6-report.html` | The run 6 web report (an artifact page body, published separately). |
+| `docs/run6-report.html`, `run6-experiments.html` | The run 6 web reports (artifact page bodies, published separately). |
 | `docs/design.md` | Every layout, with byte-level structs. |
 | `docs/findings.md` | What each run showed, what is ruled out, what was corrected. |
 | `docs/next-steps.md` | The plan from here. |
