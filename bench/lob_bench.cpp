@@ -203,6 +203,7 @@ template <bool X> struct Node32T {
     L.tail = m; idp(m)[0] = ext;
     return (u64)m << 5;
   }
+  void pfc(u64 h) { _mm_prefetch((const char*)(&nodes[(u32)(h >> 5)]), _MM_HINT_T0); }
   void cancel(u64 h) {
     u32 n = (u32)(h >> 5), tag = (u32)(h & 31);
     Node& N = nodes[n]; Level& L = L_.lv[N.level];
@@ -771,6 +772,7 @@ template <int SH, bool X> struct BmT {
     L.tail = m; idp(m)[0] = ext;
     return (u64)m << 5;
   }
+  void pfc(u64 h) { _mm_prefetch((const char*)(&nodes[(u32)(h >> 5)]), _MM_HINT_T0); }
   void cancel(u64 h) {
     u32 n = (u32)(h >> 5), tag = (u32)(h & 31);
     Node& N = nodes[n]; Level& L = L_.lv[N.level];
@@ -1088,6 +1090,8 @@ int main(int argc, char** argv) {
       if (want("rt16xt", false)) bind<RT16T<true, true>>(v[NV++]);
       if (want("classic16", false)) bind<ClassicT<true>>(v[NV++]);
       if (want("classic16+pfc", false)) bind<PFC<ClassicT<true>>>(v[NV++]);
+      if (want("node32+pfc", false)) bind<PFC<Node32T<false>>>(v[NV++]);
+      if (want("bm256+pfc", false)) bind<PFC<BmT<8, false>>>(v[NV++]);
       if (want("classic+pfc", false)) bind<PFC<ClassicBook>>(v[NV++]);
       if (want("rt16+pfc", false)) bind<PFC<RT16T<false, false>>>(v[NV++]);
       if (want("rt16t+pfc", false)) bind<PFC<RT16T<false, true>>>(v[NV++]);
