@@ -77,7 +77,7 @@ pre{font:400 .82rem/1.5 var(--mono);background:var(--surface);border:1px solid v
     <div class="tile"><div class="k">Hot, 1 book</div><b>5.8 / 7.8</b><span>ns per message, classic against the best node design (<code>rt8</code>).</span></div>
     <div class="tile"><div class="k">Cold, 500 books, prefetch on</div><b>17.4 / 14.5</b><span>ns per message, classic against <code>rt8t</code>. Add and cancel latency are equal.</span></div>
     <div class="tile"><div class="k">One prefetch</div><b>25–30%</b><span>less time per message at 500 books, for every design. 0.3 ns or less on a hot book.</span></div>
-    <div class="tile"><div class="k">Node fill</div><b>3.8 of 16</b><span>live orders in an average <code>rt16</code> node. Most of each node is empty.</span></div>
+    <div class="tile"><div class="k">Node fill</div><b>8.9 → 3.8</b><span>live orders per 16-slot <code>rt16</code> node at 500 books, and on the single fully churned book.</span></div>
   </div>
 </section>
 
@@ -144,7 +144,7 @@ cum = 5  5  9         B's slot now equals the one before it, so it is dead</pre>
 <section>
   <h2>What to build next</h2>
   <div class="prose"><ul>
-    <li><b>Pack the nodes.</b> At 3.8 live orders per 16 slots, <code>rt16</code>'s hot lines are 36 MB at 500 books, just over the L3. Merging sparse neighbours could halve that and move the point where it falls out of the cache. Moving orders changes their handle, so it needs an indirection, and that cost has to be measured.</li>
+    <li><b>Check the lead survives churn, then pack the nodes.</b> Node fill falls with churn: 8.9 live orders per 16 slots at 500 books, 3.8 on the single fully churned book, where <code>rt16</code> needs as many hot bytes per order as <code>classic16</code>. The cold-book lead here may be partly down to books that were barely churned; that is untested. At 500 books <code>rt16</code>'s hot lines are 36 MB, just over the L3. Merging sparse neighbours could halve that and move the point where it falls out of the cache. Moving orders changes their handle, so it needs an indirection, and that cost has to be measured.</li>
     <li><b>Test prefetch against a real feed.</b> This benchmark knows every future handle. A real engine gets the handle from an ID lookup, which is its own cold read.</li>
     <li><b>Take the branch out of <code>rt16t</code>'s tail cache,</b> as was done for <code>rt8t</code>.</li>
     <li><b>Attack the node-boundary branches.</b> No fix is known yet; this is what stands between the node designs and classic on a hot book.</li>

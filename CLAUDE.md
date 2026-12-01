@@ -109,6 +109,11 @@ Run 6 on bare metal (AMD Zen 4, 32 MB L3, hardware counters) replaced the VM's c
 - **The tail cache** costs throughput on this machine; it only pays for add latency.
 - The bitmap variants stay ruled out as a general design.
 
-The next step is to pack the mostly empty nodes (about 3.8 live orders per 16 slots) so the node
+Caveat on the cold result: node fill falls with churn. `rt16` holds 8.9 live orders per 16-slot
+node at 500 books but only 3.8 on the single, fully churned book, where its hot bytes per order
+equal `classic16`'s. The cold lead may shrink once every book is churned to a steady state. That
+is untested.
+
+The next step is to pack the nodes (or reuse their slots) so the node
 designs stay inside the L3 at higher book counts, and to test prefetch with a real ID lookup in
 the path. See `docs/next-steps.md`.

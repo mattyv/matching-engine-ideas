@@ -46,7 +46,12 @@ Measure what it costs.
 
 Run 6 changed the order. Roughly by expected value:
 
-1. **Pack the nodes.** `rt16` averages 3.8 live orders in a 16-slot node, and `rt8` 3.5 in 8. The
+0. **Churn every book to a steady state first.** Node fill falls with churn: `rt16` holds 8.9
+   live orders per node at 500 books but 3.8 on the single book, where its hot bytes per order
+   equal `classic16`'s. The cold-book lead measured in run 6 may be partly an artefact of books
+   that were barely churned. Add a churn option, report live orders per node, and rerun.
+1. **Pack the nodes.** `rt16` holds 3.8 live orders per 16-slot node once a book is fully churned
+   (8.9 at 500 books as measured), and `rt8` 2.1 of 8 (3.4 at 500 books). The
    sweep says the winner is whoever's hot lines fit in the L3, and `rt16` falls out of it at about
    300 books. Merging neighbouring sparse nodes could halve its hot footprint or better. It moves
    orders between nodes, so the handle needs an indirection (or the ID map is rewritten on a

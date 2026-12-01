@@ -310,8 +310,24 @@ Book-count sweep, throughput on 1-lots. The 50, 200, 300 and 1,000 rows are one 
 Interpretation, not measurement: the winner at each size is the design whose hot lines fit in the
 32 MB L3. Classic fits up to about 50 books, `classic16` to about 100, `rt16` (whose node lines
 are half its 72 MB) to roughly 300. At 1,000 books nothing fits and the designs converge to
-within 15% without prefetch. So the cold-book win is about hot bytes per order: about 7 for
-`rt16`, 16 for `classic16`, 32 for classic.
+within 15% without prefetch. So the cold-book win is about hot bytes per order, as measured at
+500 books: about 7 for `rt16`, 16 for `classic16`, 32 for classic.
+
+**Footprint is not a fixed property of the node designs.** Hot bytes per live order, from peak
+node counts on 1-lots:
+
+| Books | classic | classic16 | rt16 (node line) | rt8 |
+|---|---|---|---|---|
+| 1 | 32 | 16 | 16.7 | 31.0 |
+| 100 | 32 | 16 | 8.3 | 22.3 |
+| 500 | 32 | 16 | 7.2 | 18.8 |
+
+On the single book, which gets all the churn, `rt16` needs as many hot bytes per order as
+`classic16`. Only the tail node takes new orders, so every other node just empties until it is
+freed. With many books the churn is spread thin and most nodes are still fairly full. Inference,
+not measured: a long-running engine would drift toward the single-book figure on every active
+book, and the node designs' cold-book lead in this run would shrink with it. The benchmark needs
+a run where every book is churned to a steady state before that lead is trusted.
 
 Hot-book counters from an ad hoc `perf stat` (1 book, not saved to `results/`), per message net
 of `noop`: classic 33 instructions, 14 cycles, 0.13 branch misses; `rt8` 53, 24, 0.36; `rt16` 70,
@@ -326,7 +342,9 @@ on cancel.
   The benchmark now also reports per-type mean latency (`add_mean`, `cancel_mean`, `match_mean`).
 - The benchmark's memory-noise probe chases pointers through a 32 MB array, exactly this L3's
   size, so it reads 10 to 28 ns depending on what else is cached. It is not a noise measure here.
-- Nodes are mostly empty: `rt16` averages 3.8 live orders in a 16-slot node.
+- Node fill depends on how churned the books are. From the peak node counts, `rt16` holds 3.8
+  live orders per 16-slot node on the single book, 7.7 at 100 books and 8.9 at 500. See
+  "Footprint is not a fixed property" below.
 - `__builtin_prefetch` compiled to nothing in this file under g++ 13.3; `_mm_prefetch` works.
   Cause not found. Check the disassembly when adding prefetches.
 
@@ -371,8 +389,10 @@ node add had to read the tail node first. The tail cache removes that read.
 ## Still open
 
 - The outlier add latency for `rt16xt` at 500 books, large orders. Not tested in run 6.
-- Whether packing the mostly empty nodes would keep the node designs inside the L3 at 500 books
-  and beyond.
+- How far node fill falls when every book is churned to a steady state, and what that does to the
+  cold-book lead.
+- Whether packing the nodes, or a design whose slots are reused, keeps the hot lines inside the
+  L3 regardless of churn.
 - Whether the prefetch gains survive a real feed, where the handle is only known after an ID
   lookup.
 - The same comparison on Intel bare metal.
@@ -400,6 +420,9 @@ Kept so they are not repeated.
   on adds.
 - Guessed in run 6 that narrow stores followed by a wide load were behind the hot-book gap. A
   vector-store version measured no different.
+- Said in the run 6 write-ups that `rt16` "averages 3.8 live orders in a 16-slot node". That is
+  the single-book figure; at 500 books it is 8.9. The 36 MB of hot lines at 500 books comes from
+  the 8.9.
 - The first run 6 summary said "a third faster at 500 books". That was one build; a later build
   of the same source put it at 21%.
 

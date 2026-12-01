@@ -136,7 +136,8 @@ before it is a tombstone, and a match walks straight over it. The handle is (nod
 is no tag row, no tag search and no compress. A node is freed when `dead == used`.
 
 The cost is slot waste: a tombstone is never refilled, so a node takes at most 8 adds in its life.
-Measured in run 6, a node holds about 3.5 live orders on average and the pool needs about 2.6
+Measured in run 6 at 500 books, a node holds about 3.4 live orders on average (2.1 on the single
+book, which is more heavily churned) and the pool needs about 2.6
 times as many nodes as `rt16`. At 64 bytes a node against `rt16`'s 128 (node plus identity line),
 that is about 1.3 times `rt16`'s memory and 0.6 times classic's.
 
