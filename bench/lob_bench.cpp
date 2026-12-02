@@ -28,6 +28,9 @@
 // bm256d, rt16d (not in the default set): deferred merging. Same half/quarter/eighth trigger as
 // bm256q/rt16q, but the trigger only prefetches the node's neighbours and identity line and remembers
 // the node; the merge itself is attempted 8 cancels later, once those lines have arrived.
+// bm256td, rt16td (not in the default set): bm256d/rt16d's deferred merging combined with the tail
+// cache that bm256t/bm256tq (bitmap+freeTags) and rt16tq (TC+BF) have, so add() never reads the tail
+// node even on these merge-with-a-table-and-ID-lookup variants.
 // Needs AVX-512 (BW, VL, VBMI2) and BMI2 for the node variants. See docs/design.md for the layouts.
 
 #include <algorithm>
@@ -527,6 +530,7 @@ template <bool X, bool TC, bool BF = false, bool M = false, bool Q = false, bool
   u32* idp(u32 n) { if constexpr (X) return nodes[n].ids; else return cold + (size_t)n * 16; }
   static const char* name() {
     if constexpr (M) {
+      if constexpr (TC && DEF) return "rt16td";
       if constexpr (TC) return "rt16tq";
       if constexpr (DEF) return "rt16d";
       return NOMERGE ? "rt16i" : (Q ? "rt16q" : "rt16m");
@@ -855,6 +859,7 @@ template <class B> struct IsPFC<PFC<B>> : std::true_type {};
 template <int SH, bool X, bool M = false, bool Q = false, bool TCB = false, bool NOMERGE = false, bool DEF = false> struct BmT {
   u32* idp(u32 n) { if constexpr (X) return nodes[n].ids; else return cold + (size_t)n * S; }
   static const char* name() {
+    if constexpr (TCB && DEF) return "bm256td";
     if constexpr (TCB) return M ? "bm256tq" : "bm256t";
     if constexpr (M) {
       if constexpr (DEF) return "bm256d";
@@ -1612,8 +1617,9 @@ int main(int argc, char** argv) {
   for (int i = 0; i < 5; ++i) calibrate();
 
   const char* mixName[4] = {"1-lots", "small", "large", "mixed"};
-  const int R = 5, MAXV = 60;  // raised from 46 for bm256t/bm256tq/rt16tq/bm256i/rt16i (+pfc each),
-                                // then to 60 for bm256d/rt16d (+pfc each)
+  const int R = 5, MAXV = 64;  // raised from 46 for bm256t/bm256tq/rt16tq/bm256i/rt16i (+pfc each),
+                                // then to 60 for bm256d/rt16d (+pfc each), then to 64 for
+                                // bm256td/rt16td (+pfc each)
   FILE* csv = fopen(csvName, "w");
   FILE* bcsv = fopen((std::string(csvName) + ".bins.csv").c_str(), "w");
   fprintf(bcsv, "books,mix,variant,type,size,depth,queue,count,mean,p50,p99\n");
@@ -1695,6 +1701,11 @@ int main(int argc, char** argv) {
       if (want("bm256d+pfc", false)) bind<PFC<BmT<8, false, true, true, false, false, true>>>(v[NV++]);
       if (want("rt16d", false)) bind<RT16T<false, false, false, true, true, false, true>>(v[NV++]);
       if (want("rt16d+pfc", false)) bind<PFC<RT16T<false, false, false, true, true, false, true>>>(v[NV++]);
+      // bm256td, rt16td: bm256d/rt16d's deferred merging plus the tail cache from bm256tq/rt16tq.
+      if (want("bm256td", false)) bind<BmT<8, false, true, true, true, false, true>>(v[NV++]);
+      if (want("bm256td+pfc", false)) bind<PFC<BmT<8, false, true, true, true, false, true>>>(v[NV++]);
+      if (want("rt16td", false)) bind<RT16T<false, true, true, true, true, false, true>>(v[NV++]);
+      if (want("rt16td+pfc", false)) bind<PFC<RT16T<false, true, true, true, true, false, true>>>(v[NV++]);
       if (NV == 0) { fprintf(stderr, "no variant matches only=%s\n", only.c_str()); return 1; }
       for (int k = 0; k < NV; ++k) v[k].rec(w);
       std::vector<double> t[MAXV]; OpLat ol[MAXV];
