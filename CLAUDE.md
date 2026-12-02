@@ -118,5 +118,9 @@ cold-book answers.
   and `rt16` do.
 - **The tail cache** costs throughput; it only pays for add latency.
 
+**Direction (2 Dec 2026)**: Matt wants `rt16`, `bm256` and `rt8t` developed further as research
+and development, with classic plus the cancel prefetch as the baseline. The staged programme,
+with a gate for each stage, is at the top of `docs/next-steps.md`.
+
 Venues judge engines on variability (see `docs/references.md`). The benchmark does not yet
 measure latency under load, has no modifies and no ID lookup. See `docs/next-steps.md`.

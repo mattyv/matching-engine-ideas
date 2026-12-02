@@ -1,5 +1,33 @@
 # Next steps
 
+## Development programme (agreed 2 Dec 2026)
+
+Matt's direction: develop `rt16`, `bm256` and `rt8t` further, as research and development rather
+than a search for a quick winner. Classic with the cancel prefetch is the baseline every stage is
+compared against, in the same build.
+
+Each stage states what it is testing, the change, the gate it has to pass, and when to drop it.
+
+| Stage | Question | Change | Gate | Drop it if |
+|---|---|---|---|---|
+| 0. Measure the right thing | Does classic's sweep tail hurt under load? | Load test: fixed arrival rate with bursts, time from arrival to completion, p99, p99.9 and max. Order-ID lookup in the timed path. Modifies at about 5%. Heavier size tail. Executions at 1 to 4%. | Numbers repeat within 5% between passes. | Never; everything else is judged with it. |
+| 1. Add path | Can a node add be a pure write without costing throughput? | Branch-free tail cache on `rt16` (`rt16tb`, written, untested) and `bm256`. | Add mean within 1 ns of classic at 500 books, throughput no worse than without the cache. | The cache still costs more than 5% throughput. |
+| 2. Any order size | Can they take 32-bit quantities? | An oversize path: an order too big for a node's row gets a node to itself with a wide quantity. Time that path. | Correct on a power-law size mix; no slowdown on ordinary orders. | Oversize orders are common enough to dominate. |
+| 3. Modifies | Do they support real order handling? | Quantity-down in place (keeps priority). Anything else as remove and re-append under the same ID. | Matches the reference model with modifies in the mix. | Not optional. |
+| 4. Churn | Can fill stay high all day? | Either merge sparse neighbouring nodes and re-point the moved orders' ID-map entries, or reuse freed slots and keep arrival order in a stamp. Build both small and compare. | Orders per node holds at `churn=50`; cold lead over classic no smaller than at default churn; no message slower than a sweep. | Both cost the tail what they save in footprint. |
+| 5. Hot path | How close to classic on one book? | Cut instructions and branch misses at node boundaries, guided by the Google Benchmark counters. | Within 20% of classic on a hot book. | Open-ended; stop when a week adds nothing. |
+| 6. Portability | Does it run without AVX-512? | AVX2 versions of the row operations. | Correct, and within 15% of the AVX-512 version. | Never required for research; required to ship. |
+
+Order matters: stage 0 first, because the reason to prefer these designs is the tail and the tail
+has not been measured under load. Stages 1 to 3 are small. Stage 4 is the real research.
+
+`rt8t` is carried mainly as the source of the one-line layout and the branch-free tail cache. If
+stage 4's slot reuse works, it applies to `rt8t` most naturally.
+
+Working method: develop on a rented AVX-512 box in blocks of a few hours, since the Mac can
+neither link nor run this code. Every stage gets a row in `docs/findings.md` whether it works or
+not.
+
 ## 1. Bare-metal run with hardware counters - done (run 6, 1 Dec 2026)
 
 Results are in `docs/findings.md` under Run 6 and in `results/run6/`. To repeat it:

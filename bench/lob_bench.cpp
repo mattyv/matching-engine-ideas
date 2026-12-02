@@ -481,9 +481,11 @@ struct Node64PBook {
 };
 
 // ------------------------------------------- rt16 (running totals, u16 + tags)
-template <bool X, bool TC> struct RT16T {
+// BF (run 8): the tail-cache update on cancel without a branch. "Was that the tail node" is close
+// to a coin toss, and the branch cost rt8t about 2 ns per message before it was removed there.
+template <bool X, bool TC, bool BF = false> struct RT16T {
   u32* idp(u32 n) { if constexpr (X) return nodes[n].ids; else return cold + (size_t)n * 16; }
-  static const char* name() { return X ? (TC ? "rt16xt" : "rt16x") : (TC ? "rt16t" : "rt16"); }
+  static const char* name() { return BF ? "rt16tb" : X ? (TC ? "rt16xt" : "rt16x") : (TC ? "rt16t" : "rt16"); }
   struct alignas(64) Node { u32 next, prev, level; u16 freeTags; u8 cnt, pad; u16 cum[16]; u8 tags[16]; u32 ids[X ? 16 : 0]; };
   Arena A, C; Node* nodes; u32* cold; Ladder L_;
   u32 freeHead = NIL, fresh = 0, cap; u64 cks = 0, totalLots = 0;
@@ -553,7 +555,12 @@ template <bool X, bool TC> struct RT16T {
     _mm256_storeu_si256((__m256i*)N.cum, _mm256_maskz_compress_epi16((__mmask16)~(1u << r), row));
     _mm_storeu_si128((__m128i*)N.tags, _mm_maskz_compress_epi8((__mmask16)~(1u << r), trow));
     N.cnt = (u8)(c - 1); N.freeTags = (u16)(N.freeTags | (1u << tag)); L.total -= qty; totalLots -= qty;
-    if constexpr (TC) if (L.tail == n && c > 1) {
+    if constexpr (TC && BF) {
+      // The node's last total drops by qty whichever slot went, so no need to look at r.
+      u32 isT = (u32)(L.tail == n) & (u32)(c > 1);
+      u32 np = (((L.pad >> 16) - qty) << 16) | N.freeTags;
+      L.pad = (L.pad & (isT - 1)) | (np & (0u - isT));
+    } else if constexpr (TC) if (L.tail == n && c > 1) {
       u32 last = (r == c - 1) ? (u32)N.cum[r - 1] : (L.pad >> 16) - qty;
       L.pad = (last << 16) | N.freeTags;
     }
@@ -1087,6 +1094,8 @@ int main(int argc, char** argv) {
       if (want("node64p", false)) bind<Node64PBook>(v[NV++]);
       if (want("rt16", true)) bind<RT16T<false, false>>(v[NV++]);
       if (want("rt16t", true)) bind<RT16T<false, true>>(v[NV++]);
+      if (want("rt16tb", false)) bind<RT16T<false, true, true>>(v[NV++]);
+      if (want("rt16tb+pfc", false)) bind<PFC<RT16T<false, true, true>>>(v[NV++]);
       if (want("rt16x", false)) bind<RT16T<true, false>>(v[NV++]);
       if (want("rt16xt", false)) bind<RT16T<true, true>>(v[NV++]);
       if (want("classic16", false)) bind<ClassicT<true>>(v[NV++]);
