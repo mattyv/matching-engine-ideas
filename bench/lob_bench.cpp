@@ -1679,7 +1679,8 @@ int main(int argc, char** argv) {
   fprintf(bcsv, "books,mix,variant,type,size,depth,queue,count,mean,p50,p99\n");
   fprintf(csv, "books,live,mix,variant,thr_min,thr_med,thr_max,lat_mean,add_p50,cancel_p50,match_p50,add_p99,cancel_p99,match_p99,slots,mb,ok,add_mean,cancel_mean,match_mean\n");
   for (u32 nb : books)
-    for (int mixi = 0; mixi < 4; ++mixi) {
+    // retired: the 1-lots and small mixes (settled). To bring them back, start mixi at 0.
+    for (int mixi = 2; mixi < 4; ++mixi) {
       Cfg c{nb, perBook, mixi, 0.5, timed, churn, 99 + nb * 7 + mixi};
       Workload w = generate(c);
       Variant v[MAXV]; int NV = 0;

@@ -40,8 +40,8 @@ g++ -O2 -march=native -std=c++20 bench/lob_bench.cpp -o lob_bench
 ```
 
 Options: `per=N` orders per book (default 10000), `timed=N` timed messages (default 2000000),
-`csv=FILE`, `only=LIST|all`, `churn=X` (default 2.0), `table=live` (ID table sized to live orders; default one entry per order ever added). Four size mixes run: 1-lots, small, large
-and mixed (an assumed exchange-like spread). The node variants need AVX-512 (BW, VL, VBMI2) and BMI2.
+`csv=FILE`, `only=LIST|all`, `churn=X` (default 2.0), `table=live` (ID table sized to live orders; default one entry per order ever added). Two size mixes run: large and mixed (an assumed
+exchange-like spread); 1-lots and small are retired (start `mixi` at 0 in `main()` to bring them back). The node variants need AVX-512 (BW, VL, VBMI2) and BMI2.
 A full `1 100 500` run of the default set takes about five minutes.
 
 ## Vocabulary (agreed with Matt, use these words)
