@@ -1,17 +1,23 @@
-// bitmap_sim.cpp - how full do unary-bitmap nodes stay, for different word sizes and different
-// ways of compacting them? Occupancy only: no timing, no SIMD, runs anywhere.
-// Same workload generator, RNG and seeds as lob_bench.cpp.
+// bitmap_sim.cpp - how many orders does a 64-byte node hold, for different ways of laying out the
+// quantity bitmap and different ways of compacting nodes? Occupancy only: no timing, no SIMD, runs
+// anywhere. Same workload generator, RNG and seeds as lob_bench.cpp.
 //
-// A node holds a bitmap of W bits (one bit per lot, a set bit ends an order) and up to W orders.
-// Cancelling closes the gap inside the node, as the real bitmap does. An order bigger than W lots
-// gets a node to itself, as the real design does.
+// The layout being explored (Matt, 2 Dec 2026): split the bitmap word into chunks and give each
+// chunk an offset. The first order in a chunk can be any size: its size goes in the offset and it
+// takes one bit. Orders after it in the same chunk are plain unary, one bit per lot, a set bit
+// ending each order. An order that does not fit in what is left of the chunk starts the next chunk.
 //
-// Compaction policies:
-//   none    a node is only freed when its last order goes (what the code does today)
-//   merge   when a node drops below MIN orders and it and a neighbour fit in one node, pour them together
-//   btree   as merge, and if neither neighbour can absorb it, take orders from the fuller neighbour
-//           until the two are level (every node except the tail then holds at least MIN orders,
-//           or is as full as its lots allow)
+//   sizes 100, 1, 100 with 8-bit chunks:
+//     chunk 0: offset 99, bits 11000000   (the 100-lot order, then a 1-lot order; 6 bits unused)
+//     chunk 1: offset 99, bits 10000000   (the second 100-lot order)
+//
+// A cancel only shifts bits inside its own chunk. A chunk with no orders left is removed and the
+// chunks above it move down. Two nodes merge by putting one's chunks after the other's.
+//
+// A layout is: chunk width W bits, C chunks per node, the largest size one offset can carry, and
+// T tags (the most orders a node can hold). Plain designs are special cases:
+//   one chunk of 32 bits            = today's node32
+//   T chunks of 1 bit               = a row with one entry per order (rt16, bm256)
 //
 // Build: c++ -O2 -std=c++20 bench/bitmap_sim.cpp -o bitmap_sim     Run: ./bitmap_sim BOOKS MIX CHURN
 #include <cstdint>
@@ -50,18 +56,37 @@ struct RO { u32 g, qty; bool alive; };
 static std::vector<RO> o;  // every order ever added; qty is what is left of it
 
 struct Policy {
-  enum Mode { NONE, MERGE, BTREE } mode; u32 W, minOrders; std::string name;
-  struct Node { u32 prev = NIL, next = NIL, level = 0; bool over = false; std::vector<u32> m; };
+  std::string name; u32 W, C, offMax, T, minDiv;  // minDiv 0 = wait for empty; else merge when at most 1/minDiv used
+  bool repack = false;  // true: compact by re-laying chunks greedily, instead of just concatenating chunk lists
+  struct Node { u32 prev = NIL, next = NIL, level = 0, orders = 0; std::vector<std::vector<u32>> ch; };
   std::vector<Node> nodes; std::vector<u32> freeList, head, tail, nodeOf;
-  u64 inUse = 0, peak = 0, moved = 0, events = 0, removes = 0, maxBurst = 0;
-  Policy(Mode md, u32 w, u32 mn) : mode(md), W(w), minOrders(mn) {
-    name = std::to_string(w) + "-bit, " + (md == NONE ? "wait for empty" : md == MERGE ? "merge below " + std::to_string(mn) : "merge or level below " + std::to_string(mn));
-  }
+  u64 inUse = 0, moved = 0, events = 0, removes = 0, maxBurst = 0;
+  Policy(std::string n, u32 w, u32 c, u32 om, u32 t, u32 md) : name(std::move(n)), W(w), C(c), offMax(om), T(t), minDiv(md) {}
   void init(size_t levels) { head.assign(levels, NIL); tail.assign(levels, NIL); }
-  u32 lots(const Node& N) const { u32 s = 0; for (u32 e : N.m) s += o[e].qty; return s; }
+  u32 cost(u32 firstQty) const { return 1 + (firstQty - 1) / offMax; }  // chunks one leading order needs
+  u32 used(const std::vector<u32>& c) const { u32 s = 1; for (size_t i = 1; i < c.size(); ++i) s += o[c[i]].qty; return s; }
+  u32 layoutCost(const std::vector<std::vector<u32>>& ch) const { u32 s = 0; for (auto& c : ch) s += cost(o[c[0]].qty); return s; }
+  u32 chunks(const Node& N) const { return layoutCost(N.ch); }
+  // Lay a FIFO-ordered run of order ids into chunks from scratch, greedily: an order joins the
+  // current chunk if what it would add still fits in W, else it starts a new chunk.
+  std::vector<std::vector<u32>> layout(const std::vector<u32>& ord) const {
+    std::vector<std::vector<u32>> ch; u32 cur = 0;
+    for (u32 e : ord) {
+      if (!ch.empty() && cur + o[e].qty <= W) { ch.back().push_back(e); cur += o[e].qty; }
+      else { ch.push_back({e}); cur = 1; }
+    }
+    return ch;
+  }
+  // Flatten a node's chunks, optionally followed by a second node's, into one ordered id list.
+  std::vector<u32> flatten(const Node& A, const Node* B = nullptr) const {
+    std::vector<u32> v;
+    for (auto& c : A.ch) for (u32 e : c) v.push_back(e);
+    if (B) for (auto& c : B->ch) for (u32 e : c) v.push_back(e);
+    return v;
+  }
   u32 alloc(u32 g) {
     u32 n; if (!freeList.empty()) { n = freeList.back(); freeList.pop_back(); } else { n = (u32)nodes.size(); nodes.emplace_back(); }
-    nodes[n] = Node{}; nodes[n].level = g; if (++inUse > peak) peak = inUse; return n;
+    nodes[n] = Node{}; nodes[n].level = g; ++inUse; return n;
   }
   void drop(u32 n) {
     Node& N = nodes[n]; u32 g = N.level;
@@ -72,60 +97,73 @@ struct Policy {
   void add(u32 e, u32 g, u32 qty) {
     if (nodeOf.size() <= e) nodeOf.resize(e + 1, NIL);
     u32 n = tail[g];
-    bool room = n != NIL && !nodes[n].over && qty <= W && nodes[n].m.size() < W && lots(nodes[n]) + qty <= W;
-    if (!room) {
-      n = alloc(g); nodes[n].over = qty > W;
-      nodes[n].prev = tail[g]; if (tail[g] != NIL) nodes[tail[g]].next = n; else head[g] = n; tail[g] = n;
+    if (n != NIL && nodes[n].orders < T) {
+      Node& N = nodes[n];
+      if (used(N.ch.back()) + qty <= W) { N.ch.back().push_back(e); ++N.orders; nodeOf[e] = n; return; }
+      if (chunks(N) + cost(qty) <= C) { N.ch.push_back({e}); ++N.orders; nodeOf[e] = n; return; }
     }
-    nodes[n].m.push_back(e); nodeOf[e] = n;
+    n = alloc(g); nodes[n].prev = tail[g]; if (tail[g] != NIL) nodes[tail[g]].next = n; else head[g] = n; tail[g] = n;
+    nodes[n].ch.push_back({e}); nodes[n].orders = 1; nodeOf[e] = n;
   }
-  bool fits(const Node& A, const Node& B) const { return !A.over && !B.over && A.m.size() + B.m.size() <= W && lots(A) + lots(B) <= W; }
+  bool fits(const Node& A, const Node& B) const {
+    if (A.orders + B.orders > T) return false;
+    return repack ? layoutCost(layout(flatten(A, &B))) <= C : chunks(A) + chunks(B) <= C;
+  }
   void burst(u64 k) { moved += k; ++events; if (k > maxBurst) maxBurst = k; }
   void remove(u32 e) {
     ++removes; u32 n = nodeOf[e]; Node& N = nodes[n];
-    for (size_t i = 0; i < N.m.size(); ++i) if (N.m[i] == e) { N.m.erase(N.m.begin() + (long)i); break; }
-    if (N.m.empty()) { drop(n); return; }
-    if (mode == NONE || N.over || N.m.size() >= minOrders) return;
+    for (size_t c = 0; c < N.ch.size(); ++c) {
+      auto& v = N.ch[c]; bool hit = false;
+      for (size_t i = 0; i < v.size(); ++i) if (v[i] == e) { v.erase(v.begin() + (long)i); hit = true; break; }
+      if (hit) { if (v.empty()) N.ch.erase(N.ch.begin() + (long)c); break; }
+    }
+    if (--N.orders == 0) { drop(n); return; }
+    if (!minDiv || N.orders * minDiv > T) return;                            // still more than 1/minDiv used
+    if (!repack && chunks(N) * minDiv > C) return;                           // (chunk count only matters without repack)
     u32 p = N.prev, x = N.next;
-    if (p != NIL && fits(nodes[p], N)) {                       // pour this node into the one before it
-      for (u32 q : N.m) { nodes[p].m.push_back(q); nodeOf[q] = p; } burst(N.m.size()); N.m.clear(); drop(n); return;
+    if (p != NIL && fits(nodes[p], N)) {
+      for (auto& c : N.ch) for (u32 q : c) nodeOf[q] = p;
+      if (repack) nodes[p].ch = layout(flatten(nodes[p], &N));
+      else for (auto& c : N.ch) nodes[p].ch.push_back(std::move(c));
+      nodes[p].orders += N.orders; burst(N.orders); drop(n);
+    } else if (x != NIL && fits(N, nodes[x])) {
+      for (auto& c : N.ch) for (u32 q : c) nodeOf[q] = x;
+      if (repack) nodes[x].ch = layout(flatten(N, &nodes[x]));
+      else { auto& xc = nodes[x].ch; xc.insert(xc.begin(), N.ch.begin(), N.ch.end()); }
+      nodes[x].orders += N.orders; burst(N.orders); drop(n);
+    } else if (repack) {
+      N.ch = layout(flatten(N));   // neither neighbour can take it; just repack this node's own chunks
     }
-    if (x != NIL && fits(N, nodes[x])) {                       // or pour it into the front of the one after
-      auto& xm = nodes[x].m; xm.insert(xm.begin(), N.m.begin(), N.m.end()); for (u32 q : N.m) nodeOf[q] = x;
-      burst(N.m.size()); N.m.clear(); drop(n); return;
-    }
-    if (mode != BTREE) return;
-    // Neither neighbour can absorb it: take orders from the fuller neighbour until they are level.
-    u32 d = NIL; bool fromPrev = false;
-    if (p != NIL && !nodes[p].over) { d = p; fromPrev = true; }
-    if (x != NIL && !nodes[x].over && (d == NIL || nodes[x].m.size() > nodes[d].m.size())) { d = x; fromPrev = false; }
-    if (d == NIL) return;
-    Node& D = nodes[d]; u64 k = 0; u32 mine = lots(N);
-    while (D.m.size() > N.m.size() + 1) {
-      u32 q = fromPrev ? D.m.back() : D.m.front();
-      if (mine + o[q].qty > W) break;
-      if (fromPrev) { D.m.pop_back(); N.m.insert(N.m.begin(), q); } else { D.m.erase(D.m.begin()); N.m.push_back(q); }
-      nodeOf[q] = n; mine += o[q].qty; ++k;
-    }
-    if (k) burst(k);
   }
 };
 
 int main(int argc, char** argv) {
   u32 nBooks = argc > 1 ? (u32)atoi(argv[1]) : 1; int mix = argc > 2 ? atoi(argv[2]) : 0; double churn = argc > 3 ? atof(argv[3]) : 10.0;
   u32 perBook = 10000; size_t timed = 2000000; double loc = 0.5;
+  struct L { const char* n; u32 W, C, om, T; };
+  const L layouts[] = {
+    {"rt16: 16 entries",                    1, 16, 65535, 16},
+    {"bm256: 20 entries",                   1, 20, 16383, 20},
+    {"node32: one 32-bit word + offset",   32,  1, 65535, 32},
+    {"4 chunks of 16, 16-bit offsets",     16,  4, 65536, 32},
+    {"8 chunks of 8, 8-bit offsets",        8,  8,   256, 32},
+    {"8 chunks of 8, 16-bit offsets",       8,  8, 65536, 24},
+    {"16 chunks of 4, 8-bit offsets",       4, 16,   256, 24},
+  };
   std::vector<Policy> pol;
-  for (u32 w : {8u, 16u, 32u, 64u}) {
-    pol.emplace_back(Policy::NONE, w, 0);
-    pol.emplace_back(Policy::MERGE, w, w / 4);
-    pol.emplace_back(Policy::MERGE, w, w / 2);
-    pol.emplace_back(Policy::BTREE, w, w / 2);
+  for (auto& l : layouts) {
+    pol.emplace_back(std::string(l.n), l.W, l.C, l.om, l.T, 0u);
+    pol.emplace_back(std::string(l.n) + ", merge", l.W, l.C, l.om, l.T, 2u);
+    if (l.W > 1) {
+      pol.emplace_back(std::string(l.n) + ", merge+repack", l.W, l.C, l.om, l.T, 2u);
+      pol.back().repack = true;
+    }
   }
   size_t G = (size_t)nBooks * P; for (auto& p : pol) p.init(G);
   Rng r(99 + nBooks * 7 + (u64)mix);
   u32 target = nBooks * perBook;
   std::vector<std::deque<u32>> q(G); std::vector<u64> tot(G, 0);
-  std::vector<u32> live, pos; std::vector<u32> recent(4096, NIL); u32 rc = 0; u64 liveLots = 0;
+  std::vector<u32> live, pos; std::vector<u32> recent(4096, NIL); u32 rc = 0;
   auto pick_book = [&]() { double u = r.uni(); u32 b = (u32)(nBooks * u * u); return b >= nBooks ? nBooks - 1 : b; };
   auto kill = [&](u32 e) {
     u32 p = pos[e], last = live.back(); live[p] = last; pos[last] = p; live.pop_back(); pos[e] = NIL; o[e].alive = false;
@@ -134,7 +172,7 @@ int main(int argc, char** argv) {
   auto do_add = [&]() {
     u32 book = pick_book(); double u = r.uni(); u32 price = (u32)(P * u * u); if (price >= P) price = P - 1;
     u32 g = book * P + price, qty = draw_qty(r, mix), e = (u32)o.size();
-    o.push_back({g, qty, true}); q[g].push_back(e); tot[g] += qty; liveLots += qty;
+    o.push_back({g, qty, true}); q[g].push_back(e); tot[g] += qty;
     pos.push_back((u32)live.size()); live.push_back(e); recent[rc++ & 4095] = e;
     for (auto& pl : pol) pl.add(e, g, qty);
   };
@@ -143,7 +181,7 @@ int main(int argc, char** argv) {
     if (loc > 0 && r.uni() < loc)
       for (int k = 0; k < 4 && e == NIL; ++k) { u32 cand = recent[r.below(4096)]; if (cand != NIL && o[cand].alive) e = cand; }
     if (e == NIL) e = live[r.below((u32)live.size())];
-    tot[o[e].g] -= o[e].qty; liveLots -= o[e].qty; kill(e);
+    tot[o[e].g] -= o[e].qty; kill(e);
   };
   auto do_match = [&]() {
     u32 book = pick_book(), Q = draw_match(r, mix);
@@ -153,8 +191,8 @@ int main(int argc, char** argv) {
         u32 e = q[g].front();
         if (!o[e].alive) { q[g].pop_front(); continue; }
         u32 t = Q < o[e].qty ? Q : o[e].qty;
-        o[e].qty -= t; tot[g] -= t; Q -= t; liveLots -= t;
-        if (o[e].qty == 0) { kill(e); q[g].pop_front(); }
+        if (t == o[e].qty) { tot[g] -= t; Q -= t; kill(e); o[e].qty = 0; q[g].pop_front(); }
+        else { o[e].qty -= t; tot[g] -= t; Q -= t; }
       }
     }
   };
@@ -168,14 +206,13 @@ int main(int argc, char** argv) {
   size_t churnMsgs = (size_t)(churn * 2.1 * target);
   for (size_t i = 0; i < churnMsgs + timed; ++i) step();
 
-  printf("books=%u mix=%d churn=%.0f  live orders=%zu  live lots=%llu\n", nBooks, mix, churn, live.size(), (unsigned long long)liveLots);
-  printf("  %-34s %9s %11s %10s %12s %12s %9s\n", "policy", "nodes", "orders/node", "bytes/ord", "moved/remove", "event every", "max burst");
+  const char* mixName[4] = {"1-lots", "small", "large", "mixed"};
+  printf("books=%u mix=%s churn=%.0f  live orders=%zu   (every node is 64 bytes)\n", nBooks, mixName[mix], churn, live.size());
+  printf("  %-48s %11s %10s %12s %14s %9s\n", "layout", "orders/node", "bytes/ord", "moved/remove", "merge every", "max moved");
   for (auto& p : pol) {
-    // hot node: 20 bytes of header (links, level, free tags, offset) + the bitmap + one tag byte per slot, rounded to 8
-    u32 bytes = (20 + p.W / 8 + p.W + 7) & ~7u;
     double opn = (double)live.size() / (double)p.inUse;
-    printf("  %-34s %9llu %11.2f %10.1f %12.3f %12s %9llu\n", p.name.c_str(), (unsigned long long)p.inUse, opn, bytes / opn,
-           (double)p.moved / (double)p.removes, p.events ? (std::to_string(p.removes / p.events) + " removes").c_str() : "-", (unsigned long long)p.maxBurst);
+    printf("  %-48s %11.2f %10.1f %12.3f %14s %9llu\n", p.name.c_str(), opn, 64.0 / opn, (double)p.moved / (double)p.removes,
+           p.events ? (std::to_string(p.removes / p.events) + " removes").c_str() : "-", (unsigned long long)p.maxBurst);
   }
   return 0;
 }
