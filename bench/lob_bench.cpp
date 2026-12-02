@@ -8,6 +8,8 @@
 //        ./lob_bench 100 only=all                     (every variant)
 // Options: per=N orders per book (10000), timed=N timed messages (2000000), csv=FILE, only=LIST|all,
 //          churn=X warm-up churn as a multiple of the default (2.0); raise it to age every book
+//          table=live|all (all) size the ID table (loc[]) to live orders instead of every order
+//          ever added -- a LIFO free list of table slots, reused as orders die.
 // Also writes FILE.bins.csv: latency by message type, order size, book depth and queue position.
 // Run 6 additions (not in the default set): rt8, rt8t, and prefetching versions NAME+pfc (light) and
 // NAME+pf (two-stage) of classic, rt16 and rt8.
@@ -23,6 +25,9 @@
 // running-totals TC+BF) so add() never reads the tail node; bm256tq/rt16tq add the ID table and merging.
 // bm256i, rt16i (not in the default set): the ID table with merge_node never called, a control that
 // isolates the table's cost from merging's.
+// bm256d, rt16d (not in the default set): deferred merging. Same half/quarter/eighth trigger as
+// bm256q/rt16q, but the trigger only prefetches the node's neighbours and identity line and remembers
+// the node; the merge itself is attempted 8 cancels later, once those lines have arrived.
 // Needs AVX-512 (BW, VL, VBMI2) and BMI2 for the node variants. See docs/design.md for the layouts.
 
 #include <algorithm>
@@ -70,9 +75,16 @@ struct Arena {
   ~Arena() { if (p) munmap(p, sz); }
 };
 
-// Set to w.nAdds immediately before every book construction (see bind<B>), so a merge variant's
-// loc[] table (ext order id -> current handle) can be sized for this workload.
+// Set to w.nAdds (or w.nSlots, under table=live) immediately before every book construction (see
+// bind<B>), so a merge variant's loc[] table (ext order id, or live slot -> current handle) can be
+// sized for this workload.
 static size_t g_orderIds = 0;
+// table=live: g_slotOf points at the workload's slotOf[] (ext -> live table slot) and tix() maps an
+// external order id through it; table=all (default) leaves g_slotOf null and tix() is the identity.
+static const u32* g_slotOf = nullptr;
+static inline u32 tix(u32 ext) { return g_slotOf ? g_slotOf[ext] : ext; }
+// Set from the table= command-line option; read by the three lambdas in bind<B>.
+static bool g_tableLive = false;
 
 enum : u32 { ADD = 0, CANCEL = 1, MATCH = 2 };
 struct Msg { u32 type, book, price, qty, ext; };
@@ -136,7 +148,7 @@ template <bool C16, bool MAP = false> struct ClassicT {
     o.qty = qty; o.level = g; set_id(i, o, ext); o.next = NIL; o.prev = L.tail;
     if (L.tail != NIL) pool[L.tail].next = i; else { L.head = i; L_.set(g); }
     L.tail = i; L.total += qty; totalLots += qty;
-    if constexpr (MAP) { loc[ext] = i; return ext; }
+    if constexpr (MAP) { u32 ti = tix(ext); loc[ti] = i; return ti; }
     return i;
   }
   void unlink(u32 i, Order& o, Level& L) {
@@ -508,10 +520,17 @@ struct Node64PBook {
 // ------------------------------------------- rt16 (running totals, u16 + tags)
 // BF (run 8): the tail-cache update on cancel without a branch. "Was that the tail node" is close
 // to a coin toss, and the branch cost rt8t about 2 ns per message before it was removed there.
-template <bool X, bool TC, bool BF = false, bool M = false, bool Q = false, bool NOMERGE = false> struct RT16T {
+// DEF (run 9): deferred merging. The Q trigger is unchanged, but it only prefetches the node's
+// neighbours and identity line and remembers the node; the merge itself runs 8 cancels later, once
+// those lines have arrived. Only meaningful with M and Q true.
+template <bool X, bool TC, bool BF = false, bool M = false, bool Q = false, bool NOMERGE = false, bool DEF = false> struct RT16T {
   u32* idp(u32 n) { if constexpr (X) return nodes[n].ids; else return cold + (size_t)n * 16; }
   static const char* name() {
-    if constexpr (M) { if constexpr (TC) return "rt16tq"; return NOMERGE ? "rt16i" : (Q ? "rt16q" : "rt16m"); }
+    if constexpr (M) {
+      if constexpr (TC) return "rt16tq";
+      if constexpr (DEF) return "rt16d";
+      return NOMERGE ? "rt16i" : (Q ? "rt16q" : "rt16m");
+    }
     if constexpr (BF) return "rt16tb";
     if constexpr (X) return TC ? "rt16xt" : "rt16x";
     return TC ? "rt16t" : "rt16";
@@ -520,12 +539,15 @@ template <bool X, bool TC, bool BF = false, bool M = false, bool Q = false, bool
   struct alignas(64) Node { u32 next, prev, level; u16 freeTags; u8 cnt, pad; u16 cum[16]; u8 tags[16]; u32 ids[X ? 16 : 0]; };
   Arena A, C, Aloc; Node* nodes; u32* cold; u32* loc = nullptr; Ladder L_;
   u32 freeHead = NIL, fresh = 0, cap; u64 cks = 0, totalLots = 0;
+  // rt16d (DEF): a ring of up to 8 pending merges, each due 8 cancels after it was scheduled.
+  u32 pend[8]; u32 pendN = 0;
   RT16T(u32 nBooks, u32 capacity, bool touch) : cap(capacity) {
     static_assert(sizeof(Node) == (X ? 128 : 64));
     A.init((size_t)cap * sizeof(Node), touch); C.init(X ? 4096 : (size_t)cap * 16 * 4, touch);
     nodes = (Node*)A.p; cold = (u32*)C.p; L_.init(nBooks);
     // rt16m (M): ext-id -> handle table, so a merged-away node's orders can still be found by cancel.
     if constexpr (M) { Aloc.init((size_t)g_orderIds * 4, touch); loc = (u32*)Aloc.p; }
+    if constexpr (DEF) for (u32 i = 0; i < 8; ++i) pend[i] = NIL;
   }
   u32 high_water() const { return fresh; }
   u64 lots() const { return totalLots; }
@@ -540,6 +562,10 @@ template <bool X, bool TC, bool BF = false, bool M = false, bool Q = false, bool
     if (N.next != NIL) nodes[N.next].prev = N.prev; else L.tail = N.prev;
     if (L.head == NIL) L_.clr(N.level);
     if constexpr (TC) if (N.next == NIL && N.prev != NIL) { Node& Pn = nodes[N.prev]; L.pad = ((u32)Pn.cum[Pn.cnt - 1] << 16) | Pn.freeTags; }
+    // rt16d (DEF): mark the node dead so a deferred merge coming due later, after this node has
+    // been freed (and maybe reused), can tell -- cancel's own drop already leaves cnt at 0, but
+    // merge_node's drop does not, so this has to live here to cover every path.
+    if constexpr (DEF) N.cnt = 0;
     N.next = freeHead; freeHead = n;
   }
   u64 add(u32 g, u32 qty, u32 ext) {
@@ -554,7 +580,7 @@ template <bool X, bool TC, bool BF = false, bool M = false, bool Q = false, bool
         idp(n)[tag] = ext;
         if constexpr (TC) L.pad = ((last + qty) << 16) | ft;
         u64 hd = ((u64)n << 4) | tag;
-        if constexpr (M) { loc[ext] = (u32)hd; return ext; }
+        if constexpr (M) { u32 ti = tix(ext); loc[ti] = (u32)hd; return ti; }
         return hd;
       }
     }
@@ -565,7 +591,7 @@ template <bool X, bool TC, bool BF = false, bool M = false, bool Q = false, bool
     L.tail = m; idp(m)[0] = ext;
     if constexpr (TC) L.pad = (qty << 16) | 0xFFFEu;
     u64 hd = (u64)m << 4;
-    if constexpr (M) { loc[ext] = (u32)hd; return ext; }
+    if constexpr (M) { u32 ti = tix(ext); loc[ti] = (u32)hd; return ti; }
     return hd;
   }
   void pfc(u64 h) { if constexpr (M) _mm_prefetch((const char*)(&loc[h]), _MM_HINT_T0); else _mm_prefetch((const char*)(&nodes[(u32)(h >> 4)]), _MM_HINT_T0); }
@@ -581,6 +607,12 @@ template <bool X, bool TC, bool BF = false, bool M = false, bool Q = false, bool
     else { u32 g = L_.best(m.book); if (g != NIL) { u32 i = L_.lv[g].head; if (i != NIL) { _mm_prefetch((const char*)(&nodes[i]), _MM_HINT_T0); _mm_prefetch((const char*)idp(i), _MM_HINT_T0); } } }
   }
   void cancel(u64 h) {
+    if constexpr (DEF) {
+      // A merge scheduled 8 cancels ago comes due now, before this cancel's own order is looked
+      // up -- that merge may move the very order this cancel is about to find via loc[h].
+      u32 due = pend[pendN & 7]; pend[pendN & 7] = NIL;
+      if (due != NIL) { Node& D = nodes[due]; if (D.cnt != 0 && D.cnt <= 8) merge_node(due, D, L_.lv[D.level]); }
+    }
     if constexpr (M) h = loc[h];
     u32 n = (u32)(h >> 4), tag = (u32)(h & 15);
     Node& N = nodes[n]; Level& L = L_.lv[N.level];
@@ -603,16 +635,29 @@ template <bool X, bool TC, bool BF = false, bool M = false, bool Q = false, bool
       u32 last = (r == c - 1) ? (u32)N.cum[r - 1] : (L.pad >> 16) - qty;
       L.pad = (last << 16) | N.freeTags;
     }
-    if (c == 1) { drop_node(n, N, L); return; }
+    if (c == 1) { drop_node(n, N, L); if constexpr (DEF) ++pendN; return; }
     // rt16m only (M, no TC/BF): a cancel that leaves the node at most half full tries to pour its
     // orders into a same-price neighbour, so churn does not leave the book full of quarter-empty nodes.
     // rt16q (Q): calmer trigger, retried only when the count is exactly half, a quarter or an eighth.
     // rt16i (NOMERGE): same ID table, but merge_node is never called -- a control for the merge variants.
+    // rt16d (DEF): same trigger as rt16q, but merge_node is not called here -- the node's neighbour
+    // and identity lines are only prefetched, and the merge itself waits 8 cancels (see the top of
+    // this function).
     if constexpr (M) {
-      if constexpr (NOMERGE) { /* table only, no merge */ }
+      if constexpr (DEF) {
+        if constexpr (Q) {
+          if (N.cnt == 8 || N.cnt == 4 || N.cnt == 2) {
+            if (N.next != NIL) _mm_prefetch((const char*)(&nodes[N.next]), _MM_HINT_T0);
+            if (N.prev != NIL) _mm_prefetch((const char*)(&nodes[N.prev]), _MM_HINT_T0);
+            _mm_prefetch((const char*)idp(n), _MM_HINT_T0);
+            pend[pendN & 7] = n;
+          }
+        }
+      } else if constexpr (NOMERGE) { /* table only, no merge */ }
       else if constexpr (Q) { if (N.cnt == 8 || N.cnt == 4 || N.cnt == 2) merge_node(n, N, L); }
       else if (N.cnt <= 8) merge_node(n, N, L);
     }
+    if constexpr (DEF) ++pendN;
   }
   // Append N into its prev, or else prepend it into its next, when either neighbour has room (merged
   // node's order count and both nodes' last cumulative totals must each fit). Queue order is kept:
@@ -629,7 +674,7 @@ template <bool X, bool TC, bool BF = false, bool M = false, bool Q = false, bool
           u32 t = _tzcnt_u32(Pn.freeTags); Pn.freeTags &= Pn.freeTags - 1;
           Pn.tags[cP + i] = (u8)t;
           u32 ident = idp(n)[N.tags[i]];
-          idp(p)[t] = ident; loc[ident] = ((u32)p << 4) | t;
+          idp(p)[t] = ident; loc[tix(ident)] = ((u32)p << 4) | t;
         }
         Pn.cnt = (u8)(cP + cN);
         // If N was the tail, Pn becomes the new tail; drop_node (below) reloads L.pad from Pn,
@@ -650,7 +695,7 @@ template <bool X, bool TC, bool BF = false, bool M = false, bool Q = false, bool
           u32 t = _tzcnt_u32(Xn.freeTags); Xn.freeTags &= Xn.freeTags - 1;
           Xn.tags[i] = (u8)t;
           u32 ident = idp(n)[N.tags[i]];
-          idp(x)[t] = ident; loc[ident] = ((u32)x << 4) | t;
+          idp(x)[t] = ident; loc[tix(ident)] = ((u32)x << 4) | t;
         }
         Xn.cnt = (u8)(cX + cN);
         // N can never be the tail here (x = N.next is non-NIL), so drop_node below won't touch
@@ -804,11 +849,17 @@ template <class T> struct IsPFC : std::false_type {};
 template <class B> struct IsPFC<PFC<B>> : std::true_type {};
 
 // ------------------------- bm16 / bm256 (bitmap in units + leftover row + tags)
-template <int SH, bool X, bool M = false, bool Q = false, bool TCB = false, bool NOMERGE = false> struct BmT {
+// DEF (run 9): deferred merging. The Q trigger is unchanged, but it only prefetches the node's
+// neighbours and identity line and remembers the node; the merge itself runs 8 cancels later, once
+// those lines have arrived. Only meaningful with M and Q true.
+template <int SH, bool X, bool M = false, bool Q = false, bool TCB = false, bool NOMERGE = false, bool DEF = false> struct BmT {
   u32* idp(u32 n) { if constexpr (X) return nodes[n].ids; else return cold + (size_t)n * S; }
   static const char* name() {
     if constexpr (TCB) return M ? "bm256tq" : "bm256t";
-    if constexpr (M) return NOMERGE ? "bm256i" : (Q ? "bm256q" : "bm256m");
+    if constexpr (M) {
+      if constexpr (DEF) return "bm256d";
+      return NOMERGE ? "bm256i" : (Q ? "bm256q" : "bm256m");
+    }
     return SH == 4 ? (X ? "bm16x" : "bm16") : (X ? "bm256x" : "bm256");
   }
   static constexpr bool MAPPED = M;
@@ -820,6 +871,8 @@ template <int SH, bool X, bool M = false, bool Q = false, bool TCB = false, bool
   typedef unsigned __int128 u128;
   Arena A, C, Aloc, Atc; Node* nodes; u32* cold; u32* loc = nullptr; TailC* tc = nullptr; Ladder L_;
   u32 freeHead = NIL, fresh = 0, cap; u64 cks = 0, totalLots = 0;
+  // bm256d (DEF): a ring of up to 8 pending merges, each due 8 cancels after it was scheduled.
+  u32 pend[8]; u32 pendN = 0;
   static_assert(!TCB || (SH == 8 && !X), "bm256t/bm256tq need SH==8 and X==false");
   BmT(u32 nBooks, u32 capacity, bool touch) : cap(capacity) {
     static_assert(sizeof(Node) == (X ? 128 : 64));
@@ -829,6 +882,7 @@ template <int SH, bool X, bool M = false, bool Q = false, bool TCB = false, bool
     // merge code below relies on for a plain memcpy/memmove of the leftover row.
     if constexpr (M) { static_assert(SH == 8, "bm256m requires byte leftovers"); Aloc.init((size_t)g_orderIds * 4, touch); loc = (u32*)Aloc.p; }
     if constexpr (TCB) { Atc.init((size_t)nBooks * P * sizeof(TailC), touch); tc = (TailC*)Atc.p; }
+    if constexpr (DEF) for (u32 i = 0; i < 8; ++i) pend[i] = NIL;
   }
   u32 high_water() const { return fresh; }
   u64 lots() const { return totalLots; }
@@ -846,6 +900,10 @@ template <int SH, bool X, bool M = false, bool Q = false, bool TCB = false, bool
     // node), whose bitmap/freeTags are already current -- every caller that changes them (cancel,
     // match, merge_node) does so before calling drop_node.
     if constexpr (TCB) if (N.next == NIL && N.prev != NIL) { Node& Pn = nodes[N.prev]; tc[N.level].bitmap = Pn.bitmap; tc[N.level].freeTags = Pn.freeTags; }
+    // bm256d (DEF): mark the node dead so a deferred merge coming due later, after this node has
+    // been freed (and maybe reused), can tell -- cancel already leaves bitmap at 0, but
+    // merge_node's drop does not, so this has to live here to cover every path.
+    if constexpr (DEF) N.bitmap = 0;
     N.next = freeHead; freeHead = n;
   }
   static inline u32 sel(u64 bm, u32 r) { return (u32)_tzcnt_u64(_pdep_u64(1ull << r, bm)); }
@@ -890,7 +948,7 @@ template <int SH, bool X, bool M = false, bool Q = false, bool TCB = false, bool
         idp(n)[tag] = ext;
         if constexpr (TCB) { tc[g].bitmap = newBm; tc[g].freeTags = ft; }
         u64 hd = ((u64)n << 5) | tag;
-        if constexpr (M) { loc[ext] = (u32)hd; return ext; }
+        if constexpr (M) { u32 ti = tix(ext); loc[ti] = (u32)hd; return ti; }
         return hd;
       }
     }
@@ -901,12 +959,21 @@ template <int SH, bool X, bool M = false, bool Q = false, bool TCB = false, bool
     L.tail = m; idp(m)[0] = ext;
     if constexpr (TCB) { tc[g].bitmap = N.bitmap; tc[g].freeTags = N.freeTags; }
     u64 hd = (u64)m << 5;
-    if constexpr (M) { loc[ext] = (u32)hd; return ext; }
+    if constexpr (M) { u32 ti = tix(ext); loc[ti] = (u32)hd; return ti; }
     return hd;
   }
   void pfc(u64 h) { if constexpr (M) _mm_prefetch((const char*)(&loc[h]), _MM_HINT_T0); else _mm_prefetch((const char*)(&nodes[(u32)(h >> 5)]), _MM_HINT_T0); }
   void pfc2(u64 h) { if constexpr (M) _mm_prefetch((const char*)(&nodes[loc[h] >> 5]), _MM_HINT_T0); }
   void cancel(u64 h) {
+    if constexpr (DEF) {
+      // A merge scheduled 8 cancels ago comes due now, before this cancel's own order is looked
+      // up -- that merge may move the very order this cancel is about to find via loc[h].
+      u32 due = pend[pendN & 7]; pend[pendN & 7] = NIL;
+      if (due != NIL) {
+        Node& D = nodes[due];
+        if (D.bitmap != 0 && (u32)_mm_popcnt_u64(D.bitmap) * 2 <= S) merge_node(due, D, L_.lv[D.level]);
+      }
+    }
     if constexpr (M) h = loc[h];
     u32 n = (u32)(h >> 5), tag = (u32)(h & 31);
     Node& N = nodes[n]; Level& L = L_.lv[N.level];
@@ -928,17 +995,30 @@ template <int SH, bool X, bool M = false, bool Q = false, bool TCB = false, bool
       tc[N.level].bitmap = (tc[N.level].bitmap & ~mB) | (N.bitmap & mB);
       tc[N.level].freeTags = (tc[N.level].freeTags & ~mF) | (N.freeTags & mF);
     }
-    if (N.bitmap == 0) { drop_node(n, N, L); return; }
+    if (N.bitmap == 0) { drop_node(n, N, L); if constexpr (DEF) ++pendN; return; }
     // bm256m only (M): a cancel that leaves the node at most half full tries to pour its orders
     // into a same-price neighbour, so churn does not leave the book full of quarter-empty nodes.
     // bm256q (Q): calmer trigger, retried only when the count is exactly half, a quarter or an eighth.
     // bm256i (NOMERGE): same ID table, but merge_node is never called -- a control for the merge variants.
+    // bm256d (DEF): same trigger as bm256q, but merge_node is not called here -- the node's
+    // neighbour and identity lines are only prefetched, and the merge itself waits 8 cancels (see
+    // the top of this function).
     if constexpr (M) {
       u32 cnt = (u32)_mm_popcnt_u64(N.bitmap);
-      if constexpr (NOMERGE) { /* table only, no merge */ }
+      if constexpr (DEF) {
+        if constexpr (Q) {
+          if (cnt == 10 || cnt == 5 || cnt == 2) {
+            if (N.next != NIL) _mm_prefetch((const char*)(&nodes[N.next]), _MM_HINT_T0);
+            if (N.prev != NIL) _mm_prefetch((const char*)(&nodes[N.prev]), _MM_HINT_T0);
+            _mm_prefetch((const char*)idp(n), _MM_HINT_T0);
+            pend[pendN & 7] = n;
+          }
+        }
+      } else if constexpr (NOMERGE) { /* table only, no merge */ }
       else if constexpr (Q) { if (cnt == 10 || cnt == 5 || cnt == 2) merge_node(n, N, L); }
       else if (cnt * 2 <= S) merge_node(n, N, L);
     }
+    if constexpr (DEF) ++pendN;
   }
   // Append N into its prev, or else prepend it into its next, when either neighbour has room (combined
   // order count <= S and combined bits-used <= 64). Queue order is kept: prev's orders, then N's, then
@@ -957,7 +1037,7 @@ template <int SH, bool X, bool M = false, bool Q = false, bool TCB = false, bool
           u32 t = _tzcnt_u32(Pn.freeTags); Pn.freeTags &= Pn.freeTags - 1;
           Pn.tags[cP + i] = (u8)t;
           u32 ident = idp(n)[N.tags[i]];
-          idp(p)[t] = ident; loc[ident] = ((u32)p << 5) | t;
+          idp(p)[t] = ident; loc[tix(ident)] = ((u32)p << 5) | t;
         }
         // If N was the tail, Pn becomes the new tail; drop_node (below) reloads the cache from Pn,
         // whose bitmap/freeTags are already updated above.
@@ -977,7 +1057,7 @@ template <int SH, bool X, bool M = false, bool Q = false, bool TCB = false, bool
           u32 t = _tzcnt_u32(Xn.freeTags); Xn.freeTags &= Xn.freeTags - 1;
           Xn.tags[i] = (u8)t;
           u32 ident = idp(n)[N.tags[i]];
-          idp(x)[t] = ident; loc[ident] = ((u32)x << 5) | t;
+          idp(x)[t] = ident; loc[tix(ident)] = ((u32)x << 5) | t;
         }
         // N can never be the tail here (x = N.next is non-NIL), so drop_node below won't touch
         // the cache; but if x itself is the tail, its bitmap/freeTags just changed -- refresh now.
@@ -1062,7 +1142,7 @@ template <bool M, bool Q = false> struct CK8T {
           u32 tag = _tzcnt_u32(N.freeTags); N.freeTags &= N.freeTags - 1;
           N.tags[cnt] = (u8)tag; idp(n)[tag] = ext;
           u64 hd = ((u64)n << 5) | tag;
-          if constexpr (M) { loc[ext] = (u32)hd; return ext; }
+          if constexpr (M) { u32 ti = tix(ext); loc[ti] = (u32)hd; return ti; }
           return hd;
         } else if (k + 1 < 8 && qty <= 65536) {
           N.off[k + 1] = (u16)(qty - 1);
@@ -1070,7 +1150,7 @@ template <bool M, bool Q = false> struct CK8T {
           u32 tag = _tzcnt_u32(N.freeTags); N.freeTags &= N.freeTags - 1;
           N.tags[cnt] = (u8)tag; idp(n)[tag] = ext;
           u64 hd = ((u64)n << 5) | tag;
-          if constexpr (M) { loc[ext] = (u32)hd; return ext; }
+          if constexpr (M) { u32 ti = tix(ext); loc[ti] = (u32)hd; return ti; }
           return hd;
         }
       }
@@ -1082,7 +1162,7 @@ template <bool M, bool Q = false> struct CK8T {
     if (n != NIL) nodes[n].next = m; else { L.head = m; L_.set(g); }
     L.tail = m; idp(m)[0] = ext;
     u64 hd = (u64)m << 5;
-    if constexpr (M) { loc[ext] = (u32)hd; return ext; }
+    if constexpr (M) { u32 ti = tix(ext); loc[ti] = (u32)hd; return ti; }
     return hd;
   }
   void pfc(u64 h) { if constexpr (M) _mm_prefetch((const char*)(&loc[h]), _MM_HINT_T0); else _mm_prefetch((const char*)(&nodes[(u32)(h >> 5)]), _MM_HINT_T0); }
@@ -1186,7 +1266,7 @@ template <bool M, bool Q = false> struct CK8T {
             u32 t = _tzcnt_u32(Pn.freeTags); Pn.freeTags &= Pn.freeTags - 1;
             Pn.tags[cP + r] = (u8)t;
             u32 ident = idp(n)[tagsN[r]];
-            idp(p)[t] = ident; loc[ident] = ((u32)p << 5) | t;
+            idp(p)[t] = ident; loc[tix(ident)] = ((u32)p << 5) | t;
           }
           drop_node(n, N, L);
           return;
@@ -1208,7 +1288,7 @@ template <bool M, bool Q = false> struct CK8T {
             u32 t = _tzcnt_u32(Xn.freeTags); Xn.freeTags &= Xn.freeTags - 1;
             Xn.tags[r] = (u8)t;
             u32 ident = idp(n)[tagsN[r]];
-            idp(x)[t] = ident; loc[ident] = ((u32)x << 5) | t;
+            idp(x)[t] = ident; loc[tix(ident)] = ((u32)x << 5) | t;
           }
           for (u32 r = 0; r < cX; ++r) Xn.tags[cN + r] = tagsX[r];
           drop_node(n, N, L);
@@ -1278,6 +1358,9 @@ struct Workload {
   std::vector<u8> bin;  // one label per message, parallel to msgs
   std::vector<Msg> msgs; size_t timedFrom = 0; u32 nAdds = 0, nBooks = 0, liveTarget = 0;
   u64 refCks = 0, refLots = 0; size_t nAdd = 0, nCancel = 0, nMatch = 0;
+  // table=live: slotOf[ext] is the live table slot handed to that order (a LIFO free list, reused
+  // as orders die); nSlots is the count of distinct slots ever handed out.
+  std::vector<u32> slotOf; u32 nSlots = 0;
 };
 struct Cfg { u32 nBooks, perBook; int mix; double loc; size_t timed; double churn; u64 seed; };
 
@@ -1309,16 +1392,22 @@ static Workload generate(const Cfg& c) {
   size_t G = (size_t)c.nBooks * P;
   std::vector<RO> o; std::vector<std::deque<u32>> q(G); std::vector<u64> tot(G, 0); std::vector<u32> cnt(G, 0);
   std::vector<u32> live, pos; std::vector<u32> recent(4096, NIL); u32 rc = 0;
+  // table=live modelling: a LIFO free list of table slots, reused as orders die. Draws no random
+  // numbers and changes no generated message, so it is purely a side channel recorded in w.slotOf.
+  std::vector<u32> freeSlots; u32 nextSlot = 0;
   auto pick_book = [&]() { double u = r.uni(); u32 b = (u32)(c.nBooks * u * u); return b >= c.nBooks ? c.nBooks - 1 : b; };
   auto kill = [&](u32 e) {
     u32 p = pos[e], last = live.back();
     live[p] = last; pos[last] = p; live.pop_back(); pos[e] = NIL; o[e].alive = false; --cnt[o[e].g];
+    freeSlots.push_back(w.slotOf[e]);
   };
   auto do_add = [&]() {
     u32 book = pick_book(); double u = r.uni(); u32 price = (u32)(P * u * u); if (price >= P) price = P - 1;
     u32 g = book * P + price, qty = draw_qty(r, c.mix), e = (u32)o.size();
     o.push_back({g, qty, true}); q[g].push_back(e); tot[g] += qty;
     pos.push_back((u32)live.size()); live.push_back(e); recent[rc++ & 4095] = e;
+    u32 slot; if (!freeSlots.empty()) { slot = freeSlots.back(); freeSlots.pop_back(); } else slot = nextSlot++;
+    w.slotOf.push_back(slot);
     u32 n = cnt[g]++;
     w.bin.push_back(make_bin(size_bin(qty), depth_bin(price), n == 0 ? 0 : n <= 15 ? 1 : n <= 63 ? 2 : 3));
     w.msgs.push_back({ADD, book, price, qty, e}); w.refLots += qty;
@@ -1366,6 +1455,7 @@ static Workload generate(const Cfg& c) {
   w.timedFrom = w.msgs.size();
   for (size_t i = 0; i < c.timed; ++i) step(true);
   w.nAdds = (u32)o.size();
+  w.nSlots = nextSlot;
   return w;
 }
 
@@ -1410,7 +1500,9 @@ template <class B> static Variant make() {
 template <class B> static void bind(Variant& v) {
   v.name = B::name();
   v.rec = [&v](const Workload& w) {
-    g_orderIds = w.nAdds;  // mapped books size loc[] from this before construction
+    // mapped books size loc[] from g_orderIds before construction; table=live shrinks it to the
+    // live-slot count and routes lookups through g_slotOf.
+    if (g_tableLive) { g_slotOf = w.slotOf.data(); g_orderIds = w.nSlots; } else { g_slotOf = nullptr; g_orderIds = w.nAdds; }
     B b(w.nBooks, 2 * w.liveTarget + 65536, false);
     std::vector<u64> h(w.nAdds); v.hnd.assign(w.msgs.size(), 0);
     for (size_t i = 0; i < w.msgs.size(); ++i) {
@@ -1423,7 +1515,7 @@ template <class B> static void bind(Variant& v) {
     v.ok = std::string(B::name()) == "noop" || (b.cks == w.refCks && b.lots() == w.refLots);
   };
   v.thr = [&v](const Workload& w) {
-    g_orderIds = w.nAdds;
+    if (g_tableLive) { g_slotOf = w.slotOf.data(); g_orderIds = w.nSlots; } else { g_slotOf = nullptr; g_orderIds = w.nAdds; }
     B b(w.nBooks, v.hw + 1, true);
     const Msg* m = w.msgs.data(); const u64* h = v.hnd.data(); size_t n = w.msgs.size();
     for (size_t i = 0; i < w.timedFrom; ++i) apply(b, m[i], h[i]);
@@ -1433,7 +1525,7 @@ template <class B> static void bind(Variant& v) {
     return (t1 - t0) / (double)(n - w.timedFrom);
   };
   v.lat = [&v](const Workload& w, double nsPerTick) {
-    g_orderIds = w.nAdds;
+    if (g_tableLive) { g_slotOf = w.slotOf.data(); g_orderIds = w.nSlots; } else { g_slotOf = nullptr; g_orderIds = w.nAdds; }
     B b(w.nBooks, v.hw + 1, true);
     const Msg* m = w.msgs.data(); const u64* h = v.hnd.data(); size_t n = w.msgs.size();
     for (size_t i = 0; i < w.timedFrom; ++i) apply(b, m[i], h[i]);
@@ -1504,6 +1596,7 @@ int main(int argc, char** argv) {
     else if (a.rfind("timed=", 0) == 0) timed = (size_t)atol(a.c_str() + 6);
     else if (a.rfind("csv=", 0) == 0) csvName = argv[i] + 4;
     else if (a.rfind("churn=", 0) == 0) churn = atof(a.c_str() + 6);
+    else if (a.rfind("table=", 0) == 0) g_tableLive = (a.substr(6) == "live");
     else if (a.rfind("only=", 0) == 0) only = a.substr(5);
     else books.push_back((u32)atoi(a.c_str()));
   }
@@ -1511,14 +1604,16 @@ int main(int argc, char** argv) {
   u64 t0 = __rdtsc(); double a = now_ns();
   while (now_ns() - a < 2e8) {}
   double nsPerTick = (now_ns() - a) / (double)(__rdtsc() - t0);
-  printf("tsc %.3f GHz, %u orders per book, %zu timed messages\n", 1.0 / nsPerTick, perBook, timed);
+  printf("tsc %.3f GHz, %u orders per book, %zu timed messages, table=%s\n", 1.0 / nsPerTick, perBook, timed,
+         g_tableLive ? "live" : "all");
 
   std::vector<double> calC, calM; u64 steal0 = steal_ticks();
   auto calibrate = [&]() { calC.push_back(cal_cpu()); calM.push_back(cal_mem()); };
   for (int i = 0; i < 5; ++i) calibrate();
 
   const char* mixName[4] = {"1-lots", "small", "large", "mixed"};
-  const int R = 5, MAXV = 56;  // raised from 46 for bm256t/bm256tq/rt16tq/bm256i/rt16i (+pfc each)
+  const int R = 5, MAXV = 60;  // raised from 46 for bm256t/bm256tq/rt16tq/bm256i/rt16i (+pfc each),
+                                // then to 60 for bm256d/rt16d (+pfc each)
   FILE* csv = fopen(csvName, "w");
   FILE* bcsv = fopen((std::string(csvName) + ".bins.csv").c_str(), "w");
   fprintf(bcsv, "books,mix,variant,type,size,depth,queue,count,mean,p50,p99\n");
@@ -1593,6 +1688,13 @@ int main(int argc, char** argv) {
       if (want("bm256i+pfc", false)) bind<PFC<BmT<8, false, true, false, false, true>>>(v[NV++]);
       if (want("rt16i", false)) bind<RT16T<false, false, false, true, false, true>>(v[NV++]);
       if (want("rt16i+pfc", false)) bind<PFC<RT16T<false, false, false, true, false, true>>>(v[NV++]);
+      // bm256d, rt16d: deferred merging -- the same half/quarter/eighth trigger as bm256q/rt16q,
+      // but the trigger only prefetches the two neighbours and the node's identity line; the
+      // merge itself runs 8 cancels later, once those lines have arrived.
+      if (want("bm256d", false)) bind<BmT<8, false, true, true, false, false, true>>(v[NV++]);
+      if (want("bm256d+pfc", false)) bind<PFC<BmT<8, false, true, true, false, false, true>>>(v[NV++]);
+      if (want("rt16d", false)) bind<RT16T<false, false, false, true, true, false, true>>(v[NV++]);
+      if (want("rt16d+pfc", false)) bind<PFC<RT16T<false, false, false, true, true, false, true>>>(v[NV++]);
       if (NV == 0) { fprintf(stderr, "no variant matches only=%s\n", only.c_str()); return 1; }
       for (int k = 0; k < NV; ++k) v[k].rec(w);
       std::vector<double> t[MAXV]; OpLat ol[MAXV];
