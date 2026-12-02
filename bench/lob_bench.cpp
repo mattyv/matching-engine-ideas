@@ -16,6 +16,9 @@
 // not leave the book full of quarter-empty nodes. A moved order's handle changes, so these variants keep
 // a loc[] table from external order id to current handle, read on every cancel; classicm pays that same
 // table read as a fair baseline against the linked list.
+// ck8, ck8m (not in the default set): the chunk-and-offset bitmap, Matt's unary bitmap fixed for large
+// orders -- eight 8-bit chunks per node, each with its own 16-bit offset for the chunk's first order.
+// ck8m merges on cancel exactly as bm256m/rt16m do (and their +pfc forms).
 // Needs AVX-512 (BW, VL, VBMI2) and BMI2 for the node variants. See docs/design.md for the layouts.
 
 #include <algorithm>
@@ -945,6 +948,246 @@ template <int SH, bool X, bool M = false> struct BmT {
   }
 };
 
+// ------------------------------------- ck8 (chunk-and-offset bitmap, Matt, 2 Dec 2026)
+// Matt's unary bitmap again, fixed for large orders: the 64-bit bitmap splits into eight 8-bit
+// chunks, each with its own 16-bit offset. A chunk's first order (bit 0) can be any size, carried
+// in its offset; later orders in the same chunk are plain unary, one bit per lot, a set bit ending
+// each order. Worked example, sizes 100, 1, 100, 3: chunk 0 off 99, bits 00000011 (the 100-lot's
+// bit 0, then the 1-lot's bit 1); chunk 1 off 99, bits 00001001 (the second 100-lot's bit 0, then
+// the 3-lot's bit 3). ck8m adds merging, as bm256m and rt16m do.
+template <bool M> struct CK8T {
+  u32* idp(u32 n) { return cold + (size_t)n * 24; }
+  static const char* name() { return M ? "ck8m" : "ck8"; }
+  static constexpr bool MAPPED = M;
+  static constexpr u32 TMASK = (1u << 24) - 1;  // 24 tags per node
+  struct alignas(64) Node { u64 bits; u16 off[8]; u32 next, prev, level, freeTags; u8 tags[24]; };
+  Arena A, C, Aloc; Node* nodes; u32* cold; u32* loc = nullptr; Ladder L_;
+  u32 freeHead = NIL, fresh = 0, cap; u64 cks = 0, totalLots = 0;
+  CK8T(u32 nBooks, u32 capacity, bool touch) : cap(capacity) {
+    static_assert(sizeof(Node) == 64);
+    A.init((size_t)cap * sizeof(Node), touch); C.init((size_t)cap * 24 * 4, touch);
+    nodes = (Node*)A.p; cold = (u32*)C.p; L_.init(nBooks);
+    // ck8m (M): ext-id -> handle table, so a merged-away node's orders can still be found by cancel.
+    if constexpr (M) { Aloc.init((size_t)g_orderIds * 4, touch); loc = (u32*)Aloc.p; }
+  }
+  u32 high_water() const { return fresh; }
+  u64 lots() const { return totalLots; }
+  double mb() const { return fresh * (64.0 + 24 * 4.0) / 1e6; }
+  u32 alloc() {
+    if (freeHead != NIL) { u32 i = freeHead; freeHead = nodes[i].next; return i; }
+    if (fresh >= cap) { fprintf(stderr, "%s pool full\n", name()); exit(1); }
+    return fresh++;
+  }
+  void drop_node(u32 n, Node& N, Level& L) {
+    if (N.prev != NIL) nodes[N.prev].next = N.next; else L.head = N.next;
+    if (N.next != NIL) nodes[N.next].prev = N.prev; else L.tail = N.prev;
+    if (L.head == NIL) L_.clr(N.level);
+    N.next = freeHead; freeHead = n;
+  }
+  static inline u32 sel(u64 bm, u32 r) { return (u32)_tzcnt_u64(_pdep_u64(1ull << r, bm)); }
+  u64 add(u32 g, u32 qty, u32 ext) {
+    Level& L = L_.lv[g]; u32 n = L.tail; L.total += qty; totalLots += qty;
+    if (n != NIL) {
+      Node& N = nodes[n]; u32 cnt = (u32)_mm_popcnt_u64(N.bits);
+      if (cnt < 24) {
+        u32 hb = 64 - (u32)_lzcnt_u64(N.bits);
+        u32 k = (hb - 1) >> 3, used = hb - 8 * k;
+        if (used + qty <= 8) {
+          N.bits |= 1ull << (hb + qty - 1);
+          u32 tag = _tzcnt_u32(N.freeTags); N.freeTags &= N.freeTags - 1;
+          N.tags[cnt] = (u8)tag; idp(n)[tag] = ext;
+          u64 hd = ((u64)n << 5) | tag;
+          if constexpr (M) { loc[ext] = (u32)hd; return ext; }
+          return hd;
+        } else if (k + 1 < 8 && qty <= 65536) {
+          N.off[k + 1] = (u16)(qty - 1);
+          N.bits |= 1ull << (8 * (k + 1));
+          u32 tag = _tzcnt_u32(N.freeTags); N.freeTags &= N.freeTags - 1;
+          N.tags[cnt] = (u8)tag; idp(n)[tag] = ext;
+          u64 hd = ((u64)n << 5) | tag;
+          if constexpr (M) { loc[ext] = (u32)hd; return ext; }
+          return hd;
+        }
+      }
+    }
+    if (qty > 65536) { fprintf(stderr, "%s qty too large\n", name()); exit(1); }
+    u32 m = alloc(); Node& N = nodes[m];
+    N.bits = 1; N.off[0] = (u16)(qty - 1); N.tags[0] = 0; N.freeTags = 0x00FFFFFEu;
+    N.level = g; N.next = NIL; N.prev = n;
+    if (n != NIL) nodes[n].next = m; else { L.head = m; L_.set(g); }
+    L.tail = m; idp(m)[0] = ext;
+    u64 hd = (u64)m << 5;
+    if constexpr (M) { loc[ext] = (u32)hd; return ext; }
+    return hd;
+  }
+  void pfc(u64 h) { if constexpr (M) _mm_prefetch((const char*)(&loc[h]), _MM_HINT_T0); else _mm_prefetch((const char*)(&nodes[(u32)(h >> 5)]), _MM_HINT_T0); }
+  void pfc2(u64 h) { if constexpr (M) _mm_prefetch((const char*)(&nodes[loc[h] >> 5]), _MM_HINT_T0); }
+  void cancel(u64 h) {
+    if constexpr (M) h = loc[h];
+    u32 n = (u32)(h >> 5), tag = (u32)(h & 31);
+    Node& N = nodes[n]; Level& L = L_.lv[N.level];
+    u32 cnt = (u32)_mm_popcnt_u64(N.bits);
+    __m256i row = _mm256_maskz_loadu_epi8(TMASK, N.tags);
+    u32 hits = (u32)_mm256_cmpeq_epi8_mask(row, _mm256_set1_epi8((char)tag)) & ((1u << cnt) - 1);
+    u32 r = _tzcnt_u32(hits);
+    u32 p = sel(N.bits, r);
+    u32 k = p >> 3, j = p & 7;
+    u32 B = (u32)(N.bits >> (8 * k)) & 0xFFu;
+    u32 qty;
+    if (j > 0) {
+      // A later order in the chunk: its size is the gap to the previous set bit in this chunk.
+      u32 below = B & ((1u << j) - 1);
+      u32 pj = 31 - (u32)_lzcnt_u32(below);
+      qty = j - pj;
+      u32 Bp = (B & ((1u << (pj + 1)) - 1)) | ((B >> (j + 1)) << (pj + 1));
+      N.bits = (N.bits & ~(0xFFull << (8 * k))) | ((u64)Bp << (8 * k));
+    } else {
+      // The chunk's first order: its size is the offset. The next order in the chunk, if any,
+      // becomes the new first order; otherwise the whole chunk is removed.
+      qty = (u32)N.off[k] + 1;
+      u32 rest = B & ~1u;
+      if (rest) {
+        u32 j2 = (u32)_tzcnt_u32(rest);
+        N.off[k] = (u16)(j2 - 1);
+        u32 Bp = B >> j2;
+        N.bits = (N.bits & ~(0xFFull << (8 * k))) | ((u64)Bp << (8 * k));
+      } else if (k == 7) {
+        N.bits &= (1ull << 56) - 1;  // top chunk removed, nothing above it to shift down
+      } else {
+        u64 low = N.bits & ((1ull << (8 * k)) - 1);
+        u64 high = N.bits >> (8 * (k + 1));
+        N.bits = low | (high << (8 * k));
+        for (u32 kk = k; kk < 7; ++kk) N.off[kk] = N.off[kk + 1];
+      }
+    }
+    _mm256_mask_storeu_epi8(N.tags, TMASK, _mm256_maskz_compress_epi8(~(1u << r) & TMASK, row));
+    N.freeTags |= 1u << tag; L.total -= qty; totalLots -= qty;
+    if (N.bits == 0) { drop_node(n, N, L); return; }
+    // ck8m only (M): a cancel that leaves the node at most half full tries to pour its orders
+    // into a same-price neighbour, so churn does not leave the book full of quarter-empty nodes.
+    if constexpr (M) { u32 cnt2 = (u32)_mm_popcnt_u64(N.bits); if (cnt2 <= 12) merge_node(n, N, L); }
+  }
+  // Decode a node's orders into sizes, in queue order, by walking its set bits with the chunk/offset
+  // rules: a chunk's first order (bit 0) has size off[k]+1; a later order's size is the gap to the
+  // previous set bit, which is always in the same chunk since chunks occupy strictly increasing,
+  // contiguous bit ranges.
+  static void decode(const Node& N, u32 cnt, u32* sizes) {
+    u64 bm = N.bits; u32 prev = 0;
+    for (u32 r = 0; r < cnt; ++r) {
+      u32 p = (u32)_tzcnt_u64(bm); u32 k = p >> 3, j = p & 7;
+      sizes[r] = (j == 0) ? (u32)N.off[k] + 1 : (p - prev);
+      prev = p; bm &= bm - 1;
+    }
+  }
+  // Lay out sizes[0..cnt) into a fresh (bits, off) image using exactly the add() packing rule: join
+  // the last chunk if the next order fits, else start a new chunk. False if a 9th chunk would be
+  // needed; the caller must leave the destination node untouched in that case.
+  static bool layout(const u32* sizes, u32 cnt, u64& outBits, u16* outOff) {
+    if (cnt == 0) { outBits = 0; return true; }
+    outBits = 1; outOff[0] = (u16)(sizes[0] - 1);
+    for (u32 r = 1; r < cnt; ++r) {
+      u32 qty = sizes[r];
+      u32 hb = 64 - (u32)_lzcnt_u64(outBits);
+      u32 k = (hb - 1) >> 3, used = hb - 8 * k;
+      if (used + qty <= 8) outBits |= 1ull << (hb + qty - 1);
+      else if (k + 1 < 8) { outOff[k + 1] = (u16)(qty - 1); outBits |= 1ull << (8 * (k + 1)); }
+      else return false;
+    }
+    return true;
+  }
+  // After a cancel leaves N at most half full: pour it into prev (append) or next (prepend), whichever
+  // has room, re-laying the combined orders from scratch so bits freed in the middle are reclaimed.
+  // If neither neighbour fits it, re-lay N itself instead. Tags/identities moved to a neighbour take
+  // its lowest free tag; N's own tags never change. Never touches L.total or totalLots.
+  void merge_node(u32 n, Node& N, Level& L) {
+    u32 cN = (u32)_mm_popcnt_u64(N.bits);
+    u32 sizesN[24]; decode(N, cN, sizesN);
+    u8 tagsN[24]; for (u32 r = 0; r < cN; ++r) tagsN[r] = N.tags[r];
+    u32 p = N.prev;
+    if (p != NIL) {
+      Node& Pn = nodes[p]; u32 cP = (u32)_mm_popcnt_u64(Pn.bits);
+      if (cP + cN <= 24) {
+        u32 sizes[24]; decode(Pn, cP, sizes);
+        for (u32 r = 0; r < cN; ++r) sizes[cP + r] = sizesN[r];
+        u64 newBits; u16 newOff[8];
+        if (layout(sizes, cP + cN, newBits, newOff)) {
+          Pn.bits = newBits; for (u32 kk = 0; kk < 8; ++kk) Pn.off[kk] = newOff[kk];
+          for (u32 r = 0; r < cN; ++r) {
+            u32 t = _tzcnt_u32(Pn.freeTags); Pn.freeTags &= Pn.freeTags - 1;
+            Pn.tags[cP + r] = (u8)t;
+            u32 ident = idp(n)[tagsN[r]];
+            idp(p)[t] = ident; loc[ident] = ((u32)p << 5) | t;
+          }
+          drop_node(n, N, L);
+          return;
+        }
+      }
+    }
+    u32 x = N.next;
+    if (x != NIL) {
+      Node& Xn = nodes[x]; u32 cX = (u32)_mm_popcnt_u64(Xn.bits);
+      if (cX + cN <= 24) {
+        u32 sizes[24];
+        for (u32 r = 0; r < cN; ++r) sizes[r] = sizesN[r];
+        decode(Xn, cX, sizes + cN);
+        u64 newBits; u16 newOff[8];
+        if (layout(sizes, cN + cX, newBits, newOff)) {
+          Xn.bits = newBits; for (u32 kk = 0; kk < 8; ++kk) Xn.off[kk] = newOff[kk];
+          u8 tagsX[24]; for (u32 r = 0; r < cX; ++r) tagsX[r] = Xn.tags[r];
+          for (u32 r = 0; r < cN; ++r) {
+            u32 t = _tzcnt_u32(Xn.freeTags); Xn.freeTags &= Xn.freeTags - 1;
+            Xn.tags[r] = (u8)t;
+            u32 ident = idp(n)[tagsN[r]];
+            idp(x)[t] = ident; loc[ident] = ((u32)x << 5) | t;
+          }
+          for (u32 r = 0; r < cX; ++r) Xn.tags[cN + r] = tagsX[r];
+          drop_node(n, N, L);
+          return;
+        }
+      }
+    }
+    // Neither neighbour could take it: re-lay N itself to reclaim bits freed in the middle.
+    u64 newBits; u16 newOff[8];
+    if (layout(sizesN, cN, newBits, newOff)) { N.bits = newBits; for (u32 kk = 0; kk < 8; ++kk) N.off[kk] = newOff[kk]; }
+  }
+  void match(u32 book, u32 Q) {
+    while (Q) {
+      u32 g = L_.best(book); if (g == NIL) break;
+      Level& L = L_.lv[g]; u32 n = L.head; Node& N = nodes[n];
+      const u32* cd = idp(n);
+      u32 took = 0, i = 0;
+      for (;;) {
+        u32 size = (u32)N.off[0] + 1;
+        if (Q >= size) {
+          cks += mix(cd[N.tags[i]]) * size; N.freeTags |= 1u << N.tags[i];
+          Q -= size; took += size; ++i;
+          u32 chunk0 = (u32)(N.bits & 0xFFu), rest = chunk0 & ~1u;
+          if (rest) {
+            // Another order follows in chunk 0: it becomes the new front order.
+            u32 j2 = (u32)_tzcnt_u32(rest);
+            N.off[0] = (u16)(j2 - 1);
+            N.bits = (N.bits & ~0xFFull) | (u64)(chunk0 >> j2);
+          } else {
+            // Chunk 0 is now empty: drop it, and every other chunk moves down one.
+            N.bits >>= 8;
+            for (u32 kk = 0; kk < 7; ++kk) N.off[kk] = N.off[kk + 1];
+          }
+          if (N.bits == 0) break;
+        } else {
+          if (Q) { cks += mix(cd[N.tags[i]]) * Q; N.off[0] -= (u16)Q; took += Q; Q = 0; }
+          break;
+        }
+      }
+      L.total -= took; totalLots -= took;
+      if (N.bits == 0) { drop_node(n, N, L); continue; }
+      if (i) {
+        __m256i row = _mm256_maskz_loadu_epi8(TMASK, N.tags);
+        _mm256_mask_storeu_epi8(N.tags, TMASK, _mm256_maskz_compress_epi8((~0u << i) & TMASK, row));
+      }
+    }
+  }
+};
+
 // ------------------------------------------------------ workload + reference
 // Latency bins (run 7): every message is labelled when it is generated, so latency can be reported
 // by order size and by where the order sits in the book.
@@ -1205,7 +1448,7 @@ int main(int argc, char** argv) {
   for (int i = 0; i < 5; ++i) calibrate();
 
   const char* mixName[4] = {"1-lots", "small", "large", "mixed"};
-  const int R = 5, MAXV = 40;  // raised from 32 for the run-9 merge variants
+  const int R = 5, MAXV = 44;  // raised from 40 for ck8/ck8m
   FILE* csv = fopen(csvName, "w");
   FILE* bcsv = fopen((std::string(csvName) + ".bins.csv").c_str(), "w");
   fprintf(bcsv, "books,mix,variant,type,size,depth,queue,count,mean,p50,p99\n");
@@ -1256,6 +1499,10 @@ int main(int argc, char** argv) {
       if (want("bm256m+pfc", false)) bind<PFC<BmT<8, false, true>>>(v[NV++]);
       if (want("rt16m+pfc", false)) bind<PFC<RT16T<false, false, false, true>>>(v[NV++]);
       if (want("classicm+pfc", false)) bind<PFC<ClassicT<false, true>>>(v[NV++]);
+      if (want("ck8", false)) bind<CK8T<false>>(v[NV++]);
+      if (want("ck8m", false)) bind<CK8T<true>>(v[NV++]);
+      if (want("ck8+pfc", false)) bind<PFC<CK8T<false>>>(v[NV++]);
+      if (want("ck8m+pfc", false)) bind<PFC<CK8T<true>>>(v[NV++]);
       if (NV == 0) { fprintf(stderr, "no variant matches only=%s\n", only.c_str()); return 1; }
       for (int k = 0; k < NV; ++k) v[k].rec(w);
       std::vector<double> t[MAXV]; OpLat ol[MAXV];
