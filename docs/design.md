@@ -159,6 +159,27 @@ Built for classic, `rt16` and `rt8` (`+pfc` also for `rt16t` and `rt8t`).
 
 ## Discussed, not built
 
+- **Gapped zones** (Matt, 2 Dec 2026). A fix for churn that keeps handles valid without an
+  ID table. Number each order by arrival at its level; that number is its handle. A zone is one
+  64-byte line holding up to 16 live orders, packed in queue order, plus a few windows: each
+  window is a bitmap over a short run of arrival numbers, with a gap count to the next window.
+
+  ```
+  arrivals 0..15 at a level, live ones: 2, 3, 9          arrivals 40..47, live: 41
+  window A: start 0, bits ..1100 0000 0010 (2,3,9)       gap 24      window B: bits 0000 0010 (41)
+  packed quantities: q2 q3 q9 q41
+  find order 9: it is in window A, and two live bits sit below it, so it is the third entry.
+  ```
+
+  Cancelling clears a bit and closes the gap in the packed row. When two neighbouring zones fit in
+  one (orders and windows both), they are merged, and nothing outside the level changes because
+  arrival numbers still resolve by counting bits. Finding the zone for an arrival number needs a
+  small per-level directory of zone start numbers.
+  `bench/fill_sim.cpp` models occupancy only: on a fully churned book it holds 10.5 orders per
+  zone with ten 8-number windows (65% full, about 6 bytes per order) against 4.0 for `rt16` today.
+  Speed is unmeasured. If the engine needs an ID table anyway (an order ID that survives a price
+  change), plain merging with a table rewrite reaches the same fill more simply.
+
 - **Tombstone clean-up**: tombstones are now built (`rt8`, above) without any clean-up. A pass
   that moves live orders into fewer nodes would win back the wasted slots, but it changes handles,
   so their ID-map entries need rewriting.

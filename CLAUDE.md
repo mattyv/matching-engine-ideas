@@ -17,6 +17,7 @@ tested and ruled out, and a few early claims were wrong and later corrected.
 | `results/run6` | The bare-metal run: passes, counters, machine details, experiments. |
 | `results/run7` | Bins, mixed sizes, churn test and Google Benchmark output, same machine. |
 | `bench/lob_gbench.cpp` | Google Benchmark front end: warm-up, repetitions, counters over the timed region. |
+| `bench/fill_sim.cpp` | Portable model of node occupancy under churn fixes. No timing; runs on the Mac (build with `-isysroot` of the 26.5 SDK). Reproduces the benchmark's node counts exactly. |
 | `scripts/run_perf.sh` | Runs each variant under `perf stat`. Event names for Intel and AMD. |
 | `scripts/prep_bare_metal.sh`, `run_bare_metal*.sh` | Prepare a rented box and run the whole sequence. |
 | `docs/run6-report.html`, `run6-experiments.html`, `run7-report.html` | The web reports (artifact page bodies, published separately). |
