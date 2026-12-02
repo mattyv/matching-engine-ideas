@@ -23,6 +23,8 @@ tested and ruled out, and a few early claims were wrong and later corrected.
 | `results/run11` | The `bm256` tail cache moved into the level entry (`bm256tl`). |
 | `results/run10` | Where the cancel gap comes from: table for all, prefetch, three passes, churn. |
 | `results/run9` | Everything with an ID table: tail caches, table-only controls, deferred merging, live-sized table. |
+| `include/lob/rt16_book.hpp` | `rt16td` as a standalone header-only C++23 library, configured through one config type. Reviewed, syntax-checked, **not yet run**. |
+| `bench/rt16_book_check.cpp` | Replays the benchmark's workloads through the header (six configs) and compares with the reference. Build: `g++ -O2 -march=native -std=c++23 -Iinclude bench/rt16_book_check.cpp -o rt16_book_check`. |
 | `bench/bitmap_sim.cpp` | Like `fill_sim.cpp`, for bitmap chunk layouts and merge rules; counts failed merge attempts. |
 | `bench/lob_gbench.cpp` | Google Benchmark front end: warm-up, repetitions, counters over the timed region. |
 | `bench/fill_sim.cpp` | Portable model of node occupancy under churn fixes. No timing; runs on the Mac (build with `-isysroot` of the 26.5 SDK). Reproduces the benchmark's node counts exactly. |
