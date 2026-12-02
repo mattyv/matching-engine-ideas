@@ -1692,12 +1692,17 @@ template <class B> static void bind(Variant& v) {
     u64 period = (u64)(1e9 / (nsPerTick * rateHz) + 0.5); if (period < 1) period = 1;
     struct Rec { u64 ticks; u8 type; };
     std::vector<Rec> recs(nTimed);  // value-initialised: zeroed, so touched, before the timed loop
-    u64 maxBacklog = 0; size_t lateCount = 0;
+    u64 maxBacklog = 0, prevArr = 0; size_t lateCount = 0;
     _mm_lfence(); u64 t0 = __rdtsc(); _mm_lfence();
     for (size_t k = 0; k < nTimed; ++k) {
       size_t i = w.timedFrom + k;
       u64 arr = t0 + (k / N) * (u64)N * period;
+      // One plain rdtsc per message: this read is also the previous message's completion time. A
+      // serialised read after every message (lfence) cost about 30 ns and stopped work on one
+      // message overlapping the next, which swamped the 10 to 20 ns being measured (run 13, first try).
       u64 now = __rdtsc();
+      if (k) recs[k - 1].ticks = now - prevArr;
+      prevArr = arr;
       bool late = now >= arr;
       if (!late) { do { now = __rdtsc(); } while (now < arr); } else ++lateCount;  // no pause: it would overshoot the arrival by tens of ns
       // Backlog: every timed message (this one included) whose arrival tick is <= now and that has
@@ -1709,9 +1714,9 @@ template <class B> static void bind(Variant& v) {
       if (backlog > maxBacklog) maxBacklog = backlog;
       load_pf_hook(b, m, h, i, n, w.timedFrom, now, t0, period, N);
       apply(b, m[i], h[i]);
-      _mm_lfence(); u64 end = __rdtsc(); _mm_lfence();
-      recs[k].ticks = end - arr; recs[k].type = (u8)m[i].type;
+      recs[k].type = (u8)m[i].type;
     }
+    recs[nTimed - 1].ticks = __rdtsc() - prevArr;
     keep(b.cks);
     ls.ok = std::string(B::name()) == "noop" || (b.cks == w.refCks && b.lots() == w.refLots);
     ls.n = nTimed; ls.lateFrac = (double)lateCount / (double)nTimed; ls.maxBacklog = maxBacklog;

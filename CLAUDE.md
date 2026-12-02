@@ -17,6 +17,7 @@ tested and ruled out, and a few early claims were wrong and later corrected.
 | `results/run6` | The bare-metal run: passes, counters, machine details, experiments. |
 | `results/run7` | Bins, mixed sizes, churn test and Google Benchmark output, same machine. |
 | `results/run8` | Merging, the chunk-and-offset bitmap and the ID-table control, same machine. |
+| `results/run13` | The load test: arrival-to-completion latency, spaced and in bursts. |
 | `results/run12` | Intel Xeon Gold 6330 at 2.0 GHz: the ranking flips. Counters in `perf/`. |
 | `results/run11` | The `bm256` tail cache moved into the level entry (`bm256tl`). |
 | `results/run10` | Where the cancel gap comes from: table for all, prefetch, three passes, churn. |
@@ -26,7 +27,7 @@ tested and ruled out, and a few early claims were wrong and later corrected.
 | `bench/fill_sim.cpp` | Portable model of node occupancy under churn fixes. No timing; runs on the Mac (build with `-isysroot` of the 26.5 SDK). Reproduces the benchmark's node counts exactly. |
 | `scripts/run_perf.sh` | Runs each variant under `perf stat`. Event names for Intel and AMD. |
 | `scripts/prep_bare_metal.sh`, `run_bare_metal*.sh` | Prepare a rented box and run the whole sequence. |
-| `docs/run6-report.html`, `run6-experiments.html`, `run7-report.html`, `run8-report.html`, `run9-report.html`, `run10-report.html`, `run12-report.html` (runs 11 and 12) | The web reports (artifact page bodies, published separately). |
+| `docs/run6-report.html`, `run6-experiments.html`, `run7-report.html`, `run8-report.html`, `run9-report.html`, `run10-report.html`, `run12-report.html` (runs 11 and 12), `run13-report.html` | The web reports (artifact page bodies, published separately). |
 | `docs/design.md` | Every layout, with byte-level structs. |
 | `docs/findings.md` | What each run showed, what is ruled out, what was corrected. |
 | `docs/next-steps.md` | The plan from here. |
@@ -42,7 +43,9 @@ g++ -O2 -march=native -std=c++20 bench/lob_bench.cpp -o lob_bench
 ```
 
 Options: `per=N` orders per book (default 10000), `timed=N` timed messages (default 2000000),
-`csv=FILE`, `only=LIST|all`, `churn=X` (default 2.0), `table=live` (ID table sized to live orders; default one entry per order ever added). Two size mixes run: large and mixed (an assumed
+`csv=FILE`, `only=LIST|all`, `churn=X` (default 2.0), `table=live` (ID table sized to live orders; default one entry per order ever added),
+`load=1M,10M burst=1,100,1000` (load test: arrival-to-completion latency at fixed arrival rates, evenly
+spaced or in bursts; writes `FILE.load.csv`). Two size mixes run: large and mixed (an assumed
 exchange-like spread); 1-lots and small are retired (start `mixi` at 0 in `main()` to bring them back). The node variants need AVX-512 (BW, VL, VBMI2) and BMI2.
 A full `1 100 500` run of the default set takes about five minutes.
 
@@ -99,7 +102,9 @@ is retired: to bring one back, uncomment its `// retired:` line in `main()`.
   30% as noise. Hot single-book throughput is repeatable to a few percent.
 - Run variants interleaved and report min, median and max, not a single number.
 - Latency must be measured serialised (`lfence; rdtsc; lfence`), and it tells a different story
-  from back-to-back throughput. Report both.
+  from back-to-back throughput. Report both. The exception is the load test, where a serialised
+  read per message costs more than the work (about 30 ns): use one plain `rdtsc` per message and
+  always show the `noop` row beside the results.
 - Keep books realistic: about 10,000 resting orders per book. A 2M-order single book is not real.
 - A write to a cold cache line is cheap (the CPU queues it). A read of one stalls. Count stalled
   reads per message, not lines touched. Getting this wrong produced a bad prediction.
@@ -125,7 +130,7 @@ Concise and punchy. He is a C++ / low-latency engineer with about 20 years in tr
 engineering detail is welcome, but explain new encodings with a small worked example before
 naming them. When he says "diagram time", draw it.
 
-## State of play (2 Dec 2026, after run 12)
+## State of play (2 Dec 2026, after run 13)
 
 Runs 6 to 11 were on bare metal (AMD Threadripper PRO 7965WX, Zen 4, up to 5.36 GHz, 32 MB L3) and
 replace the VM's cold-book answers. **Every figure below is from that one chip unless it says
@@ -171,5 +176,11 @@ otherwise, and run 12 showed the ranking does not carry over to a slow clock.**
 and development, with classic plus the cancel prefetch as the baseline. The staged programme,
 with a gate for each stage, is at the top of `docs/next-steps.md`.
 
-Venues judge engines on variability (see `docs/references.md`). The benchmark does not yet
-measure latency under load, has no modifies and no ID lookup. See `docs/next-steps.md`.
+- **Under load (run 13, AMD only)** classic's slow matches delay what is queued behind them: at 10
+  million messages a second, evenly spaced, the 99% is 3.8 µs for classic and 0.3 for `rt16tb`
+  (4.1 against 0.6 with the table and merging), with level medians. In a quiet market the designs
+  are level and no prefetch is possible. Nothing beyond the 99% discriminates: the machine's own
+  noise floor is about 2.5 µs at 99.9%.
+
+Venues judge engines on variability (see `docs/references.md`). The benchmark still has no modifies.
+The load test has not been run on a slow-clock machine. See `docs/next-steps.md`.

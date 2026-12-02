@@ -14,8 +14,8 @@ stamp "OK: $(grep -c ' OK$' "$OUT/quick_all.txt") rows"
 stamp "reference pass (throughput and one-at-a-time latency), 1 and 500 books"
 taskset -c "$CORE" ./lob_bench 1 500 "only=$SET" "csv=$OUT/ref.csv" > "$OUT/ref.txt" 2>&1 || stamp "ref exited non-zero"
 for nb in 500 1; do
-  stamp "load test, $nb book(s): rates 1M 10M 30M, bursts 1 100 1000"
-  taskset -c "$CORE" ./lob_bench $nb "only=$SET" load=1M,10M,30M burst=1,100,1000 "csv=$OUT/load$nb.csv" > "$OUT/load$nb.txt" 2>&1 || stamp "load $nb exited non-zero"
+  stamp "load test, $nb book(s): rates 1M 10M 20M, bursts 1 100 1000"
+  taskset -c "$CORE" ./lob_bench $nb "only=$SET" load=1M,10M,20M burst=1,100,1000 "csv=$OUT/load$nb.csv" > "$OUT/load$nb.txt" 2>&1 || stamp "load $nb exited non-zero"
   stamp "load $nb: $(grep -c MISMATCH "$OUT/load$nb.txt") mismatches"
 done
 stamp "RUN13 DONE"

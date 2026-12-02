@@ -797,6 +797,52 @@ Intel counters, whole process at 500 books net of `noop` (billions; misses in mi
 
 Cost: about $0.74 shown at deletion (server 1081587, up 11:03 to 11:53 UTC).
 
+## Run 13: latency under load (2 Dec 2026)
+
+The first load test (stage 0). New mode in the benchmark: `load=RATES burst=SIZES` replays the timed
+messages against an arrival schedule and records arrival-to-completion time, so queueing counts. The
+cancel prefetch fires only for messages that have already arrived. AMD Threadripper PRO 7965WX,
+500 books and 1 book, mixed sizes, 2 million messages, one pass. All variants matched the reference.
+Web report: https://claude.ai/artifact/P9wESuCZXfw2CKTBCTpk2G
+
+Measured, 500 books, mixed, ns (50% / 99% / 99.9%), evenly spaced:
+
+| | 1M/s | 10M/s | 20M/s |
+|---|---|---|---|
+| `noop` (harness) | 17 / 37 / 2513 | 17 / 30 / 2811 | 10 / 30 / 3505 |
+| `classic+pfc` | 31 / 266 / 3810 | 29 / 3793 / 8119 | 80 / 6600 / 11127 |
+| `rt16tb+pfc` | 30 / 206 / 2697 | 26 / 312 / 3542 | 30 / 901 / 4146 |
+| `bm256tl+pfc` | 36 / 253 / 3009 | 30 / 378 / 3905 | 40 / 951 / 4336 |
+| `classicm+pfc` | 33 / 373 / 4042 | 48 / 4085 / 8658 | 260 / 7441 / 12789 |
+| `rt16i+pfc` | 41 / 335 / 2678 | 45 / 559 / 4136 | 200 / 1362 / 4657 |
+| `rt16td+pfc` | 37 / 329 / 2929 | 47 / 591 / 4069 | 240 / 1382 / 4557 |
+| `bm256d+pfc` | 46 / 333 / 2725 | 66 / 604 / 4071 | 250 / 1582 / 4967 |
+
+Bursts at 10M/s, µs (50% / 99%): bursts of 100: `noop` 0.44 / 0.87, `classic+pfc` 1.23 / 6.52,
+`rt16tb+pfc` 1.12 / 2.91, `classicm+pfc` 1.52 / 6.90, `rt16td+pfc` 1.53 / 3.45. Bursts of 1,000:
+`noop` 4.2 / 8.4, `classic+pfc` 12.8 / 32.0, `rt16tb+pfc` 10.2 / 20.9, `bm256tl+pfc` 11.9 / 24.7,
+`classicm+pfc` 15.3 / 36.6, `rt16i+pfc` 13.8 / 28.7, `rt16td+pfc` 14.7 / 29.8, `bm256d+pfc` 15.5 / 31.4.
+One hot book, bursts of 1,000 at 10M/s: `classic+pfc` 5.8 / 11.9, `rt16tb+pfc` 7.2 / 14.5.
+
+- **Under load classic's sweeps delay what is queued behind them.** At 10M/s spaced the 99% is
+  3.8 µs for classic and 0.3 for `rt16tb`, with the same median. With the table: 4.1 against 0.6.
+- **Quiet market (1M/s spaced, no prefetch possible)**: medians level; node 99% a little lower;
+  match 99% about 630 ns against 2,900.
+- **Bursts**: table-free node designs clear a burst of 1,000 about 20% sooner than classic and have
+  two thirds of its 99%. With the table and merging the median is level with `classicm` and the 99%
+  about 20% lower.
+- **Hot single book**: classic clears bursts soonest.
+- **Noise floor**: `noop`'s own 99.9% is about 2.5 µs and its worst 9 to 17 µs (the machine, not the
+  book), so nothing beyond the 99% discriminates here.
+
+Method notes: the first attempt took a serialised timestamp (`lfence; rdtsc; lfence`) after every
+message. That cost about 30 ns per message, more than the work, and capped every variant near 30M/s.
+Replaced with one plain `rdtsc` per message (the read at the start of a message is the previous
+message's completion); the harness now costs 8 to 17 ns. First-try files: `results/run13/first_try`.
+Not yet run on the slow-clock Intel machine. One pass, one seed, synthetic arrivals.
+
+Cost: $1.96 shown at deletion (server 1081658, up 12:28 to 12:58 UTC).
+
 ## Why classic is hard to beat
 
 A classic cancel touches the order, both neighbours and the level, but only the order is a read

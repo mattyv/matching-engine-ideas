@@ -18,6 +18,14 @@ Each stage states what it is testing, the change, the gate it has to pass, and w
 | 5. Hot path | How close to classic on one book? | Cut instructions and branch misses at node boundaries, guided by the Google Benchmark counters. | Within 20% of classic on a hot book. | Open-ended; stop when a week adds nothing. |
 | 6. Portability | Does it run without AVX-512? | AVX2 versions of the row operations. | Correct, and within 15% of the AVX-512 version. | Never required for research; required to ship. |
 
+**After run 13.** The load test exists and shows the tail advantage is real on the AMD machine.
+Next, in order:
+
+1. **Run the load test on the slow-clock Intel machine.** Throughput flipped there; the tail may not.
+2. **Cut instructions in `rt16` and `bm256`** (from run 12).
+3. **More realistic arrivals** (random gaps, bursts of varying size) and more than one pass and seed.
+4. **Modifies** (stage 3).
+
 **After run 12.** On a 2.0 GHz Intel Xeon classic wins or ties on throughput. Next, in order:
 
 1. **Cut instructions in `rt16` and `bm256`** (stage 5, now first). Start from the Intel counters:
