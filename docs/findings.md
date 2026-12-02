@@ -707,6 +707,44 @@ ahead.
 
 Cost: $1.96 shown at deletion (server 1081532, up 09:07 to 10:05 UTC).
 
+## Run 11: a tail cache for bm256 that does not cost the cancel (2 Dec 2026)
+
+Same machine model (Chicago unit). Two fixes for `bm256t`'s slower cancel, measured apart: `bm256ts`
+(side array, upkeep is a store to a branch-free selected address, no load) and `bm256tl` (cache inside
+a 32-byte level entry, same store). The pruned file ran: 33 variants, large and mixed mixes only. All
+matched the reference (132 of 132 rows). Three passes (spread mostly under 2.5%), one at `churn=10`.
+
+Measured, 500 books, mixed sizes, cancel prefetch, median of three; ns per message net of `noop`:
+
+| | ns/msg | Add | Cancel | Cancel p99 | Match | ns/msg, large mix |
+|---|---|---|---|---|---|---|
+| `classic+pfc` | 15.0 | 15.0 | 12.9 | 110 | 124 | 11.8 |
+| `bm256+pfc` | 11.3 | 24.9 | 15.0 | 60 | 62 | 10.9 |
+| `bm256t+pfc` (side array, blend) | 13.6 | 17.2 | 19.6 | 120 | 65 | 13.3 |
+| `bm256ts+pfc` (side array, store only) | 13.0 | 17.7 | 19.9 | 120 | 65 | 12.3 |
+| `bm256tl+pfc` (in the level entry) | 11.1 | 16.8 | 16.8 | 70 | 65 | 10.7 |
+| `rt16+pfc` | 10.5 | 24.9 | 13.4 | 50 | 67 | 9.4 |
+| `rt16tb+pfc` | 10.1 | 16.1 | 14.0 | 50 | 65 | 9.1 |
+| `classicm+pfc` | 21.2 | 17.0 | 16.2 | 120 | 135 | 17.7 |
+| `bm256d+pfc` | 19.5 | 28.0 | 20.9 | 140 | 65 | 19.8 |
+| `bm256td+pfc` | 20.1 | 18.4 | 23.6 | 150 | 67 | 20.2 |
+| `bm256tsd+pfc` | 20.1 | 19.0 | 24.2 | 150 | 67 | 20.3 |
+| `bm256tld+pfc` | 20.1 | 17.5 | 23.5 | 150 | 67 | 19.9 |
+| `rt16d+pfc` | 19.1 | 29.0 | 19.9 | 100 | 66 | 19.2 |
+| `rt16td+pfc` | 18.7 | 20.4 | 21.2 | 110 | 66 | 18.6 |
+
+- **Without the table, the in-level cache works**: `bm256tl` has the fast add (16.8 against 24.9) with
+  throughput no worse than plain `bm256` (11.1 against 11.3). The side array was the problem; removing
+  the load alone (`ts`) recovers only a little. Stage 1's gate is met for both designs (`rt16tb` too:
+  10.1 against 10.5).
+- **With the table and deferred merging it made no difference**: `td`, `tsd` and `tld` are all 20.1,
+  behind `bm256d` at 19.5. The tail cache still costs the merged `bm256` about 2.5 ns per cancel.
+  Cause not found.
+- **Classic leads the merged designs on the large mix** (17.7 against 18.6 to 20.3), as in run 10.
+- Retired after this run: `bm256t`, `bm256ts`, `bm256tsd`.
+
+Cost: $1.96 shown at deletion (server 1081580, up 10:47 to 11:21 UTC).
+
 ## Why classic is hard to beat
 
 A classic cancel touches the order, both neighbours and the level, but only the order is a read

@@ -11,12 +11,13 @@ tested and ruled out, and a few early claims were wrong and later corrected.
 
 | Path | What |
 |---|---|
-| `bench/lob_bench.cpp` | The benchmark, one file. 33 variants active; 39 retired ones are commented out where they are registered (`// retired:`) and their code is still in the file. Also writes latency bins. |
+| `bench/lob_bench.cpp` | The benchmark, one file. 27 variants active; 45 retired ones are commented out where they are registered (`// retired:`) and their code is still in the file. Also writes latency bins. |
 | `bench/history/` | Earlier versions (1 to 5), kept so old results can be reproduced. |
 | `results/run1` to `run5` | CSV and raw output of the VM runs. |
 | `results/run6` | The bare-metal run: passes, counters, machine details, experiments. |
 | `results/run7` | Bins, mixed sizes, churn test and Google Benchmark output, same machine. |
 | `results/run8` | Merging, the chunk-and-offset bitmap and the ID-table control, same machine. |
+| `results/run11` | The `bm256` tail cache moved into the level entry (`bm256tl`). |
 | `results/run10` | Where the cancel gap comes from: table for all, prefetch, three passes, churn. |
 | `results/run9` | Everything with an ID table: tail caches, table-only controls, deferred merging, live-sized table. |
 | `bench/bitmap_sim.cpp` | Like `fill_sim.cpp`, for bitmap chunk layouts and merge rules; counts failed merge attempts. |
@@ -62,8 +63,8 @@ A full `1 100 500` run of the default set takes about five minutes.
 ## Variant names in the code
 
 Active (2 Dec 2026): `noop`, `classic`, `classicm`, `rt16`, `rt16i`, `rt16d`, `rt16td`, `bm256`, `bm256i`,
-`bm256d`, `bm256td`, each with `+pfc`, plus the `bm256` tail-cache candidates run 11 is deciding between
-(`bm256t`, `bm256ts`, `bm256tl`, `bm256tsd`, `bm256tld`) and `rt16tb`. Everything else in the table below
+`bm256d`, `bm256td`, each with `+pfc`, plus `bm256tl` (tail cache inside a 32-byte level entry, run 11's winner),
+`bm256tld` and `rt16tb`. Everything else in the table below
 is retired: to bring one back, uncomment its `// retired:` line in `main()`.
 
 | Name | Design |

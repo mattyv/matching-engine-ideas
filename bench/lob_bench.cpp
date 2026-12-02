@@ -1737,8 +1737,8 @@ int main(int argc, char** argv) {
       // retired: if (want("ck8q+pfc", false)) bind<PFC<CK8T<true, true>>>(v[NV++]);
       // bm256t, bm256tq, rt16tq: a level-side tail cache (bm256's own; rt16's TC+BF) so add() never
       // reads the tail node, bm256tq/rt16tq combined with the ID table and merging (M, Q).
-      if (want("bm256t", false)) bind<BmT<8, false, false, false, true>>(v[NV++]);
-      if (want("bm256t+pfc", false)) bind<PFC<BmT<8, false, false, false, true>>>(v[NV++]);
+      // retired: if (want("bm256t", false)) bind<BmT<8, false, false, false, true>>(v[NV++]);
+      // retired: if (want("bm256t+pfc", false)) bind<PFC<BmT<8, false, false, false, true>>>(v[NV++]);
       // retired: if (want("bm256tq", false)) bind<BmT<8, false, true, true, true>>(v[NV++]);
       // retired: if (want("bm256tq+pfc", false)) bind<PFC<BmT<8, false, true, true, true>>>(v[NV++]);
       // retired: if (want("rt16tq", false)) bind<RT16T<false, true, true, true, true>>(v[NV++]);
@@ -1764,14 +1764,14 @@ int main(int argc, char** argv) {
       // bm256ts, bm256tl: bm256t's tail cache with the cancel upkeep's load removed -- bm256ts
       // stores to a branch-free selected address in the side array (SEL), bm256tl moves the cache
       // into the level entry so the store lands on a line cancel already touches (LIN).
-      if (want("bm256ts", false)) bind<BmT<8, false, false, false, true, false, false, true>>(v[NV++]);
-      if (want("bm256ts+pfc", false)) bind<PFC<BmT<8, false, false, false, true, false, false, true>>>(v[NV++]);
+      // retired: if (want("bm256ts", false)) bind<BmT<8, false, false, false, true, false, false, true>>(v[NV++]);
+      // retired: if (want("bm256ts+pfc", false)) bind<PFC<BmT<8, false, false, false, true, false, false, true>>>(v[NV++]);
       if (want("bm256tl", false)) bind<BmT<8, false, false, false, true, false, false, false, true>>(v[NV++]);
       if (want("bm256tl+pfc", false)) bind<PFC<BmT<8, false, false, false, true, false, false, false, true>>>(v[NV++]);
       // bm256tsd, bm256tld: bm256ts/bm256tl combined with the ID table, merging and deferred
       // merging, as bm256td is to bm256t.
-      if (want("bm256tsd", false)) bind<BmT<8, false, true, true, true, false, true, true>>(v[NV++]);
-      if (want("bm256tsd+pfc", false)) bind<PFC<BmT<8, false, true, true, true, false, true, true>>>(v[NV++]);
+      // retired: if (want("bm256tsd", false)) bind<BmT<8, false, true, true, true, false, true, true>>(v[NV++]);
+      // retired: if (want("bm256tsd+pfc", false)) bind<PFC<BmT<8, false, true, true, true, false, true, true>>>(v[NV++]);
       if (want("bm256tld", false)) bind<BmT<8, false, true, true, true, false, true, false, true>>(v[NV++]);
       if (want("bm256tld+pfc", false)) bind<PFC<BmT<8, false, true, true, true, false, true, false, true>>>(v[NV++]);
       if (NV == 0) { fprintf(stderr, "no variant matches only=%s\n", only.c_str()); return 1; }
