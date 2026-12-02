@@ -58,9 +58,10 @@ static std::vector<RO> o;  // every order ever added; qty is what is left of it
 struct Policy {
   std::string name; u32 W, C, offMax, T, minDiv;  // minDiv 0 = wait for empty; else merge when at most 1/minDiv used
   bool repack = false;  // true: compact by re-laying chunks greedily, instead of just concatenating chunk lists
+  bool quiet = false;   // true: gate on exact T/2, T/4, T/8 occupancy instead of "at most 1/minDiv used"
   struct Node { u32 prev = NIL, next = NIL, level = 0, orders = 0; std::vector<std::vector<u32>> ch; };
   std::vector<Node> nodes; std::vector<u32> freeList, head, tail, nodeOf;
-  u64 inUse = 0, moved = 0, events = 0, removes = 0, maxBurst = 0;
+  u64 inUse = 0, moved = 0, events = 0, removes = 0, maxBurst = 0, attempts = 0, probes = 0;
   Policy(std::string n, u32 w, u32 c, u32 om, u32 t, u32 md) : name(std::move(n)), W(w), C(c), offMax(om), T(t), minDiv(md) {}
   void init(size_t levels) { head.assign(levels, NIL); tail.assign(levels, NIL); }
   u32 cost(u32 firstQty) const { return 1 + (firstQty - 1) / offMax; }  // chunks one leading order needs
@@ -118,20 +119,34 @@ struct Policy {
       if (hit) { if (v.empty()) N.ch.erase(N.ch.begin() + (long)c); break; }
     }
     if (--N.orders == 0) { drop(n); return; }
-    if (!minDiv || N.orders * minDiv > T) return;                            // still more than 1/minDiv used
-    if (!repack && chunks(N) * minDiv > C) return;                           // (chunk count only matters without repack)
-    u32 p = N.prev, x = N.next;
-    if (p != NIL && fits(nodes[p], N)) {
-      for (auto& c : N.ch) for (u32 q : c) nodeOf[q] = p;
-      if (repack) nodes[p].ch = layout(flatten(nodes[p], &N));
-      else for (auto& c : N.ch) nodes[p].ch.push_back(std::move(c));
-      nodes[p].orders += N.orders; burst(N.orders); drop(n);
-    } else if (x != NIL && fits(N, nodes[x])) {
-      for (auto& c : N.ch) for (u32 q : c) nodeOf[q] = x;
-      if (repack) nodes[x].ch = layout(flatten(N, &nodes[x]));
-      else { auto& xc = nodes[x].ch; xc.insert(xc.begin(), N.ch.begin(), N.ch.end()); }
-      nodes[x].orders += N.orders; burst(N.orders); drop(n);
-    } else if (repack) {
+    if (!minDiv) return;                                                     // merging disabled
+    if (quiet) {                                                             // calmer trigger: exact T/2, T/4, T/8 only
+      if (N.orders != T / 2 && N.orders != T / 4 && N.orders != T / 8) return;
+    } else {
+      if (N.orders * minDiv > T) return;                                    // still more than 1/minDiv used
+      if (!repack && chunks(N) * minDiv > C) return;                        // (chunk count only matters without repack)
+    }
+    ++attempts;
+    u32 p = N.prev, x = N.next; bool absorbed = false;
+    if (p != NIL) {
+      ++probes;
+      if (fits(nodes[p], N)) {
+        for (auto& c : N.ch) for (u32 q : c) nodeOf[q] = p;
+        if (repack) nodes[p].ch = layout(flatten(nodes[p], &N));
+        else for (auto& c : N.ch) nodes[p].ch.push_back(std::move(c));
+        nodes[p].orders += N.orders; burst(N.orders); drop(n); absorbed = true;
+      }
+    }
+    if (!absorbed && x != NIL) {
+      ++probes;
+      if (fits(N, nodes[x])) {
+        for (auto& c : N.ch) for (u32 q : c) nodeOf[q] = x;
+        if (repack) nodes[x].ch = layout(flatten(N, &nodes[x]));
+        else { auto& xc = nodes[x].ch; xc.insert(xc.begin(), N.ch.begin(), N.ch.end()); }
+        nodes[x].orders += N.orders; burst(N.orders); drop(n); absorbed = true;
+      }
+    }
+    if (!absorbed && repack) {
       N.ch = layout(flatten(N));   // neither neighbour can take it; just repack this node's own chunks
     }
   }
@@ -157,6 +172,12 @@ int main(int argc, char** argv) {
     if (l.W > 1) {
       pol.emplace_back(std::string(l.n) + ", merge+repack", l.W, l.C, l.om, l.T, 2u);
       pol.back().repack = true;
+    }
+    pol.emplace_back(std::string(l.n) + ", merge quiet", l.W, l.C, l.om, l.T, 2u);
+    pol.back().quiet = true;
+    if (l.W > 1) {
+      pol.emplace_back(std::string(l.n) + ", merge+repack quiet", l.W, l.C, l.om, l.T, 2u);
+      pol.back().repack = true; pol.back().quiet = true;
     }
   }
   size_t G = (size_t)nBooks * P; for (auto& p : pol) p.init(G);
@@ -208,11 +229,13 @@ int main(int argc, char** argv) {
 
   const char* mixName[4] = {"1-lots", "small", "large", "mixed"};
   printf("books=%u mix=%s churn=%.0f  live orders=%zu   (every node is 64 bytes)\n", nBooks, mixName[mix], churn, live.size());
-  printf("  %-48s %11s %10s %12s %14s %9s\n", "layout", "orders/node", "bytes/ord", "moved/remove", "merge every", "max moved");
+  printf("  %-56s %11s %10s %12s %14s %9s %11s %13s\n", "layout", "orders/node", "bytes/ord", "moved/remove",
+         "merge every", "max moved", "tries/remove", "probes/remove");
   for (auto& p : pol) {
     double opn = (double)live.size() / (double)p.inUse;
-    printf("  %-48s %11.2f %10.1f %12.3f %14s %9llu\n", p.name.c_str(), opn, 64.0 / opn, (double)p.moved / (double)p.removes,
-           p.events ? (std::to_string(p.removes / p.events) + " removes").c_str() : "-", (unsigned long long)p.maxBurst);
+    printf("  %-56s %11.2f %10.1f %12.3f %14s %9llu %11.3f %13.3f\n", p.name.c_str(), opn, 64.0 / opn, (double)p.moved / (double)p.removes,
+           p.events ? (std::to_string(p.removes / p.events) + " removes").c_str() : "-", (unsigned long long)p.maxBurst,
+           (double)p.attempts / (double)p.removes, (double)p.probes / (double)p.removes);
   }
   return 0;
 }
