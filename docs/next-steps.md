@@ -14,9 +14,19 @@ Each stage states what it is testing, the change, the gate it has to pass, and w
 | 1. Add path | Can a node add be a pure write without costing throughput? | Branch-free tail cache on `rt16` (`rt16tb`, written, untested) and `bm256`. | Add mean within 1 ns of classic at 500 books, throughput no worse than without the cache. | The cache still costs more than 5% throughput. |
 | 2. Any order size | Can they take 32-bit quantities? | An oversize path: an order too big for a node's row gets a node to itself with a wide quantity. Time that path. | Correct on a power-law size mix; no slowdown on ordinary orders. | Oversize orders are common enough to dominate. |
 | 3. Modifies | Do they support real order handling? | Quantity-down in place (keeps priority). Anything else as remove and re-append under the same ID. | Matches the reference model with modifies in the mix. | Not optional. |
-| 4. Churn | Can fill stay high all day? | Three candidates, compared for fill in `bench/fill_sim.cpp` (25% today; 68% merging at half; 65% gapped zones; 82% slot reuse): merge sparse neighbours and re-point the moved orders' ID-map entries; gapped zones, where the handle is the arrival number and merges need no table (see `docs/design.md`); or reuse freed slots and keep arrival order in a stamp. Build each small and compare speed and tail. | Orders per node holds at `churn=50`; cold lead over classic no smaller than at default churn; no message slower than a sweep. | Both cost the tail what they save in footprint. |
+| 4. Churn (run 8: merging tried and rejected, see below) | Can fill stay high all day? | Three candidates, compared for fill in `bench/fill_sim.cpp` (25% today; 68% merging at half; 65% gapped zones; 82% slot reuse): merge sparse neighbours and re-point the moved orders' ID-map entries; gapped zones, where the handle is the arrival number and merges need no table (see `docs/design.md`); or reuse freed slots and keep arrival order in a stamp. Build each small and compare speed and tail. | Orders per node holds at `churn=50`; cold lead over classic no smaller than at default churn; no message slower than a sweep. | Both cost the tail what they save in footprint. |
 | 5. Hot path | How close to classic on one book? | Cut instructions and branch misses at node boundaries, guided by the Google Benchmark counters. | Within 20% of classic on a hot book. | Open-ended; stop when a week adds nothing. |
 | 6. Portability | Does it run without AVX-512? | AVX2 versions of the row operations. | Correct, and within 15% of the AVX-512 version. | Never required for research; required to ship. |
+
+**After run 8.** Merging with an ID table holds fill but loses on speed, because every cancel
+reads the table first. What is left for stage 4, in order:
+
+1. **Reuse freed slots in place** (no order ever moves, so no table). `bench/fill_sim.cpp` puts it
+   at 82% full. Physical queue order is lost, so matching needs a stamp per order.
+2. **A realistic table.** Size it to live orders (about 20 MB at 500 books, not 68) and retest
+   `classicm` and the `q` variants. If the table is cheap at that size, merging is back in play.
+3. **Gapped zones** (`docs/design.md`): arrival-number handles, so nodes can merge with no table.
+4. **Remember failed merge attempts** if merging survives step 2.
 
 Order matters: stage 0 first, because the reason to prefer these designs is the tail and the tail
 has not been measured under load. Stages 1 to 3 are small. Stage 4 is the real research.

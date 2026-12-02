@@ -41,6 +41,9 @@ workload in every run.
 | Cold, cancel latency | Running totals about 30% quicker; level once the target is prefetched | High |
 | Prefetching the cancel target | Nearly free hot; 25 to 30% less time per message cold, for every design | Medium |
 | Churn | Five times the churn halves the node designs' cold lead; classic is unaffected (run 7) | Medium |
+| Merging nodes | Holds memory flat under churn but needs an ID table that costs more than it saves (run 8) | High |
+| ID-to-location table | Costs classic 12 ns per message at 500 books, 6 with prefetch (run 8) | Medium |
+| Chunk-and-offset bitmap | Correct and dense; slower than `bm256` and `rt16` (run 8) | Medium |
 | What drives latency | Queue position and orders swept, not order size (run 7) | High |
 | Match tail | Classic's p99 is about five times the contiguous designs' at 500 books (run 7) | Medium |
 | Memory | Node designs use under half of classic's at default churn; the gap closes with churn | High |
@@ -484,6 +487,110 @@ library prints `ns_per_msg` with an "s" suffix; the number is nanoseconds.
 **Not measured**: latency at a fixed arrival rate or under bursts, p99.9 and max, modifies, an
 order-ID lookup in the path, and more than one level of extra churn.
 
+### Run 8 (`results/run8`) - merging, the chunk-and-offset bitmap, and what the ID table costs
+
+Same machine and prep as runs 6 and 7, rented for about 100 minutes on 2 Dec 2026. All 40
+variants matched the reference on all four size mixes (320 of 320 rows). The new variants were
+written without being runnable locally; that check is what establishes they are correct.
+
+New variants (layouts in `docs/design.md`):
+
+- **`bm256m`, `rt16m`**: when a cancel leaves a node half empty or less and it fits with a
+  neighbour at the same level, the two are poured together. A moved order gets a new node and
+  tag, so these keep an ID-to-location table; add returns the order id and cancel reads the table
+  first.
+- **`bm256q`, `rt16q`, `ck8q`**: the same with a calmer trigger. A node tries to merge only when
+  its count hits exactly a half, a quarter or an eighth.
+- **`classicm`**: classic with the same table and no merging. The control.
+- **`ck8`, `ck8m`**: Matt's chunk-and-offset bitmap, without and with merging.
+
+**Throughput**, median ns per message, one pass, all from one build (`results/run8/quiet`):
+
+| Mixed sizes | classic | classicm | bm256 | bm256m | bm256q | rt16 | rt16m | rt16q | ck8 | ck8m | ck8q |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 book | 5.1 | 5.7 | 8.4 | 10.6 | 10.6 | 7.9 | 9.8 | 9.9 | 13.3 | 26.6 | 19.3 |
+| 100 books | 11.8 | 22.6 | 10.6 | 18.5 | 16.7 | 9.9 | 16.8 | 17.5 | 16.2 | 34.8 | 24.8 |
+| 500 books | 24.6 | 36.9 | 19.1 | 38.3 | 38.3 | 17.6 | 36.9 | 36.9 | 25.3 | 57.8 | 46.9 |
+| 500 books, 5x churn | 23.7 | 36.1 | 22.1 | 37.9 | 38.1 | 20.2 | 37.3 | 37.7 | 28.0 | 57.1 | 46.6 |
+
+| Mixed sizes, with prefetch | classic+pfc | classicm+pfc | bm256+pfc | bm256q+pfc | rt16+pfc | rt16q+pfc | ck8+pfc | ck8q+pfc |
+|---|---|---|---|---|---|---|---|---|
+| 1 book | 5.4 | 5.8 | 8.4 | 9.9 | 8.0 | 9.9 | 13.4 | 18.9 |
+| 100 books | 10.4 | 16.1 | 10.3 | 14.0 | 10.0 | 14.8 | 15.5 | 21.9 |
+| 500 books | 18.0 | 24.0 | 14.0 | 24.0 | 13.4 | 24.5 | 19.3 | 30.7 |
+| 500 books, 5x churn | 17.0 | 23.1 | 15.7 | 23.5 | 14.7 | 24.1 | 20.0 | 29.6 |
+
+Two passes of the main set differed by 0.4% typically and 7.5% at worst; the two builds agree to
+1.0% typically.
+
+**Memory and node fill:**
+
+| 500 books, mixed | bm256 | bm256m | bm256q | rt16 | rt16m | rt16q | ck8 | ck8m | ck8q |
+|---|---|---|---|---|---|---|---|---|---|
+| MB, normal churn | 67 | 53 | 54 | 75 | 58 | 59 | 71 | 53 | 57 |
+| MB, 5x churn | 117 | 53 | 55 | 125 | 58 | 60 | 127 | 53 | 57 |
+| Orders per node, normal | 10.7 | 13.6 | 13.2 | 8.6 | 11.1 | 10.8 | 11.3 | 15.0 | 14.1 |
+| Orders per node, 5x churn | 6.2 | 13.6 | 13.2 | 5.1 | 11.1 | 10.8 | 6.3 | 15.0 | 14.1 |
+
+Merging holds memory and fill flat under five times the churn, where the unmerged designs nearly
+double. `bench/bitmap_sim.cpp` predicted the merged node counts to within a few percent before
+the server was rented.
+
+**Latency:**
+
+| 500 books, mixed, mean ns net of harness | Add | Cancel | Match |
+|---|---|---|---|
+| classic | 14.6 | 60.5 | 119.9 |
+| classicm | 14.6 | 112.7 | 124.1 |
+| classic+pfc | 15.5 | 13.7 | 122.2 |
+| classicm+pfc | 16.1 | 15.8 | 126.0 |
+| bm256 | 23.2 | 50.6 | 58.6 |
+| bm256q | 25.8 | 110.9 | 60.9 |
+| bm256+pfc | 24.0 | 16.5 | 59.9 |
+| bm256q+pfc | 27.7 | 27.3 | 61.9 |
+| rt16 | 23.6 | 41.3 | 64.3 |
+| rt16q | 28.4 | 104.0 | 66.2 |
+| ck8 | 25.1 | 51.8 | 59.5 |
+| ck8q | 28.3 | 123.1 | 60.7 |
+
+**Counters** (whole process, all four mixes, net of `noop`):
+
+| Per message, 500 books | Instructions | Cycles | Fills from L3 | Reads from DRAM |
+|---|---|---|---|---|
+| classic | 33 | 95 | 1.21 | 0.55 |
+| classicm | 36 | 145 | 1.30 | 0.74 |
+| bm256 | 74 | 77 | 1.98 | 0.14 |
+| bm256m | 85 | 149 | 2.20 | 0.41 |
+| rt16m | 78 | 149 | 1.92 | 0.38 |
+| ck8 | 85 | 100 | 1.96 | 0.18 |
+| ck8m | 195 | 262 | 2.23 | 0.51 |
+
+What it shows:
+
+- **The ID table is the cost, not the merging.** Classic goes from 24.6 to 36.9 at 500 books
+  just from the table, and its mean cancel from 60 to 113 ns: one more cold read, in series
+  with the read of the order. The merging designs land in the same place as `classicm`.
+- **Merging loses even under churn.** At five times the churn `bm256` runs 22.1 unmerged and
+  38.1 merged; `rt16` 20.2 and 37.7. Halving the memory did not buy the table back.
+- **The calmer trigger makes no difference to `bm256` and `rt16`** at 500 books, and takes `ck8`
+  from 57.8 to 46.9. The model (after it was taught to count failed attempts) says about nine
+  eager attempts in ten fail; the calmer rule halves the attempts for about 5% of the fill.
+- **Prefetch hides the table for classic** (cancel 14 against 16 ns) **and only partly for the
+  node designs** (16 against 27). The prefetch of the node can only start once the table
+  entry has arrived.
+- **The plain node designs keep a smaller lead under churn**: `rt16` over classic by 15%
+  without prefetch and 14% with it; `bm256` by 7% and 7%.
+- **`ck8` is correct and dense but slow.** Most orders per node of the three, level with classic
+  on throughput at 500 books, behind `bm256` and `rt16`, about 85 instructions per message.
+- **On a hot book merging is pure overhead**: `bm256` 8.4, `bm256q` 10.6; classic 5.1.
+
+Caveats: the table here has an entry for every order ever added (about 68 MB at 500 books), so
+nearly every lookup misses. A table sized to live orders would be about 20 MB and cheaper; that
+was not tested. The churn and calmer-rule figures are one pass. One extra churn level only.
+
+Billing note: Cherry's usage figure doubled some hours after runs 6 and 7 ($5.88 became $11.76
+with nothing running). Not explained. Budget on about $4 per server-hour until it is.
+
 ## Why classic is hard to beat
 
 A classic cancel touches the order, both neighbours and the level, but only the order is a read
@@ -500,6 +607,8 @@ node add had to read the tail node first. The tail cache removes that read.
 - Beating classic on a hot single book. Run 6 widened the gap and put it down to instruction
   count and branch misses at node boundaries.
 - A smaller classic order as a way to match the node designs at 500 books (`classic16`, run 6).
+- Merging nodes with a table rewrite as the churn fix (run 8). It fixes memory and loses on
+  speed. Still open in a form that needs no table.
 - Whole-row vector stores on add as a fix for the hot-book gap (run 6).
 - "Cold identity line" as the cause of slow adds. Moving identities into the node did nothing.
 - One cache line versus two as a meaningful difference at these sizes.
@@ -548,6 +657,9 @@ Kept so they are not repeated.
 - Reported from the VM that running totals were level with classic when cold and that the tail
   cache made adds level. Bare metal showed running totals clearly ahead and classic still ahead
   on adds.
+- Expected in run 8 that merging would keep the cold lead under churn. It kept the memory and
+  lost the lead, because of the table. The occupancy model also missed the failed merge attempts
+  until it was changed to count them.
 - Guessed in run 6 that narrow stores followed by a wide load were behind the hot-book gap. A
   vector-store version measured no different.
 - Said in the run 6 write-ups that `rt16` "averages 3.8 live orders in a 16-slot node". That is

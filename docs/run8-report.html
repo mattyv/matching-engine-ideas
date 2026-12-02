@@ -1,0 +1,195 @@
+<title>Order Book Layouts, Run 8</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@600&display=swap">
+<style>
+/* Layout: a lab report. One reading column; charts and tables break out to a wider measure. */
+:root{
+  --bg:#f6f7f9; --surface:#ffffff; --fg:#16191d; --muted:#5b6470; --rule:#d9dde3; --accent:#1757ac;
+  --s1:#257de0; --s2:#f47230; --s3:#00b894; --s4:#f2a600; --s5:#ee7fac; --c1:#84b9f3; --c2:#1757ac;
+  --good:#006c10; --bad:#b3261e;
+  --display:"IBM Plex Sans Condensed","Arial Narrow",system-ui,sans-serif;
+  --body:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#121417; --surface:#191c20; --fg:#eceef1; --muted:#9aa3ae; --rule:#2e333a; --accent:#84b9f3;
+  --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --s5:#e24d8b; --c1:#9dc8f7; --c2:#257de0; --good:#3ecf5a; --bad:#f08a84; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#121417; --surface:#191c20; --fg:#eceef1; --muted:#9aa3ae; --rule:#2e333a; --accent:#84b9f3;
+  --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --s5:#e24d8b; --c1:#9dc8f7; --c2:#257de0; --good:#3ecf5a; --bad:#f08a84; color-scheme:dark }
+body{background:var(--bg);color:var(--fg);font:16px/1.55 var(--body);padding-block:2.5rem 4rem;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+main{max-width:60rem;margin:0 auto;display:flex;flex-direction:column;gap:2.75rem}
+section{display:flex;flex-direction:column;gap:1rem;min-width:0}
+.prose{max-width:42rem;display:flex;flex-direction:column;gap:.75rem}
+h1{font:600 clamp(2rem,5vw,3rem)/1.05 var(--display);letter-spacing:-.01em;margin:0;text-wrap:balance}
+h2{font:600 1.5rem/1.2 var(--display);margin:0;text-wrap:balance}
+p,ul{margin:0} ul{padding-left:1.2rem;display:flex;flex-direction:column;gap:.4rem}
+a{color:var(--accent)}
+.eyebrow{font:500 .75rem/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.lede{font-size:1.15rem;line-height:1.5}
+.muted{color:var(--muted)} td.n,th.n{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:1px;background:var(--rule);border:1px solid var(--rule)}
+.tile{background:var(--surface);padding:1rem 1.1rem;display:flex;flex-direction:column;gap:.35rem}
+.tile b{font:500 1.9rem/1 var(--mono);font-variant-numeric:tabular-nums}
+.tile span{font-size:.85rem;color:var(--muted)}
+.tile .k{font:500 .72rem/1.2 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.panel{background:var(--surface);border:1px solid var(--rule);padding:1.1rem;display:flex;flex-direction:column;gap:.9rem;min-width:0}
+.ctl{display:flex;flex-wrap:wrap;gap:1rem 1.5rem;align-items:center}
+.seg{display:inline-flex;border:1px solid var(--rule)}
+.seg button{font:500 .8rem/1 var(--mono);padding:.5rem .75rem;background:transparent;color:var(--muted);border:0;border-right:1px solid var(--rule);cursor:pointer}
+.seg button:last-child{border-right:0}
+.seg button[aria-pressed="true"]{background:var(--fg);color:var(--bg)}
+.seg button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.ctl label{font:500 .72rem/1 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-right:.5rem}
+.legend{display:flex;flex-wrap:wrap;gap:.4rem 1.1rem;font-size:.85rem}
+.legend i{display:inline-block;width:.8rem;height:.8rem;border-radius:2px;margin-right:.4rem;vertical-align:-1px}
+.chart{position:relative;overflow-x:auto}
+.chart svg{display:block;width:100%;min-width:34rem;height:auto}
+.chart text{font-family:var(--mono);fill:var(--muted);font-size:11px}
+.chart text.v{fill:var(--fg);font-size:10.5px}
+.chart text.g{fill:var(--fg);font-size:12px;font-family:var(--body);font-weight:500}
+.tip{position:absolute;pointer-events:none;background:var(--fg);color:var(--bg);font:500 .78rem/1.4 var(--mono);padding:.4rem .55rem;border-radius:3px;white-space:pre;transform:translate(-50%,-110%);z-index:2}
+.cap{font-size:.85rem;color:var(--muted);max-width:46rem}
+.tw{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:.9rem}
+th,td{padding:.45rem .6rem;border-bottom:1px solid var(--rule);text-align:left;vertical-align:top}
+th{font:500 .72rem/1.3 var(--mono);letter-spacing:.05em;text-transform:uppercase;color:var(--muted)}
+td.n,th.n{text-align:right;white-space:nowrap}
+.tag{font:500 .68rem/1 var(--mono);letter-spacing:.06em;text-transform:uppercase;padding:.25rem .4rem;border:1px solid var(--rule);color:var(--muted);white-space:nowrap}
+.tag.y{border-color:var(--good);color:var(--good)} .tag.x{border-color:var(--bad);color:var(--bad)}
+details summary{cursor:pointer;font-size:.85rem;color:var(--muted)}
+details[open] summary{margin-bottom:.6rem}
+code{font-family:var(--mono);font-size:.88em}
+pre{font:400 .82rem/1.5 var(--mono);background:var(--surface);border:1px solid var(--rule);padding:.8rem 1rem;margin:0;overflow-x:auto}
+</style>
+<main>
+<header class="prose">
+  <div class="eyebrow">matching-engine-ideas · run 8 · 2 Dec 2026</div>
+  <h1>Merging fixes the memory and loses the race</h1>
+  <p class="lede">Pouring half-empty nodes together keeps memory flat under heavy churn, exactly as the node-count model predicted. But a moved order needs a lookup table to be found again, and that table costs more than the node designs gain. Classic slows by the same amount when it is given the same table.</p>
+  <p class="muted">Same machine as runs 6 and 7: one pinned core of an AMD Threadripper PRO 7965WX, 32&nbsp;MB L3. New here: merging for <code>bm256</code> and <code>rt16</code>, the chunk-and-offset bitmap (<code>ck8</code>), a calmer merge rule, and classic with the same ID table as a control. All 40 variants matched the reference model on every size mix (320 of 320 rows). Earlier results: <a href="https://claude.ai/artifact/31GRm13kp74GD9te95v9CM">run 7</a>.</p>
+</header>
+
+<section>
+  <div class="tiles">
+    <div class="tile"><div class="k">Memory under 5x churn</div><b>117 → 53 MB</b><span><code>bm256</code> without and with merging, 500 books.</span></div>
+    <div class="tile"><div class="k">What the table costs classic</div><b>24.6 → 36.9</b><span>ns per message at 500 books, with no merging at all.</span></div>
+    <div class="tile"><div class="k">Merging against no merging</div><b>22.1 / 38.1</b><span>ns per message for <code>bm256</code> under 5x churn. Merging is slower.</span></div>
+    <div class="tile"><div class="k">Still ahead of classic</div><b>14%</b><span>plain <code>rt16</code> over classic under 5x churn, both with prefetch.</span></div>
+  </div>
+</section>
+
+<section>
+  <h2>Throughput at 500 books</h2>
+  <div class="prose"><p>Each design is shown as it was, and then with the ID-to-location table and merging. The table is what moves the bars; the merge rule barely matters for <code>bm256</code> and <code>rt16</code>.</p></div>
+  <div class="panel">
+    <div class="ctl"><div><label>Churn</label><span class="seg" id="ch1"></span></div><div><label>Prefetch</label><span class="seg" id="pf1"></span></div>
+      <div class="legend"><span><i style="background:var(--c1)"></i>as is</span><span><i style="background:var(--c2)"></i>with ID table (and calmer merging, for the node designs)</span></div></div>
+    <div class="chart" id="c1"></div>
+    <p class="cap">Median ns per message, mixed sizes, lower is better. One pass per bar, all from one build. "Classic with ID table" has no merging; it is the control.</p>
+  </div>
+  <div class="tw"><table><thead><tr><th>500 books, mixed sizes</th><th class="n">As is</th><th class="n">ID table + eager merge</th><th class="n">ID table + calmer merge</th><th class="n">As is, prefetch</th><th class="n">Table + calmer merge, prefetch</th></tr></thead><tbody><tr><td>classic</td><td class="n">24.6</td><td class="n">36.9</td><td class="n">n/a</td><td class="n">18.0</td><td class="n">24.0</td></tr><tr><td>bm256</td><td class="n">19.1</td><td class="n">38.3</td><td class="n">38.3</td><td class="n">14.0</td><td class="n">24.0</td></tr><tr><td>rt16</td><td class="n">17.6</td><td class="n">36.9</td><td class="n">36.9</td><td class="n">13.4</td><td class="n">24.5</td></tr><tr><td>chunk layout (ck8)</td><td class="n">25.3</td><td class="n">57.8</td><td class="n">46.9</td><td class="n">19.3</td><td class="n">30.7</td></tr></tbody></table></div>
+  <p class="cap">Normal churn. The eager rule tries to merge on every cancel that leaves a node half empty or less; the calmer rule tries only when the count hits a half, a quarter or an eighth.</p>
+</section>
+
+<section>
+  <h2>Memory: merging does its job</h2>
+  <div class="prose"><p>Without merging, five times the churn nearly doubles the node designs' memory. With merging it does not move.</p></div>
+  <div class="panel">
+    <div class="ctl"><div class="legend"><span><i style="background:var(--c1)"></i>normal churn, no merging</span><span><i style="background:var(--s2)"></i>5x churn, no merging</span><span><i style="background:var(--c2)"></i>5x churn, calmer merging</span></div></div>
+    <div class="chart" id="c2"></div>
+    <p class="cap">MB at 500 books, mixed sizes. Classic uses 160 MB whatever the churn.</p>
+  </div>
+  <div class="tw"><table>
+    <thead><tr><th rowspan="2">500 books, mixed</th><th class="n" colspan="4">MB</th><th class="n" colspan="3">Live orders per node</th></tr>
+    <tr><th class="n">normal</th><th class="n">5x churn</th><th class="n">5x, eager merge</th><th class="n">5x, calmer merge</th><th class="n">normal</th><th class="n">5x churn</th><th class="n">5x, calmer merge</th></tr></thead>
+    <tbody><tr><td>bm256</td><td class="n">67</td><td class="n">117</td><td class="n">53</td><td class="n">55</td><td class="n">10.7</td><td class="n">6.2</td><td class="n">13.2</td></tr><tr><td>rt16</td><td class="n">75</td><td class="n">125</td><td class="n">58</td><td class="n">60</td><td class="n">8.6</td><td class="n">5.1</td><td class="n">10.8</td></tr><tr><td>chunk layout (ck8)</td><td class="n">71</td><td class="n">127</td><td class="n">53</td><td class="n">57</td><td class="n">11.3</td><td class="n">6.3</td><td class="n">14.1</td></tr></tbody>
+  </table></div>
+  <p class="cap">The node-count model, run on a laptop before the server was rented, predicted the merged node counts to within a few percent.</p>
+</section>
+
+<section>
+  <h2>Where the time goes: the lookup before every cancel</h2>
+  <div class="prose"><p>Once orders can move, a cancel has to read the table to learn where its order is, and only then can it fetch the node. That is a second trip to cold memory, in series with the first.</p></div>
+  <div class="panel">
+    <div class="ctl"><div class="legend" id="lg3"></div></div>
+    <div class="chart" id="c3"></div>
+    <p class="cap">Mean ns per cancel, net of timer overhead, 500 books, mixed sizes, normal churn. Prefetching hides the table almost completely for classic and only partly for the node designs.</p>
+  </div>
+  <div class="tw"><table>
+    <thead><tr><th>500 books, mixed, mean ns net of timer</th><th class="n">Add</th><th class="n">Cancel</th><th class="n">Match</th></tr></thead>
+    <tbody><tr><td><code>classic</code></td><td class="n">14.6</td><td class="n">60.5</td><td class="n">119.9</td></tr><tr><td><code>classicm</code></td><td class="n">14.6</td><td class="n">112.7</td><td class="n">124.1</td></tr><tr><td><code>classic+pfc</code></td><td class="n">15.5</td><td class="n">13.7</td><td class="n">122.2</td></tr><tr><td><code>classicm+pfc</code></td><td class="n">16.1</td><td class="n">15.8</td><td class="n">126.0</td></tr><tr><td><code>bm256</code></td><td class="n">23.2</td><td class="n">50.6</td><td class="n">58.6</td></tr><tr><td><code>bm256q</code></td><td class="n">25.8</td><td class="n">110.9</td><td class="n">60.9</td></tr><tr><td><code>bm256+pfc</code></td><td class="n">24.0</td><td class="n">16.5</td><td class="n">59.9</td></tr><tr><td><code>bm256q+pfc</code></td><td class="n">27.7</td><td class="n">27.3</td><td class="n">61.9</td></tr><tr><td><code>rt16</code></td><td class="n">23.6</td><td class="n">41.3</td><td class="n">64.3</td></tr><tr><td><code>rt16q</code></td><td class="n">28.4</td><td class="n">104.0</td><td class="n">66.2</td></tr><tr><td><code>ck8</code></td><td class="n">25.1</td><td class="n">51.8</td><td class="n">59.5</td></tr><tr><td><code>ck8q</code></td><td class="n">28.3</td><td class="n">123.1</td><td class="n">60.7</td></tr></tbody>
+  </table></div>
+  <div class="tw"><table>
+    <thead><tr><th>Per message, 500 books</th><th class="n">Instructions</th><th class="n">Cycles</th><th class="n">Fills from L3</th><th class="n">Reads from DRAM</th></tr></thead>
+    <tbody><tr><td><code>classic</code></td><td class="n">33</td><td class="n">95</td><td class="n">1.21</td><td class="n">0.55</td></tr><tr><td><code>classicm</code></td><td class="n">36</td><td class="n">145</td><td class="n">1.30</td><td class="n">0.74</td></tr><tr><td><code>bm256</code></td><td class="n">74</td><td class="n">77</td><td class="n">1.98</td><td class="n">0.14</td></tr><tr><td><code>bm256m</code></td><td class="n">85</td><td class="n">149</td><td class="n">2.20</td><td class="n">0.41</td></tr><tr><td><code>rt16m</code></td><td class="n">78</td><td class="n">149</td><td class="n">1.92</td><td class="n">0.38</td></tr><tr><td><code>ck8</code></td><td class="n">85</td><td class="n">100</td><td class="n">1.96</td><td class="n">0.18</td></tr><tr><td><code>ck8m</code></td><td class="n">195</td><td class="n">262</td><td class="n">2.23</td><td class="n">0.51</td></tr></tbody>
+  </table></div>
+  <p class="cap">Counters are for the whole process over all four size mixes, net of the <code>noop</code> run. The table adds about 0.2 to 0.26 reads from DRAM per message.</p>
+</section>
+
+<section>
+  <h2>Hot single book</h2>
+  <div class="tw"><table>
+    <thead><tr><th>1 book, mixed sizes</th><th class="n">As is</th><th class="n">ID table + eager merge</th><th class="n">ID table + calmer merge</th></tr></thead>
+    <tbody><tr><td>classic</td><td class="n">5.1</td><td class="n">5.7</td><td class="n">n/a</td></tr><tr><td>bm256</td><td class="n">8.4</td><td class="n">10.6</td><td class="n">10.6</td></tr><tr><td>rt16</td><td class="n">7.9</td><td class="n">9.8</td><td class="n">9.9</td></tr><tr><td>chunk layout (ck8)</td><td class="n">13.3</td><td class="n">26.6</td><td class="n">19.3</td></tr></tbody>
+  </table></div>
+  <p class="cap">Median ns per message. Merging has nothing to win on a book that fits in cache, so this is pure overhead.</p>
+</section>
+
+<section>
+  <h2>The chunk-and-offset bitmap</h2>
+  <div class="prose"><p>Matt's layout: the bitmap is split into eight 8-bit chunks, each with an offset that carries the size of the chunk's first order, so a large order costs one bit instead of one bit per lot. It was correct first time on every size mix.</p>
+  <ul>
+    <li><b>Space:</b> it packs the most orders per node of the three, 14.1 with merging under churn against 13.2 for <code>bm256</code>.</li>
+    <li><b>Speed:</b> without merging it is level with classic at 500 books (25.3 against 24.6) and behind <code>bm256</code> (19.1) and <code>rt16</code> (17.6). It runs about 85 instructions per message against 74 for <code>bm256</code>.</li>
+    <li><b>Merging:</b> the eager rule hurt it most, because every failed attempt decoded and re-laid the node. The calmer rule took it from 57.8 to 46.9.</li>
+  </ul></div>
+</section>
+
+<section>
+  <h2>What it means</h2>
+  <div class="prose"><ul>
+    <li><b>Merging is not the answer to churn in this form.</b> It does what it was built for, but the table it needs costs 12 ns per message without prefetch and 6 with, which is more than the node designs' lead over classic.</li>
+    <li><b>The plain node designs are still ahead under churn,</b> just by less: <code>rt16</code> leads classic by 15% without prefetch and 14% with it, at five times the churn.</li>
+    <li><b>The churn fix has to leave orders where they are.</b> Reusing freed slots in place needs no table. That is the next thing to build.</li>
+    <li><b>The table may be cheaper in a real engine.</b> Here it has an entry for every order ever added, about 68 MB, so nearly every lookup misses. One sized to live orders would be about 20 MB. That is untested.</li>
+  </ul></div>
+</section>
+
+<section>
+  <h2>Caveats</h2>
+  <div class="prose"><ul>
+    <li>One machine, one core, one pass for the calmer-rule and churn figures. Two passes of the main set differed by 0.4% typically and 7.5% at worst.</li>
+    <li>The churn level is five times the default, one step. Where things settle beyond that was not measured.</li>
+    <li>The size mix is assumed, there are no modifies, and latency under load is still unmeasured.</li>
+    <li>The merge variants were written and reviewed without being able to run them first; the reference check on the server is what establishes they are correct.</li>
+  </ul></div>
+</section>
+</main>
+
+<script>
+const S={"thr":{"classic":24.55,"classicm":36.89,"bm256":19.08,"bm256m":38.28,"bm256q":38.27,"rt16":17.61,"rt16m":36.88,"rt16q":36.94,"ck8":25.33,"ck8m":57.8,"ck8q":46.88,"classic+pfc":17.99,"classicm+pfc":24.03,"bm256+pfc":14.03,"bm256q+pfc":24.02,"rt16+pfc":13.42,"rt16q+pfc":24.47,"ck8+pfc":19.26,"ck8q+pfc":30.67},"thr_churn":{"classic":23.68,"classicm":36.14,"bm256":22.05,"bm256m":37.87,"bm256q":38.06,"rt16":20.24,"rt16m":37.33,"rt16q":37.66,"ck8":28.0,"ck8m":57.14,"ck8q":46.56,"classic+pfc":16.99,"classicm+pfc":23.14,"bm256+pfc":15.74,"bm256q+pfc":23.51,"rt16+pfc":14.65,"rt16q+pfc":24.06,"ck8+pfc":19.97,"ck8q+pfc":29.58},"mb":{"classic":160.0,"classicm":160.0,"bm256":67.3,"bm256m":52.9,"bm256q":54.4,"rt16":74.8,"rt16m":57.6,"rt16q":59.2,"ck8":71.0,"ck8m":53.4,"ck8q":56.6},"mb_churn":{"classic":160.0,"classicm":160.0,"bm256":117.2,"bm256m":52.9,"bm256q":54.6,"rt16":124.9,"rt16m":57.6,"rt16q":59.5,"ck8":126.7,"ck8m":53.4,"ck8q":56.9},"lat":{"classic":{"add":14.6,"cancel":60.5,"match":119.9},"classicm":{"add":14.6,"cancel":112.7,"match":124.1},"bm256":{"add":23.2,"cancel":50.6,"match":58.6},"bm256m":{"add":27.1,"cancel":114.1,"match":59.7},"bm256q":{"add":25.8,"cancel":110.9,"match":60.9},"rt16":{"add":23.6,"cancel":41.3,"match":64.3},"rt16m":{"add":28.3,"cancel":106.5,"match":66.4},"rt16q":{"add":28.4,"cancel":104.0,"match":66.2},"ck8":{"add":25.1,"cancel":51.8,"match":59.5},"ck8m":{"add":28.4,"cancel":140.8,"match":61.2},"ck8q":{"add":28.3,"cancel":123.1,"match":60.7},"classic+pfc":{"add":15.5,"cancel":13.7,"match":122.2},"classicm+pfc":{"add":16.1,"cancel":15.8,"match":126.0},"bm256+pfc":{"add":24.0,"cancel":16.5,"match":59.9},"bm256q+pfc":{"add":27.7,"cancel":27.3,"match":61.9},"rt16+pfc":{"add":25.0,"cancel":13.4,"match":66.5},"rt16q+pfc":{"add":26.6,"cancel":25.3,"match":67.2},"ck8+pfc":{"add":26.9,"cancel":19.2,"match":59.9},"ck8q+pfc":{"add":30.6,"cancel":38.0,"match":62.8}}};
+function seg(id,opts,cur,cb){const el=document.getElementById(id);el.innerHTML=opts.map(o=>`<button type="button" id="${id}-${o[0]}" data-v="${o[0]}" aria-pressed="${o[0]===cur}">${o[1]}</button>`).join('');
+  el.onclick=e=>{const b=e.target.closest('button');if(!b)return;[...el.children].forEach(c=>c.setAttribute('aria-pressed',c===b));cb(b.dataset.v)}}
+function hover(el){let tip=el.querySelector('.tip');if(!tip){tip=document.createElement('div');tip.className='tip';tip.hidden=true;el.appendChild(tip)}
+  el.onmousemove=e=>{const t=e.target.getAttribute&&e.target.getAttribute('data-t');if(!t){tip.hidden=true;return}const r=el.getBoundingClientRect();tip.hidden=false;tip.textContent=t;tip.style.left=(e.clientX-r.left+el.scrollLeft)+'px';tip.style.top=(e.clientY-r.top)+'px'};el.onmouseleave=()=>{tip.hidden=true}}
+function bars(id,groups,series,get,cols,max,step,unit){const W=920,H=340,L=44,Rr=10,T=18,B=40;
+  const y=v=>T+(H-T-B)*(1-v/max),gw=(W-L-Rr)/groups.length,n=series.length,bw=Math.min(46,(gw-28)/n-2);
+  let s=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="grouped bar chart">`;
+  for(let t=0;t<=max;t+=step)s+=`<line x1="${L}" x2="${W-Rr}" y1="${y(t)}" y2="${y(t)}" stroke="var(--rule)"/><text x="${L-6}" y="${y(t)+4}" text-anchor="end">${t}</text>`;
+  groups.forEach((g,gi)=>{const vals=series.map((k,i)=>get(gi,i)),m=vals.filter(v=>v!=null).length,x0=L+gw*gi+(gw-m*(bw+2))/2;let c=0;
+    series.forEach((k,i)=>{const v=vals[i];if(v==null)return;const xx=x0+c*(bw+2),yy=y(v);c++;
+      s+=`<path d="M${xx},${y(0)}V${yy+3}q0,-3 3,-3h${bw-6}q3,0 3,3V${y(0)}z" fill="var(${cols[i]})" data-t="${g} · ${k}: ${v.toFixed(1)} ${unit}"/><text class="v" x="${xx+bw/2}" y="${yy-4}" text-anchor="middle">${v.toFixed(v>=100?0:1)}</text>`});
+    s+=`<text class="g" x="${L+gw*gi+gw/2}" y="${H-14}" text-anchor="middle">${g}</text>`});
+  s+=`<text x="${L}" y="11">${unit}</text></svg>`;const el=document.getElementById(id);el.innerHTML=s;hover(el)}
+const G=['classic','bm256','rt16','chunk layout'],BASE=['classic','bm256','rt16','ck8'],TAB=['classicm','bm256q','rt16q','ck8q'];
+let ch='normal',pf='off';
+function d1(){const src=ch==='normal'?S.thr:S.thr_churn,sfx=pf==='on'?'+pfc':'';
+  bars('c1',G,['as is','with ID table'],(gi,i)=>src[(i?TAB[gi]:BASE[gi])+sfx],['--c1','--c2'],50,10,'ns per message')}
+seg('ch1',[['normal','normal'],['churn','5x']],'normal',v=>{ch=v;d1()});seg('pf1',[['off','off'],['on','on']],'off',v=>{pf=v;d1()});d1();
+bars('c2',['bm256','rt16','chunk layout'],['normal churn, no merging','5x churn, no merging','5x churn, calmer merging'],(gi,i)=>[S.mb,S.mb_churn,S.mb_churn][i][i===2?TAB[gi+1]:BASE[gi+1]],['--c1','--s2','--c2'],140,20,'MB');
+(function(){const ser=['classic','classic + table','bm256','bm256 + table + merging'],keys=[['classic','classicm','bm256','bm256q'],['classic+pfc','classicm+pfc','bm256+pfc','bm256q+pfc']],cols=['--s1','--c2','--s5','--s2'];
+  document.getElementById('lg3').innerHTML=ser.map((k,i)=>`<span><i style="background:var(${cols[i]})"></i>${k}</span>`).join('');
+  bars('c3',['no prefetch','with prefetch'],ser,(gi,i)=>S.lat[keys[gi][i]].cancel,cols,120,20,'ns per cancel')})();
+</script>

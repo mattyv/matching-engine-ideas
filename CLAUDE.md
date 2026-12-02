@@ -11,16 +11,18 @@ tested and ruled out, and a few early claims were wrong and later corrected.
 
 | Path | What |
 |---|---|
-| `bench/lob_bench.cpp` | The benchmark. All 28 variants, one file. Also writes latency bins. |
+| `bench/lob_bench.cpp` | The benchmark. All 46 variants, one file. Also writes latency bins. |
 | `bench/history/` | Earlier versions (1 to 5), kept so old results can be reproduced. |
 | `results/run1` to `run5` | CSV and raw output of the VM runs. |
 | `results/run6` | The bare-metal run: passes, counters, machine details, experiments. |
 | `results/run7` | Bins, mixed sizes, churn test and Google Benchmark output, same machine. |
+| `results/run8` | Merging, the chunk-and-offset bitmap and the ID-table control, same machine. |
+| `bench/bitmap_sim.cpp` | Like `fill_sim.cpp`, for bitmap chunk layouts and merge rules; counts failed merge attempts. |
 | `bench/lob_gbench.cpp` | Google Benchmark front end: warm-up, repetitions, counters over the timed region. |
 | `bench/fill_sim.cpp` | Portable model of node occupancy under churn fixes. No timing; runs on the Mac (build with `-isysroot` of the 26.5 SDK). Reproduces the benchmark's node counts exactly. |
 | `scripts/run_perf.sh` | Runs each variant under `perf stat`. Event names for Intel and AMD. |
 | `scripts/prep_bare_metal.sh`, `run_bare_metal*.sh` | Prepare a rented box and run the whole sequence. |
-| `docs/run6-report.html`, `run6-experiments.html`, `run7-report.html` | The web reports (artifact page bodies, published separately). |
+| `docs/run6-report.html`, `run6-experiments.html`, `run7-report.html`, `run8-report.html` | The web reports (artifact page bodies, published separately). |
 | `docs/design.md` | Every layout, with byte-level structs. |
 | `docs/findings.md` | What each run showed, what is ruled out, what was corrected. |
 | `docs/next-steps.md` | The plan from here. |
@@ -32,7 +34,7 @@ tested and ruled out, and a few early claims were wrong and later corrected.
 g++ -O2 -march=native -std=c++20 bench/lob_bench.cpp -o lob_bench
 ./lob_bench 1 100 500 csv=out.csv        # book counts; default variants
 ./lob_bench 100 only=classic,rt16t       # chosen variants
-./lob_bench 100 only=all                 # all 28
+./lob_bench 100 only=all                 # all 46
 ```
 
 Options: `per=N` orders per book (default 10000), `timed=N` timed messages (default 2000000),
@@ -69,6 +71,10 @@ A full `1 100 500` run of the default set takes about five minutes.
 | `rt16t`, `rt16xt` | Running totals plus the tail cache |
 | `rt8`, `rt8t` | One-line node: 8 running totals, identities inline, tombstones (`t` = tail cache) |
 | `classic16` | Classic with a 16-byte order, identity in a separate array |
+| `classicm` | Classic reading an ID-to-location table on every cancel (control for the merge variants) |
+| `bm256m`, `rt16m`, `ck8m` | Merge a half-empty node into a neighbour; needs the ID table |
+| `bm256q`, `rt16q`, `ck8q` | The same, trying only when the count hits a half, a quarter or an eighth |
+| `ck8` | Matt's chunk-and-offset bitmap: eight 8-bit chunks, a 16-bit offset each, 24 orders per node |
 | `NAME+pfc`, `NAME+pf` | Same book with prefetching: light (cancel target only) or two-stage. `+pfc` exists for classic, classic16, node32, bm256, rt16, rt16t, rt8, rt8t |
 
 ## Rules learned the hard way
@@ -89,6 +95,11 @@ A full `1 100 500` run of the default set takes about five minutes.
 - On AMD, RDTSC ticks in about 10 ns steps, so latency medians are coarse. Use the per-type means.
 - After adding a prefetch, check the disassembly. `__builtin_prefetch` compiled to nothing in this
   file; `_mm_prefetch` works.
+- Code is written by the Sonnet coding agent to a brief and reviewed before commit. It cannot be
+  linked or run on the Mac (syntax check only), so the reference check on a server is the test.
+- The occupancy models (`fill_sim.cpp`, `bitmap_sim.cpp`) run on the Mac and matched the real node
+  counts exactly, but they have no clock. Count the work as well as the space: run 8's model
+  missed the failed merge attempts until it counted them.
 - Results from the VM's 260 MB L3 did not carry over to a 32 MB L3. Do not rank cold-book designs
   on a machine with an outsized cache.
 
@@ -98,9 +109,9 @@ Concise and punchy. He is a C++ / low-latency engineer with about 20 years in tr
 engineering detail is welcome, but explain new encodings with a small worked example before
 naming them. When he says "diagram time", draw it.
 
-## State of play (1 Dec 2026, after run 7)
+## State of play (2 Dec 2026, after run 8)
 
-Runs 6 and 7 were on bare metal (AMD Zen 4, 32 MB L3, hardware counters) and replace the VM's
+Runs 6, 7 and 8 were on bare metal (AMD Zen 4, 32 MB L3, hardware counters) and replace the VM's
 cold-book answers.
 
 - **Hot single book**: classic wins by 30 to 70%. On mixed sizes it runs 35 instructions and
@@ -117,6 +128,11 @@ cold-book answers.
   every design, and flattens cancel latency across queue positions.
 - **The unary bitmap** is the fastest design on 1-lots and does not survive mixed sizes. `bm256`
   and `rt16` do.
+- **Merging nodes** (run 8) holds memory flat under churn but needs an ID-to-location table, and
+  the table costs more than the node designs gain. Classic slows the same amount with the same
+  table. The churn fix has to leave orders where they are.
+- **Matt's chunk-and-offset bitmap (`ck8`)** is correct and the densest, but slower than `bm256`
+  and `rt16`.
 - **The tail cache** costs throughput; it only pays for add latency.
 
 **Direction (2 Dec 2026)**: Matt wants `rt16`, `bm256` and `rt8t` developed further as research
