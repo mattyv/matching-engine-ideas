@@ -17,6 +17,7 @@ tested and ruled out, and a few early claims were wrong and later corrected.
 | `results/run6` | The bare-metal run: passes, counters, machine details, experiments. |
 | `results/run7` | Bins, mixed sizes, churn test and Google Benchmark output, same machine. |
 | `results/run8` | Merging, the chunk-and-offset bitmap and the ID-table control, same machine. |
+| `results/run14` | The same machine at 4.79 and 1.86 GHz: throughput and load test. |
 | `results/run13` | The load test: arrival-to-completion latency, spaced and in bursts. |
 | `results/run12` | Intel Xeon Gold 6330 at 2.0 GHz: the ranking flips. Counters in `perf/`. |
 | `results/run11` | The `bm256` tail cache moved into the level entry (`bm256tl`). |
@@ -27,7 +28,7 @@ tested and ruled out, and a few early claims were wrong and later corrected.
 | `bench/fill_sim.cpp` | Portable model of node occupancy under churn fixes. No timing; runs on the Mac (build with `-isysroot` of the 26.5 SDK). Reproduces the benchmark's node counts exactly. |
 | `scripts/run_perf.sh` | Runs each variant under `perf stat`. Event names for Intel and AMD. |
 | `scripts/prep_bare_metal.sh`, `run_bare_metal*.sh` | Prepare a rented box and run the whole sequence. |
-| `docs/run6-report.html`, `run6-experiments.html`, `run7-report.html`, `run8-report.html`, `run9-report.html`, `run10-report.html`, `run12-report.html` (runs 11 and 12), `run13-report.html` | The web reports (artifact page bodies, published separately). |
+| `docs/run6-report.html`, `run6-experiments.html`, `run7-report.html`, `run8-report.html`, `run9-report.html`, `run10-report.html`, `run12-report.html` (runs 11 and 12), `run13-report.html`, `run14-report.html` | The web reports (artifact page bodies, published separately). |
 | `docs/design.md` | Every layout, with byte-level structs. |
 | `docs/findings.md` | What each run showed, what is ruled out, what was corrected. |
 | `docs/next-steps.md` | The plan from here. |
@@ -130,7 +131,7 @@ Concise and punchy. He is a C++ / low-latency engineer with about 20 years in tr
 engineering detail is welcome, but explain new encodings with a small worked example before
 naming them. When he says "diagram time", draw it.
 
-## State of play (2 Dec 2026, after run 13)
+## State of play (2 Dec 2026, after run 14)
 
 Runs 6 to 11 were on bare metal (AMD Threadripper PRO 7965WX, Zen 4, up to 5.36 GHz, 32 MB L3) and
 replace the VM's cold-book answers. **Every figure below is from that one chip unless it says
@@ -141,6 +142,11 @@ otherwise, and run 12 showed the ranking does not carry over to a slow clock.**
   `rt16i+pfc` 24.9, `rt16td+pfc` 32.3). The node designs run twice classic's instructions for under
   half its cache misses; that trade pays only when instructions are cheap. Not AVX-512 throttling
   (measured). The short match tail does carry over. Cutting instructions is now the lever.
+- **Run 14 confirmed it is the clock**: the same Threadripper capped from 4.79 to 1.86 GHz slows
+  classic 1.19 times and `rt16` 1.91 times (`classic+pfc` 17.8, `rt16tb+pfc` 18.5, `classicm+pfc`
+  24.0, `rt16td+pfc` 29.2). Under load at the slow clock the node designs keep a shorter tail (99%
+  about 40% of classic's at 5 million a second, half with the table) but the merged ones saturate
+  first. **The node designs are a fast-clock design until their instruction count comes down.**
 
 - **Hot single book**: classic wins by 30 to 70%. On mixed sizes it runs 35 instructions and
   0.09 branch misses per message against 56 and 0.34 for `rt8t`. A real engine core handles
@@ -183,4 +189,4 @@ with a gate for each stage, is at the top of `docs/next-steps.md`.
   noise floor is about 2.5 µs at 99.9%.
 
 Venues judge engines on variability (see `docs/references.md`). The benchmark still has no modifies.
-The load test has not been run on a slow-clock machine. See `docs/next-steps.md`.
+See `docs/next-steps.md`.

@@ -18,6 +18,14 @@ Each stage states what it is testing, the change, the gate it has to pass, and w
 | 5. Hot path | How close to classic on one book? | Cut instructions and branch misses at node boundaries, guided by the Google Benchmark counters. | Within 20% of classic on a hot book. | Open-ended; stop when a week adds nothing. |
 | 6. Portability | Does it run without AVX-512? | AVX2 versions of the row operations. | Correct, and within 15% of the AVX-512 version. | Never required for research; required to ship. |
 
+**After run 14.** The clock explanation is confirmed. Next, in order:
+
+1. **Cut instructions in `rt16` and `bm256`** (stage 5). This is now the one change that would make
+   them win at any clock speed. Start with a per-message instruction and branch-miss breakdown by
+   message type (Google Benchmark front end or `perf record`), then the merge and table paths.
+2. **More realistic arrivals**, several passes and seeds for the load test.
+3. **Modifies** (stage 3).
+
 **After run 13.** The load test exists and shows the tail advantage is real on the AMD machine.
 Next, in order:
 

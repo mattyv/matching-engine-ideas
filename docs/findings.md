@@ -843,6 +843,57 @@ Not yet run on the slow-clock Intel machine. One pass, one seed, synthetic arriv
 
 Cost: $1.96 shown at deletion (server 1081658, up 12:28 to 12:58 UTC).
 
+## Run 14: the same machine at two clock speeds (2 Dec 2026)
+
+Tests run 12's explanation directly. One Threadripper PRO 7965WX, one build, one session; the pinned
+core's `scaling_max_freq` set to full and then to 2.0 GHz (amd-pstate-epp). Clock measured from
+cycles over task time: 4.79 and 1.86 GHz. For each: a throughput pass at 1 and 500 books, then the
+load test at 500 books. All variants matched the reference. One pass.
+Web report: https://claude.ai/artifact/EqKnQcv4WscF4Foo8BNrpn
+
+Throughput, 500 books, mixed, cancel prefetch, ns per message net of `noop`:
+
+| | 4.79 GHz | 1.86 GHz | Slowdown | Intel 2.0 GHz (run 12) |
+|---|---|---|---|---|
+| `classic+pfc` | 15.0 | 17.8 | 1.19x | 20.2 |
+| `rt16+pfc` | 10.0 | 19.0 | 1.91x | 21.5 |
+| `rt16tb+pfc` | 9.5 | 18.5 | 1.94x | not run |
+| `bm256tl+pfc` | 11.3 | 20.5 | 1.82x | not run |
+| `classicm+pfc` | 21.1 | 24.0 | 1.14x | 25.0 |
+| `rt16i+pfc` | 16.2 | 22.9 | 1.42x | 24.9 |
+| `rt16td+pfc` | 18.6 | 29.2 | 1.57x | 32.3 |
+| `bm256d+pfc` | 19.0 | 29.7 | 1.56x | 35.1 |
+
+Load test at 1.86 GHz, 500 books, mixed, ns (50% / 99%), evenly spaced:
+
+| | 1M/s | 5M/s | 10M/s |
+|---|---|---|---|
+| `noop` | 46 / 94 | 42 / 90 | 37 / 258 |
+| `classic+pfc` | 69 / 1299 | 68 / 4584 | 78 / 6595 |
+| `rt16tb+pfc` | 67 / 383 | 66 / 1747 | 70 / 3780 |
+| `bm256tl+pfc` | 74 / 378 | 74 / 1771 | 82 / 4037 |
+| `classicm+pfc` | 74 / 1432 | 76 / 4783 | 168 / 7090 |
+| `rt16i+pfc` | 87 / 431 | 90 / 1782 | 160 / 4410 |
+| `rt16td+pfc` | 83 / 456 | 86 / 2499 | 224 / 5498 |
+| `bm256d+pfc` | 99 / 446 | 96 / 2633 | 243 / 5852 |
+
+Bursts of 1,000 at 10M/s, µs (50% / 99%), 1.86 GHz: `classic+pfc` 22.0 / 50.3, `rt16tb+pfc` 23.1 /
+47.3, `classicm+pfc` 24.6 / 55.1, `rt16td+pfc` 28.9 / 58.1. At 20M/s capped, `bm256tl`, `rt16i`,
+`rt16td` and `bm256d` cannot keep up (backlog grows without limit); classic and `rt16tb` still cope.
+
+- **The clock explanation is confirmed (measured).** Only the frequency changed and the Intel
+  pattern reappears, with capped figures 4 to 15% below the Xeon's.
+- **At a slow clock the node designs keep only the tail**: the 99% is 30 to 40% of classic's at 1M
+  and 5M a second without the table, about half with it, and the margin narrows as the rate rises.
+  Classic clears a burst of 1,000 slightly sooner at the median.
+- **Capacity**: a slower design saturates at a lower arrival rate. The merged designs reach that
+  limit before classic at 1.86 GHz.
+- The full-speed half reproduces runs 11 and 13 within a few percent.
+
+Caveats: one pass, one seed; a capped fast chip still has the fast machine's memory and caches.
+
+Cost: $1.96 shown at deletion (server 1081718, up 13:36 to 14:03 UTC).
+
 ## Why classic is hard to beat
 
 A classic cancel touches the order, both neighbours and the level, but only the order is a read
