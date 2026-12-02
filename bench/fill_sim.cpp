@@ -43,7 +43,8 @@ static u32 draw_match(Rng& r, int mix) {
 
 // One node-management policy. Nodes hold live orders in queue order; only counts matter here.
 struct Policy {
-  enum Kind { APPEND, TOMBSTONE, MERGE, REUSE, GAPPED } kind; std::string name; u32 cap, trig = 0, limit = 0;
+  // LOTS: capacity counted in lots and never reused (the masked unary bitmap).
+  enum Kind { APPEND, TOMBSTONE, MERGE, REUSE, GAPPED, LOTS } kind; std::string name; u32 cap, trig = 0, limit = 0;
   // GAPPED: a zone holds up to `limit` windows of `trig` consecutive arrival numbers and up to `cap`
   // live orders. Dead stretches between windows are recorded as gaps, so an order's arrival
   // number still finds it after zones are merged.
@@ -72,7 +73,7 @@ struct Policy {
     if (N.next != NIL) nodes[N.next].prev = N.prev; else tail[g] = N.prev;
     freeList.push_back(n); --inUse;
   }
-  void add(u32 e, u32 g) {
+  void add(u32 e, u32 g, u32 qty) {
     if (nodeOf.size() <= e) { nodeOf.resize(e + 1, NIL); seqOf.resize(e + 1, 0); }
     seqOf[e] = lseq[g]++;
     u32 n = NIL;
@@ -81,10 +82,10 @@ struct Policy {
       nodes[n].m.push_back(e); if (nodes[n].m.size() == cap) o.pop_back();
     } else {
       n = tail[g];
-      bool room = n != NIL && (kind == TOMBSTONE ? nodes[n].used < cap : nodes[n].m.size() < cap);
+      bool room = n != NIL && (kind == TOMBSTONE ? nodes[n].used < cap : kind == LOTS ? nodes[n].used + qty <= cap : nodes[n].m.size() < cap);
       if (room && kind == GAPPED && !nodes[n].m.empty() && win(nodes[n].m.back()) != seqOf[e] / trig && wins(nodes[n]) >= limit) room = false;
       if (!room) { n = alloc(g); link_tail(n, g); }
-      nodes[n].m.push_back(e); ++nodes[n].used;
+      nodes[n].m.push_back(e); nodes[n].used += kind == LOTS ? (qty > cap ? cap : qty) : 1;
     }
     nodeOf[e] = n;
   }
@@ -125,12 +126,16 @@ int main(int argc, char** argv) {
   u32 nBooks = argc > 1 ? (u32)atoi(argv[1]) : 1; int mix = argc > 2 ? atoi(argv[2]) : 0; double churn = argc > 3 ? atof(argv[3]) : 2.0;
   u32 perBook = 10000; size_t timed = 2000000; double loc = 0.5;
   std::vector<Policy> pol;
+  for (u32 k : {1u, 2u, 4u, 8u}) pol.emplace_back(Policy::APPEND, "small nodes of " + std::to_string(k) + ", gap closed", k);
   pol.emplace_back(Policy::APPEND, "rt16 today (16, tail refills)", 16);
   pol.emplace_back(Policy::APPEND, "bm256 today (20, tail refills)", 20);
   pol.emplace_back(Policy::TOMBSTONE, "rt8 today (8, tombstones)", 8);
   pol.emplace_back(Policy::MERGE, "16 + merge at <=4 into <=12", 16, 4, 12);
   pol.emplace_back(Policy::MERGE, "16 + merge at <=8 into <=16", 16, 8, 16);
   pol.emplace_back(Policy::MERGE, "20 + merge at <=10 into <=20", 20, 10, 20);
+  pol.emplace_back(Policy::LOTS, "masked unary bitmap, 64 lots", 64);
+  pol.emplace_back(Policy::TOMBSTONE, "byte chunks, 16 slots, tombstones", 16);
+  pol.emplace_back(Policy::TOMBSTONE, "byte chunks, 32 slots, tombstones", 32);
   pol.emplace_back(Policy::GAPPED, "gapped: 16 orders, 5 windows of 16", 16, 16, 5);
   pol.emplace_back(Policy::GAPPED, "gapped: 16 orders, 10 windows of 8", 16, 8, 10);
   pol.emplace_back(Policy::GAPPED, "gapped: 20 orders, 5 windows of 16", 20, 16, 5);
@@ -153,7 +158,7 @@ int main(int argc, char** argv) {
     u32 g = book * P + price, qty = draw_qty(r, mix), e = (u32)o.size();
     o.push_back({g, qty, true}); q[g].push_back(e); tot[g] += qty;
     pos.push_back((u32)live.size()); live.push_back(e); recent[rc++ & 4095] = e;
-    for (auto& pl : pol) pl.add(e, g);
+    for (auto& pl : pol) pl.add(e, g, qty);
   };
   auto do_cancel = [&]() {
     u32 e = NIL;
