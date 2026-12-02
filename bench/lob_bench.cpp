@@ -11,6 +11,11 @@
 // Also writes FILE.bins.csv: latency by message type, order size, book depth and queue position.
 // Run 6 additions (not in the default set): rt8, rt8t, and prefetching versions NAME+pfc (light) and
 // NAME+pf (two-stage) of classic, rt16 and rt8.
+// Merge variants (not in the default set): bm256m, rt16m, classicm (and their +pfc forms). On a cancel
+// that leaves a node at most half full, pour its orders into a same-price neighbour node, so churn does
+// not leave the book full of quarter-empty nodes. A moved order's handle changes, so these variants keep
+// a loc[] table from external order id to current handle, read on every cancel; classicm pays that same
+// table read as a fair baseline against the linked list.
 // Needs AVX-512 (BW, VL, VBMI2) and BMI2 for the node variants. See docs/design.md for the layouts.
 
 #include <algorithm>
@@ -58,6 +63,10 @@ struct Arena {
   ~Arena() { if (p) munmap(p, sz); }
 };
 
+// Set to w.nAdds immediately before every book construction (see bind<B>), so a merge variant's
+// loc[] table (ext order id -> current handle) can be sized for this workload.
+static size_t g_orderIds = 0;
+
 enum : u32 { ADD = 0, CANCEL = 1, MATCH = 2 };
 struct Msg { u32 type, book, price, qty, ext; };
 struct Level { u32 head, tail, total, pad; };
@@ -90,16 +99,20 @@ struct NoopBook {
 // ------------------------------------------------------------- classic
 // C16 (run 6): the same list with a 16-byte order. The identity moves to its own array, as the node
 // designs already do, and the padding goes. Four orders per line instead of two.
-template <bool C16> struct ClassicT {
-  static const char* name() { return C16 ? "classic16" : "classic"; }
+template <bool C16, bool MAP = false> struct ClassicT {
+  static const char* name() { return MAP ? "classicm" : C16 ? "classic16" : "classic"; }
+  static constexpr bool MAPPED = MAP;
   struct Order32 { u32 next, prev, qty, level, ext, pad[3]; };  // 32 bytes
   struct Order16 { u32 next, prev, qty, level; };               // 16 bytes
   using Order = std::conditional_t<C16, Order16, Order32>;
-  Arena A, I; Order* pool; u32* ids = nullptr; Ladder L_;
+  Arena A, I, Aloc; Order* pool; u32* ids = nullptr; u32* loc = nullptr; Ladder L_;
   u32 freeHead = NIL, fresh = 0, cap; u64 cks = 0, totalLots = 0;
   ClassicT(u32 nBooks, u32 capacity, bool touch) : cap(capacity) {
     A.init((size_t)cap * sizeof(Order), touch); pool = (Order*)A.p; L_.init(nBooks);
     if constexpr (C16) { I.init((size_t)cap * 4, touch); ids = (u32*)I.p; }
+    // "classicm" (MAP): the fair baseline for the merge variants -- same ext-id-to-handle table
+    // read on every cancel, same table shape, but classic itself never moves an order's handle.
+    if constexpr (MAP) { Aloc.init((size_t)g_orderIds * 4, touch); loc = (u32*)Aloc.p; }
   }
   void set_id(u32 i, Order& o, u32 ext) { if constexpr (C16) ids[i] = ext; else o.ext = ext; }
   u32 get_id(u32 i, const Order& o) const { if constexpr (C16) return ids[i]; else return o.ext; }
@@ -116,6 +129,7 @@ template <bool C16> struct ClassicT {
     o.qty = qty; o.level = g; set_id(i, o, ext); o.next = NIL; o.prev = L.tail;
     if (L.tail != NIL) pool[L.tail].next = i; else { L.head = i; L_.set(g); }
     L.tail = i; L.total += qty; totalLots += qty;
+    if constexpr (MAP) { loc[ext] = i; return ext; }
     return i;
   }
   void unlink(u32 i, Order& o, Level& L) {
@@ -125,12 +139,15 @@ template <bool C16> struct ClassicT {
     o.next = freeHead; freeHead = i;
   }
   void cancel(u64 h) {
+    if constexpr (MAP) h = loc[h];
     u32 i = (u32)h; Order& o = pool[i]; Level& L = L_.lv[o.level];
     L.total -= o.qty; totalLots -= o.qty; unlink(i, o, L);
   }
   // Prefetch hooks for the "+pf" variants: pf1 runs 8 messages ahead, pf2 runs 4 ahead and may
   // read what pf1 fetched to find the next line.
-  void pfc(u64 h) { _mm_prefetch((const char*)(&pool[(u32)h]), _MM_HINT_T0); }
+  void pfc(u64 h) { if constexpr (MAP) _mm_prefetch((const char*)(&loc[h]), _MM_HINT_T0); else _mm_prefetch((const char*)(&pool[(u32)h]), _MM_HINT_T0); }
+  // "+pfc" on a mapped book also gets a second prefetch, of the node loc[h] points to (see pf_hook).
+  void pfc2(u64 h) { if constexpr (MAP) _mm_prefetch((const char*)(&pool[loc[h]]), _MM_HINT_T0); }
   void pf1(const Msg& m, u64 h) {
     if (m.type == CANCEL) _mm_prefetch((const char*)(&pool[(u32)h]), _MM_HINT_T0);
     else if (m.type == ADD) _mm_prefetch((const char*)(&L_.lv[m.book * P + m.price]), _MM_HINT_T0);
@@ -159,6 +176,7 @@ using ClassicBook = ClassicT<false>;
 // -------------------------------------------------------------- node32
 template <bool X> struct Node32T {
   static constexpr u32 S = X ? 16 : 32;
+  static constexpr bool MAPPED = false;
   u32* idp(u32 n) { if constexpr (X) return nodes[n].ids; else return cold + (size_t)n * 32; }
   static const char* name() { return X ? "node32x" : "node32"; }
   struct alignas(64) Node { u32 bitmap, offset, next, prev, level, freeTags; u8 tags[32]; u8 pad[8]; u32 ids[X ? 16 : 0]; };
@@ -483,16 +501,19 @@ struct Node64PBook {
 // ------------------------------------------- rt16 (running totals, u16 + tags)
 // BF (run 8): the tail-cache update on cancel without a branch. "Was that the tail node" is close
 // to a coin toss, and the branch cost rt8t about 2 ns per message before it was removed there.
-template <bool X, bool TC, bool BF = false> struct RT16T {
+template <bool X, bool TC, bool BF = false, bool M = false> struct RT16T {
   u32* idp(u32 n) { if constexpr (X) return nodes[n].ids; else return cold + (size_t)n * 16; }
-  static const char* name() { return BF ? "rt16tb" : X ? (TC ? "rt16xt" : "rt16x") : (TC ? "rt16t" : "rt16"); }
+  static const char* name() { return M ? "rt16m" : BF ? "rt16tb" : X ? (TC ? "rt16xt" : "rt16x") : (TC ? "rt16t" : "rt16"); }
+  static constexpr bool MAPPED = M;
   struct alignas(64) Node { u32 next, prev, level; u16 freeTags; u8 cnt, pad; u16 cum[16]; u8 tags[16]; u32 ids[X ? 16 : 0]; };
-  Arena A, C; Node* nodes; u32* cold; Ladder L_;
+  Arena A, C, Aloc; Node* nodes; u32* cold; u32* loc = nullptr; Ladder L_;
   u32 freeHead = NIL, fresh = 0, cap; u64 cks = 0, totalLots = 0;
   RT16T(u32 nBooks, u32 capacity, bool touch) : cap(capacity) {
     static_assert(sizeof(Node) == (X ? 128 : 64));
     A.init((size_t)cap * sizeof(Node), touch); C.init(X ? 4096 : (size_t)cap * 16 * 4, touch);
     nodes = (Node*)A.p; cold = (u32*)C.p; L_.init(nBooks);
+    // rt16m (M): ext-id -> handle table, so a merged-away node's orders can still be found by cancel.
+    if constexpr (M) { Aloc.init((size_t)g_orderIds * 4, touch); loc = (u32*)Aloc.p; }
   }
   u32 high_water() const { return fresh; }
   u64 lots() const { return totalLots; }
@@ -520,7 +541,9 @@ template <bool X, bool TC, bool BF = false> struct RT16T {
         N.cum[c] = (u16)(last + qty); N.tags[c] = (u8)tag; N.cnt = (u8)(c + 1);
         idp(n)[tag] = ext;
         if constexpr (TC) L.pad = ((last + qty) << 16) | ft;
-        return ((u64)n << 4) | tag;
+        u64 hd = ((u64)n << 4) | tag;
+        if constexpr (M) { loc[ext] = (u32)hd; return ext; }
+        return hd;
       }
     }
     if (qty > 65535) { fprintf(stderr, "rt16 qty too large\n"); exit(1); }
@@ -529,9 +552,12 @@ template <bool X, bool TC, bool BF = false> struct RT16T {
     if (n != NIL) nodes[n].next = m; else { L.head = m; L_.set(g); }
     L.tail = m; idp(m)[0] = ext;
     if constexpr (TC) L.pad = (qty << 16) | 0xFFFEu;
-    return (u64)m << 4;
+    u64 hd = (u64)m << 4;
+    if constexpr (M) { loc[ext] = (u32)hd; return ext; }
+    return hd;
   }
-  void pfc(u64 h) { _mm_prefetch((const char*)(&nodes[(u32)(h >> 4)]), _MM_HINT_T0); }
+  void pfc(u64 h) { if constexpr (M) _mm_prefetch((const char*)(&loc[h]), _MM_HINT_T0); else _mm_prefetch((const char*)(&nodes[(u32)(h >> 4)]), _MM_HINT_T0); }
+  void pfc2(u64 h) { if constexpr (M) _mm_prefetch((const char*)(&nodes[loc[h] >> 4]), _MM_HINT_T0); }
   void pf1(const Msg& m, u64 h) {
     if (m.type == CANCEL) _mm_prefetch((const char*)(&nodes[(u32)(h >> 4)]), _MM_HINT_T0);
     else if (m.type == ADD) _mm_prefetch((const char*)(&L_.lv[m.book * P + m.price]), _MM_HINT_T0);
@@ -543,6 +569,7 @@ template <bool X, bool TC, bool BF = false> struct RT16T {
     else { u32 g = L_.best(m.book); if (g != NIL) { u32 i = L_.lv[g].head; if (i != NIL) { _mm_prefetch((const char*)(&nodes[i]), _MM_HINT_T0); _mm_prefetch((const char*)idp(i), _MM_HINT_T0); } } }
   }
   void cancel(u64 h) {
+    if constexpr (M) h = loc[h];
     u32 n = (u32)(h >> 4), tag = (u32)(h & 15);
     Node& N = nodes[n]; Level& L = L_.lv[N.level];
     u32 c = N.cnt;
@@ -564,7 +591,51 @@ template <bool X, bool TC, bool BF = false> struct RT16T {
       u32 last = (r == c - 1) ? (u32)N.cum[r - 1] : (L.pad >> 16) - qty;
       L.pad = (last << 16) | N.freeTags;
     }
-    if (c == 1) drop_node(n, N, L);
+    if (c == 1) { drop_node(n, N, L); return; }
+    // rt16m only (M, no TC/BF): a cancel that leaves the node at most half full tries to pour its
+    // orders into a same-price neighbour, so churn does not leave the book full of quarter-empty nodes.
+    if constexpr (M) if (N.cnt <= 8) merge_node(n, N, L);
+  }
+  // Append N into its prev, or else prepend it into its next, when either neighbour has room (merged
+  // node's order count and both nodes' last cumulative totals must each fit). Queue order is kept:
+  // prev's orders, then N's, then next's. N is freed exactly once, via drop_node, on either path.
+  void merge_node(u32 n, Node& N, Level& L) {
+    u32 cN = N.cnt, lastN = N.cum[cN - 1];
+    u32 p = N.prev;
+    if (p != NIL) {
+      Node& Pn = nodes[p];
+      u32 cP = Pn.cnt, lastP = Pn.cum[cP - 1];
+      if (cP + cN <= 16 && (u32)lastP + lastN <= 65535) {
+        for (u32 i = 0; i < cN; ++i) {
+          Pn.cum[cP + i] = (u16)(N.cum[i] + lastP);
+          u32 t = _tzcnt_u32(Pn.freeTags); Pn.freeTags &= Pn.freeTags - 1;
+          Pn.tags[cP + i] = (u8)t;
+          u32 ident = idp(n)[N.tags[i]];
+          idp(p)[t] = ident; loc[ident] = ((u32)p << 4) | t;
+        }
+        Pn.cnt = (u8)(cP + cN);
+        drop_node(n, N, L);
+        return;
+      }
+    }
+    u32 x = N.next;
+    if (x != NIL) {
+      Node& Xn = nodes[x];
+      u32 cX = Xn.cnt, lastX = Xn.cum[cX - 1];
+      if (cX + cN <= 16 && (u32)lastX + lastN <= 65535) {
+        for (u32 j = cX; j-- > 0; ) Xn.cum[j + cN] = (u16)(Xn.cum[j] + lastN);
+        memmove(Xn.tags + cN, Xn.tags, cX);
+        for (u32 i = 0; i < cN; ++i) {
+          Xn.cum[i] = N.cum[i];
+          u32 t = _tzcnt_u32(Xn.freeTags); Xn.freeTags &= Xn.freeTags - 1;
+          Xn.tags[i] = (u8)t;
+          u32 ident = idp(n)[N.tags[i]];
+          idp(x)[t] = ident; loc[ident] = ((u32)x << 4) | t;
+        }
+        Xn.cnt = (u8)(cX + cN);
+        drop_node(n, N, L);
+      }
+    }
   }
   void match(u32 book, u32 Q) {
     while (Q) {
@@ -606,6 +677,7 @@ template <bool X, bool TC, bool BF = false> struct RT16T {
 // A slot whose total equals the one before it is dead; a match walks straight over it.
 template <bool TC> struct RT8T {
   static const char* name() { return TC ? "rt8t" : "rt8"; }
+  static constexpr bool MAPPED = false;
   struct alignas(64) Node { u32 next, prev, level; u8 used, dead; u16 pad; u16 cum[8]; u32 ids[8]; };
   Arena A; Node* nodes; Ladder L_;
   u32 freeHead = NIL, fresh = 0, cap; u64 cks = 0, totalLots = 0;
@@ -709,18 +781,22 @@ template <class T> struct IsPFC : std::false_type {};
 template <class B> struct IsPFC<PFC<B>> : std::true_type {};
 
 // ------------------------- bm16 / bm256 (bitmap in units + leftover row + tags)
-template <int SH, bool X> struct BmT {
+template <int SH, bool X, bool M = false> struct BmT {
   u32* idp(u32 n) { if constexpr (X) return nodes[n].ids; else return cold + (size_t)n * S; }
-  static const char* name() { return SH == 4 ? (X ? "bm16x" : "bm16") : (X ? "bm256x" : "bm256"); }
+  static const char* name() { return M ? "bm256m" : SH == 4 ? (X ? "bm16x" : "bm16") : (X ? "bm256x" : "bm256"); }
+  static constexpr bool MAPPED = M;
   static constexpr u32 S = X ? 16 : (SH == 4 ? 24 : 20), LB = X ? 16 : (SH == 4 ? 16 : 20), SMASK = (1u << S) - 1, LMASK = (1u << SH) - 1;
   struct alignas(64) Node { u64 bitmap; u32 next, prev, level, freeTags; u8 lo[LB]; u8 tags[S]; alignas(X ? 64 : 4) u32 ids[X ? 16 : 0]; };
   typedef unsigned __int128 u128;
-  Arena A, C; Node* nodes; u32* cold; Ladder L_;
+  Arena A, C, Aloc; Node* nodes; u32* cold; u32* loc = nullptr; Ladder L_;
   u32 freeHead = NIL, fresh = 0, cap; u64 cks = 0, totalLots = 0;
   BmT(u32 nBooks, u32 capacity, bool touch) : cap(capacity) {
     static_assert(sizeof(Node) == (X ? 128 : 64));
     A.init((size_t)cap * sizeof(Node), touch); C.init(X ? 4096 : (size_t)cap * S * 4, touch);
     nodes = (Node*)A.p; cold = (u32*)C.p; L_.init(nBooks);
+    // bm256m (M): ext-id -> handle table; leftover bytes are byte-granular (SH == 8), which the
+    // merge code below relies on for a plain memcpy/memmove of the leftover row.
+    if constexpr (M) { static_assert(SH == 8, "bm256m requires byte leftovers"); Aloc.init((size_t)g_orderIds * 4, touch); loc = (u32*)Aloc.p; }
   }
   u32 high_water() const { return fresh; }
   u64 lots() const { return totalLots; }
@@ -769,7 +845,9 @@ template <int SH, bool X> struct BmT {
         u32 tag = _tzcnt_u32(N.freeTags); N.freeTags &= N.freeTags - 1;
         N.bitmap |= 1ull << (used + hi); lo_set(N, c, lo); N.tags[c] = (u8)tag;
         idp(n)[tag] = ext;
-        return ((u64)n << 5) | tag;
+        u64 hd = ((u64)n << 5) | tag;
+        if constexpr (M) { loc[ext] = (u32)hd; return ext; }
+        return hd;
       }
     }
     u32 m = alloc(); Node& N = nodes[m];
@@ -777,10 +855,14 @@ template <int SH, bool X> struct BmT {
     N.level = g; N.next = NIL; N.prev = n;
     if (n != NIL) nodes[n].next = m; else { L.head = m; L_.set(g); }
     L.tail = m; idp(m)[0] = ext;
-    return (u64)m << 5;
+    u64 hd = (u64)m << 5;
+    if constexpr (M) { loc[ext] = (u32)hd; return ext; }
+    return hd;
   }
-  void pfc(u64 h) { _mm_prefetch((const char*)(&nodes[(u32)(h >> 5)]), _MM_HINT_T0); }
+  void pfc(u64 h) { if constexpr (M) _mm_prefetch((const char*)(&loc[h]), _MM_HINT_T0); else _mm_prefetch((const char*)(&nodes[(u32)(h >> 5)]), _MM_HINT_T0); }
+  void pfc2(u64 h) { if constexpr (M) _mm_prefetch((const char*)(&nodes[loc[h] >> 5]), _MM_HINT_T0); }
   void cancel(u64 h) {
+    if constexpr (M) h = loc[h];
     u32 n = (u32)(h >> 5), tag = (u32)(h & 31);
     Node& N = nodes[n]; Level& L = L_.lv[N.level];
     u64 bm = N.bitmap; u32 c = (u32)_mm_popcnt_u64(bm);
@@ -794,7 +876,50 @@ template <int SH, bool X> struct BmT {
     lo_drop(N, r);
     _mm256_mask_storeu_epi8(N.tags, SMASK, _mm256_maskz_compress_epi8(~(1u << r) & SMASK, row));
     N.freeTags |= 1u << tag; L.total -= qty; totalLots -= qty;
-    if (N.bitmap == 0) drop_node(n, N, L);
+    if (N.bitmap == 0) { drop_node(n, N, L); return; }
+    // bm256m only (M): a cancel that leaves the node at most half full tries to pour its orders
+    // into a same-price neighbour, so churn does not leave the book full of quarter-empty nodes.
+    if constexpr (M) { u32 cnt = (u32)_mm_popcnt_u64(N.bitmap); if (cnt * 2 <= S) merge_node(n, N, L); }
+  }
+  // Append N into its prev, or else prepend it into its next, when either neighbour has room (combined
+  // order count <= S and combined bits-used <= 64). Queue order is kept: prev's orders, then N's, then
+  // next's. N is freed exactly once, via drop_node, on either path.
+  void merge_node(u32 n, Node& N, Level& L) {
+    u32 cN = (u32)_mm_popcnt_u64(N.bitmap), bN = 64 - (u32)_lzcnt_u64(N.bitmap);
+    u32 p = N.prev;
+    if (p != NIL) {
+      Node& Pn = nodes[p];
+      u32 cP = (u32)_mm_popcnt_u64(Pn.bitmap), bP = 64 - (u32)_lzcnt_u64(Pn.bitmap);
+      if (cP + cN <= S && bP + bN <= 64) {
+        Pn.bitmap |= N.bitmap << bP;
+        memcpy(Pn.lo + cP, N.lo, cN);  // byte leftovers (SH == 8): a plain byte copy
+        for (u32 i = 0; i < cN; ++i) {
+          u32 t = _tzcnt_u32(Pn.freeTags); Pn.freeTags &= Pn.freeTags - 1;
+          Pn.tags[cP + i] = (u8)t;
+          u32 ident = idp(n)[N.tags[i]];
+          idp(p)[t] = ident; loc[ident] = ((u32)p << 5) | t;
+        }
+        drop_node(n, N, L);
+        return;
+      }
+    }
+    u32 x = N.next;
+    if (x != NIL) {
+      Node& Xn = nodes[x];
+      u32 cX = (u32)_mm_popcnt_u64(Xn.bitmap), bX = 64 - (u32)_lzcnt_u64(Xn.bitmap);
+      if (cX + cN <= S && bX + bN <= 64) {
+        Xn.bitmap = N.bitmap | (Xn.bitmap << bN);
+        memmove(Xn.lo + cN, Xn.lo, cX); memcpy(Xn.lo, N.lo, cN);
+        memmove(Xn.tags + cN, Xn.tags, cX);
+        for (u32 i = 0; i < cN; ++i) {
+          u32 t = _tzcnt_u32(Xn.freeTags); Xn.freeTags &= Xn.freeTags - 1;
+          Xn.tags[i] = (u8)t;
+          u32 ident = idp(n)[N.tags[i]];
+          idp(x)[t] = ident; loc[ident] = ((u32)x << 5) | t;
+        }
+        drop_node(n, N, L);
+      }
+    }
   }
   void match(u32 book, u32 Q) {
     while (Q) {
@@ -933,7 +1058,13 @@ static Workload generate(const Cfg& c) {
 
 // -------------------------------------------------------------- harness
 template <class B> static inline void pf_hook(B& b, const Msg* m, const u64* h, size_t i, size_t n) {
-  if constexpr (IsPFC<B>::value) { if (i + 8 < n) b.pfc(h[i + 8]); }
+  if constexpr (IsPFC<B>::value) {
+    if (i + 8 < n) b.pfc(h[i + 8]);
+    // Mapped books (bm256m, rt16m, classicm) get a second prefetch: of the node the loc[] table
+    // (just touched above) points to. Non-cancel handles are 0, so this touches loc[0] and its
+    // node harmlessly -- no branch needed.
+    if constexpr (B::MAPPED) if (i + 4 < n) b.pfc2(h[i + 4]);
+  }
   if constexpr (IsPF<B>::value) {
     if (i + 8 < n) b.pf1(m[i + 8], h[i + 8]);
     if (i + 4 < n) b.pf2(m[i + 4], h[i + 4]);
@@ -966,6 +1097,7 @@ template <class B> static Variant make() {
 template <class B> static void bind(Variant& v) {
   v.name = B::name();
   v.rec = [&v](const Workload& w) {
+    g_orderIds = w.nAdds;  // mapped books size loc[] from this before construction
     B b(w.nBooks, 2 * w.liveTarget + 65536, false);
     std::vector<u64> h(w.nAdds); v.hnd.assign(w.msgs.size(), 0);
     for (size_t i = 0; i < w.msgs.size(); ++i) {
@@ -978,6 +1110,7 @@ template <class B> static void bind(Variant& v) {
     v.ok = std::string(B::name()) == "noop" || (b.cks == w.refCks && b.lots() == w.refLots);
   };
   v.thr = [&v](const Workload& w) {
+    g_orderIds = w.nAdds;
     B b(w.nBooks, v.hw + 1, true);
     const Msg* m = w.msgs.data(); const u64* h = v.hnd.data(); size_t n = w.msgs.size();
     for (size_t i = 0; i < w.timedFrom; ++i) apply(b, m[i], h[i]);
@@ -987,6 +1120,7 @@ template <class B> static void bind(Variant& v) {
     return (t1 - t0) / (double)(n - w.timedFrom);
   };
   v.lat = [&v](const Workload& w, double nsPerTick) {
+    g_orderIds = w.nAdds;
     B b(w.nBooks, v.hw + 1, true);
     const Msg* m = w.msgs.data(); const u64* h = v.hnd.data(); size_t n = w.msgs.size();
     for (size_t i = 0; i < w.timedFrom; ++i) apply(b, m[i], h[i]);
@@ -1071,7 +1205,7 @@ int main(int argc, char** argv) {
   for (int i = 0; i < 5; ++i) calibrate();
 
   const char* mixName[4] = {"1-lots", "small", "large", "mixed"};
-  const int R = 5, MAXV = 32;
+  const int R = 5, MAXV = 40;  // raised from 32 for the run-9 merge variants
   FILE* csv = fopen(csvName, "w");
   FILE* bcsv = fopen((std::string(csvName) + ".bins.csv").c_str(), "w");
   fprintf(bcsv, "books,mix,variant,type,size,depth,queue,count,mean,p50,p99\n");
@@ -1116,6 +1250,12 @@ int main(int argc, char** argv) {
       if (want("bm16x", false)) bind<BmT<4, true>>(v[NV++]);
       if (want("bm256", true)) bind<BmT<8, false>>(v[NV++]);
       if (want("bm256x", false)) bind<BmT<8, true>>(v[NV++]);
+      if (want("bm256m", false)) bind<BmT<8, false, true>>(v[NV++]);
+      if (want("rt16m", false)) bind<RT16T<false, false, false, true>>(v[NV++]);
+      if (want("classicm", false)) bind<ClassicT<false, true>>(v[NV++]);
+      if (want("bm256m+pfc", false)) bind<PFC<BmT<8, false, true>>>(v[NV++]);
+      if (want("rt16m+pfc", false)) bind<PFC<RT16T<false, false, false, true>>>(v[NV++]);
+      if (want("classicm+pfc", false)) bind<PFC<ClassicT<false, true>>>(v[NV++]);
       if (NV == 0) { fprintf(stderr, "no variant matches only=%s\n", only.c_str()); return 1; }
       for (int k = 0; k < NV; ++k) v[k].rec(w);
       std::vector<double> t[MAXV]; OpLat ol[MAXV];
