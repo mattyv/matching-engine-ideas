@@ -31,6 +31,11 @@
 // bm256td, rt16td (not in the default set): bm256d/rt16d's deferred merging combined with the tail
 // cache that bm256t/bm256tq (bitmap+freeTags) and rt16tq (TC+BF) have, so add() never reads the tail
 // node even on these merge-with-a-table-and-ID-lookup variants.
+// bm256ts, bm256tl (not in the default set, +pfc each): bm256t's tail cache with the cancel upkeep's
+// load removed -- bm256ts stores to a branch-free selected address in the side array (SEL), bm256tl
+// moves the cache into the level entry itself so the store lands on a line cancel already touches (LIN).
+// bm256tsd, bm256tld (not in the default set, +pfc each): bm256ts/bm256tl combined with the ID table,
+// merging and deferred merging (as bm256td is to bm256t).
 // Needs AVX-512 (BW, VL, VBMI2) and BMI2 for the node variants. See docs/design.md for the layouts.
 
 #include <algorithm>
@@ -92,10 +97,18 @@ static bool g_tableLive = false;
 enum : u32 { ADD = 0, CANCEL = 1, MATCH = 2 };
 struct Msg { u32 type, book, price, qty, ext; };
 struct Level { u32 head, tail, total, pad; };
+// Level32 (bm256tl, bm256tld): the TCB tail cache kept inside the level entry itself -- bitmap in
+// tcBitmap, freeTags in the inherited pad field -- so cancel's upkeep store lands on a line cancel
+// already touches instead of a separate side array. 32 bytes so two levels share one cache line.
+struct alignas(32) Level32 : Level { u64 tcBitmap; u64 spare; };
+static_assert(sizeof(Level32) == 32, "Level32 must be 32 bytes");
 
-struct Ladder {  // all books' levels in one flat array; one occupancy bit per level
-  std::vector<Level> lv; std::vector<u64> occ;
-  void init(u32 nBooks) { lv.assign((size_t)nBooks * P, Level{NIL, NIL, 0, 0}); occ.assign((size_t)nBooks * 2, 0); }
+template <class LV> struct LadderT {  // all books' levels in one flat array; one occupancy bit per level
+  std::vector<LV> lv; std::vector<u64> occ;
+  // extra: SEL/LIN add one dummy entry past the last real level (index nBooks * P) to absorb a
+  // cancel's select-address store when the cancelled-from node is not the level's tail. Every other
+  // caller passes extra=0, giving the same size and layout as before.
+  void init(u32 nBooks, u32 extra = 0) { lv.assign((size_t)nBooks * P + extra, LV{NIL, NIL, 0, 0}); occ.assign((size_t)nBooks * 2, 0); }
   void set(u32 g) { occ[g >> 6] |= 1ull << (g & 63); }
   void clr(u32 g) { occ[g >> 6] &= ~(1ull << (g & 63)); }
   u32 best(u32 book) const {
@@ -104,6 +117,7 @@ struct Ladder {  // all books' levels in one flat array; one occupancy bit per l
     return NIL;
   }
 };
+using Ladder = LadderT<Level>;
 
 // ---------------------------------------------------------------- noop
 struct NoopBook {
@@ -856,9 +870,14 @@ template <class B> struct IsPFC<PFC<B>> : std::true_type {};
 // DEF (run 9): deferred merging. The Q trigger is unchanged, but it only prefetches the node's
 // neighbours and identity line and remembers the node; the merge itself runs 8 cancels later, once
 // those lines have arrived. Only meaningful with M and Q true.
-template <int SH, bool X, bool M = false, bool Q = false, bool TCB = false, bool NOMERGE = false, bool DEF = false> struct BmT {
+template <int SH, bool X, bool M = false, bool Q = false, bool TCB = false, bool NOMERGE = false, bool DEF = false,
+          bool SEL = false, bool LIN = false> struct BmT {
   u32* idp(u32 n) { if constexpr (X) return nodes[n].ids; else return cold + (size_t)n * S; }
   static const char* name() {
+    if constexpr (TCB && SEL && DEF) return "bm256tsd";
+    if constexpr (TCB && LIN && DEF) return "bm256tld";
+    if constexpr (TCB && SEL) return "bm256ts";
+    if constexpr (TCB && LIN) return "bm256tl";
     if constexpr (TCB && DEF) return "bm256td";
     if constexpr (TCB) return M ? "bm256tq" : "bm256t";
     if constexpr (M) {
@@ -874,19 +893,32 @@ template <int SH, bool X, bool M = false, bool Q = false, bool TCB = false, bool
   // entry per level, same indexing as Ladder.lv) so add() never has to read the node.
   struct TailC { u64 bitmap; u32 freeTags; u32 spare; };
   typedef unsigned __int128 u128;
-  Arena A, C, Aloc, Atc; Node* nodes; u32* cold; u32* loc = nullptr; TailC* tc = nullptr; Ladder L_;
+  // SEL/LIN: LIN moves the cache into the level entry (Level32); every other mode (including SEL,
+  // which only changes how cancel writes to it) keeps the plain side-array Ladder.
+  using LV = std::conditional_t<LIN, Level32, Level>;
+  using Lad = LadderT<LV>;
+  Arena A, C, Aloc, Atc; Node* nodes; u32* cold; u32* loc = nullptr; TailC* tc = nullptr; Lad L_;
   u32 freeHead = NIL, fresh = 0, cap; u64 cks = 0, totalLots = 0;
   // bm256d (DEF): a ring of up to 8 pending merges, each due 8 cancels after it was scheduled.
   u32 pend[8]; u32 pendN = 0;
+  // SEL/LIN: index of the single extra tc[]/lv[] slot (one past the last real level) that absorbs
+  // a cancel's select-address store when the cancelled-from node is not the level's tail.
+  u32 dummyLv = 0;
   static_assert(!TCB || (SH == 8 && !X), "bm256t/bm256tq need SH==8 and X==false");
+  static_assert(TCB || !SEL, "SEL requires TCB");
+  static_assert(TCB || !LIN, "LIN requires TCB");
+  static_assert(!(SEL && LIN), "choose SEL or LIN, not both");
   BmT(u32 nBooks, u32 capacity, bool touch) : cap(capacity) {
     static_assert(sizeof(Node) == (X ? 128 : 64));
     A.init((size_t)cap * sizeof(Node), touch); C.init(X ? 4096 : (size_t)cap * S * 4, touch);
-    nodes = (Node*)A.p; cold = (u32*)C.p; L_.init(nBooks);
+    nodes = (Node*)A.p; cold = (u32*)C.p; L_.init(nBooks, LIN ? 1u : 0u);
     // bm256m (M): ext-id -> handle table; leftover bytes are byte-granular (SH == 8), which the
     // merge code below relies on for a plain memcpy/memmove of the leftover row.
     if constexpr (M) { static_assert(SH == 8, "bm256m requires byte leftovers"); Aloc.init((size_t)g_orderIds * 4, touch); loc = (u32*)Aloc.p; }
-    if constexpr (TCB) { Atc.init((size_t)nBooks * P * sizeof(TailC), touch); tc = (TailC*)Atc.p; }
+    // SEL/LIN: the dummy slot's index, one past the last real level -- always in bounds since
+    // L_.init above (LIN) or the Atc.init below (SEL) allocated exactly one extra entry for it.
+    if constexpr (SEL || LIN) dummyLv = nBooks * P;
+    if constexpr (TCB && !LIN) { Atc.init((size_t)(nBooks * P + (SEL ? 1u : 0u)) * sizeof(TailC), touch); tc = (TailC*)Atc.p; }
     if constexpr (DEF) for (u32 i = 0; i < 8; ++i) pend[i] = NIL;
   }
   u32 high_water() const { return fresh; }
@@ -897,6 +929,18 @@ template <int SH, bool X, bool M = false, bool Q = false, bool TCB = false, bool
     if (fresh >= cap) { fprintf(stderr, "%s pool full\n", name()); exit(1); }
     return fresh++;
   }
+  // Tail-cache storage: the three TCB modes (plain side array, SEL, LIN) differ only in these two
+  // helpers. ix is the real level index for every call site except cancel's own upkeep under
+  // SEL/LIN, which may pass the dummy index instead (see cancel() below).
+  inline void tc_get(u32 ix, u64& bm, u32& ft) const {
+    // LIN: L_.lv[ix] is already a Level32& here (LV == Level32 for this instantiation) -- no cast.
+    if constexpr (LIN) { const LV& Lv = L_.lv[ix]; bm = Lv.tcBitmap; ft = Lv.pad; }
+    else { bm = tc[ix].bitmap; ft = tc[ix].freeTags; }
+  }
+  inline void tc_set(u32 ix, u64 bm, u32 ft) {
+    if constexpr (LIN) { LV& Lv = L_.lv[ix]; Lv.tcBitmap = bm; Lv.pad = ft; }
+    else { tc[ix].bitmap = bm; tc[ix].freeTags = ft; }
+  }
   void drop_node(u32 n, Node& N, Level& L) {
     if (N.prev != NIL) nodes[N.prev].next = N.next; else L.head = N.next;
     if (N.next != NIL) nodes[N.next].prev = N.prev; else L.tail = N.prev;
@@ -904,7 +948,7 @@ template <int SH, bool X, bool M = false, bool Q = false, bool TCB = false, bool
     // TCB: dropping the tail hands the cache to the node that becomes the new tail (the previous
     // node), whose bitmap/freeTags are already current -- every caller that changes them (cancel,
     // match, merge_node) does so before calling drop_node.
-    if constexpr (TCB) if (N.next == NIL && N.prev != NIL) { Node& Pn = nodes[N.prev]; tc[N.level].bitmap = Pn.bitmap; tc[N.level].freeTags = Pn.freeTags; }
+    if constexpr (TCB) if (N.next == NIL && N.prev != NIL) { Node& Pn = nodes[N.prev]; tc_set(N.level, Pn.bitmap, Pn.freeTags); }
     // bm256d (DEF): mark the node dead so a deferred merge coming due later, after this node has
     // been freed (and maybe reused), can tell -- cancel already leaves bitmap at 0, but
     // merge_node's drop does not, so this has to live here to cover every path.
@@ -942,7 +986,7 @@ template <int SH, bool X, bool M = false, bool Q = false, bool TCB = false, bool
       // TCB: the fit decision, the count and the free tag come from the cache, never from a load
       // of the tail node -- the whole point of the cache is to keep this add a pure write.
       u64 bm; u32 ft;
-      if constexpr (TCB) { bm = tc[g].bitmap; ft = tc[g].freeTags; }
+      if constexpr (TCB) { tc_get(g, bm, ft); }
       else { Node& N = nodes[n]; bm = N.bitmap; ft = N.freeTags; }
       u32 used = 64 - (u32)_lzcnt_u64(bm), c = (u32)_mm_popcnt_u64(bm);
       if (c < S && used + hi + 1 <= 64) {
@@ -951,7 +995,7 @@ template <int SH, bool X, bool M = false, bool Q = false, bool TCB = false, bool
         Node& N = nodes[n];
         N.bitmap = newBm; N.freeTags = ft; lo_set(N, c, lo); N.tags[c] = (u8)tag;
         idp(n)[tag] = ext;
-        if constexpr (TCB) { tc[g].bitmap = newBm; tc[g].freeTags = ft; }
+        if constexpr (TCB) tc_set(g, newBm, ft);
         u64 hd = ((u64)n << 5) | tag;
         if constexpr (M) { u32 ti = tix(ext); loc[ti] = (u32)hd; return ti; }
         return hd;
@@ -962,7 +1006,7 @@ template <int SH, bool X, bool M = false, bool Q = false, bool TCB = false, bool
     N.level = g; N.next = NIL; N.prev = n;
     if (n != NIL) nodes[n].next = m; else { L.head = m; L_.set(g); }
     L.tail = m; idp(m)[0] = ext;
-    if constexpr (TCB) { tc[g].bitmap = N.bitmap; tc[g].freeTags = N.freeTags; }
+    if constexpr (TCB) tc_set(g, N.bitmap, N.freeTags);
     u64 hd = (u64)m << 5;
     if constexpr (M) { u32 ti = tix(ext); loc[ti] = (u32)hd; return ti; }
     return hd;
@@ -994,11 +1038,20 @@ template <int SH, bool X, bool M = false, bool Q = false, bool TCB = false, bool
     _mm256_mask_storeu_epi8(N.tags, SMASK, _mm256_maskz_compress_epi8(~(1u << r) & SMASK, row));
     N.freeTags |= 1u << tag; L.total -= qty; totalLots -= qty;
     if constexpr (TCB) {
-      // Branch-free: blend in the node's new bitmap/freeTags only when it is the level's tail.
-      u32 isT = (u32)(L.tail == n);
-      u64 mB = (u64)0 - (u64)isT; u32 mF = 0u - isT;
-      tc[N.level].bitmap = (tc[N.level].bitmap & ~mB) | (N.bitmap & mB);
-      tc[N.level].freeTags = (tc[N.level].freeTags & ~mF) | (N.freeTags & mF);
+      if constexpr (SEL || LIN) {
+        // Select-address store: no load. The real slot gets the node's fresh values when n is the
+        // level's tail; otherwise the store lands on the dummy slot and is thrown away -- branch-free
+        // by construction (index arithmetic, not a branch on which slot to touch).
+        u32 isT = (u32)(L.tail == n); u32 mi = 0u - isT;
+        u32 ix = (N.level & mi) | (dummyLv & ~mi);
+        tc_set(ix, N.bitmap, N.freeTags);
+      } else {
+        // Branch-free: blend in the node's new bitmap/freeTags only when it is the level's tail.
+        u32 isT = (u32)(L.tail == n);
+        u64 mB = (u64)0 - (u64)isT; u32 mF = 0u - isT;
+        u64 curB; u32 curF; tc_get(N.level, curB, curF);
+        tc_set(N.level, (curB & ~mB) | (N.bitmap & mB), (curF & ~mF) | (N.freeTags & mF));
+      }
     }
     if (N.bitmap == 0) { drop_node(n, N, L); if constexpr (DEF) ++pendN; return; }
     // bm256m only (M): a cancel that leaves the node at most half full tries to pour its orders
@@ -1066,7 +1119,7 @@ template <int SH, bool X, bool M = false, bool Q = false, bool TCB = false, bool
         }
         // N can never be the tail here (x = N.next is non-NIL), so drop_node below won't touch
         // the cache; but if x itself is the tail, its bitmap/freeTags just changed -- refresh now.
-        if constexpr (TCB) if (L.tail == x) { tc[g].bitmap = Xn.bitmap; tc[g].freeTags = Xn.freeTags; }
+        if constexpr (TCB) if (L.tail == x) tc_set(g, Xn.bitmap, Xn.freeTags);
         drop_node(n, N, L);
       }
     }
@@ -1093,7 +1146,7 @@ template <int SH, bool X, bool M = false, bool Q = false, bool TCB = false, bool
       N.bitmap = bm; L.total -= took; totalLots -= took;
       // TCB: when head and tail are the same node (a single-node level), this match just changed
       // the tail node's bitmap/freeTags -- refresh the cache (full drain above goes via drop_node).
-      if constexpr (TCB) if (L.tail == n) { tc[g].bitmap = N.bitmap; tc[g].freeTags = N.freeTags; }
+      if constexpr (TCB) if (L.tail == n) tc_set(g, N.bitmap, N.freeTags);
     }
   }
 };
@@ -1617,9 +1670,10 @@ int main(int argc, char** argv) {
   for (int i = 0; i < 5; ++i) calibrate();
 
   const char* mixName[4] = {"1-lots", "small", "large", "mixed"};
-  const int R = 5, MAXV = 64;  // raised from 46 for bm256t/bm256tq/rt16tq/bm256i/rt16i (+pfc each),
+  const int R = 5, MAXV = 72;  // raised from 46 for bm256t/bm256tq/rt16tq/bm256i/rt16i (+pfc each),
                                 // then to 60 for bm256d/rt16d (+pfc each), then to 64 for
-                                // bm256td/rt16td (+pfc each)
+                                // bm256td/rt16td (+pfc each), then to 72 for bm256ts/bm256tl/
+                                // bm256tsd/bm256tld (+pfc each)
   FILE* csv = fopen(csvName, "w");
   FILE* bcsv = fopen((std::string(csvName) + ".bins.csv").c_str(), "w");
   fprintf(bcsv, "books,mix,variant,type,size,depth,queue,count,mean,p50,p99\n");
@@ -1706,6 +1760,19 @@ int main(int argc, char** argv) {
       if (want("bm256td+pfc", false)) bind<PFC<BmT<8, false, true, true, true, false, true>>>(v[NV++]);
       if (want("rt16td", false)) bind<RT16T<false, true, true, true, true, false, true>>(v[NV++]);
       if (want("rt16td+pfc", false)) bind<PFC<RT16T<false, true, true, true, true, false, true>>>(v[NV++]);
+      // bm256ts, bm256tl: bm256t's tail cache with the cancel upkeep's load removed -- bm256ts
+      // stores to a branch-free selected address in the side array (SEL), bm256tl moves the cache
+      // into the level entry so the store lands on a line cancel already touches (LIN).
+      if (want("bm256ts", false)) bind<BmT<8, false, false, false, true, false, false, true>>(v[NV++]);
+      if (want("bm256ts+pfc", false)) bind<PFC<BmT<8, false, false, false, true, false, false, true>>>(v[NV++]);
+      if (want("bm256tl", false)) bind<BmT<8, false, false, false, true, false, false, false, true>>(v[NV++]);
+      if (want("bm256tl+pfc", false)) bind<PFC<BmT<8, false, false, false, true, false, false, false, true>>>(v[NV++]);
+      // bm256tsd, bm256tld: bm256ts/bm256tl combined with the ID table, merging and deferred
+      // merging, as bm256td is to bm256t.
+      if (want("bm256tsd", false)) bind<BmT<8, false, true, true, true, false, true, true>>(v[NV++]);
+      if (want("bm256tsd+pfc", false)) bind<PFC<BmT<8, false, true, true, true, false, true, true>>>(v[NV++]);
+      if (want("bm256tld", false)) bind<BmT<8, false, true, true, true, false, true, false, true>>(v[NV++]);
+      if (want("bm256tld+pfc", false)) bind<PFC<BmT<8, false, true, true, true, false, true, false, true>>>(v[NV++]);
       if (NV == 0) { fprintf(stderr, "no variant matches only=%s\n", only.c_str()); return 1; }
       for (int k = 0; k < NV; ++k) v[k].rec(w);
       std::vector<double> t[MAXV]; OpLat ol[MAXV];
