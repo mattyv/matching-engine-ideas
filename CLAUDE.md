@@ -11,7 +11,7 @@ tested and ruled out, and a few early claims were wrong and later corrected.
 
 | Path | What |
 |---|---|
-| `bench/lob_bench.cpp` | The benchmark. All 64 variants, one file. Also writes latency bins. |
+| `bench/lob_bench.cpp` | The benchmark, one file. 33 variants active; 39 retired ones are commented out where they are registered (`// retired:`) and their code is still in the file. Also writes latency bins. |
 | `bench/history/` | Earlier versions (1 to 5), kept so old results can be reproduced. |
 | `results/run1` to `run5` | CSV and raw output of the VM runs. |
 | `results/run6` | The bare-metal run: passes, counters, machine details, experiments. |
@@ -36,7 +36,7 @@ tested and ruled out, and a few early claims were wrong and later corrected.
 g++ -O2 -march=native -std=c++20 bench/lob_bench.cpp -o lob_bench
 ./lob_bench 1 100 500 csv=out.csv        # book counts; default variants
 ./lob_bench 100 only=classic,rt16t       # chosen variants
-./lob_bench 100 only=all                 # all 64
+./lob_bench 100 only=all                 # every active variant
 ```
 
 Options: `per=N` orders per book (default 10000), `timed=N` timed messages (default 2000000),
@@ -60,6 +60,11 @@ A full `1 100 500` run of the default set takes about five minutes.
 - **Classic**: the baseline. Price ladder plus an intrusive doubly linked list of 32-byte orders.
 
 ## Variant names in the code
+
+Active (2 Dec 2026): `noop`, `classic`, `classicm`, `rt16`, `rt16i`, `rt16d`, `rt16td`, `bm256`, `bm256i`,
+`bm256d`, `bm256td`, each with `+pfc`, plus the `bm256` tail-cache candidates run 11 is deciding between
+(`bm256t`, `bm256ts`, `bm256tl`, `bm256tsd`, `bm256tld`) and `rt16tb`. Everything else in the table below
+is retired: to bring one back, uncomment its `// retired:` line in `main()`.
 
 | Name | Design |
 |---|---|
