@@ -18,6 +18,21 @@ Each stage states what it is testing, the change, the gate it has to pass, and w
 | 5. Hot path | How close to classic on one book? | Cut instructions and branch misses at node boundaries, guided by the Google Benchmark counters. | Within 20% of classic on a hot book. | Open-ended; stop when a week adds nothing. |
 | 6. Portability | Does it run without AVX-512? | AVX2 versions of the row operations. | Correct, and within 15% of the AVX-512 version. | Never required for research; required to ship. |
 
+**After run 9.** Matt's point that every engine needs an ID table changed the comparison: with the
+table and the cancel prefetch, classic and the merged node designs tie on throughput (see
+`docs/findings.md`). Next, in order:
+
+1. **Fill the gaps in run 9**: `bm256i+pfc` and `rt16i+pfc` (left out of the script), the tail cache
+   with deferred merging, and two or three passes so the tie can be ranked.
+2. **Close the cancel gap** (classic 17 ns, merged nodes 24, p99 120 against 200 to 240). Candidates:
+   keep the table slot with the order so a merge does not look it up; merge only into a neighbour
+   already known to have room; prefetch the table entry and the node in two stages for the node
+   designs as `+pf` does.
+3. **Stage 0 load test.** A tie on throughput with a much shorter match tail is exactly the case
+   where latency under load decides it.
+4. Slot reuse in place and gapped zones matter less now that the table is assumed; keep them as
+   options, not next.
+
 **After run 8.** Merging with an ID table holds fill but loses on speed, because every cancel
 reads the table first. What is left for stage 4, in order:
 

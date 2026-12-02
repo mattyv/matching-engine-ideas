@@ -11,18 +11,19 @@ tested and ruled out, and a few early claims were wrong and later corrected.
 
 | Path | What |
 |---|---|
-| `bench/lob_bench.cpp` | The benchmark. All 46 variants, one file. Also writes latency bins. |
+| `bench/lob_bench.cpp` | The benchmark. All 60 variants, one file. Also writes latency bins. |
 | `bench/history/` | Earlier versions (1 to 5), kept so old results can be reproduced. |
 | `results/run1` to `run5` | CSV and raw output of the VM runs. |
 | `results/run6` | The bare-metal run: passes, counters, machine details, experiments. |
 | `results/run7` | Bins, mixed sizes, churn test and Google Benchmark output, same machine. |
 | `results/run8` | Merging, the chunk-and-offset bitmap and the ID-table control, same machine. |
+| `results/run9` | Everything with an ID table: tail caches, table-only controls, deferred merging, live-sized table. |
 | `bench/bitmap_sim.cpp` | Like `fill_sim.cpp`, for bitmap chunk layouts and merge rules; counts failed merge attempts. |
 | `bench/lob_gbench.cpp` | Google Benchmark front end: warm-up, repetitions, counters over the timed region. |
 | `bench/fill_sim.cpp` | Portable model of node occupancy under churn fixes. No timing; runs on the Mac (build with `-isysroot` of the 26.5 SDK). Reproduces the benchmark's node counts exactly. |
 | `scripts/run_perf.sh` | Runs each variant under `perf stat`. Event names for Intel and AMD. |
 | `scripts/prep_bare_metal.sh`, `run_bare_metal*.sh` | Prepare a rented box and run the whole sequence. |
-| `docs/run6-report.html`, `run6-experiments.html`, `run7-report.html`, `run8-report.html` | The web reports (artifact page bodies, published separately). |
+| `docs/run6-report.html`, `run6-experiments.html`, `run7-report.html`, `run8-report.html`, `run9-report.html` | The web reports (artifact page bodies, published separately). |
 | `docs/design.md` | Every layout, with byte-level structs. |
 | `docs/findings.md` | What each run showed, what is ruled out, what was corrected. |
 | `docs/next-steps.md` | The plan from here. |
@@ -34,11 +35,11 @@ tested and ruled out, and a few early claims were wrong and later corrected.
 g++ -O2 -march=native -std=c++20 bench/lob_bench.cpp -o lob_bench
 ./lob_bench 1 100 500 csv=out.csv        # book counts; default variants
 ./lob_bench 100 only=classic,rt16t       # chosen variants
-./lob_bench 100 only=all                 # all 46
+./lob_bench 100 only=all                 # all 60
 ```
 
 Options: `per=N` orders per book (default 10000), `timed=N` timed messages (default 2000000),
-`csv=FILE`, `only=LIST|all`, `churn=X` (default 2.0). Four size mixes run: 1-lots, small, large
+`csv=FILE`, `only=LIST|all`, `churn=X` (default 2.0), `table=live` (ID table sized to live orders; default one entry per order ever added). Four size mixes run: 1-lots, small, large
 and mixed (an assumed exchange-like spread). The node variants need AVX-512 (BW, VL, VBMI2) and BMI2.
 A full `1 100 500` run of the default set takes about five minutes.
 
@@ -74,6 +75,10 @@ A full `1 100 500` run of the default set takes about five minutes.
 | `classicm` | Classic reading an ID-to-location table on every cancel (control for the merge variants) |
 | `bm256m`, `rt16m`, `ck8m` | Merge a half-empty node into a neighbour; needs the ID table |
 | `bm256q`, `rt16q`, `ck8q` | The same, trying only when the count hits a half, a quarter or an eighth |
+| `bm256i`, `rt16i` | The ID table with no merging (control) |
+| `bm256d`, `rt16d` | Deferred merging: prefetch the neighbours at the trigger, merge eight cancels later |
+| `bm256t`, `rt16tb` | Tail cache with branch-free upkeep |
+| `bm256tq`, `rt16tq` | Tail cache, ID table and calmer merging together |
 | `ck8` | Matt's chunk-and-offset bitmap: eight 8-bit chunks, a 16-bit offset each, 24 orders per node |
 | `NAME+pfc`, `NAME+pf` | Same book with prefetching: light (cancel target only) or two-stage. `+pfc` exists for classic, classic16, node32, bm256, rt16, rt16t, rt8, rt8t |
 
@@ -109,7 +114,7 @@ Concise and punchy. He is a C++ / low-latency engineer with about 20 years in tr
 engineering detail is welcome, but explain new encodings with a small worked example before
 naming them. When he says "diagram time", draw it.
 
-## State of play (2 Dec 2026, after run 8)
+## State of play (2 Dec 2026, after run 9)
 
 Runs 6, 7 and 8 were on bare metal (AMD Zen 4, 32 MB L3, hardware counters) and replace the VM's
 cold-book answers.
@@ -128,12 +133,19 @@ cold-book answers.
   every design, and flattens cancel latency across queue positions.
 - **The unary bitmap** is the fastest design on 1-lots and does not survive mixed sizes. `bm256`
   and `rt16` do.
-- **Merging nodes** (run 8) holds memory flat under churn but needs an ID-to-location table, and
-  the table costs more than the node designs gain. Classic slows the same amount with the same
-  table. The churn fix has to leave orders where they are.
+- **Every engine needs an ID-to-location table** (Matt, 2 Dec 2026: clients name orders by ID), so
+  designs are compared with the table. Run 9, 500 books, table and cancel prefetch: `classicm+pfc`
+  21.4 ns per message, `bm256d+pfc` 21.3, `rt16d+pfc` 21.5. A tie. Classic is quicker on cancels
+  (17 ns against 24); the node designs match in half the time with a fifth of the p99 and use a
+  third of the memory, flat under churn.
+- **Merging nodes** is therefore back in play (run 8 rejected it against table-free designs). It
+  costs about 6 to 8 ns per message unprefetched. Deferred merging (`d`) is the best form so far.
+- **The table's cost is the extra dependent read, not its size.** Shrinking it from 68 MB to live
+  orders moved classic by under 1 ns.
 - **Matt's chunk-and-offset bitmap (`ck8`)** is correct and the densest, but slower than `bm256`
   and `rt16`.
-- **The tail cache** costs throughput; it only pays for add latency.
+- **The tail cache** makes a node add as cheap as classic's (`bm256` 23.8 to 16.6 ns) but still costs
+  1 to 2 ns per message of throughput without the table.
 
 **Direction (2 Dec 2026)**: Matt wants `rt16`, `bm256` and `rt8t` developed further as research
 and development, with classic plus the cancel prefetch as the baseline. The staged programme,

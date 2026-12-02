@@ -591,6 +591,74 @@ was not tested. The churn and calmer-rule figures are one pass. One extra churn 
 Billing note: Cherry's usage figure doubled some hours after runs 6 and 7 ($5.88 became $11.76
 with nothing running). Not explained. Budget on about $4 per server-hour until it is.
 
+## Run 9: everything with an ID table (2 Dec 2026)
+
+Matt's point: a client names an order by an ID, so every engine needs an ID-to-location table,
+classic included. That makes the fair comparison "everything with the table", not merged nodes
+against table-free ones. Same machine as runs 6 to 8. New code: `bm256t` (tail cache for
+`bm256`), `bm256tq` and `rt16tq` (tail cache with table and calmer merging), `bm256i` and `rt16i`
+(table, no merging), `bm256d` and `rt16d` (deferred merging: at the trigger, prefetch the
+neighbours and merge eight cancels later), and `table=live` (table entries reused, so the table is
+sized to live orders). All 60 variants matched the reference with both table sizes (960 of 960
+rows). One pass per figure. Web report: https://claude.ai/artifact/7YY6hK7zEzZEhSthBE96XP
+
+Measured, 500 books, mixed sizes, `table=live`. Throughput is median ns per message net of `noop`;
+add, cancel and match are mean ns net of timer overhead; p99 is raw.
+
+| | ns/msg | Add | Cancel | Match | Cancel p99 | Match p99 | MB |
+|---|---|---|---|---|---|---|---|
+| `classicm` | 33.5 | 16.4 | 106.6 | 138.7 | 350 | 2634 | 160 |
+| `bm256i` | 28.1 | 27.3 | 94.0 | 65.2 | 350 | 561 | 67 |
+| `rt16i` | 26.1 | 28.3 | 86.7 | 70.9 | 330 | 571 | 75 |
+| `bm256q` | 34.4 | 29.2 | 109.5 | 65.5 | 531 | 511 | 54 |
+| `rt16q` | 34.3 | 33.5 | 101.3 | 72.0 | 531 | 541 | 59 |
+| `bm256d` | 32.9 | 31.5 | 99.7 | 65.2 | 360 | 511 | 54 |
+| `rt16d` | 32.8 | 32.8 | 93.3 | 69.8 | 340 | 541 | 59 |
+| `bm256tq` | 36.7 | 17.4 | 112.5 | 67.5 | 531 | 521 | 54 |
+| `rt16tq` | 33.8 | 17.5 | 103.8 | 70.9 | 531 | 541 | 59 |
+| `classicm+pfc` | 21.4 | 17.8 | 16.6 | 132.9 | 120 | 2634 | 160 |
+| `bm256q+pfc` | 22.6 | 32.4 | 29.7 | 67.6 | 381 | 511 | 54 |
+| `rt16q+pfc` | 23.5 | 33.3 | 31.2 | 73.4 | 381 | 541 | 59 |
+| `bm256d+pfc` | 21.3 | 31.0 | 24.3 | 66.6 | 240 | 511 | 54 |
+| `rt16d+pfc` | 21.5 | 33.8 | 23.9 | 70.7 | 200 | 541 | 59 |
+| `bm256tq+pfc` | 22.8 | 18.9 | 31.9 | 69.3 | 381 | 521 | 54 |
+| `rt16tq+pfc` | 22.2 | 21.8 | 33.1 | 68.2 | 381 | 541 | 59 |
+
+Without the table, same build: `classic` 21.9, `bm256` 16.0, `bm256t` 18.0, `rt16` 14.5, `rt16tb`
+15.1; with prefetch `classic+pfc` 15.1, `bm256+pfc` 11.0, `rt16+pfc` 10.4.
+
+What it showed:
+
+- **With the table and the prefetch it is a tie on throughput**: `classicm+pfc` 21.4, `bm256d+pfc`
+  21.3, `rt16d+pfc` 21.5. Classic is quicker on cancels (16.6 against 24, p99 120 against 200 to
+  240). The node designs match in half the time with a fifth of the p99, in a third of the memory.
+- **Merging is back in play** if the table is a given. Run 8's rejection compared it with
+  table-free designs.
+- **Merging itself costs about 6 to 8 ns per message** unprefetched (`bm256i` 28.1, `bm256q` 34.4).
+  Node designs with the table and no merging beat `classicm` by 16 to 22%.
+- **The tail cache does what it was built for**: add mean 23.8 to 16.6 for `bm256`, 26.4 to 18.0
+  for `rt16` (classic 15.7), and 29 to 17 with the table and merging. It costs throughput without
+  the table (`bm256t` 18.0 against 16.0; `rt16tb` 15.1 against 14.5), so stage 1's gate is not met.
+- **Deferred merging** cut the prefetched cancel mean from about 30 to 24 and its p99 from 381 to
+  200 to 240, and gained 1 to 2 ns per message. It does not reach classic's cancel.
+- **Table size hardly matters** (surprise): `classicm` 35.0 to 33.5, `classicm+pfc` 22.0 to 21.4.
+  The cost is the extra dependent trip to memory, not the table's footprint.
+- **Under 5x churn** the merged designs stay at 55 to 60 MB and the same speed (`bm256d+pfc` 21.3,
+  `rt16d+pfc` 21.5, `classicm+pfc` 20.5).
+- **Hot single book**: classic 2.2, `classicm` 2.8, `bm256` 5.3, `bm256d` 7.2 (net of `noop`).
+
+Caveats and gaps:
+
+- `table=live` makes merge_node look up each moved order's slot through `slotOf[]`, a large side
+  array a real engine would not have (it would keep the slot with the order). The merged variants
+  were slower with the live table than the full one (`rt16q+pfc` 23.5 against 21.1), which is
+  probably this artefact. Untested interpretation.
+- `bm256i+pfc` and `rt16i+pfc` were left out of the run script by mistake, so "table, no merging,
+  prefetch" is unmeasured. The tail cache was not combined with deferred merging.
+- One pass. The three-way tie is inside run-to-run variation (up to 7.5% seen in run 8).
+
+Cost: one billed hour and a bit, $1.96 shown at deletion (server 1081453, up 07:56 to 08:51 UTC).
+
 ## Why classic is hard to beat
 
 A classic cancel touches the order, both neighbours and the level, but only the order is a read
