@@ -10,7 +10,21 @@
 //          churn=X warm-up churn as a multiple of the default (2.0); raise it to age every book
 //          table=live|all (all) size the ID table (loc[]) to live orders instead of every order
 //          ever added -- a LIFO free list of table slots, reused as orders die.
+//          load=LIST   comma-separated arrival rates in messages/sec (K/M suffixes ok, e.g.
+//                      1M,5M,10M,20M). Presence switches into load-test mode (below).
+//          burst=LIST  comma-separated burst sizes (default 1; burst N means N messages arrive
+//                      together, groups spaced N/rate apart, so the average rate is unchanged).
 // Also writes FILE.bins.csv: latency by message type, order size, book depth and queue position.
+// Load-test mode (load=): single thread, open loop, no coordinated omission. Every number so far
+// is either back-to-back throughput or one-message-at-a-time latency; this mode instead gives each
+// timed message a fixed arrival tick from its (rate, burst) and reports completion tick minus
+// arrival tick, so queueing behind a slow message (e.g. a match sweeping many orders) is counted.
+// The harness spins (TSC + _mm_pause) until a message's arrival tick, or runs it immediately if
+// already behind (a backlog). The "+pfc"/"+pfc2" look-ahead prefetches only a message that has
+// itself already arrived, since a real engine cannot look past what it has received. Runs the
+// throughput and serialised-latency passes only when load= is absent; the correctness check
+// always runs. Writes FILE.load.csv: one row per (books, mix, variant, rate, burst) with overall
+// and per-type (add/cancel/match) percentiles, the late-start fraction and the largest backlog.
 // Run 6 additions (not in the default set): rt8, rt8t, and prefetching versions NAME+pfc (light) and
 // NAME+pf (two-stage) of classic, rt16 and rt8.
 // Merge variants (not in the default set): bm256m, rt16m, classicm (and their +pfc forms). On a cancel
@@ -1531,6 +1545,26 @@ template <class B> static inline void pf_hook(B& b, const Msg* m, const u64* h, 
     if (i + 4 < n) b.pf2(m[i + 4], h[i + 4]);
   }
 }
+// Load-test mode's prefetch hook: the same lookahead as pf_hook (8 messages for "+pfc"/"+pf", plus
+// 4 for "+pfc2"/"pf2" on mapped books), but gated on arrival -- a real engine can only prefetch a
+// message it has already received. now/t0/period/N describe the arrival schedule (see the load
+// loop below); timedFrom converts an absolute message index back to its 0-based position in the
+// timed region, which the schedule is defined over. Never changes pf_hook itself.
+template <class B> static inline void load_pf_hook(B& b, const Msg* m, const u64* h, size_t i, size_t n,
+                                                     size_t timedFrom, u64 now, u64 t0, u64 period, u32 N) {
+  auto arrived = [&](size_t i2) {
+    size_t k2 = i2 - timedFrom;
+    return t0 + (k2 / N) * (u64)N * period <= now;
+  };
+  if constexpr (IsPFC<B>::value) {
+    if (i + 8 < n && arrived(i + 8)) b.pfc(h[i + 8]);
+    if constexpr (B::MAPPED) if (i + 4 < n && arrived(i + 4)) b.pfc2(h[i + 4]);
+  }
+  if constexpr (IsPF<B>::value) {
+    if (i + 8 < n && arrived(i + 8)) b.pf1(m[i + 8], h[i + 8]);
+    if (i + 4 < n && arrived(i + 4)) b.pf2(m[i + 4], h[i + 4]);
+  }
+}
 template <class B> static inline void apply(B& b, const Msg& m, u64 h) {
   switch (m.type) {
     case ADD: b.add(m.book * P + m.price, m.qty, m.ext); break;
@@ -1545,10 +1579,37 @@ static double now_ns() {
 // mu = mean per message type. On AMD Zen, RDTSC ticks in ~10 ns steps, so p50/p99 are coarse there; use mu.
 struct BinStat { u8 type, bin; u32 n; double mean, p50, p99; };
 struct OpLat { double p50[3] = {0, 0, 0}, p99[3] = {0, 0, 0}, mu[3] = {0, 0, 0}, mean = 0; std::vector<BinStat> bins; };
+// Load-test mode (load=): mean/p50/p90/p99/p99.9/p99.99/max in ns, computed by repeated nth_element
+// (each call is a correct order statistic over the whole range regardless of prior partitioning).
+struct PctFull { double mean = 0, p50 = 0, p90 = 0, p99 = 0, p999 = 0, p9999 = 0, mx = 0; };
+static PctFull pct_full(std::vector<u64>& x, double nsPerTick) {
+  PctFull r; if (x.empty()) return r;
+  double sum = 0; for (u64 t : x) sum += (double)t;
+  size_t n = x.size(); r.mean = sum / (double)n * nsPerTick;
+  auto nth = [&](double frac) {
+    size_t idx = (size_t)(frac * (double)(n - 1)); if (idx >= n) idx = n - 1;
+    std::nth_element(x.begin(), x.begin() + idx, x.end()); return (double)x[idx] * nsPerTick;
+  };
+  r.p50 = nth(0.50); r.p90 = nth(0.90); r.p99 = nth(0.99); r.p999 = nth(0.999); r.p9999 = nth(0.9999);
+  std::nth_element(x.begin(), x.end() - 1, x.end()); r.mx = (double)x[n - 1] * nsPerTick;
+  return r;
+}
+// Overall and per-type (add/cancel/match) percentiles for one (variant, rate, burst) load run, plus
+// the fraction of messages that started late (arrived before being picked up -- see the load loop)
+// and the largest backlog observed, in messages.
+struct LoadStat {
+  bool ok = false; size_t n = 0;
+  double mean = 0, p50 = 0, p90 = 0, p99 = 0, p999 = 0, p9999 = 0, mx = 0;
+  double addP50 = 0, addP99 = 0, addP999 = 0, addMax = 0;
+  double cxlP50 = 0, cxlP99 = 0, cxlP999 = 0, cxlMax = 0;
+  double matchP50 = 0, matchP99 = 0, matchP999 = 0, matchMax = 0;
+  double lateFrac = 0; u64 maxBacklog = 0;
+};
 struct Variant {
   const char* name; std::vector<u64> hnd; u32 hw = 0; bool ok = false; double mb = 0;
   std::function<void(const Workload&)> rec; std::function<double(const Workload&)> thr;
   std::function<OpLat(const Workload&, double)> lat;
+  std::function<LoadStat(const Workload&, double, double, u32)> load;  // nsPerTick, rate (msg/s), burst
 };
 template <class B> static Variant make() {
   Variant v; v.name = B::name();
@@ -1617,6 +1678,57 @@ template <class B> static void bind(Variant& v) {
       }
     return r;
   };
+  v.load = [&v](const Workload& w, double nsPerTick, double rateHz, u32 burstN) {
+    if (g_tableLive) { g_slotOf = w.slotOf.data(); g_orderIds = w.nSlots; } else { g_slotOf = nullptr; g_orderIds = w.nAdds; }
+    B b(w.nBooks, v.hw + 1, true);
+    const Msg* m = w.msgs.data(); const u64* h = v.hnd.data(); size_t n = w.msgs.size();
+    for (size_t i = 0; i < w.timedFrom; ++i) apply(b, m[i], h[i]);
+    size_t nTimed = n - w.timedFrom;
+    LoadStat ls;
+    if (nTimed == 0) { ls.ok = std::string(B::name()) == "noop" || (b.cks == w.refCks && b.lots() == w.refLots); return ls; }
+    u32 N = burstN < 1 ? 1 : burstN;
+    // Ticks per message at rateHz, rounded to the nearest tick and floored at 1 -- on a coarse-
+    // ticking TSC (the AMD box ticks in ~10 ns steps) a very high rate could otherwise round to 0.
+    u64 period = (u64)(1e9 / (nsPerTick * rateHz) + 0.5); if (period < 1) period = 1;
+    struct Rec { u64 ticks; u8 type; };
+    std::vector<Rec> recs(nTimed);  // value-initialised: zeroed, so touched, before the timed loop
+    u64 maxBacklog = 0; size_t lateCount = 0;
+    _mm_lfence(); u64 t0 = __rdtsc(); _mm_lfence();
+    for (size_t k = 0; k < nTimed; ++k) {
+      size_t i = w.timedFrom + k;
+      u64 arr = t0 + (k / N) * (u64)N * period;
+      u64 now = __rdtsc();
+      bool late = now >= arr;
+      if (!late) { do { now = __rdtsc(); } while (now < arr); } else ++lateCount;  // no pause: it would overshoot the arrival by tens of ns
+      // Backlog: every timed message (this one included) whose arrival tick is <= now and that has
+      // not been applied yet. Arrival only ever increases with k, so that is a contiguous run
+      // ending at the last message whose group has fully arrived by now.
+      u64 gmax = (now - t0) / ((u64)N * period);
+      size_t lastArrived = (size_t)std::min<u64>((u64)nTimed - 1, (gmax + 1) * (u64)N - 1);
+      u64 backlog = (u64)(lastArrived - k + 1);
+      if (backlog > maxBacklog) maxBacklog = backlog;
+      load_pf_hook(b, m, h, i, n, w.timedFrom, now, t0, period, N);
+      apply(b, m[i], h[i]);
+      _mm_lfence(); u64 end = __rdtsc(); _mm_lfence();
+      recs[k].ticks = end - arr; recs[k].type = (u8)m[i].type;
+    }
+    keep(b.cks);
+    ls.ok = std::string(B::name()) == "noop" || (b.cks == w.refCks && b.lots() == w.refLots);
+    ls.n = nTimed; ls.lateFrac = (double)lateCount / (double)nTimed; ls.maxBacklog = maxBacklog;
+    std::vector<u64> all, addL, cxlL, matL; all.reserve(nTimed);
+    for (const Rec& rr : recs) {
+      all.push_back(rr.ticks);
+      if (rr.type == ADD) addL.push_back(rr.ticks);
+      else if (rr.type == CANCEL) cxlL.push_back(rr.ticks);
+      else matL.push_back(rr.ticks);
+    }
+    PctFull af = pct_full(all, nsPerTick);
+    ls.mean = af.mean; ls.p50 = af.p50; ls.p90 = af.p90; ls.p99 = af.p99; ls.p999 = af.p999; ls.p9999 = af.p9999; ls.mx = af.mx;
+    PctFull pa = pct_full(addL, nsPerTick); ls.addP50 = pa.p50; ls.addP99 = pa.p99; ls.addP999 = pa.p999; ls.addMax = pa.mx;
+    PctFull pc = pct_full(cxlL, nsPerTick); ls.cxlP50 = pc.p50; ls.cxlP99 = pc.p99; ls.cxlP999 = pc.p999; ls.cxlMax = pc.mx;
+    PctFull pm = pct_full(matL, nsPerTick); ls.matchP50 = pm.p50; ls.matchP99 = pm.p99; ls.matchP999 = pm.p999; ls.matchMax = pm.mx;
+    return ls;
+  };
 }
 
 // ------------------------------------------------- VM noise calibration
@@ -1648,6 +1760,25 @@ static u64 steal_ticks() {
 #ifndef LOB_NO_MAIN  // bench/lob_gbench.cpp includes this file for the books and the workload
 int main(int argc, char** argv) {
   std::vector<u32> books; u32 perBook = 10000; size_t timed = 2000000; const char* csvName = "results.csv"; std::string only; double churn = 2.0;
+  std::vector<double> loadRates; std::vector<u32> burstSizes{1}; bool loadMode = false;
+  // LIST parsing shared by load= and burst=: comma-separated tokens, each turned into T by parseOne.
+  auto parse_list = [](const std::string& s, auto parseOne) {
+    using T = decltype(parseOne(std::string()));
+    std::vector<T> out; size_t i = 0;
+    while (i <= s.size()) {
+      size_t j = s.find(',', i);
+      out.push_back(parseOne(s.substr(i, j == std::string::npos ? std::string::npos : j - i)));
+      if (j == std::string::npos) break;
+      i = j + 1;
+    }
+    return out;
+  };
+  auto parse_rate = [](const std::string& tok) {
+    double mult = 1; std::string t = tok;
+    if (!t.empty() && (t.back() == 'K' || t.back() == 'k')) { mult = 1e3; t.pop_back(); }
+    else if (!t.empty() && (t.back() == 'M' || t.back() == 'm')) { mult = 1e6; t.pop_back(); }
+    return atof(t.c_str()) * mult;
+  };
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     if (a.rfind("per=", 0) == 0) perBook = (u32)atoi(a.c_str() + 4);
@@ -1656,6 +1787,8 @@ int main(int argc, char** argv) {
     else if (a.rfind("churn=", 0) == 0) churn = atof(a.c_str() + 6);
     else if (a.rfind("table=", 0) == 0) g_tableLive = (a.substr(6) == "live");
     else if (a.rfind("only=", 0) == 0) only = a.substr(5);
+    else if (a.rfind("load=", 0) == 0) { loadMode = true; loadRates = parse_list(a.substr(5), parse_rate); }
+    else if (a.rfind("burst=", 0) == 0) burstSizes = parse_list(a.substr(6), [](const std::string& t) { return (u32)atoi(t.c_str()); });
     else books.push_back((u32)atoi(a.c_str()));
   }
   if (books.empty()) books = {1, 10};
@@ -1678,6 +1811,11 @@ int main(int argc, char** argv) {
   FILE* bcsv = fopen((std::string(csvName) + ".bins.csv").c_str(), "w");
   fprintf(bcsv, "books,mix,variant,type,size,depth,queue,count,mean,p50,p99\n");
   fprintf(csv, "books,live,mix,variant,thr_min,thr_med,thr_max,lat_mean,add_p50,cancel_p50,match_p50,add_p99,cancel_p99,match_p99,slots,mb,ok,add_mean,cancel_mean,match_mean\n");
+  FILE* lcsv = nullptr;
+  if (loadMode) {
+    lcsv = fopen((std::string(csvName) + ".load.csv").c_str(), "w");
+    fprintf(lcsv, "books,mix,variant,rate,burst,ok,n,mean,p50,p90,p99,p999,p9999,max,add_p50,add_p99,add_p999,add_max,cancel_p50,cancel_p99,cancel_p999,cancel_max,match_p50,match_p99,match_p999,match_max,late_frac,max_backlog\n");
+  }
   for (u32 nb : books)
     // retired: the 1-lots and small mixes (settled). To bring them back, start mixi at 0.
     for (int mixi = 2; mixi < 4; ++mixi) {
@@ -1775,32 +1913,55 @@ int main(int argc, char** argv) {
       if (want("bm256tld", false)) bind<BmT<8, false, true, true, true, false, true, false, true>>(v[NV++]);
       if (want("bm256tld+pfc", false)) bind<PFC<BmT<8, false, true, true, true, false, true, false, true>>>(v[NV++]);
       if (NV == 0) { fprintf(stderr, "no variant matches only=%s\n", only.c_str()); return 1; }
-      for (int k = 0; k < NV; ++k) v[k].rec(w);
-      std::vector<double> t[MAXV]; OpLat ol[MAXV];
-      for (int rep = 0; rep < R; ++rep) for (int k = 0; k < NV; ++k) t[k].push_back(v[k].thr(w));
-      for (int k = 0; k < NV; ++k) ol[k] = v[k].lat(w, nsPerTick);
-      calibrate();
-      printf("\nbooks=%u live=%u mix=%s  (timed adds %zu, cancels %zu, matches %zu; %zu warm-up msgs)\n", nb,
-             w.liveTarget, mixName[mixi], w.nAdd, w.nCancel, w.nMatch, w.timedFrom);
-      for (int k = 0; k < NV; ++k) {
-        std::sort(t[k].begin(), t[k].end());
-        printf("  %-13s thr ns/msg min %6.1f med %6.1f max %6.1f | lat mean %6.1f  p50 add %5.0f cxl %5.0f match %5.0f | p99 add %5.0f cxl %5.0f match %5.0f | mean add %5.1f cxl %5.1f match %5.1f | %8u slots %7.1f MB %s\n",
-               v[k].name, t[k][0], t[k][R / 2], t[k][R - 1], ol[k].mean, ol[k].p50[0], ol[k].p50[1], ol[k].p50[2],
-               ol[k].p99[0], ol[k].p99[1], ol[k].p99[2], ol[k].mu[0], ol[k].mu[1], ol[k].mu[2], v[k].hw, v[k].mb,
-               v[k].ok ? "OK" : "MISMATCH");
-        fprintf(csv, "%u,%u,%s,%s,%.2f,%.2f,%.2f,%.2f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%u,%.1f,%d,%.2f,%.2f,%.2f\n", nb, w.liveTarget,
-                mixName[mixi], v[k].name, t[k][0], t[k][R / 2], t[k][R - 1], ol[k].mean, ol[k].p50[0], ol[k].p50[1],
-                ol[k].p50[2], ol[k].p99[0], ol[k].p99[1], ol[k].p99[2], v[k].hw, v[k].mb, (int)v[k].ok, ol[k].mu[0], ol[k].mu[1],
-                ol[k].mu[2]);
+      for (int k = 0; k < NV; ++k) v[k].rec(w);  // correctness check: runs in every mode
+      if (loadMode) {
+        printf("\nbooks=%u live=%u mix=%s  (timed adds %zu, cancels %zu, matches %zu; %zu warm-up msgs)\n", nb,
+               w.liveTarget, mixName[mixi], w.nAdd, w.nCancel, w.nMatch, w.timedFrom);
+        for (int k = 0; k < NV; ++k) {
+          for (double rate : loadRates) {
+            for (u32 burst : burstSizes) {
+              LoadStat ls = v[k].load(w, nsPerTick, rate, burst);
+              printf("  %-13s rate %10.0f burst %5u n %8zu %s | mean %6.1f p50 %6.1f p90 %7.1f p99 %8.1f p999 %9.1f p9999 %10.1f max %10.1f | add p50 %6.1f p99 %8.1f | cxl p50 %6.1f p99 %8.1f | match p50 %6.1f p99 %8.1f | late %5.2f%% backlog %llu\n",
+                     v[k].name, rate, burst, ls.n, ls.ok ? "OK" : "MISMATCH", ls.mean, ls.p50, ls.p90, ls.p99, ls.p999,
+                     ls.p9999, ls.mx, ls.addP50, ls.addP99, ls.cxlP50, ls.cxlP99, ls.matchP50, ls.matchP99,
+                     ls.lateFrac * 100.0, (unsigned long long)ls.maxBacklog);
+              fprintf(lcsv, "%u,%s,%s,%.0f,%u,%d,%zu,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.4f,%llu\n",
+                      nb, mixName[mixi], v[k].name, rate, burst, (int)ls.ok, ls.n, ls.mean, ls.p50, ls.p90, ls.p99,
+                      ls.p999, ls.p9999, ls.mx, ls.addP50, ls.addP99, ls.addP999, ls.addMax, ls.cxlP50, ls.cxlP99,
+                      ls.cxlP999, ls.cxlMax, ls.matchP50, ls.matchP99, ls.matchP999, ls.matchMax, ls.lateFrac,
+                      (unsigned long long)ls.maxBacklog);
+            }
+          }
+        }
+        fflush(stdout); fflush(lcsv);
+      } else {
+        std::vector<double> t[MAXV]; OpLat ol[MAXV];
+        for (int rep = 0; rep < R; ++rep) for (int k = 0; k < NV; ++k) t[k].push_back(v[k].thr(w));
+        for (int k = 0; k < NV; ++k) ol[k] = v[k].lat(w, nsPerTick);
+        calibrate();
+        printf("\nbooks=%u live=%u mix=%s  (timed adds %zu, cancels %zu, matches %zu; %zu warm-up msgs)\n", nb,
+               w.liveTarget, mixName[mixi], w.nAdd, w.nCancel, w.nMatch, w.timedFrom);
+        for (int k = 0; k < NV; ++k) {
+          std::sort(t[k].begin(), t[k].end());
+          printf("  %-13s thr ns/msg min %6.1f med %6.1f max %6.1f | lat mean %6.1f  p50 add %5.0f cxl %5.0f match %5.0f | p99 add %5.0f cxl %5.0f match %5.0f | mean add %5.1f cxl %5.1f match %5.1f | %8u slots %7.1f MB %s\n",
+                 v[k].name, t[k][0], t[k][R / 2], t[k][R - 1], ol[k].mean, ol[k].p50[0], ol[k].p50[1], ol[k].p50[2],
+                 ol[k].p99[0], ol[k].p99[1], ol[k].p99[2], ol[k].mu[0], ol[k].mu[1], ol[k].mu[2], v[k].hw, v[k].mb,
+                 v[k].ok ? "OK" : "MISMATCH");
+          fprintf(csv, "%u,%u,%s,%s,%.2f,%.2f,%.2f,%.2f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%u,%.1f,%d,%.2f,%.2f,%.2f\n", nb, w.liveTarget,
+                  mixName[mixi], v[k].name, t[k][0], t[k][R / 2], t[k][R - 1], ol[k].mean, ol[k].p50[0], ol[k].p50[1],
+                  ol[k].p50[2], ol[k].p99[0], ol[k].p99[1], ol[k].p99[2], v[k].hw, v[k].mb, (int)v[k].ok, ol[k].mu[0], ol[k].mu[1],
+                  ol[k].mu[2]);
+        }
+        for (int k = 0; k < NV; ++k)
+          for (const BinStat& b : ol[k].bins)
+            fprintf(bcsv, "%u,%s,%s,%s,%s,%s,%s,%u,%.2f,%.1f,%.1f\n", nb, mixName[mixi], v[k].name,
+                    b.type == ADD ? "add" : b.type == CANCEL ? "cancel" : "match", kSizeBin[b.bin & 7],
+                    kDepthBin[(b.bin >> 3) & 3], kQueueBin[b.type][(b.bin >> 5) & 3], b.n, b.mean, b.p50, b.p99);
+        fflush(stdout); fflush(csv); fflush(bcsv);
       }
-      for (int k = 0; k < NV; ++k)
-        for (const BinStat& b : ol[k].bins)
-          fprintf(bcsv, "%u,%s,%s,%s,%s,%s,%s,%u,%.2f,%.1f,%.1f\n", nb, mixName[mixi], v[k].name,
-                  b.type == ADD ? "add" : b.type == CANCEL ? "cancel" : "match", kSizeBin[b.bin & 7],
-                  kDepthBin[(b.bin >> 3) & 3], kQueueBin[b.type][(b.bin >> 5) & 3], b.n, b.mean, b.p50, b.p99);
-      fflush(stdout); fflush(csv); fflush(bcsv);
     }
   fclose(csv); fclose(bcsv);
+  if (lcsv) fclose(lcsv);
   for (int i = 0; i < 5; ++i) calibrate();
   auto spread = [](std::vector<double> x, const char* nm) {
     std::sort(x.begin(), x.end());
