@@ -145,6 +145,51 @@ that is about 1.3 times `rt16`'s memory and 0.6 times classic's.
 (low 16 bits), so an add only writes to the node. The cancel keeps it current without a branch,
 because "was that the tail node" is close to a coin toss and mispredicts.
 
+## 5. Chunk-and-offset bitmap - `ck8`, `ck8m` (Matt, 2 Dec 2026; being built)
+
+Matt's bitmap again, with the fix for large orders. The 64-bit bitmap is split into eight 8-bit
+chunks, and each chunk has an offset. The first order in a chunk can be any size: its size goes
+in the offset and it takes one bit. Orders after it in the same chunk are plain unary, one bit
+per lot, a set bit ending each order. An order that does not fit in what is left of the chunk
+starts the next chunk.
+
+```
+sizes 100, 1, 100, 3:
+  chunk 0   offset 99   bits 1 1 0 0 0 0 0 0     the 100-lot order (bit 0), then the 1-lot (bit 1)
+  chunk 1   offset 99   bits 1 0 0 1 0 0 0 0     the second 100-lot order, then the 3-lot (bits 1-3)
+
+size of an order = offset + 1 if its bit is bit 0 of a chunk,
+                   otherwise its bit position minus the previous set bit in the same chunk
+```
+
+```
+ck8:  { u64 bits; u16 off[8]; u32 next, prev, level, freeTags; u8 tags[24]; }   // 64 B, 24 orders
+```
+
+- Bit 0 of every chunk in use is set, so the chunks in use are the low bytes of `bits` and their
+  count comes from the highest set bit. No separate count is stored.
+- **Add**: if the order's lots fit in the last chunk, set one more bit there. Otherwise write its
+  size to the next chunk's offset and set that chunk's bit 0. If there is no next chunk, or 24
+  orders are already present, start a new node.
+- **Cancel**: find the order from its tag as `node32` does. A follower's bits are cut out of its
+  own chunk. If the chunk's first order goes, the next order in the chunk becomes the first (its
+  size moves into the offset and the chunk's bits shift down); if there is none, the chunk is
+  removed and the chunks above it move down. Nothing outside the chunk shifts.
+- **Match**: orders are consumed from the front. A partial fill of the front order only lowers
+  the first chunk's offset.
+- Offsets are 16-bit, so one order can be up to 65,536 lots.
+
+`ck8m` adds merging, as `bm256m` and `rt16m` do: when a cancel leaves a node half empty or less,
+it is poured into a neighbour if the two fit. The orders of both are laid into chunks afresh, so
+bits freed in the middle of a node are reclaimed. Moved orders get new tags, so `ck8m` keeps the
+ID-to-location table and its add returns the order id.
+
+`bench/bitmap_sim.cpp` models occupancy only. On a fully churned book, hot bytes per live order
+with merging: 4.0 on 1-lots, 4.2 on small, 4.4 on mixed, 11.0 on large for this layout (8 chunks
+of 8 bits, 16-bit offsets), against 4.7 to 4.8 for `bm256` on all four. With 8-bit offsets and 32
+tags it would be 3.1, 3.8, 4.4 and 15.0, at the price of a 256-lot cap per order. Speed is
+unmeasured.
+
 ## Prefetch variants - `NAME+pfc`, `NAME+pf` (run 6)
 
 These are the same books; the harness calls a prefetch hook for messages further down the queue.
