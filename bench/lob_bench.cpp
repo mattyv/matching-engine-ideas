@@ -504,9 +504,9 @@ struct Node64PBook {
 // ------------------------------------------- rt16 (running totals, u16 + tags)
 // BF (run 8): the tail-cache update on cancel without a branch. "Was that the tail node" is close
 // to a coin toss, and the branch cost rt8t about 2 ns per message before it was removed there.
-template <bool X, bool TC, bool BF = false, bool M = false> struct RT16T {
+template <bool X, bool TC, bool BF = false, bool M = false, bool Q = false> struct RT16T {
   u32* idp(u32 n) { if constexpr (X) return nodes[n].ids; else return cold + (size_t)n * 16; }
-  static const char* name() { return M ? "rt16m" : BF ? "rt16tb" : X ? (TC ? "rt16xt" : "rt16x") : (TC ? "rt16t" : "rt16"); }
+  static const char* name() { return M ? (Q ? "rt16q" : "rt16m") : BF ? "rt16tb" : X ? (TC ? "rt16xt" : "rt16x") : (TC ? "rt16t" : "rt16"); }
   static constexpr bool MAPPED = M;
   struct alignas(64) Node { u32 next, prev, level; u16 freeTags; u8 cnt, pad; u16 cum[16]; u8 tags[16]; u32 ids[X ? 16 : 0]; };
   Arena A, C, Aloc; Node* nodes; u32* cold; u32* loc = nullptr; Ladder L_;
@@ -597,7 +597,8 @@ template <bool X, bool TC, bool BF = false, bool M = false> struct RT16T {
     if (c == 1) { drop_node(n, N, L); return; }
     // rt16m only (M, no TC/BF): a cancel that leaves the node at most half full tries to pour its
     // orders into a same-price neighbour, so churn does not leave the book full of quarter-empty nodes.
-    if constexpr (M) if (N.cnt <= 8) merge_node(n, N, L);
+    // rt16q (Q): calmer trigger, retried only when the count is exactly half, a quarter or an eighth.
+    if constexpr (M) { if constexpr (Q) { if (N.cnt == 8 || N.cnt == 4 || N.cnt == 2) merge_node(n, N, L); } else if (N.cnt <= 8) merge_node(n, N, L); }
   }
   // Append N into its prev, or else prepend it into its next, when either neighbour has room (merged
   // node's order count and both nodes' last cumulative totals must each fit). Queue order is kept:
@@ -640,23 +641,23 @@ template <bool X, bool TC, bool BF = false, bool M = false> struct RT16T {
       }
     }
   }
-  void match(u32 book, u32 Q) {
-    while (Q) {
+  void match(u32 book, u32 Qty) {
+    while (Qty) {
       u32 g = L_.best(book); if (g == NIL) break;
       Level& L = L_.lv[g]; u32 n = L.head; Node& N = nodes[n];
       const u32* cd = idp(n); u32 c = N.cnt, T = N.cum[c - 1];
-      if (Q >= T) {
+      if (Qty >= T) {
         u32 prev = 0;
         for (u32 i = 0; i < c; ++i) { u32 e = N.cum[i]; cks += mix(cd[N.tags[i]]) * (u64)(e - prev); prev = e; }
-        Q -= T; L.total -= T; totalLots -= T; drop_node(n, N, L);
+        Qty -= T; L.total -= T; totalLots -= T; drop_node(n, N, L);
       } else {
-        __m256i row = _mm256_loadu_si256((const __m256i*)N.cum), q = _mm256_set1_epi16((short)Q);
+        __m256i row = _mm256_loadu_si256((const __m256i*)N.cum), q = _mm256_set1_epi16((short)Qty);
         u32 k = _mm_popcnt_u32((u32)_mm256_cmple_epu16_mask(row, q) & ((1u << c) - 1)), prev = 0;
         for (u32 i = 0; i < k; ++i) {
           u32 e = N.cum[i]; cks += mix(cd[N.tags[i]]) * (u64)(e - prev);
           N.freeTags = (u16)(N.freeTags | (1u << N.tags[i])); prev = e;
         }
-        u32 rem = Q - prev; if (rem) cks += mix(cd[N.tags[k]]) * (u64)rem;
+        u32 rem = Qty - prev; if (rem) cks += mix(cd[N.tags[k]]) * (u64)rem;
         row = _mm256_subs_epu16(row, q);
         if (k) {
           __mmask16 keep = (__mmask16)(0xFFFFu << k);
@@ -665,8 +666,8 @@ template <bool X, bool TC, bool BF = false, bool M = false> struct RT16T {
           _mm_storeu_si128((__m128i*)N.tags, _mm_maskz_compress_epi8(keep, trow));
           N.cnt = (u8)(c - k);
         } else _mm256_storeu_si256((__m256i*)N.cum, row);
-        if constexpr (TC) if (L.tail == n) L.pad = ((T - Q) << 16) | N.freeTags;
-        L.total -= Q; totalLots -= Q; Q = 0;
+        if constexpr (TC) if (L.tail == n) L.pad = ((T - Qty) << 16) | N.freeTags;
+        L.total -= Qty; totalLots -= Qty; Qty = 0;
       }
     }
   }
@@ -784,9 +785,9 @@ template <class T> struct IsPFC : std::false_type {};
 template <class B> struct IsPFC<PFC<B>> : std::true_type {};
 
 // ------------------------- bm16 / bm256 (bitmap in units + leftover row + tags)
-template <int SH, bool X, bool M = false> struct BmT {
+template <int SH, bool X, bool M = false, bool Q = false> struct BmT {
   u32* idp(u32 n) { if constexpr (X) return nodes[n].ids; else return cold + (size_t)n * S; }
-  static const char* name() { return M ? "bm256m" : SH == 4 ? (X ? "bm16x" : "bm16") : (X ? "bm256x" : "bm256"); }
+  static const char* name() { return M ? (Q ? "bm256q" : "bm256m") : SH == 4 ? (X ? "bm16x" : "bm16") : (X ? "bm256x" : "bm256"); }
   static constexpr bool MAPPED = M;
   static constexpr u32 S = X ? 16 : (SH == 4 ? 24 : 20), LB = X ? 16 : (SH == 4 ? 16 : 20), SMASK = (1u << S) - 1, LMASK = (1u << SH) - 1;
   struct alignas(64) Node { u64 bitmap; u32 next, prev, level, freeTags; u8 lo[LB]; u8 tags[S]; alignas(X ? 64 : 4) u32 ids[X ? 16 : 0]; };
@@ -882,7 +883,12 @@ template <int SH, bool X, bool M = false> struct BmT {
     if (N.bitmap == 0) { drop_node(n, N, L); return; }
     // bm256m only (M): a cancel that leaves the node at most half full tries to pour its orders
     // into a same-price neighbour, so churn does not leave the book full of quarter-empty nodes.
-    if constexpr (M) { u32 cnt = (u32)_mm_popcnt_u64(N.bitmap); if (cnt * 2 <= S) merge_node(n, N, L); }
+    // bm256q (Q): calmer trigger, retried only when the count is exactly half, a quarter or an eighth.
+    if constexpr (M) {
+      u32 cnt = (u32)_mm_popcnt_u64(N.bitmap);
+      if constexpr (Q) { if (cnt == 10 || cnt == 5 || cnt == 2) merge_node(n, N, L); }
+      else if (cnt * 2 <= S) merge_node(n, N, L);
+    }
   }
   // Append N into its prev, or else prepend it into its next, when either neighbour has room (combined
   // order count <= S and combined bits-used <= 64). Queue order is kept: prev's orders, then N's, then
@@ -924,23 +930,23 @@ template <int SH, bool X, bool M = false> struct BmT {
       }
     }
   }
-  void match(u32 book, u32 Q) {
-    while (Q) {
+  void match(u32 book, u32 Qty) {
+    while (Qty) {
       u32 g = L_.best(book); if (g == NIL) break;
       Level& L = L_.lv[g]; u32 n = L.head; Node& N = nodes[n];
       const u32* cd = idp(n);
       u64 bm = N.bitmap; u32 c = (u32)_mm_popcnt_u64(bm), i = 0, pos = 0, took = 0;
       while (i < c) {
         u32 e = (u32)_tzcnt_u64(bm >> pos), size = (e << SH) | lo_get(N, i);
-        if (Q < size) break;
+        if (Qty < size) break;
         cks += mix(cd[N.tags[i]]) * (u64)size; N.freeTags |= 1u << N.tags[i];
-        Q -= size; took += size; pos += e + 1; ++i;
+        Qty -= size; took += size; pos += e + 1; ++i;
       }
       if (i == c) { L.total -= took; totalLots -= took; N.bitmap = 0; drop_node(n, N, L); continue; }
       if (i) { bm >>= pos; lo_shift(N, i); row_remove(N.tags, SMASK, ~0u << i); }
-      if (Q) {
-        u32 e = (u32)_tzcnt_u64(bm), size = (e << SH) | lo_get(N, 0), rem = size - Q;
-        cks += mix(cd[N.tags[0]]) * (u64)Q; took += Q; Q = 0;
+      if (Qty) {
+        u32 e = (u32)_tzcnt_u64(bm), size = (e << SH) | lo_get(N, 0), rem = size - Qty;
+        cks += mix(cd[N.tags[0]]) * (u64)Qty; took += Qty; Qty = 0;
         bm >>= (e - (rem >> SH)); lo_set(N, 0, rem & LMASK);
       }
       N.bitmap = bm; L.total -= took; totalLots -= took;
@@ -955,9 +961,9 @@ template <int SH, bool X, bool M = false> struct BmT {
 // each order. Worked example, sizes 100, 1, 100, 3: chunk 0 off 99, bits 00000011 (the 100-lot's
 // bit 0, then the 1-lot's bit 1); chunk 1 off 99, bits 00001001 (the second 100-lot's bit 0, then
 // the 3-lot's bit 3). ck8m adds merging, as bm256m and rt16m do.
-template <bool M> struct CK8T {
+template <bool M, bool Q = false> struct CK8T {
   u32* idp(u32 n) { return cold + (size_t)n * 24; }
-  static const char* name() { return M ? "ck8m" : "ck8"; }
+  static const char* name() { return M ? (Q ? "ck8q" : "ck8m") : "ck8"; }
   static constexpr bool MAPPED = M;
   static constexpr u32 TMASK = (1u << 24) - 1;  // 24 tags per node
   struct alignas(64) Node { u64 bits; u16 off[8]; u32 next, prev, level, freeTags; u8 tags[24]; };
@@ -1065,7 +1071,12 @@ template <bool M> struct CK8T {
     if (N.bits == 0) { drop_node(n, N, L); return; }
     // ck8m only (M): a cancel that leaves the node at most half full tries to pour its orders
     // into a same-price neighbour, so churn does not leave the book full of quarter-empty nodes.
-    if constexpr (M) { u32 cnt2 = (u32)_mm_popcnt_u64(N.bits); if (cnt2 <= 12) merge_node(n, N, L); }
+    // ck8q (Q): calmer trigger, retried only when the count is exactly half, a quarter or an eighth.
+    if constexpr (M) {
+      u32 cnt2 = (u32)_mm_popcnt_u64(N.bits);
+      if constexpr (Q) { if (cnt2 == 12 || cnt2 == 6 || cnt2 == 3) merge_node(n, N, L); }
+      else if (cnt2 <= 12) merge_node(n, N, L);
+    }
   }
   // Decode a node's orders into sizes, in queue order, by walking its set bits with the chunk/offset
   // rules: a chunk's first order (bit 0) has size off[k]+1; a later order's size is the gap to the
@@ -1150,17 +1161,17 @@ template <bool M> struct CK8T {
     u64 newBits; u16 newOff[8];
     if (layout(sizesN, cN, newBits, newOff)) { N.bits = newBits; for (u32 kk = 0; kk < 8; ++kk) N.off[kk] = newOff[kk]; }
   }
-  void match(u32 book, u32 Q) {
-    while (Q) {
+  void match(u32 book, u32 Qty) {
+    while (Qty) {
       u32 g = L_.best(book); if (g == NIL) break;
       Level& L = L_.lv[g]; u32 n = L.head; Node& N = nodes[n];
       const u32* cd = idp(n);
       u32 took = 0, i = 0;
       for (;;) {
         u32 size = (u32)N.off[0] + 1;
-        if (Q >= size) {
+        if (Qty >= size) {
           cks += mix(cd[N.tags[i]]) * size; N.freeTags |= 1u << N.tags[i];
-          Q -= size; took += size; ++i;
+          Qty -= size; took += size; ++i;
           u32 chunk0 = (u32)(N.bits & 0xFFu), rest = chunk0 & ~1u;
           if (rest) {
             // Another order follows in chunk 0: it becomes the new front order.
@@ -1174,7 +1185,7 @@ template <bool M> struct CK8T {
           }
           if (N.bits == 0) break;
         } else {
-          if (Q) { cks += mix(cd[N.tags[i]]) * Q; N.off[0] -= (u16)Q; took += Q; Q = 0; }
+          if (Qty) { cks += mix(cd[N.tags[i]]) * Qty; N.off[0] -= (u16)Qty; took += Qty; Qty = 0; }
           break;
         }
       }
@@ -1448,7 +1459,7 @@ int main(int argc, char** argv) {
   for (int i = 0; i < 5; ++i) calibrate();
 
   const char* mixName[4] = {"1-lots", "small", "large", "mixed"};
-  const int R = 5, MAXV = 44;  // raised from 40 for ck8/ck8m
+  const int R = 5, MAXV = 46;  // raised from 44 for rt16q/bm256q/ck8q
   FILE* csv = fopen(csvName, "w");
   FILE* bcsv = fopen((std::string(csvName) + ".bins.csv").c_str(), "w");
   fprintf(bcsv, "books,mix,variant,type,size,depth,queue,count,mean,p50,p99\n");
@@ -1499,10 +1510,16 @@ int main(int argc, char** argv) {
       if (want("bm256m+pfc", false)) bind<PFC<BmT<8, false, true>>>(v[NV++]);
       if (want("rt16m+pfc", false)) bind<PFC<RT16T<false, false, false, true>>>(v[NV++]);
       if (want("classicm+pfc", false)) bind<PFC<ClassicT<false, true>>>(v[NV++]);
+      if (want("rt16q", false)) bind<RT16T<false, false, false, true, true>>(v[NV++]);
+      if (want("bm256q", false)) bind<BmT<8, false, true, true>>(v[NV++]);
       if (want("ck8", false)) bind<CK8T<false>>(v[NV++]);
       if (want("ck8m", false)) bind<CK8T<true>>(v[NV++]);
+      if (want("ck8q", false)) bind<CK8T<true, true>>(v[NV++]);
       if (want("ck8+pfc", false)) bind<PFC<CK8T<false>>>(v[NV++]);
       if (want("ck8m+pfc", false)) bind<PFC<CK8T<true>>>(v[NV++]);
+      if (want("rt16q+pfc", false)) bind<PFC<RT16T<false, false, false, true, true>>>(v[NV++]);
+      if (want("bm256q+pfc", false)) bind<PFC<BmT<8, false, true, true>>>(v[NV++]);
+      if (want("ck8q+pfc", false)) bind<PFC<CK8T<true, true>>>(v[NV++]);
       if (NV == 0) { fprintf(stderr, "no variant matches only=%s\n", only.c_str()); return 1; }
       for (int k = 0; k < NV; ++k) v[k].rec(w);
       std::vector<double> t[MAXV]; OpLat ol[MAXV];
