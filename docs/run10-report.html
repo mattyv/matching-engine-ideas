@@ -1,0 +1,175 @@
+<title>Order Book Layouts, Run 10</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@600&display=swap">
+<style>
+/* Layout: a lab report. One reading column; charts and tables break out to a wider measure. */
+:root{
+  --bg:#f6f7f9; --surface:#ffffff; --fg:#16191d; --muted:#5b6470; --rule:#d9dde3; --accent:#1757ac;
+  --s1:#257de0; --s2:#f47230; --s3:#00b894; --s4:#f2a600; --s5:#ee7fac; --c1:#84b9f3; --c2:#1757ac;
+  --good:#006c10; --bad:#b3261e;
+  --display:"IBM Plex Sans Condensed","Arial Narrow",system-ui,sans-serif;
+  --body:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#121417; --surface:#191c20; --fg:#eceef1; --muted:#9aa3ae; --rule:#2e333a; --accent:#84b9f3;
+  --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --s5:#e24d8b; --c1:#9dc8f7; --c2:#257de0; --good:#3ecf5a; --bad:#f08a84; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#121417; --surface:#191c20; --fg:#eceef1; --muted:#9aa3ae; --rule:#2e333a; --accent:#84b9f3;
+  --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --s5:#e24d8b; --c1:#9dc8f7; --c2:#257de0; --good:#3ecf5a; --bad:#f08a84; color-scheme:dark }
+body{background:var(--bg);color:var(--fg);font:16px/1.55 var(--body);padding-block:2.5rem 4rem;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+main{max-width:60rem;margin:0 auto;display:flex;flex-direction:column;gap:2.75rem}
+section{display:flex;flex-direction:column;gap:1rem;min-width:0}
+.prose{max-width:42rem;display:flex;flex-direction:column;gap:.75rem}
+h1{font:600 clamp(2rem,5vw,3rem)/1.05 var(--display);letter-spacing:-.01em;margin:0;text-wrap:balance}
+h2{font:600 1.5rem/1.2 var(--display);margin:0;text-wrap:balance}
+p,ul{margin:0} ul{padding-left:1.2rem;display:flex;flex-direction:column;gap:.4rem}
+a{color:var(--accent)}
+.eyebrow{font:500 .75rem/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.lede{font-size:1.15rem;line-height:1.5}
+.muted{color:var(--muted)} td.n,th.n{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:1px;background:var(--rule);border:1px solid var(--rule)}
+.tile{background:var(--surface);padding:1rem 1.1rem;display:flex;flex-direction:column;gap:.35rem}
+.tile b{font:500 1.9rem/1 var(--mono);font-variant-numeric:tabular-nums}
+.tile span{font-size:.85rem;color:var(--muted)}
+.tile .k{font:500 .72rem/1.2 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.panel{background:var(--surface);border:1px solid var(--rule);padding:1.1rem;display:flex;flex-direction:column;gap:.9rem;min-width:0}
+.ctl{display:flex;flex-wrap:wrap;gap:1rem 1.5rem;align-items:center}
+.seg{display:inline-flex;border:1px solid var(--rule)}
+.seg button{font:500 .8rem/1 var(--mono);padding:.5rem .75rem;background:transparent;color:var(--muted);border:0;border-right:1px solid var(--rule);cursor:pointer}
+.seg button:last-child{border-right:0}
+.seg button[aria-pressed="true"]{background:var(--fg);color:var(--bg)}
+.seg button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.ctl label{font:500 .72rem/1 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-right:.5rem}
+.legend{display:flex;flex-wrap:wrap;gap:.4rem 1.1rem;font-size:.85rem}
+.legend i{display:inline-block;width:.8rem;height:.8rem;border-radius:2px;margin-right:.4rem;vertical-align:-1px}
+.chart{position:relative;overflow-x:auto}
+.chart svg{display:block;width:100%;min-width:34rem;height:auto}
+.chart text{font-family:var(--mono);fill:var(--muted);font-size:11px}
+.chart text.v{fill:var(--fg);font-size:10.5px}
+.chart text.g{fill:var(--fg);font-size:12px;font-family:var(--body);font-weight:500}
+.tip{position:absolute;pointer-events:none;background:var(--fg);color:var(--bg);font:500 .78rem/1.4 var(--mono);padding:.4rem .55rem;border-radius:3px;white-space:pre;transform:translate(-50%,-110%);z-index:2}
+.cap{font-size:.85rem;color:var(--muted);max-width:46rem}
+.tw{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:.9rem}
+th,td{padding:.45rem .6rem;border-bottom:1px solid var(--rule);text-align:left;vertical-align:top}
+th{font:500 .72rem/1.3 var(--mono);letter-spacing:.05em;text-transform:uppercase;color:var(--muted)}
+td.n,th.n{text-align:right;white-space:nowrap}
+.tag{font:500 .68rem/1 var(--mono);letter-spacing:.06em;text-transform:uppercase;padding:.25rem .4rem;border:1px solid var(--rule);color:var(--muted);white-space:nowrap}
+.tag.y{border-color:var(--good);color:var(--good)} .tag.x{border-color:var(--bad);color:var(--bad)}
+details summary{cursor:pointer;font-size:.85rem;color:var(--muted)}
+details[open] summary{margin-bottom:.6rem}
+code{font-family:var(--mono);font-size:.88em}
+pre{font:400 .82rem/1.5 var(--mono);background:var(--surface);border:1px solid var(--rule);padding:.8rem 1rem;margin:0;overflow-x:auto}
+</style>
+<main>
+<header class="prose">
+  <div class="eyebrow">matching-engine-ideas · run 10 · 2 Dec 2026</div>
+  <h1>The cancel gap was the merging, and most of it was my harness</h1>
+  <p class="lede">With the ID table and the cancel prefetch for every design, a node cancel with no merging takes the same time as classic's, and the node designs process a message 21 to 24% faster. With deferred merging they stay about 10% ahead on the mixed workload and hold a third of the memory under churn.</p>
+  <p class="muted">The same model of machine as runs 6 to 9 (AMD Threadripper PRO 7965WX, 32&nbsp;MB L3 per core group, one pinned core), a different unit in a different data centre. All 64 variants matched the reference model (512 of 512 rows). Three passes at normal churn, one at five times the churn. Every figure here is with the ID table sized for every order ever added and the cancel prefetch. Earlier: <a href="https://claude.ai/artifact/7YY6hK7zEzZEhSthBE96XP">run 9</a>.</p>
+</header>
+
+<section>
+  <div class="tiles">
+    <div class="tile"><div class="k">Table, no merging</div><b>21.5 / 16.3</b><span>ns per message, classic against <code>rt16</code>.</span></div>
+    <div class="tile"><div class="k">Cancel, no merging</div><b>16.0 / 15.4</b><span>mean ns, classic against <code>rt16</code>. The gap is gone.</span></div>
+    <div class="tile"><div class="k">Deferred merging</div><b>19.3</b><span>ns per message for <code>rt16</code>, at 59 MB against classic's 160.</span></div>
+    <div class="tile"><div class="k">Pass-to-pass spread</div><b>&lt; 2%</b><span>across three passes, so these are rankings.</span></div>
+  </div>
+</section>
+
+<section>
+  <h2>Throughput at 500 books</h2>
+  <div class="prose"><p>Classic with the table is the baseline. Each node design is shown with the table and no merging, calmer merging, deferred merging, and the tail cache with deferred merging.</p></div>
+  <div class="panel">
+    <div class="ctl"><div><label>Churn</label><span class="seg" id="ch1"></span></div><div class="legend" id="lg1"></div></div>
+    <div class="chart" id="c1"></div>
+    <p class="cap">ns per message net of the harness, mixed sizes, lower is better. Normal churn is the median of three passes; five times the churn is one pass.</p>
+  </div>
+  <div class="tw"><table><thead><tr><th>Normal churn, median of 3</th><th class=n>ns per message</th><th class=n>Add</th><th class=n>Cancel</th><th class=n>Match</th><th class=n>Cancel p99</th><th class=n>Match p99</th><th class=n>MB</th></tr></thead><tbody><tr><td><code>classicm+pfc</code></td><td class=n>21.5</td><td class=n>16.4</td><td class=n>16.0</td><td class=n>126.4</td><td class=n>120</td><td class=n>2544</td><td class=n>160</td></tr><tr><td><code>bm256i+pfc</code></td><td class=n>16.9</td><td class=n>25.6</td><td class=n>16.9</td><td class=n>62.8</td><td class=n>60</td><td class=n>511</td><td class=n>67</td></tr><tr><td><code>rt16i+pfc</code></td><td class=n>16.3</td><td class=n>26.7</td><td class=n>15.4</td><td class=n>70.2</td><td class=n>60</td><td class=n>551</td><td class=n>75</td></tr><tr><td><code>bm256q+pfc</code></td><td class=n>20.4</td><td class=n>28.6</td><td class=n>25.2</td><td class=n>63.4</td><td class=n>260</td><td class=n>491</td><td class=n>54</td></tr><tr><td><code>rt16q+pfc</code></td><td class=n>21.1</td><td class=n>28.2</td><td class=n>26.0</td><td class=n>69.2</td><td class=n>260</td><td class=n>511</td><td class=n>59</td></tr><tr><td><code>bm256d+pfc</code></td><td class=n>19.1</td><td class=n>28.4</td><td class=n>21.1</td><td class=n>62.7</td><td class=n>140</td><td class=n>471</td><td class=n>54</td></tr><tr><td><code>rt16d+pfc</code></td><td class=n>19.3</td><td class=n>28.9</td><td class=n>20.0</td><td class=n>66.2</td><td class=n>110</td><td class=n>501</td><td class=n>59</td></tr><tr><td><code>bm256tq+pfc</code></td><td class=n>20.8</td><td class=n>18.1</td><td class=n>27.5</td><td class=n>64.8</td><td class=n>260</td><td class=n>481</td><td class=n>54</td></tr><tr><td><code>rt16tq+pfc</code></td><td class=n>20.3</td><td class=n>24.8</td><td class=n>27.2</td><td class=n>67.5</td><td class=n>260</td><td class=n>521</td><td class=n>59</td></tr><tr><td><code>bm256td+pfc</code></td><td class=n>20.1</td><td class=n>17.9</td><td class=n>24.0</td><td class=n>65.9</td><td class=n>150</td><td class=n>491</td><td class=n>54</td></tr><tr><td><code>rt16td+pfc</code></td><td class=n>18.8</td><td class=n>20.8</td><td class=n>21.4</td><td class=n>65.9</td><td class=n>120</td><td class=n>501</td><td class=n>59</td></tr><tr><td><code>classic+pfc</code></td><td class=n>15.1</td><td class=n>15.3</td><td class=n>13.8</td><td class=n>121.2</td><td class=n>110</td><td class=n>2474</td><td class=n>160</td></tr><tr><td><code>bm256+pfc</code></td><td class=n>11.0</td><td class=n>25.0</td><td class=n>15.1</td><td class=n>60.1</td><td class=n>60</td><td class=n>491</td><td class=n>67</td></tr><tr><td><code>rt16+pfc</code></td><td class=n>10.4</td><td class=n>25.8</td><td class=n>13.7</td><td class=n>65.6</td><td class=n>60</td><td class=n>511</td><td class=n>75</td></tr></tbody></table></div>
+  <p class="cap">Add, cancel and match are mean ns net of timer overhead; p99 is raw, in 10 ns steps. <code>i</code> = table only, <code>q</code> = calmer merging, <code>d</code> = deferred merging, <code>tq</code> and <code>td</code> = the same with the tail cache. The last three rows have no table.</p>
+</section>
+
+<section>
+  <h2>Where a cancel's time goes</h2>
+  <div class="prose"><p>The table adds about 2 ns to a prefetched cancel for every design. Merging adds the rest: about 10 ns when the merge runs inside the cancel, about 5 when it is deferred.</p></div>
+  <div class="panel">
+    <div class="ctl"><div class="legend" id="lg2"></div></div>
+    <div class="chart" id="c2"></div>
+    <p class="cap">Mean ns per cancel net of timer overhead, 500 books, mixed sizes, median of three passes.</p>
+  </div>
+  <div class="panel">
+    <div class="ctl"><div class="legend" id="lg3"></div></div>
+    <div class="chart" id="c3"></div>
+    <p class="cap">99th percentile, raw ns. Deferred merging brings the cancel tail back to classic's; the match tail was never close.</p>
+  </div>
+</section>
+
+<section>
+  <h2>Memory against speed under churn</h2>
+  <div class="prose"><p>Not merging is fastest but its memory nearly doubles under five times the churn and it slows by about 9%. Deferred merging does not move.</p></div>
+  <div class="panel">
+    <div class="ctl"><div class="legend" id="lg4"></div></div>
+    <div class="chart" id="c4"></div>
+    <p class="cap">MB at 500 books, mixed sizes.</p>
+  </div>
+  <div class="tw"><table><thead><tr><th>5x churn, one pass</th><th class=n>ns per message</th><th class=n>Add</th><th class=n>Cancel</th><th class=n>Match</th><th class=n>Cancel p99</th><th class=n>Match p99</th><th class=n>MB</th></tr></thead><tbody><tr><td><code>classicm+pfc</code></td><td class=n>20.7</td><td class=n>16.5</td><td class=n>16.0</td><td class=n>107.9</td><td class=n>120</td><td class=n>1913</td><td class=n>160</td></tr><tr><td><code>bm256i+pfc</code></td><td class=n>18.6</td><td class=n>28.3</td><td class=n>17.6</td><td class=n>63.0</td><td class=n>90</td><td class=n>411</td><td class=n>117</td></tr><tr><td><code>rt16i+pfc</code></td><td class=n>17.7</td><td class=n>30.2</td><td class=n>15.9</td><td class=n>68.7</td><td class=n>70</td><td class=n>431</td><td class=n>125</td></tr><tr><td><code>bm256q+pfc</code></td><td class=n>20.4</td><td class=n>26.6</td><td class=n>24.9</td><td class=n>59.6</td><td class=n>250</td><td class=n>381</td><td class=n>55</td></tr><tr><td><code>rt16q+pfc</code></td><td class=n>21.1</td><td class=n>28.8</td><td class=n>26.7</td><td class=n>65.2</td><td class=n>260</td><td class=n>401</td><td class=n>60</td></tr><tr><td><code>bm256d+pfc</code></td><td class=n>19.2</td><td class=n>26.9</td><td class=n>21.4</td><td class=n>59.9</td><td class=n>150</td><td class=n>391</td><td class=n>55</td></tr><tr><td><code>rt16d+pfc</code></td><td class=n>19.3</td><td class=n>29.1</td><td class=n>20.2</td><td class=n>63.5</td><td class=n>110</td><td class=n>411</td><td class=n>60</td></tr><tr><td><code>bm256tq+pfc</code></td><td class=n>20.9</td><td class=n>17.8</td><td class=n>27.6</td><td class=n>62.4</td><td class=n>260</td><td class=n>411</td><td class=n>55</td></tr><tr><td><code>rt16tq+pfc</code></td><td class=n>20.5</td><td class=n>24.5</td><td class=n>27.6</td><td class=n>63.1</td><td class=n>260</td><td class=n>411</td><td class=n>60</td></tr><tr><td><code>bm256td+pfc</code></td><td class=n>20.1</td><td class=n>18.0</td><td class=n>24.2</td><td class=n>63.5</td><td class=n>150</td><td class=n>401</td><td class=n>55</td></tr><tr><td><code>rt16td+pfc</code></td><td class=n>18.8</td><td class=n>19.8</td><td class=n>21.3</td><td class=n>62.3</td><td class=n>110</td><td class=n>401</td><td class=n>60</td></tr><tr><td><code>classic+pfc</code></td><td class=n>14.1</td><td class=n>15.5</td><td class=n>13.7</td><td class=n>104.8</td><td class=n>110</td><td class=n>1873</td><td class=n>160</td></tr><tr><td><code>bm256+pfc</code></td><td class=n>12.7</td><td class=n>26.7</td><td class=n>15.8</td><td class=n>59.5</td><td class=n>90</td><td class=n>401</td><td class=n>117</td></tr><tr><td><code>rt16+pfc</code></td><td class=n>11.9</td><td class=n>27.9</td><td class=n>13.9</td><td class=n>62.1</td><td class=n>50</td><td class=n>391</td><td class=n>125</td></tr></tbody></table></div>
+</section>
+
+<section>
+  <h2>It depends on the size mix</h2>
+  <div class="tw"><table><thead><tr><th>ns per message, 500 books</th><th class="n">1-lots</th><th class="n">small</th><th class="n">large</th><th class="n">mixed</th></tr></thead><tbody><tr><td><code>classicm+pfc</code></td><td class=n>20.6</td><td class=n>19.3</td><td class=n>18.1</td><td class=n>21.5</td></tr><tr><td><code>bm256i+pfc</code></td><td class=n>17.8</td><td class=n>17.0</td><td class=n>16.7</td><td class=n>16.9</td></tr><tr><td><code>rt16i+pfc</code></td><td class=n>17.1</td><td class=n>16.5</td><td class=n>15.8</td><td class=n>16.3</td></tr><tr><td><code>bm256d+pfc</code></td><td class=n>19.9</td><td class=n>19.6</td><td class=n>19.1</td><td class=n>19.1</td></tr><tr><td><code>rt16d+pfc</code></td><td class=n>19.8</td><td class=n>19.4</td><td class=n>19.0</td><td class=n>19.3</td></tr><tr><td><code>rt16td+pfc</code></td><td class=n>19.4</td><td class=n>18.9</td><td class=n>18.6</td><td class=n>18.8</td></tr></tbody></table></div>
+  <p class="cap">Median of three passes. Without merging the node designs lead on every mix. With deferred merging they lead on mixed and 1-lots, are level on small and are about 5% behind on large.</p>
+</section>
+
+<section>
+  <h2>What it means</h2>
+  <div class="prose"><ul>
+    <li><b>The table does not favour classic.</b> Given the same table, the node designs keep their lead: 21 to 24% on mixed sizes with no merging.</li>
+    <li><b>Run 9's tie was mostly an artefact.</b> Its small-table mode added a lookup inside every merge. Without it, deferred merging is 10 to 11% ahead of classic on mixed sizes.</li>
+    <li><b>Merging is now a memory decision.</b> It costs about 3 ns per message and buys a flat 55 to 60 MB. Whether that is worth it depends on how much churn a real day has.</li>
+    <li><b>The tail cache pays on <code>rt16</code>, not on <code>bm256</code>.</b> With deferred merging it takes <code>rt16</code>'s add from 29 to 21 ns and throughput from 19.3 to 18.8. On <code>bm256</code> the add improves but throughput gets worse (19.1 to 20.1).</li>
+  </ul></div>
+</section>
+
+<section>
+  <h2>Caveats</h2>
+  <div class="prose"><ul>
+    <li>A different physical machine from run 9 (same model). The figures that overlap agree within 2%.</li>
+    <li>The churn figures are one pass at one churn level.</li>
+    <li>The size mix is assumed, and the ranking with merging changes with it.</li>
+    <li>No modifies, and latency under load is still unmeasured. Every figure assumes the cancel can be prefetched eight messages ahead.</li>
+  </ul></div>
+</section>
+</main>
+
+<script>
+const S={"normal":{"bm256+pfc":{"thr":11.04,"add":25.03,"cancel":15.1,"match":60.11,"a99":140.2,"c99":60.1,"m99":490.7,"mb":67.3,"thr_min":11.0,"thr_max":11.2},"classic+pfc":{"thr":15.05,"add":15.32,"cancel":13.79,"match":121.18,"a99":110.2,"c99":110.2,"m99":2473.7,"mb":160.0,"thr_min":15.02,"thr_max":15.07},"rt16+pfc":{"thr":10.4,"add":25.82,"cancel":13.74,"match":65.57,"a99":140.2,"c99":60.1,"m99":510.8,"mb":74.8,"thr_min":10.3,"thr_max":10.47},"classicm+pfc":{"thr":21.49,"add":16.42,"cancel":16.02,"match":126.37,"a99":120.2,"c99":120.2,"m99":2543.7,"mb":160.0,"thr_min":21.47,"thr_max":21.51},"rt16q+pfc":{"thr":21.11,"add":28.16,"cancel":25.97,"match":69.17,"a99":140.2,"c99":260.4,"m99":510.8,"mb":59.2,"thr_min":21.07,"thr_max":21.18},"bm256q+pfc":{"thr":20.35,"add":28.65,"cancel":25.16,"match":63.35,"a99":150.2,"c99":260.4,"m99":490.7,"mb":54.4,"thr_min":20.1,"thr_max":20.4},"bm256tq+pfc":{"thr":20.83,"add":18.15,"cancel":27.5,"match":64.84,"a99":110.2,"c99":260.4,"m99":480.7,"mb":54.4,"thr_min":20.79,"thr_max":20.9},"rt16tq+pfc":{"thr":20.34,"add":24.79,"cancel":27.25,"match":67.53,"a99":140.2,"c99":260.4,"m99":520.8,"mb":59.2,"thr_min":20.33,"thr_max":20.35},"bm256i+pfc":{"thr":16.95,"add":25.64,"cancel":16.95,"match":62.84,"a99":130.2,"c99":60.1,"m99":510.8,"mb":67.3,"thr_min":16.94,"thr_max":16.98},"rt16i+pfc":{"thr":16.27,"add":26.67,"cancel":15.36,"match":70.21,"a99":140.2,"c99":60.1,"m99":550.8,"mb":74.8,"thr_min":16.23,"thr_max":16.4},"bm256d+pfc":{"thr":19.14,"add":28.38,"cancel":21.09,"match":62.71,"a99":150.2,"c99":140.2,"m99":470.7,"mb":54.4,"thr_min":19.08,"thr_max":19.19},"rt16d+pfc":{"thr":19.3,"add":28.85,"cancel":19.99,"match":66.22,"a99":150.2,"c99":110.2,"m99":500.7,"mb":59.2,"thr_min":19.21,"thr_max":19.31},"bm256td+pfc":{"thr":20.14,"add":17.87,"cancel":24.04,"match":65.92,"a99":110.2,"c99":150.2,"m99":490.7,"mb":54.4,"thr_min":19.97,"thr_max":20.2},"rt16td+pfc":{"thr":18.75,"add":20.75,"cancel":21.44,"match":65.87,"a99":130.2,"c99":120.2,"m99":500.7,"mb":59.2,"thr_min":18.69,"thr_max":18.81}},"churn":{"bm256+pfc":{"thr":12.71,"add":26.71,"cancel":15.77,"match":59.48,"a99":140.2,"c99":90.1,"m99":400.6,"mb":117.2},"classic+pfc":{"thr":14.11,"add":15.5,"cancel":13.71,"match":104.76,"a99":110.2,"c99":110.2,"m99":1872.8,"mb":160.0},"rt16+pfc":{"thr":11.89,"add":27.93,"cancel":13.93,"match":62.1,"a99":140.2,"c99":50.1,"m99":390.6,"mb":124.9},"classicm+pfc":{"thr":20.66,"add":16.53,"cancel":15.96,"match":107.9,"a99":120.2,"c99":120.2,"m99":1912.8,"mb":160.0},"rt16q+pfc":{"thr":21.15,"add":28.81,"cancel":26.68,"match":65.21,"a99":150.2,"c99":260.4,"m99":400.6,"mb":59.5},"bm256q+pfc":{"thr":20.35,"add":26.65,"cancel":24.86,"match":59.63,"a99":140.2,"c99":250.4,"m99":380.6,"mb":54.6},"bm256tq+pfc":{"thr":20.94,"add":17.84,"cancel":27.64,"match":62.37,"a99":60.1,"c99":260.4,"m99":410.6,"mb":54.6},"rt16tq+pfc":{"thr":20.49,"add":24.5,"cancel":27.65,"match":63.08,"a99":140.2,"c99":260.4,"m99":410.6,"mb":59.5},"bm256i+pfc":{"thr":18.64,"add":28.32,"cancel":17.63,"match":63.0,"a99":140.2,"c99":90.1,"m99":410.6,"mb":117.2},"rt16i+pfc":{"thr":17.7,"add":30.19,"cancel":15.9,"match":68.74,"a99":150.2,"c99":70.1,"m99":430.6,"mb":124.9},"bm256d+pfc":{"thr":19.24,"add":26.91,"cancel":21.39,"match":59.88,"a99":140.2,"c99":150.2,"m99":390.6,"mb":54.6},"rt16d+pfc":{"thr":19.33,"add":29.05,"cancel":20.25,"match":63.47,"a99":150.2,"c99":110.2,"m99":410.6,"mb":59.5},"bm256td+pfc":{"thr":20.13,"add":17.99,"cancel":24.19,"match":63.55,"a99":100.1,"c99":150.2,"m99":400.6,"mb":54.6},"rt16td+pfc":{"thr":18.76,"add":19.76,"cancel":21.29,"match":62.32,"a99":120.2,"c99":110.2,"m99":400.6,"mb":59.5}}};
+function seg(id,opts,cur,cb){const el=document.getElementById(id);el.innerHTML=opts.map(o=>`<button type="button" id="${id}-${o[0]}" data-v="${o[0]}" aria-pressed="${o[0]===cur}">${o[1]}</button>`).join('');
+  el.onclick=e=>{const b=e.target.closest('button');if(!b)return;[...el.children].forEach(c=>c.setAttribute('aria-pressed',c===b));cb(b.dataset.v)}}
+function hover(el){let tip=el.querySelector('.tip');if(!tip){tip=document.createElement('div');tip.className='tip';tip.hidden=true;el.appendChild(tip)}
+  el.onmousemove=e=>{const t=e.target.getAttribute&&e.target.getAttribute('data-t');if(!t){tip.hidden=true;return}const r=el.getBoundingClientRect();tip.hidden=false;tip.textContent=t;tip.style.left=(e.clientX-r.left+el.scrollLeft)+'px';tip.style.top=(e.clientY-r.top)+'px'};el.onmouseleave=()=>{tip.hidden=true}}
+function bars(id,groups,series,get,cols,max,step,unit){const W=920,H=340,L=44,Rr=10,T=18,B=40;
+  const y=v=>T+(H-T-B)*(1-v/max),gw=(W-L-Rr)/groups.length,n=series.length,bw=Math.min(46,(gw-28)/n-2);
+  let s=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="grouped bar chart">`;
+  for(let t=0;t<=max;t+=step)s+=`<line x1="${L}" x2="${W-Rr}" y1="${y(t)}" y2="${y(t)}" stroke="var(--rule)"/><text x="${L-6}" y="${y(t)+4}" text-anchor="end">${t}</text>`;
+  groups.forEach((g,gi)=>{const vals=series.map((k,i)=>get(gi,i)),m=vals.filter(v=>v!=null).length,x0=L+gw*gi+(gw-m*(bw+2))/2;let c=0;
+    series.forEach((k,i)=>{const v=vals[i];if(v==null)return;const xx=x0+c*(bw+2),yy=y(v);c++;
+      s+=`<path d="M${xx},${y(0)}V${yy+3}q0,-3 3,-3h${bw-6}q3,0 3,3V${y(0)}z" fill="var(${cols[i]})" data-t="${g} · ${k}: ${v.toFixed(1)} ${unit}"/><text class="v" x="${xx+bw/2}" y="${yy-4}" text-anchor="middle">${v.toFixed(v>=100?0:1)}</text>`});
+    s+=`<text class="g" x="${L+gw*gi+gw/2}" y="${H-14}" text-anchor="middle">${g}</text>`});
+  s+=`<text x="${L}" y="11">${unit}</text></svg>`;const el=document.getElementById(id);el.innerHTML=s;hover(el)}
+const lg=(id,ser,cols)=>document.getElementById(id).innerHTML=ser.map((k,i)=>`<span><i style="background:var(${cols[i]})"></i>${k}</span>`).join('');
+const C4=['--s1','--c2','--s5','--s2'],G=['classic','bm256','rt16'];
+const K=[['classicm+pfc',null,null,null],['bm256i+pfc','bm256q+pfc','bm256d+pfc','bm256td+pfc'],['rt16i+pfc','rt16q+pfc','rt16d+pfc','rt16td+pfc']];
+const SER=['table, no merging','calmer merging','deferred merging','tail cache + deferred merging'];
+let ch='normal';lg('lg1',SER,C4);
+function d1(){bars('c1',G,SER,(gi,i)=>{const k=K[gi][i];return k?S[ch][k].thr:null},C4,25,5,'ns per message')}
+seg('ch1',[['normal','normal'],['churn','5x']],'normal',v=>{ch=v;d1()});d1();
+lg('lg2',SER,C4);bars('c2',G,SER,(gi,i)=>{const k=K[gi][i];return k?S.normal[k].cancel:null},C4,30,10,'ns per cancel');
+const K3=['classicm+pfc','bm256i+pfc','bm256d+pfc','rt16i+pfc','rt16d+pfc'];lg('lg3',['cancel p99','match p99'],['--c1','--c2']);
+bars('c3',['classic','bm256, no merging','bm256, deferred','rt16, no merging','rt16, deferred'],['cancel p99','match p99'],(gi,i)=>S.normal[K3[gi]][i?'m99':'c99'],['--c1','--c2'],3000,500,'ns');
+lg('lg4',['normal churn','5x churn'],['--c1','--c2']);
+bars('c4',['classic','bm256, no merging','bm256, deferred','rt16, no merging','rt16, deferred'],['normal churn','5x churn'],(gi,i)=>S[i?'churn':'normal'][K3[gi]].mb,['--c1','--c2'],180,30,'MB');
+</script>

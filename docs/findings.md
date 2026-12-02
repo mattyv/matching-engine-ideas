@@ -659,6 +659,54 @@ Caveats and gaps:
 
 Cost: one billed hour and a bit, $1.96 shown at deletion (server 1081453, up 07:56 to 08:51 UTC).
 
+## Run 10: where the cancel gap comes from (2 Dec 2026)
+
+Same model of machine (Threadripper PRO 7965WX), a different unit in Stockholm because Chicago was
+out of stock. New code: `bm256td`, `rt16td` (tail cache with deferred merging). All 64 variants
+matched the reference (512 of 512 rows). Everything below has the ID table (`table=all`) and the
+cancel prefetch. Three passes at normal churn (spread under 2%), one at `churn=10`.
+Web report: https://claude.ai/artifact/Ua8aVbz2U8rGbwPMybckWg
+
+Measured, 500 books, mixed sizes, median of three passes; ns per message net of `noop`, means net of
+timer overhead:
+
+| | ns/msg | Add | Cancel | Match | Cancel p99 | Match p99 | MB | ns/msg at 5x churn | MB at 5x |
+|---|---|---|---|---|---|---|---|---|---|
+| `classicm+pfc` | 21.5 | 16.4 | 16.0 | 126 | 120 | 2544 | 160 | 20.7 | 160 |
+| `bm256i+pfc` | 17.0 | 25.6 | 16.9 | 63 | 60 | 511 | 67 | 18.6 | 117 |
+| `rt16i+pfc` | 16.3 | 26.7 | 15.4 | 70 | 60 | 551 | 75 | 17.7 | 125 |
+| `bm256q+pfc` | 20.4 | 28.7 | 25.2 | 63 | 260 | 491 | 54 | 20.4 | 55 |
+| `rt16q+pfc` | 21.1 | 28.2 | 26.0 | 69 | 260 | 511 | 59 | 21.2 | 60 |
+| `bm256d+pfc` | 19.1 | 28.4 | 21.1 | 63 | 140 | 471 | 54 | 19.2 | 55 |
+| `rt16d+pfc` | 19.3 | 28.9 | 20.0 | 66 | 110 | 501 | 59 | 19.3 | 60 |
+| `bm256td+pfc` | 20.1 | 17.9 | 24.0 | 66 | 150 | 491 | 54 | 20.1 | 55 |
+| `rt16td+pfc` | 18.8 | 20.7 | 21.4 | 66 | 120 | 501 | 59 | 18.8 | 60 |
+
+Other mixes, ns per message (1-lots / small / large): `classicm+pfc` 20.6 / 19.3 / 18.2;
+`rt16i+pfc` 17.1 / 16.5 / 15.8; `bm256i+pfc` 17.8 / 17.0 / 16.7; `rt16d+pfc` 19.8 / 19.4 / 19.0;
+`bm256d+pfc` 19.9 / 19.6 / 19.1; `rt16td+pfc` 19.4 / 18.9 / 18.6.
+
+What it showed:
+
+- **The cancel gap is all merging.** With the table and no merging a node cancel costs what
+  classic's does (15.4 and 16.9 against 16.0) with half the p99. The table adds about 2 ns to a
+  prefetched cancel for every design.
+- **With the table and no merging the node designs lead classic on every mix**: 21 to 24% on mixed,
+  8 to 17% on the others. Under 5x churn the lead is 10 to 14% and memory grows to 117 to 125 MB.
+- **Deferred merging leads classic by 10 to 11% on mixed**, about 4% on 1-lots, level on small and
+  about 5% behind on large. Its speed and memory do not move under 5x churn.
+- **Run 9's tie was mostly the `table=live` artefact** (interpretation: `classicm+pfc` agrees
+  between the runs at 21.4 and 21.5, while `bm256d+pfc` went from 21.3 to 19.1 with `table=all`).
+- **Merging is a memory decision**: about 3 ns per message for a flat 55 to 60 MB.
+- **The tail cache helps `rt16` with deferred merging** (add 28.9 to 20.7, throughput 19.3 to 18.8)
+  and hurts `bm256` (19.1 to 20.1) although its add improves.
+
+Caveats: churn figures are one pass at one level; the size mix is assumed and changes the ranking
+with merging; no modifies; no load test; every figure assumes the cancel is known eight messages
+ahead.
+
+Cost: $1.96 shown at deletion (server 1081532, up 09:07 to 10:05 UTC).
+
 ## Why classic is hard to beat
 
 A classic cancel touches the order, both neighbours and the level, but only the order is a read

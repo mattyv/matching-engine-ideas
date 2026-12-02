@@ -18,6 +18,15 @@ Each stage states what it is testing, the change, the gate it has to pass, and w
 | 5. Hot path | How close to classic on one book? | Cut instructions and branch misses at node boundaries, guided by the Google Benchmark counters. | Within 20% of classic on a hot book. | Open-ended; stop when a week adds nothing. |
 | 6. Portability | Does it run without AVX-512? | AVX2 versions of the row operations. | Correct, and within 15% of the AVX-512 version. | Never required for research; required to ship. |
 
+**After run 10.** The cancel gap was the merge work; with the table, node designs lead classic by
+21 to 24% unmerged and about 10% with deferred merging (mixed sizes). Next, in order:
+
+1. **Stage 0 load test.** Everything so far is back-to-back throughput and serialised latency.
+2. **Decide how much churn is real**, since merging is now purely memory against about 3 ns.
+3. **Cheaper merges**: the merged designs lose their lead on the large mix. Look at what a merge
+   costs there (orders moved per merge, table entries rewritten).
+4. **Modifies and the ID lookup for price changes** (stage 3).
+
 **After run 9.** Matt's point that every engine needs an ID table changed the comparison: with the
 table and the cancel prefetch, classic and the merged node designs tie on throughput (see
 `docs/findings.md`). Next, in order:

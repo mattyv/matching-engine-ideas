@@ -11,19 +11,20 @@ tested and ruled out, and a few early claims were wrong and later corrected.
 
 | Path | What |
 |---|---|
-| `bench/lob_bench.cpp` | The benchmark. All 60 variants, one file. Also writes latency bins. |
+| `bench/lob_bench.cpp` | The benchmark. All 64 variants, one file. Also writes latency bins. |
 | `bench/history/` | Earlier versions (1 to 5), kept so old results can be reproduced. |
 | `results/run1` to `run5` | CSV and raw output of the VM runs. |
 | `results/run6` | The bare-metal run: passes, counters, machine details, experiments. |
 | `results/run7` | Bins, mixed sizes, churn test and Google Benchmark output, same machine. |
 | `results/run8` | Merging, the chunk-and-offset bitmap and the ID-table control, same machine. |
+| `results/run10` | Where the cancel gap comes from: table for all, prefetch, three passes, churn. |
 | `results/run9` | Everything with an ID table: tail caches, table-only controls, deferred merging, live-sized table. |
 | `bench/bitmap_sim.cpp` | Like `fill_sim.cpp`, for bitmap chunk layouts and merge rules; counts failed merge attempts. |
 | `bench/lob_gbench.cpp` | Google Benchmark front end: warm-up, repetitions, counters over the timed region. |
 | `bench/fill_sim.cpp` | Portable model of node occupancy under churn fixes. No timing; runs on the Mac (build with `-isysroot` of the 26.5 SDK). Reproduces the benchmark's node counts exactly. |
 | `scripts/run_perf.sh` | Runs each variant under `perf stat`. Event names for Intel and AMD. |
 | `scripts/prep_bare_metal.sh`, `run_bare_metal*.sh` | Prepare a rented box and run the whole sequence. |
-| `docs/run6-report.html`, `run6-experiments.html`, `run7-report.html`, `run8-report.html`, `run9-report.html` | The web reports (artifact page bodies, published separately). |
+| `docs/run6-report.html`, `run6-experiments.html`, `run7-report.html`, `run8-report.html`, `run9-report.html`, `run10-report.html` | The web reports (artifact page bodies, published separately). |
 | `docs/design.md` | Every layout, with byte-level structs. |
 | `docs/findings.md` | What each run showed, what is ruled out, what was corrected. |
 | `docs/next-steps.md` | The plan from here. |
@@ -35,7 +36,7 @@ tested and ruled out, and a few early claims were wrong and later corrected.
 g++ -O2 -march=native -std=c++20 bench/lob_bench.cpp -o lob_bench
 ./lob_bench 1 100 500 csv=out.csv        # book counts; default variants
 ./lob_bench 100 only=classic,rt16t       # chosen variants
-./lob_bench 100 only=all                 # all 60
+./lob_bench 100 only=all                 # all 64
 ```
 
 Options: `per=N` orders per book (default 10000), `timed=N` timed messages (default 2000000),
@@ -79,6 +80,7 @@ A full `1 100 500` run of the default set takes about five minutes.
 | `bm256d`, `rt16d` | Deferred merging: prefetch the neighbours at the trigger, merge eight cancels later |
 | `bm256t`, `rt16tb` | Tail cache with branch-free upkeep |
 | `bm256tq`, `rt16tq` | Tail cache, ID table and calmer merging together |
+| `bm256td`, `rt16td` | Tail cache, ID table and deferred merging together |
 | `ck8` | Matt's chunk-and-offset bitmap: eight 8-bit chunks, a 16-bit offset each, 24 orders per node |
 | `NAME+pfc`, `NAME+pf` | Same book with prefetching: light (cancel target only) or two-stage. `+pfc` exists for classic, classic16, node32, bm256, rt16, rt16t, rt8, rt8t |
 
@@ -114,7 +116,7 @@ Concise and punchy. He is a C++ / low-latency engineer with about 20 years in tr
 engineering detail is welcome, but explain new encodings with a small worked example before
 naming them. When he says "diagram time", draw it.
 
-## State of play (2 Dec 2026, after run 9)
+## State of play (2 Dec 2026, after run 10)
 
 Runs 6, 7 and 8 were on bare metal (AMD Zen 4, 32 MB L3, hardware counters) and replace the VM's
 cold-book answers.
@@ -134,14 +136,16 @@ cold-book answers.
 - **The unary bitmap** is the fastest design on 1-lots and does not survive mixed sizes. `bm256`
   and `rt16` do.
 - **Every engine needs an ID-to-location table** (Matt, 2 Dec 2026: clients name orders by ID), so
-  designs are compared with the table. Run 9, 500 books, table and cancel prefetch: `classicm+pfc`
-  21.4 ns per message, `bm256d+pfc` 21.3, `rt16d+pfc` 21.5. A tie. Classic is quicker on cancels
-  (17 ns against 24); the node designs match in half the time with a fifth of the p99 and use a
-  third of the memory, flat under churn.
-- **Merging nodes** is therefore back in play (run 8 rejected it against table-free designs). It
-  costs about 6 to 8 ns per message unprefetched. Deferred merging (`d`) is the best form so far.
-- **The table's cost is the extra dependent read, not its size.** Shrinking it from 68 MB to live
-  orders moved classic by under 1 ns.
+  designs are compared with the table and the cancel prefetch. Run 10, 500 books, mixed sizes,
+  three passes: `classicm+pfc` 21.5 ns per message; `rt16i+pfc` 16.3 and `bm256i+pfc` 17.0 (table,
+  no merging); `rt16d+pfc` 19.3 and `bm256d+pfc` 19.1 (deferred merging); `rt16td+pfc` 18.8.
+- **The node designs keep their lead with the table**: 21 to 24% with no merging, on every size
+  mix by at least 8%. A node cancel then costs the same as classic's (about 16 ns).
+- **Merging is a memory decision.** Deferred merging (`d`) costs about 3 ns per message and holds
+  55 to 60 MB flat under churn (classic 160; unmerged nodes grow to about 120). With it the lead
+  over classic is about 10% on mixed sizes, nil on small and about 5% behind on large.
+- **The table's cost is the extra dependent read, not its size.** Do not use `table=live` for merge
+  variants: it adds a lookup inside each merge that a real engine would not have (run 9's tie).
 - **Matt's chunk-and-offset bitmap (`ck8`)** is correct and the densest, but slower than `bm256`
   and `rt16`.
 - **The tail cache** makes a node add as cheap as classic's (`bm256` 23.8 to 16.6 ns) but still costs
