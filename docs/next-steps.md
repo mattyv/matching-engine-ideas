@@ -18,6 +18,14 @@ Each stage states what it is testing, the change, the gate it has to pass, and w
 | 5. Hot path | How close to classic on one book? | Cut instructions and branch misses at node boundaries, guided by the Google Benchmark counters. | Within 20% of classic on a hot book. | Open-ended; stop when a week adds nothing. |
 | 6. Portability | Does it run without AVX-512? | AVX2 versions of the row operations. | Correct, and within 15% of the AVX-512 version. | Never required for research; required to ship. |
 
+**After run 12.** On a 2.0 GHz Intel Xeon classic wins or ties on throughput. Next, in order:
+
+1. **Cut instructions in `rt16` and `bm256`** (stage 5, now first). Start from the Intel counters:
+   26 to 30 billion instructions against classic's 13, and `rt16td`'s 168 million branch misses.
+2. **Confirm the clock explanation** on a fast-clock Intel part with AVX-512 (Sapphire Rapids or
+   later, or an 11th-generation Core), or by capping the Threadripper's frequency.
+3. **Stage 0 load test**: the match tail is the advantage that survived the move to Intel.
+
 **After run 10.** The cancel gap was the merge work; with the table, node designs lead classic by
 21 to 24% unmerged and about 10% with deferred merging (mixed sizes). Next, in order:
 

@@ -1,0 +1,12 @@
+tsc 2.000 GHz, 10000 orders per book, 2000000 timed messages, table=all
+
+books=500 live=5000000 mix=large  (timed adds 999368, cancels 900272, matches 100360; 26000000 warm-up msgs)
+  rt16td+pfc    thr ns/msg min   40.8 med   40.8 max   40.8 | lat mean   85.9  p50 add    74 cxl    80 match   143 | p99 add   121 cxl   186 match   389 | mean add  77.6 cxl  86.2 match 165.6 |   465917 slots    59.6 MB OK
+
+books=500 live=5000000 mix=mixed  (timed adds 1053601, cancels 846534, matches 99865; 26000000 warm-up msgs)
+  rt16td+pfc    thr ns/msg min   40.8 med   40.8 max   40.8 | lat mean   84.6  p50 add    69 cxl    79 match   152 | p99 add   115 cxl   185 match   770 | mean add  73.6 cxl  86.0 match 189.5 |   462348 slots    59.2 MB OK
+
+noise cpu  n=12  min 3.531  med 3.532  max 3.535 ns/op  (max/min 1.00x)
+noise mem  n=12  min 28.602  med 28.643  max 46.291 ns/op  (max/min 1.62x)
+steal ticks during run: 0
+AnonHugePages:    135168 kB (at exit)

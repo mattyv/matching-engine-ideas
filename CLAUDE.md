@@ -17,6 +17,7 @@ tested and ruled out, and a few early claims were wrong and later corrected.
 | `results/run6` | The bare-metal run: passes, counters, machine details, experiments. |
 | `results/run7` | Bins, mixed sizes, churn test and Google Benchmark output, same machine. |
 | `results/run8` | Merging, the chunk-and-offset bitmap and the ID-table control, same machine. |
+| `results/run12` | Intel Xeon Gold 6330 at 2.0 GHz: the ranking flips. Counters in `perf/`. |
 | `results/run11` | The `bm256` tail cache moved into the level entry (`bm256tl`). |
 | `results/run10` | Where the cancel gap comes from: table for all, prefetch, three passes, churn. |
 | `results/run9` | Everything with an ID table: tail caches, table-only controls, deferred merging, live-sized table. |
@@ -25,7 +26,7 @@ tested and ruled out, and a few early claims were wrong and later corrected.
 | `bench/fill_sim.cpp` | Portable model of node occupancy under churn fixes. No timing; runs on the Mac (build with `-isysroot` of the 26.5 SDK). Reproduces the benchmark's node counts exactly. |
 | `scripts/run_perf.sh` | Runs each variant under `perf stat`. Event names for Intel and AMD. |
 | `scripts/prep_bare_metal.sh`, `run_bare_metal*.sh` | Prepare a rented box and run the whole sequence. |
-| `docs/run6-report.html`, `run6-experiments.html`, `run7-report.html`, `run8-report.html`, `run9-report.html`, `run10-report.html` | The web reports (artifact page bodies, published separately). |
+| `docs/run6-report.html`, `run6-experiments.html`, `run7-report.html`, `run8-report.html`, `run9-report.html`, `run10-report.html`, `run12-report.html` (runs 11 and 12) | The web reports (artifact page bodies, published separately). |
 | `docs/design.md` | Every layout, with byte-level structs. |
 | `docs/findings.md` | What each run showed, what is ruled out, what was corrected. |
 | `docs/next-steps.md` | The plan from here. |
@@ -113,6 +114,8 @@ is retired: to bring one back, uncomment its `// retired:` line in `main()`.
 - The occupancy models (`fill_sim.cpp`, `bitmap_sim.cpp`) run on the Mac and matched the real node
   counts exactly, but they have no clock. Count the work as well as the space: run 8's model
   missed the failed merge attempts until it counted them.
+- Results from one CPU did not carry over to another (run 12). Check any ranking on a second
+  machine, ideally one with a different clock speed, before calling it a property of the design.
 - Results from the VM's 260 MB L3 did not carry over to a 32 MB L3. Do not rank cold-book designs
   on a machine with an outsized cache.
 
@@ -122,10 +125,17 @@ Concise and punchy. He is a C++ / low-latency engineer with about 20 years in tr
 engineering detail is welcome, but explain new encodings with a small worked example before
 naming them. When he says "diagram time", draw it.
 
-## State of play (2 Dec 2026, after run 10)
+## State of play (2 Dec 2026, after run 12)
 
-Runs 6, 7 and 8 were on bare metal (AMD Zen 4, 32 MB L3, hardware counters) and replace the VM's
-cold-book answers.
+Runs 6 to 11 were on bare metal (AMD Threadripper PRO 7965WX, Zen 4, up to 5.36 GHz, 32 MB L3) and
+replace the VM's cold-book answers. **Every figure below is from that one chip unless it says
+otherwise, and run 12 showed the ranking does not carry over to a slow clock.**
+
+- **Run 12, Intel Xeon Gold 6330 fixed at 2.0 GHz**: classic ties `rt16` without the table (20.2
+  against 21.5 ns per message) and beats every table-carrying node design (`classicm+pfc` 25.0,
+  `rt16i+pfc` 24.9, `rt16td+pfc` 32.3). The node designs run twice classic's instructions for under
+  half its cache misses; that trade pays only when instructions are cheap. Not AVX-512 throttling
+  (measured). The short match tail does carry over. Cutting instructions is now the lever.
 
 - **Hot single book**: classic wins by 30 to 70%. On mixed sizes it runs 35 instructions and
   0.09 branch misses per message against 56 and 0.34 for `rt8t`. A real engine core handles

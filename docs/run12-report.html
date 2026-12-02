@@ -1,0 +1,164 @@
+<title>Order Book Layouts, Runs 11 and 12</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@600&display=swap">
+<style>
+/* Layout: a lab report. One reading column; charts and tables break out to a wider measure. */
+:root{
+  --bg:#f6f7f9; --surface:#ffffff; --fg:#16191d; --muted:#5b6470; --rule:#d9dde3; --accent:#1757ac;
+  --s1:#257de0; --s2:#f47230; --s3:#00b894; --s4:#f2a600; --s5:#ee7fac; --c1:#84b9f3; --c2:#1757ac;
+  --good:#006c10; --bad:#b3261e;
+  --display:"IBM Plex Sans Condensed","Arial Narrow",system-ui,sans-serif;
+  --body:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#121417; --surface:#191c20; --fg:#eceef1; --muted:#9aa3ae; --rule:#2e333a; --accent:#84b9f3;
+  --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --s5:#e24d8b; --c1:#9dc8f7; --c2:#257de0; --good:#3ecf5a; --bad:#f08a84; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#121417; --surface:#191c20; --fg:#eceef1; --muted:#9aa3ae; --rule:#2e333a; --accent:#84b9f3;
+  --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --s5:#e24d8b; --c1:#9dc8f7; --c2:#257de0; --good:#3ecf5a; --bad:#f08a84; color-scheme:dark }
+body{background:var(--bg);color:var(--fg);font:16px/1.55 var(--body);padding-block:2.5rem 4rem;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+main{max-width:60rem;margin:0 auto;display:flex;flex-direction:column;gap:2.75rem}
+section{display:flex;flex-direction:column;gap:1rem;min-width:0}
+.prose{max-width:42rem;display:flex;flex-direction:column;gap:.75rem}
+h1{font:600 clamp(2rem,5vw,3rem)/1.05 var(--display);letter-spacing:-.01em;margin:0;text-wrap:balance}
+h2{font:600 1.5rem/1.2 var(--display);margin:0;text-wrap:balance}
+p,ul{margin:0} ul{padding-left:1.2rem;display:flex;flex-direction:column;gap:.4rem}
+a{color:var(--accent)}
+.eyebrow{font:500 .75rem/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.lede{font-size:1.15rem;line-height:1.5}
+.muted{color:var(--muted)} td.n,th.n{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:1px;background:var(--rule);border:1px solid var(--rule)}
+.tile{background:var(--surface);padding:1rem 1.1rem;display:flex;flex-direction:column;gap:.35rem}
+.tile b{font:500 1.9rem/1 var(--mono);font-variant-numeric:tabular-nums}
+.tile span{font-size:.85rem;color:var(--muted)}
+.tile .k{font:500 .72rem/1.2 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.panel{background:var(--surface);border:1px solid var(--rule);padding:1.1rem;display:flex;flex-direction:column;gap:.9rem;min-width:0}
+.ctl{display:flex;flex-wrap:wrap;gap:1rem 1.5rem;align-items:center}
+.seg{display:inline-flex;border:1px solid var(--rule)}
+.seg button{font:500 .8rem/1 var(--mono);padding:.5rem .75rem;background:transparent;color:var(--muted);border:0;border-right:1px solid var(--rule);cursor:pointer}
+.seg button:last-child{border-right:0}
+.seg button[aria-pressed="true"]{background:var(--fg);color:var(--bg)}
+.seg button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.ctl label{font:500 .72rem/1 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-right:.5rem}
+.legend{display:flex;flex-wrap:wrap;gap:.4rem 1.1rem;font-size:.85rem}
+.legend i{display:inline-block;width:.8rem;height:.8rem;border-radius:2px;margin-right:.4rem;vertical-align:-1px}
+.chart{position:relative;overflow-x:auto}
+.chart svg{display:block;width:100%;min-width:34rem;height:auto}
+.chart text{font-family:var(--mono);fill:var(--muted);font-size:11px}
+.chart text.v{fill:var(--fg);font-size:10.5px}
+.chart text.g{fill:var(--fg);font-size:12px;font-family:var(--body);font-weight:500}
+.tip{position:absolute;pointer-events:none;background:var(--fg);color:var(--bg);font:500 .78rem/1.4 var(--mono);padding:.4rem .55rem;border-radius:3px;white-space:pre;transform:translate(-50%,-110%);z-index:2}
+.cap{font-size:.85rem;color:var(--muted);max-width:46rem}
+.tw{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:.9rem}
+th,td{padding:.45rem .6rem;border-bottom:1px solid var(--rule);text-align:left;vertical-align:top}
+th{font:500 .72rem/1.3 var(--mono);letter-spacing:.05em;text-transform:uppercase;color:var(--muted)}
+td.n,th.n{text-align:right;white-space:nowrap}
+.tag{font:500 .68rem/1 var(--mono);letter-spacing:.06em;text-transform:uppercase;padding:.25rem .4rem;border:1px solid var(--rule);color:var(--muted);white-space:nowrap}
+.tag.y{border-color:var(--good);color:var(--good)} .tag.x{border-color:var(--bad);color:var(--bad)}
+details summary{cursor:pointer;font-size:.85rem;color:var(--muted)}
+details[open] summary{margin-bottom:.6rem}
+code{font-family:var(--mono);font-size:.88em}
+pre{font:400 .82rem/1.5 var(--mono);background:var(--surface);border:1px solid var(--rule);padding:.8rem 1rem;margin:0;overflow-x:auto}
+</style>
+<main>
+<header class="prose">
+  <div class="eyebrow">matching-engine-ideas · runs 11 and 12 · 2 Dec 2026</div>
+  <h1>The node designs win on a fast clock and lose on a slow one</h1>
+  <p class="lede">On a 2.0 GHz Intel Xeon the ranking flips: classic is level with <code>rt16</code> without the ID table and well ahead of every merged design with it. The node designs trade waits on memory for extra instructions, and that trade only pays when instructions are cheap.</p>
+  <p class="muted">Run 11: AMD Threadripper PRO 7965WX (up to 5.36 GHz, 32&nbsp;MB L3 per core group). Run 12: Intel Xeon Gold 6330 (Ice Lake, fixed at 2.0 GHz, 42&nbsp;MB L3), one pinned core of a two-socket machine. Same benchmark source, pruned to large and mixed sizes. Every variant matched the reference model on both machines. Three passes each, spread under 2.6%. Everything has the cancel prefetch. Earlier: <a href="https://claude.ai/artifact/Ua8aVbz2U8rGbwPMybckWg">run 10</a>.</p>
+</header>
+
+<section>
+  <div class="tiles">
+    <div class="tile"><div class="k">classic, AMD to Intel</div><b>15.0 → 20.2</b><span>ns per message. 1.35 times slower.</span></div>
+    <div class="tile"><div class="k"><code>rt16</code>, AMD to Intel</div><b>10.4 → 21.5</b><span>ns per message. 2.05 times slower.</span></div>
+    <div class="tile"><div class="k">With table and merging, Intel</div><b>25 / 32</b><span>ns per message, classic against <code>rt16td</code>.</span></div>
+    <div class="tile"><div class="k">Match p99, Intel</div><b>773 / 2843</b><span>ns. The node designs keep the short tail.</span></div>
+  </div>
+</section>
+
+<section>
+  <h2>The same code on two machines</h2>
+  <div class="prose"><p>Classic spends its time waiting for memory, which takes about the same number of nanoseconds on any chip. The node designs spend theirs executing instructions, which take two and a half times as long at 2.0 GHz.</p></div>
+  <div class="panel">
+    <div class="ctl"><div class="legend" id="lg1"></div></div>
+    <div class="chart" id="c1"></div>
+    <p class="cap">ns per message net of the harness, 500 books, mixed sizes, median of three passes. "table" is the ID-to-location table; the AMD table-only rows are from run 10.</p>
+  </div>
+  <div class="tw"><table><thead><tr><th>500 books, mixed sizes</th><th class="n">AMD ns/msg</th><th class="n">Intel ns/msg</th><th class="n">Slowdown</th><th class="n">Match p99, AMD</th><th class="n">Match p99, Intel</th></tr></thead><tbody><tr><td>classic</td><td class=n>15.0</td><td class=n>20.2</td><td class=n>1.35x</td><td class=n>2444</td><td class=n>2787</td></tr><tr><td>rt16</td><td class=n>10.4</td><td class=n>21.5</td><td class=n>2.05x</td><td class=n>511</td><td class=n>789</td></tr><tr><td>bm256</td><td class=n>11.3</td><td class=n>25.2</td><td class=n>2.24x</td><td class=n>481</td><td class=n>803</td></tr><tr><td>classic, table</td><td class=n>21.1</td><td class=n>25.0</td><td class=n>1.18x</td><td class=n>2554</td><td class=n>2843</td></tr><tr><td>rt16, table</td><td class=n>16.3</td><td class=n>24.9</td><td class=n>1.53x</td><td class=n>551</td><td class=n>827</td></tr><tr><td>bm256, table</td><td class=n>16.9</td><td class=n>28.9</td><td class=n>1.71x</td><td class=n>511</td><td class=n>822</td></tr><tr><td>rt16, table, deferred merging</td><td class=n>19.1</td><td class=n>32.6</td><td class=n>1.71x</td><td class=n>511</td><td class=n>775</td></tr><tr><td>bm256, table, deferred merging</td><td class=n>19.5</td><td class=n>35.1</td><td class=n>1.80x</td><td class=n>481</td><td class=n>785</td></tr><tr><td>rt16, tail cache, table, deferred merging</td><td class=n>18.7</td><td class=n>32.3</td><td class=n>1.73x</td><td class=n>501</td><td class=n>773</td></tr><tr><td>bm256, tail cache, table, deferred merging</td><td class=n>20.1</td><td class=n>37.6</td><td class=n>1.87x</td><td class=n>491</td><td class=n>792</td></tr></tbody></table></div>
+  <p class="cap">AMD latencies are in 10 ns steps; Intel's timer ticks every cycle.</p>
+</section>
+
+<section>
+  <h2>Why: instructions against waits</h2>
+  <div class="prose"><p>Counters from the Intel machine. <code>rt16</code> executes twice the instructions of classic and takes the same number of cycles, because it misses the cache less than half as often. The clock did not drop for 512-bit code: reference cycles equal cycles, and the licence counters for the reduced-speed levels read zero.</p></div>
+  <div class="panel">
+    <div class="ctl"><div class="legend" id="lg2"></div></div>
+    <div class="chart" id="c2"></div>
+    <p class="cap">Billions over a whole benchmark process at 500 books (both size mixes), net of the <code>noop</code> run. Whole-process counts, so they include book building.</p>
+  </div>
+  <div class="tw"><table><thead><tr><th>Intel, whole process net of noop</th><th class="n">Instructions (bn)</th><th class="n">Cycles (bn)</th><th class="n">Instructions per cycle</th><th class="n">Last-level cache misses (m)</th><th class="n">Branch misses (m)</th></tr></thead><tbody><tr><td>classic</td><td class=n>12.7</td><td class=n>18.7</td><td class=n>0.68</td><td class=n>59</td><td class=n>89</td></tr><tr><td>rt16</td><td class=n>26.5</td><td class=n>18.9</td><td class=n>1.40</td><td class=n>22</td><td class=n>57</td></tr><tr><td>bm256</td><td class=n>29.8</td><td class=n>20.5</td><td class=n>1.45</td><td class=n>19</td><td class=n>51</td></tr><tr><td>classic, table</td><td class=n>14.5</td><td class=n>25.9</td><td class=n>0.56</td><td class=n>120</td><td class=n>89</td></tr><tr><td>rt16, tail cache, table, deferred merging</td><td class=n>37.0</td><td class=n>34.3</td><td class=n>1.08</td><td class=n>77</td><td class=n>168</td></tr></tbody></table></div>
+</section>
+
+<section>
+  <h2>Run 11: a tail cache for bm256 that costs nothing (AMD)</h2>
+  <div class="prose"><p>Moving <code>bm256</code>'s tail cache out of a side array and into the level's own entry gives it the fast add with no loss of throughput. Removing only the read from the upkeep recovered little.</p></div>
+  <div class="panel">
+    <div class="ctl"><div class="legend" id="lg3"></div></div>
+    <div class="chart" id="c3"></div>
+    <p class="cap">Mean ns net of timer overhead, 500 books, mixed sizes, no ID table, AMD.</p>
+  </div>
+  <div class="tw"><table><thead><tr><th>AMD, 500 books, mixed, no table</th><th class="n">ns per message</th><th class="n">Add</th><th class="n">Cancel</th><th class="n">Cancel p99</th></tr></thead><tbody><tr><td>bm256, no tail cache</td><td class=n>11.3</td><td class=n>24.9</td><td class=n>15.0</td><td class=n>60</td></tr><tr><td>bm256, cache in a side array</td><td class=n>13.6</td><td class=n>17.2</td><td class=n>19.6</td><td class=n>120</td></tr><tr><td>bm256, side array, store-only upkeep</td><td class=n>12.9</td><td class=n>17.7</td><td class=n>19.9</td><td class=n>120</td></tr><tr><td>bm256, cache in the level entry</td><td class=n>11.1</td><td class=n>16.8</td><td class=n>16.8</td><td class=n>70</td></tr><tr><td>rt16, no tail cache</td><td class=n>10.4</td><td class=n>24.9</td><td class=n>13.4</td><td class=n>50</td></tr><tr><td>rt16, tail cache</td><td class=n>10.1</td><td class=n>16.1</td><td class=n>14.0</td><td class=n>50</td></tr><tr><td>classic</td><td class=n>15.0</td><td class=n>15.0</td><td class=n>12.9</td><td class=n>110</td></tr></tbody></table></div>
+  <p class="cap">With the table and deferred merging the placement made no difference: all three versions ran at 20.1 ns per message against 19.5 for <code>bm256d</code> and 18.7 for <code>rt16td</code>. Cause not found.</p>
+</section>
+
+<section>
+  <h2>What it means</h2>
+  <div class="prose"><ul>
+    <li><b>The result is conditional on the chip.</b> Every earlier run was on one fast-clock AMD part. The lead over classic there (30% without the table, 12% with the table and merging) is not a property of the layout alone.</li>
+    <li><b>It is the clock, not AVX-512 throttling</b> (measured), and probably not slow instructions: the node designs' slowdown of 2.0 to 2.2 times is close to the clock ratio, while classic's is 1.35. That reading is an interpretation of the counters.</li>
+    <li><b>The match tail is the part that carries over.</b> On Intel a sweep still costs classic about 2,800 ns at the 99th percentile against about 780 for the node designs.</li>
+    <li><b>Fewer instructions is now the lever.</b> <code>rt16</code> already misses the cache less than half as often as classic. Cutting its instruction count is what would make it win on both machines.</li>
+  </ul></div>
+</section>
+
+<section>
+  <h2>Caveats</h2>
+  <div class="prose"><ul>
+    <li>Two machines differ in more than clock: vendor, cache size (42 against 32 MB), memory and core design. A fast-clock Intel part with AVX-512 was not available to separate them.</li>
+    <li>The Xeon ran at its 2.0 GHz base with no turbo. Engines in production usually run on the fastest clocks available.</li>
+    <li>The Intel counters are whole-process, not per message.</li>
+    <li>Assumed size mix, no modifies, no load test, as before.</li>
+  </ul></div>
+</section>
+</main>
+
+<script>
+const AM={"rt16i+pfc":{"thr":16.27,"add":26.67,"cancel":15.36,"match":70.21,"a99":140.2,"c99":60.1,"m99":550.8,"mb":74.8,"thr_min":16.23,"thr_max":16.4},"classicm+pfc":{"thr":21.15,"add":17.01,"cancel":16.18,"match":134.82,"a99":120.2,"c99":120.2,"m99":2553.8,"mb":160.0,"spread":2.0},"bm256+pfc":{"thr":11.27,"add":24.91,"cancel":14.99,"match":62.27,"a99":140.2,"c99":60.1,"m99":480.7,"mb":67.3,"spread":2.1},"bm256td+pfc":{"thr":20.11,"add":18.35,"cancel":23.56,"match":66.9,"a99":60.1,"c99":150.2,"m99":490.7,"mb":54.4,"spread":0.9},"bm256ts+pfc":{"thr":12.95,"add":17.66,"cancel":19.94,"match":64.91,"a99":80.1,"c99":120.2,"m99":500.7,"mb":67.3,"spread":1.6},"rt16td+pfc":{"thr":18.67,"add":20.37,"cancel":21.19,"match":66.2,"a99":120.2,"c99":110.2,"m99":500.7,"mb":59.2,"spread":0.2},"rt16+pfc":{"thr":10.45,"add":24.92,"cancel":13.36,"match":66.56,"a99":130.2,"c99":50.1,"m99":510.8,"mb":74.8,"spread":2.6},"rt16d+pfc":{"thr":19.05,"add":28.99,"cancel":19.88,"match":66.2,"a99":150.2,"c99":100.1,"m99":510.8,"mb":59.2,"spread":0.7},"bm256d+pfc":{"thr":19.49,"add":27.98,"cancel":20.86,"match":65.11,"a99":140.2,"c99":140.2,"m99":480.7,"mb":54.4,"spread":1.1},"bm256t+pfc":{"thr":13.63,"add":17.18,"cancel":19.56,"match":64.94,"a99":60.1,"c99":120.2,"m99":490.7,"mb":67.3,"spread":1.0},"bm256tl+pfc":{"thr":11.09,"add":16.83,"cancel":16.82,"match":64.67,"a99":60.1,"c99":70.1,"m99":500.7,"mb":67.3,"spread":2.5},"rt16tb+pfc":{"thr":10.13,"add":16.11,"cancel":13.96,"match":64.77,"a99":50.1,"c99":50.1,"m99":510.8,"mb":74.8,"spread":1.9},"classic+pfc":{"thr":15.01,"add":14.97,"cancel":12.87,"match":123.68,"a99":110.2,"c99":110.2,"m99":2443.6,"mb":160.0,"spread":0.9},"bm256i+pfc":{"thr":16.95,"add":25.64,"cancel":16.95,"match":62.84,"a99":130.2,"c99":60.1,"m99":510.8,"mb":67.3,"thr_min":16.94,"thr_max":16.98}},IM={"classic+pfc":{"thr":20.2,"add":29.38,"cancel":25.33,"match":185.14,"a99":94.0,"c99":87.0,"m99":2786.9,"mb":160.0},"rt16+pfc":{"thr":21.46,"add":58.96,"cancel":31.3,"match":133.81,"a99":147.0,"c99":98.0,"m99":789.0,"mb":74.8},"bm256+pfc":{"thr":25.24,"add":61.61,"cancel":63.46,"match":130.82,"a99":141.0,"c99":181.0,"m99":803.0,"mb":67.3},"classicm+pfc":{"thr":25.0,"add":33.07,"cancel":30.07,"match":190.68,"a99":123.0,"c99":94.0,"m99":2842.9,"mb":160.0},"rt16i+pfc":{"thr":24.88,"add":61.57,"cancel":36.56,"match":140.79,"a99":159.0,"c99":105.0,"m99":827.0,"mb":74.8},"bm256i+pfc":{"thr":28.92,"add":66.79,"cancel":67.94,"match":136.03,"a99":154.0,"c99":193.0,"m99":822.0,"mb":67.3},"rt16d+pfc":{"thr":32.62,"add":64.25,"cancel":49.78,"match":139.29,"a99":172.0,"c99":180.0,"m99":775.0,"mb":59.2},"bm256d+pfc":{"thr":35.09,"add":65.39,"cancel":82.01,"match":134.97,"a99":163.0,"c99":296.0,"m99":785.0,"mb":54.4},"rt16td+pfc":{"thr":32.28,"add":40.06,"cancel":50.32,"match":138.4,"a99":115.0,"c99":186.0,"m99":773.0,"mb":59.2},"bm256td+pfc":{"thr":37.57,"add":44.94,"cancel":85.11,"match":140.09,"a99":115.0,"c99":275.0,"m99":792.0,"mb":54.4}},P={"classic+pfc":{"i":12.7,"c":18.7,"l":59,"b":89},"rt16+pfc":{"i":26.5,"c":18.9,"l":22,"b":57},"bm256+pfc":{"i":29.8,"c":20.5,"l":19,"b":51},"classicm+pfc":{"i":14.5,"c":25.9,"l":120,"b":89},"rt16td+pfc":{"i":37.0,"c":34.3,"l":77,"b":168}};
+function seg(id,opts,cur,cb){const el=document.getElementById(id);el.innerHTML=opts.map(o=>`<button type="button" id="${id}-${o[0]}" data-v="${o[0]}" aria-pressed="${o[0]===cur}">${o[1]}</button>`).join('');
+  el.onclick=e=>{const b=e.target.closest('button');if(!b)return;[...el.children].forEach(c=>c.setAttribute('aria-pressed',c===b));cb(b.dataset.v)}}
+function hover(el){let tip=el.querySelector('.tip');if(!tip){tip=document.createElement('div');tip.className='tip';tip.hidden=true;el.appendChild(tip)}
+  el.onmousemove=e=>{const t=e.target.getAttribute&&e.target.getAttribute('data-t');if(!t){tip.hidden=true;return}const r=el.getBoundingClientRect();tip.hidden=false;tip.textContent=t;tip.style.left=(e.clientX-r.left+el.scrollLeft)+'px';tip.style.top=(e.clientY-r.top)+'px'};el.onmouseleave=()=>{tip.hidden=true}}
+function bars(id,groups,series,get,cols,max,step,unit){const W=920,H=340,L=44,Rr=10,T=18,B=40;
+  const y=v=>T+(H-T-B)*(1-v/max),gw=(W-L-Rr)/groups.length,n=series.length,bw=Math.min(46,(gw-28)/n-2);
+  let s=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="grouped bar chart">`;
+  for(let t=0;t<=max;t+=step)s+=`<line x1="${L}" x2="${W-Rr}" y1="${y(t)}" y2="${y(t)}" stroke="var(--rule)"/><text x="${L-6}" y="${y(t)+4}" text-anchor="end">${t}</text>`;
+  groups.forEach((g,gi)=>{const vals=series.map((k,i)=>get(gi,i)),m=vals.filter(v=>v!=null).length,x0=L+gw*gi+(gw-m*(bw+2))/2;let c=0;
+    series.forEach((k,i)=>{const v=vals[i];if(v==null)return;const xx=x0+c*(bw+2),yy=y(v);c++;
+      s+=`<path d="M${xx},${y(0)}V${yy+3}q0,-3 3,-3h${bw-6}q3,0 3,3V${y(0)}z" fill="var(${cols[i]})" data-t="${g} · ${k}: ${v.toFixed(1)} ${unit}"/><text class="v" x="${xx+bw/2}" y="${yy-4}" text-anchor="middle">${v.toFixed(v>=100?0:1)}</text>`});
+    s+=`<text class="g" x="${L+gw*gi+gw/2}" y="${H-14}" text-anchor="middle">${g}</text>`});
+  s+=`<text x="${L}" y="11">${unit}</text></svg>`;const el=document.getElementById(id);el.innerHTML=s;hover(el)}
+const lg=(id,ser,cols)=>document.getElementById(id).innerHTML=ser.map((k,i)=>`<span><i style="background:var(${cols[i]})"></i>${k}</span>`).join('');
+const V1=['classic+pfc','rt16+pfc','bm256+pfc','classicm+pfc','rt16i+pfc','rt16td+pfc','bm256d+pfc'];
+lg('lg1',['AMD, up to 5.36 GHz','Intel, 2.0 GHz'],['--c1','--c2']);
+bars('c1',['classic','rt16','bm256','classic, table','rt16, table','rt16td','bm256d'],['AMD','Intel'],(gi,i)=>(i?IM:AM)[V1[gi]].thr,['--c1','--c2'],40,10,'ns per message');
+const V2=['classic+pfc','rt16+pfc','bm256+pfc','classicm+pfc','rt16td+pfc'];
+lg('lg2',['instructions','cycles'],['--c1','--c2']);
+bars('c2',['classic','rt16','bm256','classic, table','rt16td'],['instructions','cycles'],(gi,i)=>P[V2[gi]][i?'c':'i'],['--c1','--c2'],40,10,'billions');
+const V3=['bm256+pfc','bm256t+pfc','bm256ts+pfc','bm256tl+pfc'];
+lg('lg3',['add','cancel'],['--c1','--c2']);
+bars('c3',['no tail cache','side array','side array, store only','in the level entry'],['add','cancel'],(gi,i)=>AM[V3[gi]][i?'cancel':'add'],['--c1','--c2'],30,10,'ns');
+</script>

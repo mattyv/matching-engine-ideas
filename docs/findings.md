@@ -745,6 +745,58 @@ Measured, 500 books, mixed sizes, cancel prefetch, median of three; ns per messa
 
 Cost: $1.96 shown at deletion (server 1081580, up 10:47 to 11:21 UTC).
 
+## Run 12: a second CPU family, and the ranking flips (2 Dec 2026)
+
+Intel Xeon Gold 6330 (Ice Lake, two sockets, one pinned core, 42 MB L3 per socket, fixed at 2.0 GHz
+with no turbo). Pruned benchmark: 27 active variants, large and mixed mixes. All matched the
+reference (132 of 132 rows). Three passes at 1 and 500 books (spread under 2.6%), one at `churn=10`,
+then `perf stat` on five variants. Web report (runs 11 and 12): https://claude.ai/artifact/Mooa64rqzHvBNwYGBBvjAP
+
+Measured, 500 books, mixed sizes, cancel prefetch, ns per message net of `noop`, median of three.
+AMD figures are run 11 (table-only rows from run 10):
+
+| | AMD (to 5.36 GHz) | Intel (2.0 GHz) | Slowdown |
+|---|---|---|---|
+| `classic+pfc` | 15.0 | 20.2 | 1.35x |
+| `rt16+pfc` | 10.5 | 21.5 | 2.05x |
+| `bm256+pfc` | 11.3 | 25.2 | 2.24x |
+| `classicm+pfc` | 21.2 | 25.0 | 1.18x |
+| `rt16i+pfc` | 16.3 | 24.9 | 1.53x |
+| `bm256i+pfc` | 17.0 | 28.9 | 1.71x |
+| `rt16d+pfc` | 19.1 | 32.6 | 1.71x |
+| `bm256d+pfc` | 19.5 | 35.1 | 1.80x |
+| `rt16td+pfc` | 18.7 | 32.3 | 1.73x |
+| `bm256td+pfc` | 20.1 | 37.6 | 1.87x |
+
+Intel also: hot single book `classic+pfc` 6.1, `rt16+pfc` 13.3; match p99 about 780 ns for the node
+designs against 2,790 to 2,840 for classic; large mix `classic+pfc` 15.9, `rt16+pfc` 19.8.
+
+Intel counters, whole process at 500 books net of `noop` (billions; misses in millions):
+
+| | Instructions | Cycles | IPC | LLC load misses | Branch misses |
+|---|---|---|---|---|---|
+| `classic+pfc` | 12.7 | 18.7 | 0.68 | 59 | 89 |
+| `rt16+pfc` | 26.5 | 18.9 | 1.40 | 22 | 57 |
+| `bm256+pfc` | 29.8 | 20.5 | 1.45 | 19 | 51 |
+| `classicm+pfc` | 14.5 | 25.9 | 0.56 | 120 | 89 |
+| `rt16td+pfc` | 37.0 | 34.3 | 1.08 | 77 | 168 |
+
+- **On this machine classic wins or ties everywhere on throughput.** The node designs' lead in runs
+  6 to 11 is specific to the fast-clock AMD part, at least in part. Biggest caveat found so far.
+- **Not AVX-512 throttling (measured)**: ref-cycles equal cycles and the lvl1 and lvl2 turbo-licence
+  counters are zero.
+- **Interpretation**: the node designs trade memory waits for instructions (twice classic's
+  instructions, under half its LLC misses, the same cycles). Memory waits cost about the same
+  nanoseconds on any chip; instructions cost 2.5 times as long at 2.0 GHz. The node designs slow
+  by about the clock ratio, classic by 1.35. Not separated from the other differences between the
+  machines (vendor, 42 against 32 MB L3, memory, core design).
+- **The match tail carries over**; the throughput lead does not.
+- **`rt16td` runs 168 million branch misses** against 57 for plain `rt16`: the merge and table paths
+  mispredict. A lead for stage 5.
+- Intel's TSC ticks every cycle, so latency is no longer in 10 ns steps there.
+
+Cost: about $0.74 shown at deletion (server 1081587, up 11:03 to 11:53 UTC).
+
 ## Why classic is hard to beat
 
 A classic cancel touches the order, both neighbours and the level, but only the order is a read
