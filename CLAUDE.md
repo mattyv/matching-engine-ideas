@@ -23,8 +23,11 @@ tested and ruled out, and a few early claims were wrong and later corrected.
 | `results/run11` | The `bm256` tail cache moved into the level entry (`bm256tl`). |
 | `results/run10` | Where the cancel gap comes from: table for all, prefetch, three passes, churn. |
 | `results/run9` | Everything with an ID table: tail caches, table-only controls, deferred merging, live-sized table. |
-| `include/lob/rt16_book.hpp` | `rt16td` as a standalone header-only C++23 library, configured through one config type. Reviewed, syntax-checked, **not yet run**. |
-| `bench/rt16_book_check.cpp` | Replays the benchmark's workloads through the header (six configs) and compares with the reference. Build: `g++ -O2 -march=native -std=c++23 -Iinclude bench/rt16_book_check.cpp -o rt16_book_check`. |
+| `include/lob/rt16_book.hpp` | `rt16td` as a standalone header-only library. **C++26 with contracts: GCC 16 or later, `-std=c++26 -fcontracts`** (Clang and Apple clang cannot compile it yet). One config type selects order id type, storage, levels per book, tail cache, ID table, merging and merge delay. |
+| `bench/rt16_book_check.cpp` | Replays the benchmark's workloads through the header (seven configs) and compares with the reference. |
+| `tests/rt16_book_fuzz.cpp` | Random differential test of the header against a simple reference model: exact fill sequences, resting lots, and a full drain at the end of every input. |
+| `scripts/test_header.sh` | The header's whole test: sanitizer build with contracts enforced, release build with contracts ignored, coverage. Run it on an x86 box with `scripts/x86.sh 'scripts/test_header.sh 20000'`. |
+| `scripts/x86.sh` | Copies the tree to the rented box (IP in `build/server_ip`) and runs one command there in a GCC 16 container. The only way to compile or run the header; the Mac cannot. |
 | `bench/bitmap_sim.cpp` | Like `fill_sim.cpp`, for bitmap chunk layouts and merge rules; counts failed merge attempts. |
 | `bench/lob_gbench.cpp` | Google Benchmark front end: warm-up, repetitions, counters over the timed region. |
 | `bench/fill_sim.cpp` | Portable model of node occupancy under churn fixes. No timing; runs on the Mac (build with `-isysroot` of the 26.5 SDK). Reproduces the benchmark's node counts exactly. |
@@ -117,8 +120,12 @@ is retired: to bring one back, uncomment its `// retired:` line in `main()`.
 - On AMD, RDTSC ticks in about 10 ns steps, so latency medians are coarse. Use the per-type means.
 - After adding a prefetch, check the disassembly. `__builtin_prefetch` compiled to nothing in this
   file; `_mm_prefetch` works.
-- Code is written by the Sonnet coding agent to a brief and reviewed before commit. It cannot be
-  linked or run on the Mac (syntax check only), so the reference check on a server is the test.
+- Code is written by the Sonnet coding agent to a brief and reviewed before commit. The benchmark
+  cannot be linked or run on the Mac (syntax check only), so the reference check on a server is the
+  test. For the header, give the agent a live box and `scripts/x86.sh` so it can compile and run.
+- A test that has never failed proves nothing: after changing the header's tests, plant a bug in a
+  scratch copy and confirm it is caught (`results/header_check/cpp26/mutate.sh`). Check the planted
+  bug really changes behaviour; one of the first four did not.
 - The occupancy models (`fill_sim.cpp`, `bitmap_sim.cpp`) run on the Mac and matched the real node
   counts exactly, but they have no clock. Count the work as well as the space: run 8's model
   missed the failed merge attempts until it counted them.

@@ -1,6 +1,6 @@
 // rt16_book_check.cpp - proves include/lob/rt16_book.hpp matches lob_bench.cpp's reference model.
 //
-// Build: g++ -O2 -march=native -std=c++23 -Iinclude bench/rt16_book_check.cpp -o rt16_book_check
+// Build: g++ -O2 -march=native -std=c++26 -fcontracts -Iinclude bench/rt16_book_check.cpp -o rt16_book_check
 // Run:   ./rt16_book_check
 //
 // Reuses lob_bench.cpp's generate()/Workload/Msg/mix() (via LOB_NO_MAIN, as lob_gbench.cpp does)
@@ -9,16 +9,13 @@
 // supplies the fill callback and does the accumulation.
 //
 // For each (book count, size mix) this replays the generated workload through lob::rt16_book<>
-// (default config == "rt16td": tail cache + ID table + Q-triggered, deferred merging) twice --
-// once plainly, once issuing prefetch_cancel()/prefetch_cancel_stage2() 8/4 messages ahead, which
-// must not change the result -- and through six other configs: four that each flip one knob off
-// (or, for merge_delay, to immediate merging) -- tail_cache=false, merge=false,
-// id_table=false with merge=false, and merge_delay=0 -- one with a merge trigger above 8
-// (merge_triggers {12, 8, 4, 2}), which only merges correctly once the deferred-merge check in
-// cancel() computes its "still sparse enough to merge" threshold from the config instead of
-// assuming 8 is the largest trigger -- and one, WideBook, with levels_per_book = 200 (not a
-// multiple of 64, and more than the two occupancy words 128 needs), proving the header's
-// occupancy bitmap genuinely works for any levels_per_book rather than only the default's 128.
+// (default config == "rt16td": tail cache + ID table + deferred merging) twice -- once plainly,
+// once issuing prefetch_cancel()/prefetch_cancel_stage2() 8/4 messages ahead, which must not
+// change the result -- and through five other configs: four that each flip one knob off (or, for
+// merge_delay, to immediate merging) -- tail_cache=false, merge=false, id_table=false with
+// merge=false, and merge_delay=0 -- and one, WideBook, with levels_per_book = 200 (not a multiple
+// of 64, and more than the two occupancy words 128 needs), proving the header's occupancy bitmap
+// genuinely works for any levels_per_book rather than only the default's 128.
 // One "OK"/"MISMATCH" line is printed per (books, mix, config); the process exits non-zero if any
 // mismatched.
 //
@@ -49,11 +46,6 @@ struct NoTable : lob::rt16_default_config {
 };
 struct ImmediateMerge : lob::rt16_default_config {
   static constexpr std::uint32_t merge_delay = 0;
-};
-// Exercises the deferred-merge check computing its threshold from the config's largest trigger
-// (12 here) instead of a hard-coded 8; merging must still never change fills or resting lots.
-struct WiderTriggers : lob::rt16_default_config {
-  static constexpr std::array<std::uint8_t, 4> merge_triggers{12, 8, 4, 2};
 };
 // Exercises the per-book occupancy bitmap at a levels_per_book that is neither 64 nor a multiple
 // of it (200, needing four 64-bit words where the default 128 needs exactly two). The workload's
@@ -125,7 +117,6 @@ int main() {
       allOk &= replay<MergeOff>(w, false, "merge=false", nb, mixIdx);
       allOk &= replay<NoTable>(w, false, "id_table=false,merge=false", nb, mixIdx);
       allOk &= replay<ImmediateMerge>(w, false, "merge_delay=0", nb, mixIdx);
-      allOk &= replay<WiderTriggers>(w, false, "merge_triggers wide", nb, mixIdx);
       allOk &= replay<WideBook>(w, false, "levels_per_book=200", nb, mixIdx);
     }
   }
