@@ -1,0 +1,16 @@
+== packages
+g++: g++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+perf: perf version 6.8.12
+== governor -> performance
+driver: amd-pstate-epp
+governors now:      48 performance 
+== transparent huge pages -> always
+enabled: [always] madvise never
+defrag:  [always] defer defer+madvise madvise never
+== perf access
+perf_event_paranoid=-1 nmi_watchdog=0
+== pick a core
+took SMT sibling cpu47 offline
+core 23 (siblings were: 23,47), L3 shared with cpus: 18-23,42-46
+== machine details
+CORE=23

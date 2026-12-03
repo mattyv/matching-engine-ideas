@@ -11,13 +11,16 @@
 // For each (book count, size mix) this replays the generated workload through lob::rt16_book<>
 // (default config == "rt16td": tail cache + ID table + Q-triggered, deferred merging) twice --
 // once plainly, once issuing prefetch_cancel()/prefetch_cancel_stage2() 8/4 messages ahead, which
-// must not change the result -- and through five other configs: four that each flip one knob off
+// must not change the result -- and through six other configs: four that each flip one knob off
 // (or, for merge_delay, to immediate merging) -- tail_cache=false, merge=false,
-// id_table=false with merge=false, and merge_delay=0 -- plus one with a merge trigger above 8
+// id_table=false with merge=false, and merge_delay=0 -- one with a merge trigger above 8
 // (merge_triggers {12, 8, 4, 2}), which only merges correctly once the deferred-merge check in
 // cancel() computes its "still sparse enough to merge" threshold from the config instead of
-// assuming 8 is the largest trigger. One "OK"/"MISMATCH" line is printed per (books, mix, config);
-// the process exits non-zero if any mismatched.
+// assuming 8 is the largest trigger -- and one, WideBook, with levels_per_book = 200 (not a
+// multiple of 64, and more than the two occupancy words 128 needs), proving the header's
+// occupancy bitmap genuinely works for any levels_per_book rather than only the default's 128.
+// One "OK"/"MISMATCH" line is printed per (books, mix, config); the process exits non-zero if any
+// mismatched.
 //
 // Handle convention: this program replays under the equivalent of the benchmark's table=all mode
 // (the default -- table=live is a harness-only indirection through g_slotOf/tix() that the header
@@ -52,6 +55,12 @@ struct ImmediateMerge : lob::rt16_default_config {
 struct WiderTriggers : lob::rt16_default_config {
   static constexpr std::array<std::uint8_t, 4> merge_triggers{12, 8, 4, 2};
 };
+// Exercises the per-book occupancy bitmap at a levels_per_book that is neither 64 nor a multiple
+// of it (200, needing four 64-bit words where the default 128 needs exactly two). The workload's
+// prices are all below P (128), so they fit within this wider level space unchanged.
+struct WideBook : lob::rt16_default_config {
+  static constexpr std::uint32_t levels_per_book = 200;
+};
 
 // Replays the whole workload (warm-up churn, then the timed messages) through one
 // lob::rt16_book<BookConfig>, reproducing the benchmark's checksum formula via the fill callback,
@@ -60,6 +69,9 @@ template <class BookConfig>
 bool replay(const Workload& w, bool use_prefetch, const char* label, u32 nb, int mixIdx) {
   using Book = lob::rt16_book<BookConfig>;
   using Handle = typename Book::handle;
+  static_assert(Book::levels_per_book >= P,
+                "rt16_book_check: a BookConfig's levels_per_book must be at least as wide as the "
+                "workload's own P, or generated prices will not fit");
   auto node_capacity = static_cast<std::size_t>(2 * w.liveTarget + 65536);
   Book b = [&] {
     if constexpr (Book::has_id_table) return Book(w.nBooks, node_capacity, static_cast<std::size_t>(w.nAdds));
@@ -83,7 +95,8 @@ bool replay(const Workload& w, bool use_prefetch, const char* label, u32 nb, int
         b.prefetch_cancel_stage2(fm.type == CANCEL ? h[fm.ext] : Handle{});
       }
     }
-    if (m.type == ADD) h[m.ext] = b.add(m.book * P + m.price, m.qty, static_cast<typename BookConfig::order_id>(m.ext));
+    if (m.type == ADD)
+      h[m.ext] = b.add(m.book * Book::levels_per_book + m.price, m.qty, static_cast<typename BookConfig::order_id>(m.ext));
     else if (m.type == CANCEL) b.cancel(h[m.ext]);
     else b.match(m.book, m.qty, fillcb);
   }
@@ -113,6 +126,7 @@ int main() {
       allOk &= replay<NoTable>(w, false, "id_table=false,merge=false", nb, mixIdx);
       allOk &= replay<ImmediateMerge>(w, false, "merge_delay=0", nb, mixIdx);
       allOk &= replay<WiderTriggers>(w, false, "merge_triggers wide", nb, mixIdx);
+      allOk &= replay<WideBook>(w, false, "levels_per_book=200", nb, mixIdx);
     }
   }
   std::printf("%s\n", allOk ? "ALL OK" : "SOME MISMATCHED");

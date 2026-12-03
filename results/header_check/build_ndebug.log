@@ -1,0 +1,66 @@
+In file included from bench/rt16_book_check.cpp:31:
+bench/lob_bench.cpp:1759:12: warning: ‘u64 steal_ticks()’ defined but not used [-Wunused-function]
+ 1759 | static u64 steal_ticks() {
+      |            ^~~~~~~~~~~
+bench/lob_bench.cpp:1747:15: warning: ‘double cal_mem()’ defined but not used [-Wunused-function]
+ 1747 | static double cal_mem() {
+      |               ^~~~~~~
+bench/lob_bench.cpp:1740:15: warning: ‘double cal_cpu()’ defined but not used [-Wunused-function]
+ 1740 | static double cal_cpu() {
+      |               ^~~~~~~
+In file included from bench/rt16_book_check.cpp:33:
+include/lob/rt16_book.hpp: In member function ‘void lob::rt16_book<Config>::cancel(handle) [with Config = {anonymous}::ImmediateMerge]’:
+include/lob/rt16_book.hpp:509:60: warning: array subscript 32 is above array bounds of ‘uint16_t [16]’ {aka ‘short unsigned int [16]’} [-Warray-bounds=]
+  509 |     std::uint32_t qty = static_cast<std::uint32_t>(node.cum[r]) - (r ? static_cast<std::uint32_t>(node.cum[r - 1]) : 0u);
+      |                                                    ~~~~~~~~^
+include/lob/rt16_book.hpp:330:19: note: while referencing ‘lob::rt16_book<{anonymous}::ImmediateMerge>::node_type::cum’
+  330 |     std::uint16_t cum[16];
+      |                   ^~~
+include/lob/rt16_book.hpp: In member function ‘void lob::rt16_book<Config>::cancel(handle) [with Config = {anonymous}::WiderTriggers]’:
+include/lob/rt16_book.hpp:509:60: warning: array subscript 32 is above array bounds of ‘uint16_t [16]’ {aka ‘short unsigned int [16]’} [-Warray-bounds=]
+  509 |     std::uint32_t qty = static_cast<std::uint32_t>(node.cum[r]) - (r ? static_cast<std::uint32_t>(node.cum[r - 1]) : 0u);
+      |                                                    ~~~~~~~~^
+include/lob/rt16_book.hpp:330:19: note: while referencing ‘lob::rt16_book<{anonymous}::WiderTriggers>::node_type::cum’
+  330 |     std::uint16_t cum[16];
+      |                   ^~~
+include/lob/rt16_book.hpp: In member function ‘void lob::rt16_book<Config>::cancel(handle) [with Config = {anonymous}::WideBook]’:
+include/lob/rt16_book.hpp:509:60: warning: array subscript 32 is above array bounds of ‘uint16_t [16]’ {aka ‘short unsigned int [16]’} [-Warray-bounds=]
+  509 |     std::uint32_t qty = static_cast<std::uint32_t>(node.cum[r]) - (r ? static_cast<std::uint32_t>(node.cum[r - 1]) : 0u);
+      |                                                    ~~~~~~~~^
+include/lob/rt16_book.hpp:330:19: note: while referencing ‘lob::rt16_book<{anonymous}::WideBook>::node_type::cum’
+  330 |     std::uint16_t cum[16];
+      |                   ^~~
+In member function ‘void lob::rt16_book<Config>::cancel(handle) [with Config = {anonymous}::NoTailCache]’,
+    inlined from ‘bool {anonymous}::replay(const Workload&, bool, const char*, u32, int) [with BookConfig = NoTailCache]’ at bench/rt16_book_check.cpp:100:40:
+include/lob/rt16_book.hpp:509:60: warning: array subscript 32 is above array bounds of ‘uint16_t [16]’ {aka ‘short unsigned int [16]’} [-Warray-bounds=]
+  509 |     std::uint32_t qty = static_cast<std::uint32_t>(node.cum[r]) - (r ? static_cast<std::uint32_t>(node.cum[r - 1]) : 0u);
+      |                                                    ~~~~~~~~^
+include/lob/rt16_book.hpp: In function ‘bool {anonymous}::replay(const Workload&, bool, const char*, u32, int) [with BookConfig = NoTailCache]’:
+include/lob/rt16_book.hpp:330:19: note: while referencing ‘lob::rt16_book<{anonymous}::NoTailCache>::node_type::cum’
+  330 |     std::uint16_t cum[16];
+      |                   ^~~
+In member function ‘void lob::rt16_book<Config>::cancel(handle) [with Config = {anonymous}::MergeOff]’,
+    inlined from ‘bool {anonymous}::replay(const Workload&, bool, const char*, u32, int) [with BookConfig = MergeOff]’ at bench/rt16_book_check.cpp:100:40:
+include/lob/rt16_book.hpp:509:60: warning: array subscript 32 is above array bounds of ‘uint16_t [16]’ {aka ‘short unsigned int [16]’} [-Warray-bounds=]
+  509 |     std::uint32_t qty = static_cast<std::uint32_t>(node.cum[r]) - (r ? static_cast<std::uint32_t>(node.cum[r - 1]) : 0u);
+      |                                                    ~~~~~~~~^
+include/lob/rt16_book.hpp: In function ‘bool {anonymous}::replay(const Workload&, bool, const char*, u32, int) [with BookConfig = MergeOff]’:
+include/lob/rt16_book.hpp:330:19: note: while referencing ‘lob::rt16_book<{anonymous}::MergeOff>::node_type::cum’
+  330 |     std::uint16_t cum[16];
+      |                   ^~~
+In member function ‘void lob::rt16_book<Config>::cancel(handle) [with Config = {anonymous}::NoTable]’,
+    inlined from ‘bool {anonymous}::replay(const Workload&, bool, const char*, u32, int) [with BookConfig = NoTable]’ at bench/rt16_book_check.cpp:100:40:
+include/lob/rt16_book.hpp:509:60: warning: array subscript 32 is above array bounds of ‘uint16_t [16]’ {aka ‘short unsigned int [16]’} [-Warray-bounds=]
+  509 |     std::uint32_t qty = static_cast<std::uint32_t>(node.cum[r]) - (r ? static_cast<std::uint32_t>(node.cum[r - 1]) : 0u);
+      |                                                    ~~~~~~~~^
+include/lob/rt16_book.hpp: In function ‘bool {anonymous}::replay(const Workload&, bool, const char*, u32, int) [with BookConfig = NoTable]’:
+include/lob/rt16_book.hpp:330:19: note: while referencing ‘lob::rt16_book<{anonymous}::NoTable>::node_type::cum’
+  330 |     std::uint16_t cum[16];
+      |                   ^~~
+include/lob/rt16_book.hpp: In member function ‘void lob::rt16_book<Config>::cancel(handle) [with Config = lob::rt16_default_config]’:
+include/lob/rt16_book.hpp:509:60: warning: array subscript 32 is above array bounds of ‘uint16_t [16]’ {aka ‘short unsigned int [16]’} [-Warray-bounds=]
+  509 |     std::uint32_t qty = static_cast<std::uint32_t>(node.cum[r]) - (r ? static_cast<std::uint32_t>(node.cum[r - 1]) : 0u);
+      |                                                    ~~~~~~~~^
+include/lob/rt16_book.hpp:330:19: note: while referencing ‘lob::rt16_book<lob::rt16_default_config>::node_type::cum’
+  330 |     std::uint16_t cum[16];
+      |                   ^~~

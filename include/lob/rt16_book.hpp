@@ -92,6 +92,9 @@
 // REQUIRED CPU FEATURES: AVX-512 BW, VL and VBMI2. POPCNT and BMI1's tzcnt are used, via <bit>
 // (std::popcount/std::countr_zero), when the target has them, but neither is a hard dependency,
 // and the header uses no BMI2 instruction.
+//
+// PLATFORMS: GCC 13 or later, or a recent Clang, on Linux (primary) or another platform with
+// std::aligned_alloc. MSVC is not supported.
 // --------------------------------------------------------------------------------------------
 #pragma once
 
@@ -120,9 +123,11 @@ namespace lob {
 
 // ================================================================= storage
 // The interface a node/row/table arena must offer. An rt16_storage must be constructible from
-// (byte_count, pre_touch), must not be copyable (it owns raw memory), and must expose a `data()`
-// returning void*/const void* and a `bytes()` giving its reserved size. Construction and
-// destruction are one-shot, cold-path operations -- never called on the add/cancel/match path.
+// (byte_count, pre_touch) and must expose a `data()` returning void*/const void* and a `bytes()`
+// giving its reserved size. The concept does not check copyability, but a storage owns raw memory
+// and is expected to be move-only, like rt16_default_storage below; rt16_book is itself movable
+// only if its Config::storage is. Construction and destruction are one-shot, cold-path operations
+// -- never called on the add/cancel/match path.
 //
 // Every rt16_storage, including a user-supplied one, must meet two requirements, because the
 // book treats its memory as arrays of node_type/order_id/std::uint32_t without ever constructing
@@ -147,9 +152,12 @@ concept rt16_storage = std::is_nothrow_destructible_v<S> && requires(S& s, const
 //   - On Linux: an anonymous mmap, which is zero-filled and page-aligned by construction (a
 //     64-byte-aligned std::aligned_alloc address is NOT page-aligned, so handing one to madvise
 //     fails with EINVAL and is silently ignored -- mmap is used precisely so the MADV_HUGEPAGE
-//     hint below actually takes effect). pre_touch then faults every page in up front, with a
-//     one-byte write per page, instead of leaving that cost to be paid on first touch from
-//     add()/cancel()/match(). Released with munmap.
+//     hint below CAN be honoured, when transparent huge pages are enabled in the kernel's
+//     "madvise" or "always" mode; madvise's return value is deliberately ignored, since this is
+//     only a hint, and only the 2 MiB-aligned interior of the mapping can actually be backed by
+//     huge pages). pre_touch then faults every page in up front, with a one-byte write per page,
+//     instead of leaving that cost to be paid on first touch from add()/cancel()/match(). Released
+//     with munmap.
 //   - Elsewhere: std::aligned_alloc, always memset to zero regardless of pre_touch -- the memory
 //     may never be left indeterminate, so pre_touch has nothing left to decide. Released with
 //     std::free.
@@ -188,7 +196,7 @@ class rt16_default_storage {
     if (requested == 0) return;
     bytes_ = (requested + huge_page_size - 1) & ~(huge_page_size - 1);
     void* region = mmap(nullptr, bytes_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (region == MAP_FAILED) std::abort();  // one-shot allocation failure; no exceptions in this header
+    if (region == MAP_FAILED) std::abort();  // storage allocation failure aborts
     ptr_ = region;
     madvise(ptr_, bytes_, MADV_HUGEPAGE);
     if (pre_touch) {
@@ -207,7 +215,7 @@ class rt16_default_storage {
     if (requested == 0) return;
     bytes_ = (requested + huge_page_size - 1) & ~(huge_page_size - 1);
     ptr_ = std::aligned_alloc(huge_page_size, bytes_);
-    if (ptr_ == nullptr) std::abort();  // one-shot allocation failure; no exceptions in this header
+    if (ptr_ == nullptr) std::abort();  // storage allocation failure aborts
     std::memset(ptr_, 0, bytes_);  // never indeterminate -- see the two storage requirements above
   }
   void release() noexcept {
@@ -336,6 +344,31 @@ class rt16_book {
     std::uint32_t cache = 0;
   };
 
+  // Tag distinguishing the real, shared constructor body below from the two public constructors
+  // (see further down), which differ only in whether an id_capacity argument exists at all --
+  // both otherwise do the same work, so they delegate here, the has_id_table == false overload
+  // passing id_capacity = 0. Private and empty so it cannot be constructed, and therefore cannot
+  // be confused with, outside this class.
+  struct init_tag {};
+
+  rt16_book(init_tag, std::uint32_t num_books, std::size_t node_capacity, std::size_t id_capacity, bool pre_touch)
+      : node_storage_(node_capacity * sizeof(node_type), pre_touch),
+        id_row_storage_(node_capacity * slots_per_node * sizeof(order_id), pre_touch),
+        loc_storage_(id_capacity * sizeof(std::uint32_t), pre_touch),
+        nodes_(static_cast<node_type*>(node_storage_.data())),
+        id_rows_(static_cast<order_id*>(id_row_storage_.data())),
+        loc_(static_cast<std::uint32_t*>(loc_storage_.data())),
+        words_per_book_((levels_per_book + 63u) / 64u),
+        node_capacity_(node_capacity),
+        id_capacity_(id_capacity),
+        num_books_(num_books) {
+    assert(node_capacity <= (std::size_t{1} << 28) &&
+           "rt16_book: node_capacity must fit in 28 bits -- see slots_per_node above");
+    levels_.assign(static_cast<std::size_t>(num_books) * levels_per_book, level_entry{});
+    occ_.assign(static_cast<std::size_t>(num_books) * words_per_book_, 0);
+    if constexpr (has_merge && merge_delay > 0) pend_.fill(nil);
+  }
+
  public:
   static_assert(sizeof(node_type) == 64, "rt16_book: node must be exactly one 64-byte cache line");
   static_assert(alignof(node_type) == 64, "rt16_book: node must be cache-line aligned");
@@ -356,48 +389,24 @@ class rt16_book {
   //   largest order_id value this instance will ever be asked to add(). The table is indexed
   //   directly by order_id, not by how many of them are currently live -- size it for the whole
   //   run, not just the live count. Only present on this overload, used when has_id_table is true.
-  // pre_touch: zero every byte of every arena up front (predictable first-touch cost, at the
-  //   price of paying it all at construction instead of spread across the first messages).
+  // pre_touch: with the default (Linux) storage, fault every page of every arena in up front
+  //   (predictable first-touch cost, at the price of paying it all at construction instead of
+  //   spread across the first messages); storage is always zero-filled regardless of this flag.
+  //   With the non-Linux fallback storage, pre_touch has no effect: that path always zero-fills
+  //   with memset at construction, so there is no separate up-front "touch" to skip or do.
+  //
+  // Construction may throw std::bad_alloc, propagated from the levels_/occ_ std::vector members
+  // below; nothing after construction throws.
   rt16_book(std::uint32_t num_books, std::size_t node_capacity, std::size_t id_capacity, bool pre_touch = true)
     requires has_id_table
-      : node_storage_(node_capacity * sizeof(node_type), pre_touch),
-        id_row_storage_(node_capacity * slots_per_node * sizeof(order_id), pre_touch),
-        loc_storage_(id_capacity * sizeof(std::uint32_t), pre_touch),
-        nodes_(static_cast<node_type*>(node_storage_.data())),
-        id_rows_(static_cast<order_id*>(id_row_storage_.data())),
-        loc_(static_cast<std::uint32_t*>(loc_storage_.data())),
-        words_per_book_((levels_per_book + 63u) / 64u),
-        node_capacity_(node_capacity),
-        id_capacity_(id_capacity),
-        num_books_(num_books) {
-    assert(node_capacity <= (std::size_t{1} << 28) &&
-           "rt16_book: node_capacity must fit in 28 bits -- see slots_per_node above");
-    levels_.assign(static_cast<std::size_t>(num_books) * levels_per_book, level_entry{});
-    occ_.assign(static_cast<std::size_t>(num_books) * words_per_book_, 0);
-    if constexpr (has_merge && merge_delay > 0) pend_.fill(nil);
-  }
+      : rt16_book(init_tag{}, num_books, node_capacity, id_capacity, pre_touch) {}
 
   // Overload for a Config with has_id_table == false: there is no ID table to size, so there is
   // no id_capacity parameter. See the other overload's doc comment for num_books, node_capacity
   // and pre_touch.
   rt16_book(std::uint32_t num_books, std::size_t node_capacity, bool pre_touch = true)
     requires (!has_id_table)
-      : node_storage_(node_capacity * sizeof(node_type), pre_touch),
-        id_row_storage_(node_capacity * slots_per_node * sizeof(order_id), pre_touch),
-        loc_storage_(0, pre_touch),
-        nodes_(static_cast<node_type*>(node_storage_.data())),
-        id_rows_(static_cast<order_id*>(id_row_storage_.data())),
-        loc_(nullptr),
-        words_per_book_((levels_per_book + 63u) / 64u),
-        node_capacity_(node_capacity),
-        id_capacity_(0),
-        num_books_(num_books) {
-    assert(node_capacity <= (std::size_t{1} << 28) &&
-           "rt16_book: node_capacity must fit in 28 bits -- see slots_per_node above");
-    levels_.assign(static_cast<std::size_t>(num_books) * levels_per_book, level_entry{});
-    occ_.assign(static_cast<std::size_t>(num_books) * words_per_book_, 0);
-    if constexpr (has_merge && merge_delay > 0) pend_.fill(nil);
-  }
+      : rt16_book(init_tag{}, num_books, node_capacity, 0, pre_touch) {}
 
   rt16_book(const rt16_book&) = delete;
   rt16_book& operator=(const rt16_book&) = delete;
@@ -467,9 +476,9 @@ class rt16_book {
   void cancel(handle h) noexcept {
     if constexpr (has_merge && merge_delay > 0) {
       // A merge scheduled merge_delay cancels ago comes due now, before this cancel's own order
-      // is looked up -- it may move the very order this cancel is about to find. D.count == 0 is
-      // the freed-node marker drop_node() leaves behind, so a node freed (and maybe reused) since
-      // it was scheduled is correctly skipped.
+      // is looked up -- it may move the very order this cancel is about to find. due_node.count
+      // == 0 is the freed-node marker drop_node() leaves behind, so a node freed (and maybe
+      // reused) since it was scheduled is correctly skipped.
       std::uint32_t slot = pend_cursor_ & (ring_size - 1);
       std::uint32_t due = pend_[slot];
       pend_[slot] = nil;
@@ -490,7 +499,7 @@ class rt16_book {
     node_type& node = nodes_[node_idx];
     level_entry& level = levels_[node.level];
     std::uint32_t count = node.count;
-    [[assume(count >= 1 && count <= slots_per_node)]];
+    assert(count >= 1 && count <= slots_per_node && "rt16_book::cancel: handle is stale or already cancelled");
     __m128i trow = _mm_loadu_si128(reinterpret_cast<const __m128i*>(node.tags));
     std::uint32_t hits = static_cast<std::uint32_t>(
                               _mm_movemask_epi8(_mm_cmpeq_epi8(trow, _mm_set1_epi8(static_cast<char>(tag))))) &
@@ -612,7 +621,10 @@ class rt16_book {
   // Stage 1 (call about 8 messages before the matching cancel()): with id_table, prefetch the ID
   // table slot h names; without it, h already names the node directly, so prefetch that. Safe (and
   // branch-free) to call with a default handle for a non-cancel message -- see the handle doc
-  // comment above -- since 0 is always an in-bounds, already-hot index/node.
+  // comment above -- since a default handle's index/node is 0, always in bounds, and this only
+  // computes an address to prefetch: a prefetch never faults, even on cold or never-touched memory.
+  // Stage 2 below is different: with id_table it READS the table entry at that index, so it is
+  // only safe when id_capacity > 0.
   void prefetch_cancel(handle h) const noexcept {
     if constexpr (has_id_table) _mm_prefetch(reinterpret_cast<const char*>(&loc_[static_cast<std::size_t>(h.value_)]), _MM_HINT_T0);
     else _mm_prefetch(reinterpret_cast<const char*>(&nodes_[static_cast<std::uint32_t>(h.value_ >> 4)]), _MM_HINT_T0);
