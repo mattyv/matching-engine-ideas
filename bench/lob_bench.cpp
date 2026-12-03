@@ -1762,33 +1762,43 @@ static u64 steal_ticks() {
   return v[7];
 }
 
-// ---------------------------------------------------- rt16hdr: lob::rt16_books<> header adapter
-// Times include/lob/rt16_books.hpp (extracted from rt16td) against the variant it came from.
-// Default config == rt16td's knobs (tail cache + ID table + deferred merging, ring 8). Handle
-// conversion is handle::value()/handle(u64) only -- no extra table or indirection -- so the
-// comparison with rt16td is fair.
+// ---------------------------------------------------- rt16hdr: lob::rt16_engine<> header adapter
+// Times include/lob/rt16_engine.hpp (extracted from rt16td) against the variant it came from.
+// Default config == rt16td's knobs (tail cache + ID table + deferred merging, ring 8). Benchmark
+// book b is instrument b: an ADD rests on the SELL side at the given price; a MATCH is an
+// immediate_or_cancel BUY at the most aggressive price, which can only trade against those resting
+// sells. cancel() needs an instrument the generic harness's apply(b, m, h) never passes, so add()
+// packs it into the high bits of the u64 handle it returns -- no extra memory read on the cancel
+// path -- and cancel()/pfc()/pfc2() unpack it back out.
 // Build: g++ -O2 -march=native -std=c++26 -fcontracts -fcontract-evaluation-semantic=ignore
 //        -DLOB_WITH_HEADER -Iinclude bench/lob_bench.cpp -o lob_bench_hdr
 #ifdef LOB_WITH_HEADER
-#include "lob/rt16_books.hpp"
+#include "lob/rt16_engine.hpp"
 struct RT16HdrT {
-  using Book = lob::rt16_books<>;
+  using Book = lob::rt16_engine<>;
   using Handle = Book::handle;
   static const char* name() { return "rt16hdr"; }
   static constexpr bool MAPPED = true;  // default config has id_table on -- pf_hook's pfc2 applies
   Book b;
   u64 cks = 0;
   RT16HdrT(u32 nBooks, u32 capacity, bool) : b(nBooks, capacity, (size_t)g_orderIds) {}
-  u64 add(u32 g, u32 qty, u32 ext) { return b.add(g, qty, ext).value(); }
-  void cancel(u64 h) { b.cancel(Handle(h)); }
+  static Handle unpack(u64 h) { return Handle(h & 0xFFFFFFFFULL); }
+  u64 add(u32 g, u32 qty, u32 ext) {
+    u32 book = g / Book::levels_per_book, price = g % Book::levels_per_book;
+    auto res = b.add(book, Book::side::sell, price, qty, ext, [](u32, u32, u32) {});
+    return ((u64)book << 32) | res.resting.value();
+  }
+  void cancel(u64 h) { b.cancel((u32)(h >> 32), unpack(h)); }
   void match(u32 book, u32 Qty) {
-    b.match(book, Qty, [&](u32 id, u32 qty) { cks += mix(id) * (u64)qty; });
+    b.add(book, Book::side::buy, Book::levels_per_book - 1, Qty, 0,
+         [&](u32 id, u32 qty, u32) { cks += mix(id) * (u64)qty; },
+         Book::time_in_force::immediate_or_cancel);
   }
   u64 lots() const { return b.resting_lots(); }
   u32 high_water() const { return (u32)b.node_high_water(); }
   double mb() const { return (double)b.memory_bytes() / 1e6; }
-  void pfc(u64 h) { b.prefetch_cancel(Handle(h)); }
-  void pfc2(u64 h) { b.prefetch_cancel_stage2(Handle(h)); }
+  void pfc(u64 h) { b.prefetch_cancel(unpack(h)); }
+  void pfc2(u64 h) { b.prefetch_cancel_stage2(unpack(h)); }
 };
 #endif
 

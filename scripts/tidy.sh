@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 TIDY=${TIDY:-/opt/homebrew/opt/llvm/bin/clang-tidy}
 SDK=${SDK:-/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk}
-"$TIDY" include/lob/rt16_books.hpp tests/rt16_books_fuzz.cpp --quiet \
+"$TIDY" include/lob/rt16_engine.hpp tests/rt16_engine_fuzz.cpp --quiet \
   --extra-arg=-Wno-pragma-once-outside-header "$@" -- -x c++ \
   --target=x86_64-apple-darwin -isysroot "$SDK" -std=c++26 \
   -mavx512f -mavx512bw -mavx512vl -mavx512vbmi2 -Iinclude \

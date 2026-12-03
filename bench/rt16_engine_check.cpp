@@ -1,8 +1,8 @@
-// rt16_books_check.cpp - proves include/lob/rt16_books.hpp matches
+// rt16_engine_check.cpp - proves include/lob/rt16_engine.hpp matches
 // lob_bench.cpp's reference model.
 //
 // Build: g++ -O2 -march=native -std=c++26 -fcontracts -Iinclude
-// bench/rt16_books_check.cpp -o rt16_books_check Run:   ./rt16_books_check
+// bench/rt16_engine_check.cpp -o rt16_engine_check Run:   ./rt16_engine_check
 //
 // Reuses lob_bench.cpp's generate()/Workload/Msg/mix() (via LOB_NO_MAIN, as
 // lob_gbench.cpp does) so the same reference checksum and lots total that the
@@ -10,23 +10,29 @@
 // The header has no checksum logic of its own -- this program supplies the fill
 // callback and does the accumulation.
 //
-// For each (book count, size mix) this replays the generated workload through
-// lob::rt16_books<> (default config == "rt16td": tail cache + ID table +
-// deferred merging) twice -- once plainly, once issuing
-// prefetch_cancel()/prefetch_cancel_stage2() 8/4 messages ahead, which must not
-// change the result -- and through five other configs: four that each flip one
-// knob off (or, for merge_delay, to immediate merging) -- tail_cache=false,
-// merge=false, id_table=false with merge=false, and merge_delay=0 -- and one,
-// WideBook, with levels_per_book = 200 (not a multiple of 64, and more than the
-// two occupancy words 128 needs), proving the header's occupancy bitmap
-// genuinely works for any levels_per_book rather than only the default's 128.
-// One "OK"/"MISMATCH" line is printed per (books, mix, config); the process
-// exits non-zero if any mismatched.
+// The benchmark's books are one-sided; the engine's are two-sided
+// instruments. This program maps benchmark book b onto instrument b, always
+// resting a benchmark ADD on the SELL side at its given price, and running a
+// benchmark MATCH(book, qty) as an immediate_or_cancel BUY at the most
+// aggressive price (levels_per_book - 1), which can only ever trade against
+// those resting sells -- the buy side is never otherwise touched, so it never
+// itself rests or crosses. For each (book count, size mix) this replays the
+// generated workload through lob::rt16_engine<> (default config == "rt16td":
+// tail cache + ID table + deferred merging) twice -- once plainly, once
+// issuing prefetch_cancel()/prefetch_cancel_stage2() 8/4 messages ahead, which
+// must not change the result -- and through five other configs: four that
+// each flip one knob off (or, for merge_delay, to immediate merging) --
+// tail_cache=false, merge=false, id_table=false with merge=false, and
+// merge_delay=0 -- and one, WideBook, with levels_per_book = 200 (not a
+// multiple of 64, and more than the two occupancy words 128 needs), proving
+// the header's occupancy bitmap genuinely works for any levels_per_book
+// rather than only the default's 128. One "OK"/"MISMATCH" line is printed per
+// (books, mix, config); the process exits non-zero if any mismatched.
 //
 // Handle convention: this program replays under the equivalent of the
 // benchmark's table=all mode (the default -- table=live is a harness-only
 // indirection through g_slotOf/tix() that the header deliberately does not
-// implement; see rt16_books.hpp's "HANDLE VALIDITY" note). Concretely that
+// implement; see rt16_engine.hpp's "HANDLE VALIDITY" note). Concretely that
 // means: the ID table is sized and indexed directly by the external order id
 // (Msg::ext), exactly as add()'s handle equals that order id when the config's
 // id_table knob is on.
@@ -34,7 +40,7 @@
 #include <cstdio>
 #include <vector>
 
-#include "lob/rt16_books.hpp"
+#include "lob/rt16_engine.hpp"
 #include "lob_bench.cpp"
 
 namespace {
@@ -61,16 +67,19 @@ struct WideBook : lob::rt16_default_config {
 };
 
 // Replays the whole workload (warm-up churn, then the timed messages) through
-// one lob::rt16_books<BookConfig>, reproducing the benchmark's checksum formula
-// via the fill callback, and reports whether the final checksum and
+// one lob::rt16_engine<BookConfig>, reproducing the benchmark's checksum
+// formula via the fill callback, and reports whether the final checksum and
 // resting-lots total match the reference model.
 template <class BookConfig>
 bool replay(const Workload& w, bool use_prefetch, const char* label, u32 nb,
             int mixIdx) {
-  using Book = lob::rt16_books<BookConfig>;
+  using Book = lob::rt16_engine<BookConfig>;
   using Handle = typename Book::handle;
+  using Side = typename Book::side;
+  using Tif = typename Book::time_in_force;
+  using OrderId = typename BookConfig::order_id;
   static_assert(Book::levels_per_book >= P,
-                "rt16_books_check: a BookConfig's levels_per_book must be at "
+                "rt16_engine_check: a BookConfig's levels_per_book must be at "
                 "least as wide as the "
                 "workload's own P, or generated prices will not fit");
   auto node_capacity = static_cast<std::size_t>(2 * w.liveTarget + 65536);
@@ -81,10 +90,15 @@ bool replay(const Workload& w, bool use_prefetch, const char* label, u32 nb,
       return Book(w.nBooks, node_capacity);
   }();
   std::vector<Handle> h(w.nAdds);
+  // The generator never gave a CANCEL message its order's book (the old
+  // single-sided engine's cancel() didn't take one), so this program must
+  // remember it itself, keyed by the same external id as `h`.
+  std::vector<u32> extBook(w.nAdds);
   u64 cks = 0;
-  auto fillcb = [&](typename BookConfig::order_id id, std::uint32_t qty) {
+  auto fillcb = [&](OrderId id, std::uint32_t qty, std::uint32_t /*price*/) {
     cks += mix(static_cast<u64>(id)) * static_cast<u64>(qty);
   };
+  auto restfill = [](OrderId, std::uint32_t, std::uint32_t) {};
   const size_t n = w.msgs.size();
   for (size_t i = 0; i < n; ++i) {
     const Msg& m = w.msgs[i];
@@ -98,13 +112,16 @@ bool replay(const Workload& w, bool use_prefetch, const char* label, u32 nb,
         b.prefetch_cancel_stage2(fm.type == CANCEL ? h[fm.ext] : Handle{});
       }
     }
-    if (m.type == ADD)
-      h[m.ext] = b.add(m.book * Book::levels_per_book + m.price, m.qty,
-                       static_cast<typename BookConfig::order_id>(m.ext));
-    else if (m.type == CANCEL)
-      b.cancel(h[m.ext]);
+    if (m.type == ADD) {
+      extBook[m.ext] = m.book;
+      h[m.ext] = b.add(m.book, Side::sell, m.price, m.qty,
+                       static_cast<OrderId>(m.ext), restfill, Tif::rest)
+                     .resting;
+    } else if (m.type == CANCEL)
+      b.cancel(extBook[m.ext], h[m.ext]);
     else
-      b.match(m.book, m.qty, fillcb);
+      b.add(m.book, Side::buy, Book::levels_per_book - 1, m.qty, OrderId{0},
+            fillcb, Tif::immediate_or_cancel);
   }
   bool ok = cks == w.refCks && b.resting_lots() == w.refLots;
   std::printf("%-28s books=%-4u mix=%d  %s\n", label, nb, mixIdx,
