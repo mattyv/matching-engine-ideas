@@ -13,11 +13,17 @@
 // slot has a TAG (0-15) in a parallel row; a handle names a node and a tag, not a slot position,
 // so a compress never changes an order's handle.
 //
+// An order above 65,535 lots gets a node to itself, flagged WIDE, holding that one order's size
+// as a 32-bit value packed into cum[0..1]. Continuing the example above: orders 30,000, 30,000,
+// 10,000 fill one node (cum 30000, 60000, 70000); a further 30,000 would push the running total
+// past 65,535 and starts a new node; an order of 100,000 gets its own wide node instead.
+//
 // NODE (one 64-byte cache line):
 //     struct node {
 //       u32 next, prev, level;   // 12  the level's node list, and which level this node is in
 //       u16 free_tags;           //  2  one bit per unused tag
-//       u8  count, pad;          //  2  live orders in this node
+//       u8  count, wide;         //  2  live orders in this node; wide: node holds one oversize
+//                                //     order (count==1, tags[0]==0, free_tags==0, size in cum[0..1])
 //       u16 cum[16];             // 32  running totals, in queue order
 //       u8  tags[16];            // 16  this slot's tag, in the same order
 //     };                         // 64 bytes, cache-line aligned
@@ -205,8 +211,8 @@ class rt16_book {
   static constexpr std::size_t slots_per_node = 16;
   // A node index is packed with this slot's 4-bit tag into one 32-bit handle (or loc_[] entry).
   static constexpr std::size_t max_nodes = std::size_t{1} << 28;
-  // A node's running totals are u16.
-  static constexpr std::uint32_t max_order_quantity = 65535;
+  // A node's running totals are u16, but an order above this gets a wide node to itself.
+  static constexpr std::uint32_t max_order_quantity = 0xFFFFFFFFu;
 
   // (node, tag) (id_table off), or order_id reinterpreted as a dense ID-table index (id_table on)
   // -- see "HANDLE VALIDITY" above. Default-constructed is 0, deliberately not a distinguished
@@ -227,7 +233,7 @@ class rt16_book {
   struct alignas(64) node_type {
     std::uint32_t next, prev, level;
     std::uint16_t free_tags;
-    std::uint8_t count, pad_;
+    std::uint8_t count, wide;
     std::uint16_t cum[16];
     std::uint8_t tags[16];
   };
@@ -288,6 +294,9 @@ class rt16_book {
   // has_id_table, `id` also indexes the ID table and must not already be live in this book.
   [[nodiscard]] handle add(std::uint32_t level_index, std::uint32_t qty, order_id id) noexcept
       pre(level_index < levels_.size())
+      // ponytail: a level's total is 32-bit; widen level_entry::total when quantities are in base
+      // units rather than lots
+      pre(qty <= 0xFFFFFFFFu - levels_[level_index].total)
       pre(qty >= 1 && qty <= max_order_quantity)
       pre(!has_id_table || static_cast<std::size_t>(id) < id_capacity_)
       pre(can_add()) {
@@ -295,17 +304,24 @@ class rt16_book {
     std::uint32_t node_idx = level.tail;
     level.total += qty;
     total_lots_ += qty;
-    if (node_idx != nil) {
+    // An oversize order never appends to an existing tail node, wide or not: it always takes a
+    // fresh node of its own below.
+    if (qty <= 65535u && node_idx != nil) {
       node_type& node = nodes_[node_idx];
       std::uint32_t count, last_total, free_tags;
       if constexpr (has_tail_cache) {
+        // A wide tail node's cache has free_tags == 0 (set when the node was made wide), which
+        // alone makes count == slots_per_node below, so no separate flag test is needed here.
         free_tags = level.cache & 0xFFFFu;
         last_total = level.cache >> 16;
         count = static_cast<std::uint32_t>(slots_per_node) - static_cast<std::uint32_t>(std::popcount(free_tags));
       } else {
-        count = node.count;
-        last_total = node.cum[count - 1];
-        free_tags = node.free_tags;
+        // Without the tail cache this reads the node directly, so a wide tail node (count == 1,
+        // free_tags == 0, cum[0..1] holding its 32-bit size, not a running total) must be tested
+        // explicitly rather than trusting node.count/node.cum/node.free_tags.
+        count = node.wide ? static_cast<std::uint32_t>(slots_per_node) : node.count;
+        last_total = node.wide ? 0u : node.cum[count - 1];
+        free_tags = node.wide ? 0u : node.free_tags;
       }
       if (count < slots_per_node && last_total + qty <= 65535) {
         std::uint32_t tag = static_cast<std::uint32_t>(std::countr_zero(free_tags));
@@ -321,13 +337,23 @@ class rt16_book {
     }
     std::uint32_t m = alloc_node();
     node_type& node = nodes_[m];
-    node.cum[0] = static_cast<std::uint16_t>(qty);
-    node.tags[0] = 0;
-    node.count = 1;
-    node.free_tags = 0xFFFEu;
     node.level = level_index;
     node.next = nil;
     node.prev = node_idx;
+    if (qty > 65535u) {
+      // Every node taken from alloc_node() is recycled, so the flag must be set explicitly here.
+      node.wide = 1;
+      node.count = 1;
+      node.tags[0] = 0;
+      node.free_tags = 0;
+      set_wide_qty(node, qty);
+    } else {
+      node.wide = 0;
+      node.cum[0] = static_cast<std::uint16_t>(qty);
+      node.tags[0] = 0;
+      node.count = 1;
+      node.free_tags = 0xFFFEu;
+    }
     if (node_idx != nil) nodes_[node_idx].next = m;
     else {
       level.head = m;
@@ -335,7 +361,7 @@ class rt16_book {
     }
     level.tail = m;
     id_row(m)[0] = id;
-    if constexpr (has_tail_cache) level.cache = (qty << 16) | 0xFFFEu;
+    if constexpr (has_tail_cache) level.cache = node.wide ? 0u : (qty << 16) | 0xFFFEu;
     return make_handle(m, 0, id);
   }
 
@@ -353,7 +379,10 @@ class rt16_book {
         node_type& due_node = nodes_[due];
         // ponytail: triggers fixed at half/quarter/eighth full, the only values measured; make it
         // a knob when another is measured.
-        if (due_node.count != 0 && due_node.count <= slots_per_node / 2) merge_node(due, due_node, levels_[due_node.level]);
+        // due_node.wide: the ring can hand back a node index that was freed and recycled as a
+        // wide node since it was scheduled -- a wide node's count==1 would otherwise look due.
+        if (due_node.count != 0 && !due_node.wide && due_node.count <= slots_per_node / 2)
+          merge_node(due, due_node, levels_[due_node.level]);
       }
     }
     std::uint32_t node_idx, tag;
@@ -367,6 +396,16 @@ class rt16_book {
     }
     node_type& node = nodes_[node_idx];
     level_entry& level = levels_[node.level];
+    if (node.wide) [[unlikely]] {
+      // A wide node holds a single oversize order: cancelling it drops the whole node rather
+      // than running any of the per-slot SIMD row work below, which assumes u16 running totals.
+      std::uint32_t qty = wide_qty(node);
+      level.total -= qty;
+      total_lots_ -= qty;
+      drop_node(node_idx, node, level);
+      if constexpr (has_merge && merge_delay > 0) ++pend_cursor_;
+      return;
+    }
     std::uint32_t count = node.count;
     contract_assert(count >= 1 && count <= slots_per_node);
     __m128i trow = _mm_loadu_si128(reinterpret_cast<const __m128i*>(node.tags));
@@ -433,6 +472,20 @@ class rt16_book {
       level_entry& level = levels_[g];
       std::uint32_t n = level.head;
       node_type& node = nodes_[n];
+      if (node.wide) [[unlikely]] {
+        // A wide node holds a single oversize order; fill what we can of it directly rather than
+        // the per-slot SIMD row work below, which assumes u16 running totals.
+        const order_id* ids = id_row(n);
+        std::uint32_t wq = wide_qty(node);
+        std::uint32_t taken = remaining < wq ? remaining : wq;
+        fill(ids[0], taken);
+        level.total -= taken;
+        total_lots_ -= taken;
+        remaining -= taken;
+        if (taken == wq) drop_node(n, node, level);
+        else set_wide_qty(node, wq - taken);  // stays wide even though the remainder now fits u16
+        continue;
+      }
       const order_id* ids = id_row(n);
       std::uint32_t count = node.count;
       contract_assert(count >= 1 && count <= slots_per_node);
@@ -510,6 +563,15 @@ class rt16_book {
   }
 
  private:
+  // A wide node's single order's size doesn't fit the u16 running-total row, so it's packed into
+  // cum[0..1] (4 bytes) via memcpy -- no type punning through a pointer cast.
+  [[nodiscard]] static std::uint32_t wide_qty(const node_type& node) noexcept {
+    std::uint32_t q;
+    std::memcpy(&q, node.cum, sizeof(q));
+    return q;
+  }
+  static void set_wide_qty(node_type& node, std::uint32_t q) noexcept { std::memcpy(node.cum, &q, sizeof(q)); }
+
   [[nodiscard]] order_id* id_row(std::uint32_t node_idx) noexcept {
     return id_rows_ + static_cast<std::size_t>(node_idx) * slots_per_node;
   }
@@ -547,7 +609,11 @@ class rt16_book {
     if constexpr (has_tail_cache) {
       if (node.next == nil && node.prev != nil) {
         node_type& prev_node = nodes_[node.prev];
-        level.cache = (static_cast<std::uint32_t>(prev_node.cum[prev_node.count - 1]) << 16) | prev_node.free_tags;
+        // A wide previous node has no running total to read from cum[]; its free_tags == 0
+        // already reads as full, so the cache just needs that same "full" encoding.
+        level.cache = prev_node.wide
+                          ? 0u
+                          : (static_cast<std::uint32_t>(prev_node.cum[prev_node.count - 1]) << 16) | prev_node.free_tags;
       }
     }
     // Freed-node marker (node.count == 0): cancel()'s own drop already leaves count at 0 only when
@@ -561,9 +627,14 @@ class rt16_book {
   // Append n into prev, or else prepend it into next, when either has room. Queue order is
   // preserved: prev's orders, then n's, then next's. n is freed via drop_node() on success.
   void merge_node(std::uint32_t n, node_type& node, level_entry& level) noexcept {
+    // n is never wide here: cancel() removes a wide node whole, and the deferred ring skips a
+    // due node that was freed and recycled as wide since it was scheduled.
+    contract_assert(!node.wide);
     std::uint32_t count_n = node.count, last_n = node.cum[count_n - 1];
     std::uint32_t p = node.prev;
-    if (p != nil) {
+    // A wide neighbour's count == 1 would otherwise look like trivially available room, so it
+    // must never be merged into (its count/cum/free_tags don't mean what the checks below assume).
+    if (p != nil && !nodes_[p].wide) {
       node_type& prev_node = nodes_[p];
       std::uint32_t count_p = prev_node.count, last_p = prev_node.cum[count_p - 1];
       if (count_p + count_n <= slots_per_node && last_p + last_n <= 65535) {
@@ -583,7 +654,7 @@ class rt16_book {
       }
     }
     std::uint32_t x = node.next;
-    if (x != nil) {
+    if (x != nil && !nodes_[x].wide) {
       node_type& next_node = nodes_[x];
       std::uint32_t count_x = next_node.count, last_x = next_node.cum[count_x - 1];
       if (count_x + count_n <= slots_per_node && last_x + last_n <= 65535) {

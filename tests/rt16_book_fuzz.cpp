@@ -36,7 +36,10 @@ struct CfgSmallLevels : lob::rt16_default_config {
 struct CfgBigLevels : lob::rt16_default_config { static constexpr std::uint32_t levels_per_book = 200; };
 
 constexpr std::size_t kIdCapacity = 4096;
-constexpr std::uint32_t kQtyTable[] = {1, 2, 3, 100, 4095, 4096, 21845, 32767, 32768, 65534, 65535};
+// 65536+ are oversize (wide-node) quantities; the rest are the pre-existing edge values around
+// the u16 running-total boundary.
+constexpr std::uint32_t kQtyTable[] = {1, 2, 3, 100, 4095, 4096, 21845, 32767, 32768, 65534, 65535,
+                                        65536, 65537, 100000, 1000000, 3000000000u};
 constexpr std::size_t kQtyTableLen = sizeof(kQtyTable) / sizeof(kQtyTable[0]);
 constexpr std::size_t kNodeCaps[] = {8, 32, 128};
 
@@ -69,6 +72,10 @@ std::size_t run(const std::uint8_t* data, std::size_t size) {
   struct ModelOrder { Id id; std::uint32_t qty; };
   std::vector<std::vector<std::deque<ModelOrder>>> model(
       num_books, std::vector<std::deque<ModelOrder>>(Book::levels_per_book));
+  // Mirrors level_entry::total (32-bit, per add()'s precondition) so the harness can tell, before
+  // issuing an ADD, whether it would violate that precondition -- and skip it rather than let a
+  // contract fire.
+  std::vector<std::vector<std::uint64_t>> level_total(num_books, std::vector<std::uint64_t>(Book::levels_per_book, 0));
   std::uint64_t model_total = 0;
 
   struct Live { Id id; std::uint32_t book, level; typename Book::handle h; };
@@ -90,6 +97,7 @@ std::size_t run(const std::uint8_t* data, std::size_t size) {
     for (std::size_t i = 0; i < live.size(); ++i)
       if (live[i].id == id) { live.erase(live.begin() + static_cast<std::ptrdiff_t>(i)); break; }
     free_ids.push_back(static_cast<std::uint32_t>(id));
+    level_total[b][lvl] -= qty;
     return qty;
   };
 
@@ -106,10 +114,13 @@ std::size_t run(const std::uint8_t* data, std::size_t size) {
         std::uint32_t first_few = Book::levels_per_book < 8 ? Book::levels_per_book : 8;
         std::uint32_t lvl = (b % 16 < 14) ? (b % first_few) : (b % Book::levels_per_book);
         std::uint32_t qty = kQtyTable[c % kQtyTableLen];
+        // add()'s precondition: the level's total after the add must not exceed 0xFFFFFFFF.
+        if (qty > 0xFFFFFFFFull - level_total[bk][lvl]) { free_ids.push_back(id32); break; }
         Id id = static_cast<Id>(id32);
         auto h = book.add(bk * Book::levels_per_book + lvl, qty, id);
         live.push_back({id, bk, lvl, h});
         model[bk][lvl].push_back({id, qty});
+        level_total[bk][lvl] += qty;
         model_total += qty;
         ++ops;
         break;
@@ -148,6 +159,7 @@ std::size_t run(const std::uint8_t* data, std::size_t size) {
           } else {
             ref_fills.emplace_back(front.id, remaining);
             front.qty -= remaining;
+            level_total[bk][lvl] -= remaining;
             model_total -= remaining;
             remaining = 0;
           }
