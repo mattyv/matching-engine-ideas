@@ -10,6 +10,17 @@
 #   readability-identifier-length: a short name in a small scope is fine.
 #   misc-include-cleaner: reports libc++'s internal headers on macOS.
 #   readability-trailing-comma: fights clang-format.
+#   readability-function-cognitive-complexity: add/cancel/match are deliberately single functions
+#     on a hot path, not meant to be split for their own sake.
+#   bugprone-easily-swappable-parameters: indices and quantities are all 32-bit integers by design
+#     (node/level/book indices, tags, quantities) -- that is the node layout, not an accident.
+#   google-runtime-int: the header spells every width explicitly via its own u8/u16/u32/u64
+#     aliases; flags only the AVX-512 intrinsics' own int/unsigned/short parameter types.
+#   modernize-avoid-c-arrays: node_type's cum/tags arrays are the byte layout of a 64-byte cache
+#     line, enforced by static_assert and read directly by the SIMD row functions; a std::array
+#     swap is deferred pending a timing check (ponytail).
+#   bugprone-signed-bitwise: AVX-512 intrinsics (_mm_movemask_epi8 and friends) return a signed
+#     int by their own declared type; the bitwise use on that result is intentional.
 Checks: >
   bugprone-*,
   google-*,
@@ -20,7 +31,12 @@ Checks: >
   -modernize-use-trailing-return-type,
   -readability-identifier-length,
   -misc-include-cleaner,
-  -readability-trailing-comma
+  -readability-trailing-comma,
+  -readability-function-cognitive-complexity,
+  -bugprone-easily-swappable-parameters,
+  -google-runtime-int,
+  -modernize-avoid-c-arrays,
+  -bugprone-signed-bitwise
 HeaderFilterRegex: '(include/lob|tests)/.*'
 CheckOptions:
   - key: readability-identifier-naming.ClassCase

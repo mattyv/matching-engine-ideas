@@ -23,9 +23,9 @@ tested and ruled out, and a few early claims were wrong and later corrected.
 | `results/run11` | The `bm256` tail cache moved into the level entry (`bm256tl`). |
 | `results/run10` | Where the cancel gap comes from: table for all, prefetch, three passes, churn. |
 | `results/run9` | Everything with an ID table: tail caches, table-only controls, deferred merging, live-sized table. |
-| `include/lob/rt16_book.hpp` | `rt16td` as a standalone header-only library. **C++26 with contracts: GCC 16 or later, `-std=c++26 -fcontracts`** (Clang and Apple clang cannot compile it yet). One config type selects order id type, storage, levels per book, tail cache, ID table, merging and merge delay. |
-| `bench/rt16_book_check.cpp` | Replays the benchmark's workloads through the header (seven configs) and compares with the reference. |
-| `tests/rt16_book_fuzz.cpp` | Random differential test of the header against a simple reference model: exact fill sequences, resting lots, and a full drain at the end of every input. |
+| `include/lob/rt16_books.hpp` | `rt16td` as a standalone header-only library. **C++26 with contracts: GCC 16 or later, `-std=c++26 -fcontracts`** (Clang and Apple clang cannot compile it yet). It holds a set of books sharing one node pool and one ID table; storage is `std::pmr`. One config type selects order id type, levels per book, tail cache, ID table, merging and merge delay. Format with `.clang-format`; `scripts/tidy.sh` runs clang-tidy. |
+| `bench/rt16_books_check.cpp` | Replays the benchmark's workloads through the header (seven configs) and compares with the reference. |
+| `tests/rt16_books_fuzz.cpp` | Random differential test of the header against a simple reference model: exact fill sequences, resting lots, and a full drain at the end of every input. |
 | `scripts/test_header.sh` | The header's whole test: sanitizer build with contracts enforced, release build with contracts ignored, coverage. Run it on an x86 box with `scripts/x86.sh 'scripts/test_header.sh 20000'`. |
 | `scripts/x86.sh` | Copies the tree to the rented box (IP in `build/server_ip`) and runs one command there in a GCC 16 container. The only way to compile or run the header; the Mac cannot. |
 | `bench/bitmap_sim.cpp` | Like `fill_sim.cpp`, for bitmap chunk layouts and merge rules; counts failed merge attempts. |
