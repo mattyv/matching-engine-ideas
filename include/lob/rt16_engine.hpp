@@ -173,8 +173,6 @@ class rt16_engine {
   static constexpr std::size_t max_nodes =
       std::size_t{1} << (std::numeric_limits<u32>::digits -
                          static_cast<u32>(std::countr_zero(slots_per_node)));
-  static constexpr u32 max_order_quantity = std::numeric_limits<u32>::max();
-
   enum class side : u8 { buy, sell };
   enum class time_in_force : u8 { rest, immediate_or_cancel };
 
@@ -249,7 +247,7 @@ class rt16_engine {
              Fill&& fill, time_in_force tif = time_in_force::rest) noexcept
       pre(instrument < num_instruments_)
       pre(price < levels_per_book)
-      pre(qty >= 1 && qty <= max_order_quantity)
+      pre(qty >= 1)
       pre(tif == time_in_force::immediate_or_cancel ||
           qty <= std::numeric_limits<u32>::max() -
                      own_level_total(instrument, s, price))
@@ -263,7 +261,9 @@ class rt16_engine {
     u32 const opp_book = (instrument * 2) + static_cast<u32>(opp_side);
     u32 const limit = ladder_index(opp_side, price);
     // One occupancy-bitmap read: skip match() entirely when nothing on the
-    // opposite side is at or better than the limit.
+    // opposite side is at or better than the limit. (Measured 3 Dec 2026:
+    // a limit-masked scan that reads fewer words was no faster; this is not
+    // where the header's gap to the benchmark's rt16td comes from.)
     u32 const best_opp = best_level(opp_book);
     u32 filled = 0;
     if (best_opp != nil && (best_opp - (opp_book * levels_per_book)) <= limit) {
@@ -296,7 +296,9 @@ class rt16_engine {
   // Amends the resting order named by `h`. Same price and a lower quantity
   // reduces in place, keeping queue position; a higher quantity or a
   // different price cancels the order and re-adds it (at the back of the new
-  // queue), keeping its id -- this may trade if the new price crosses.
+  // queue), keeping its id -- this may trade if the new price crosses. The
+  // re-add can need a fresh node (the cancel does not always free one), hence
+  // pre(can_add()) -- the same headroom add() asks for.
   // clang-format off
   template <class Fill>
     requires std::invocable<Fill&, order_id, u32, u32>
@@ -305,6 +307,7 @@ class rt16_engine {
       pre(instrument < num_instruments_)
       pre(new_price < levels_per_book)
       pre(new_qty >= 1)
+      pre(can_add())
   // clang-format on
   {
     tick_pending_merge();
@@ -668,17 +671,11 @@ class rt16_engine {
   // Resting order at price level `level_index` (book_index * levels_per_book +
   // ladder_index). The node machinery itself: unchanged from before this
   // engine had instruments and sides.
+  // Preconditions (range, overflow, id, capacity) are add()'s own pres --
+  // add() is the only caller. ponytail: level_entry::total is 32-bit; widen
+  // it if quantities become base units, not lots.
   [[nodiscard]] handle rest_order(u32 level_index, u32 qty,
                                   order_id id) noexcept {
-    contract_assert(level_index < levels_.size());
-    // ponytail: level_entry::total is 32-bit; widen it if quantities become
-    // base units, not lots
-    contract_assert(qty <= std::numeric_limits<u32>::max() -
-                               levels_[level_index].total);
-    contract_assert(qty >= 1 && qty <= max_order_quantity);
-    contract_assert(!has_id_table ||
-                    static_cast<std::size_t>(id) < id_capacity_);
-    contract_assert(can_add());
     level_entry& level = levels_[level_index];
     u32 const node_idx = level.tail;
     level.total += qty;

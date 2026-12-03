@@ -1781,7 +1781,11 @@ struct RT16HdrT {
   static constexpr bool MAPPED = true;  // default config has id_table on -- pf_hook's pfc2 applies
   Book b;
   u64 cks = 0;
-  RT16HdrT(u32 nBooks, u32 capacity, bool) : b(nBooks, capacity, (size_t)g_orderIds) {}
+  RT16HdrT(u32 nBooks, u32 capacity, bool) : b(nBooks, capacity, (size_t)g_orderIds) {
+    // table=live sizes g_orderIds to live slots and routes ids through g_slotOf; this adapter
+    // passes ext ids straight through, so its ID table would be indexed out of bounds.
+    if (g_tableLive) { fprintf(stderr, "rt16hdr does not support table=live\n"); exit(1); }
+  }
   static Handle unpack(u64 h) { return Handle(h & 0xFFFFFFFFULL); }
   u64 add(u32 g, u32 qty, u32 ext) {
     u32 book = g / Book::levels_per_book, price = g % Book::levels_per_book;
