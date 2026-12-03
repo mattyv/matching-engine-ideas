@@ -1,14 +1,14 @@
-// rt16_book_check.cpp - proves include/lob/rt16_book.hpp matches lob_bench.cpp's reference model.
+// rt16_books_check.cpp - proves include/lob/rt16_books.hpp matches lob_bench.cpp's reference model.
 //
-// Build: g++ -O2 -march=native -std=c++26 -fcontracts -Iinclude bench/rt16_book_check.cpp -o rt16_book_check
-// Run:   ./rt16_book_check
+// Build: g++ -O2 -march=native -std=c++26 -fcontracts -Iinclude bench/rt16_books_check.cpp -o rt16_books_check
+// Run:   ./rt16_books_check
 //
 // Reuses lob_bench.cpp's generate()/Workload/Msg/mix() (via LOB_NO_MAIN, as lob_gbench.cpp does)
 // so the same reference checksum and lots total that the benchmark's own correctness check uses
 // are the ones compared against here. The header has no checksum logic of its own -- this program
 // supplies the fill callback and does the accumulation.
 //
-// For each (book count, size mix) this replays the generated workload through lob::rt16_book<>
+// For each (book count, size mix) this replays the generated workload through lob::rt16_books<>
 // (default config == "rt16td": tail cache + ID table + deferred merging) twice -- once plainly,
 // once issuing prefetch_cancel()/prefetch_cancel_stage2() 8/4 messages ahead, which must not
 // change the result -- and through five other configs: four that each flip one knob off (or, for
@@ -21,13 +21,13 @@
 //
 // Handle convention: this program replays under the equivalent of the benchmark's table=all mode
 // (the default -- table=live is a harness-only indirection through g_slotOf/tix() that the header
-// deliberately does not implement; see rt16_book.hpp's "HANDLE VALIDITY" note). Concretely that
+// deliberately does not implement; see rt16_books.hpp's "HANDLE VALIDITY" note). Concretely that
 // means: the ID table is sized and indexed directly by the external order id (Msg::ext), exactly
 // as add()'s handle equals that order id when the config's id_table knob is on.
 #define LOB_NO_MAIN
 #include "lob_bench.cpp"
 
-#include "lob/rt16_book.hpp"
+#include "lob/rt16_books.hpp"
 
 #include <cstdio>
 #include <vector>
@@ -55,14 +55,14 @@ struct WideBook : lob::rt16_default_config {
 };
 
 // Replays the whole workload (warm-up churn, then the timed messages) through one
-// lob::rt16_book<BookConfig>, reproducing the benchmark's checksum formula via the fill callback,
+// lob::rt16_books<BookConfig>, reproducing the benchmark's checksum formula via the fill callback,
 // and reports whether the final checksum and resting-lots total match the reference model.
 template <class BookConfig>
 bool replay(const Workload& w, bool use_prefetch, const char* label, u32 nb, int mixIdx) {
-  using Book = lob::rt16_book<BookConfig>;
+  using Book = lob::rt16_books<BookConfig>;
   using Handle = typename Book::handle;
   static_assert(Book::levels_per_book >= P,
-                "rt16_book_check: a BookConfig's levels_per_book must be at least as wide as the "
+                "rt16_books_check: a BookConfig's levels_per_book must be at least as wide as the "
                 "workload's own P, or generated prices will not fit");
   auto node_capacity = static_cast<std::size_t>(2 * w.liveTarget + 65536);
   Book b = [&] {

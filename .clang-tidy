@@ -1,0 +1,47 @@
+# The same checks as the facepalm project, with standard-library naming (snake_case) because the
+# header is written like a standard container.
+#
+# clang-tidy is built on Clang, which cannot parse C++26 contracts yet, so run it with the contract
+# keywords defined away (scripts/tidy.sh does this). The contract conditions themselves are
+# therefore not checked.
+#
+# Turned off, and followed by hand where they matter:
+#   modernize-use-trailing-return-type: leading return types here.
+#   readability-identifier-length: a short name in a small scope is fine.
+#   misc-include-cleaner: reports libc++'s internal headers on macOS.
+#   readability-trailing-comma: fights clang-format.
+Checks: >
+  bugprone-*,
+  google-*,
+  misc-*,
+  modernize-*,
+  performance-*,
+  readability-*,
+  -modernize-use-trailing-return-type,
+  -readability-identifier-length,
+  -misc-include-cleaner,
+  -readability-trailing-comma
+HeaderFilterRegex: '(include/lob|tests)/.*'
+CheckOptions:
+  - key: readability-identifier-naming.ClassCase
+    value: lower_case
+  - key: readability-identifier-naming.StructCase
+    value: lower_case
+  - key: readability-identifier-naming.FunctionCase
+    value: lower_case
+  - key: readability-identifier-naming.VariableCase
+    value: lower_case
+  - key: readability-identifier-naming.ParameterCase
+    value: lower_case
+  - key: readability-identifier-naming.ConstexprVariableCase
+    value: lower_case
+  - key: readability-identifier-naming.NamespaceCase
+    value: lower_case
+  - key: readability-identifier-naming.TypeAliasCase
+    value: lower_case
+  - key: readability-identifier-naming.TemplateParameterCase
+    value: CamelCase
+  - key: readability-identifier-naming.PrivateMemberSuffix
+    value: _
+  - key: readability-identifier-naming.MacroDefinitionCase
+    value: UPPER_CASE

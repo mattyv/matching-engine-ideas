@@ -1762,6 +1762,36 @@ static u64 steal_ticks() {
   return v[7];
 }
 
+// ---------------------------------------------------- rt16hdr: lob::rt16_books<> header adapter
+// Times include/lob/rt16_books.hpp (extracted from rt16td) against the variant it came from.
+// Default config == rt16td's knobs (tail cache + ID table + deferred merging, ring 8). Handle
+// conversion is handle::value()/handle(u64) only -- no extra table or indirection -- so the
+// comparison with rt16td is fair.
+// Build: g++ -O2 -march=native -std=c++26 -fcontracts -fcontract-evaluation-semantic=ignore
+//        -DLOB_WITH_HEADER -Iinclude bench/lob_bench.cpp -o lob_bench_hdr
+#ifdef LOB_WITH_HEADER
+#include "lob/rt16_books.hpp"
+struct RT16HdrT {
+  using Book = lob::rt16_books<>;
+  using Handle = Book::handle;
+  static const char* name() { return "rt16hdr"; }
+  static constexpr bool MAPPED = true;  // default config has id_table on -- pf_hook's pfc2 applies
+  Book b;
+  u64 cks = 0;
+  RT16HdrT(u32 nBooks, u32 capacity, bool) : b(nBooks, capacity, (size_t)g_orderIds) {}
+  u64 add(u32 g, u32 qty, u32 ext) { return b.add(g, qty, ext).value(); }
+  void cancel(u64 h) { b.cancel(Handle(h)); }
+  void match(u32 book, u32 Qty) {
+    b.match(book, Qty, [&](u32 id, u32 qty) { cks += mix(id) * (u64)qty; });
+  }
+  u64 lots() const { return b.resting_lots(); }
+  u32 high_water() const { return (u32)b.node_high_water(); }
+  double mb() const { return (double)b.memory_bytes() / 1e6; }
+  void pfc(u64 h) { b.prefetch_cancel(Handle(h)); }
+  void pfc2(u64 h) { b.prefetch_cancel_stage2(Handle(h)); }
+};
+#endif
+
 #ifndef LOB_NO_MAIN  // bench/lob_gbench.cpp includes this file for the books and the workload
 int main(int argc, char** argv) {
   std::vector<u32> books; u32 perBook = 10000; size_t timed = 2000000; const char* csvName = "results.csv"; std::string only; double churn = 2.0;
@@ -1904,6 +1934,10 @@ int main(int argc, char** argv) {
       if (want("bm256td+pfc", false)) bind<PFC<BmT<8, false, true, true, true, false, true>>>(v[NV++]);
       if (want("rt16td", false)) bind<RT16T<false, true, true, true, true, false, true>>(v[NV++]);
       if (want("rt16td+pfc", false)) bind<PFC<RT16T<false, true, true, true, true, false, true>>>(v[NV++]);
+#ifdef LOB_WITH_HEADER
+      if (want("rt16hdr", false)) bind<RT16HdrT>(v[NV++]);
+      if (want("rt16hdr+pfc", false)) bind<PFC<RT16HdrT>>(v[NV++]);
+#endif
       // bm256ts, bm256tl: bm256t's tail cache with the cancel upkeep's load removed -- bm256ts
       // stores to a branch-free selected address in the side array (SEL), bm256tl moves the cache
       // into the level entry so the store lands on a line cancel already touches (LIN).

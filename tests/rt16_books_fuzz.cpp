@@ -1,5 +1,5 @@
-// tests/rt16_book_fuzz.cpp - randomised differential test for include/lob/rt16_book.hpp: drives
-// lob::rt16_book<Config> and a trivially correct reference model with the same operations and
+// tests/rt16_books_fuzz.cpp - randomised differential test for include/lob/rt16_books.hpp: drives
+// lob::rt16_books<Config> and a trivially correct reference model with the same operations and
 // requires identical observable behaviour (fills, resting lots). Header + stdlib only.
 //
 // ponytail: random, not coverage-guided -- GCC has no libFuzzer and Clang has no contracts yet;
@@ -7,9 +7,9 @@
 // ponytail: no structural invariant walker over the book's nodes; the end-of-input drain (cancel
 // everything, then match for nothing) is what surfaces latent corruption.
 //
-// Build:  g++ -std=c++26 -fcontracts -O1 -march=native -Iinclude tests/rt16_book_fuzz.cpp -o /tmp/f
+// Build:  g++ -std=c++26 -fcontracts -O1 -march=native -Iinclude tests/rt16_books_fuzz.cpp -o /tmp/f
 // Run:    /tmp/f [inputs=20000] [seed=1]   or   /tmp/f <path-to-one-input-file>
-#include "lob/rt16_book.hpp"
+#include "lob/rt16_books.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -53,15 +53,15 @@ constexpr OpKind kBias[4][10] = {
 };
 
 [[noreturn]] void fail(std::size_t op_index, const char* what) {
-  std::fprintf(stderr, "rt16_book_fuzz: mismatch at op %zu: %s\n", op_index, what);
+  std::fprintf(stderr, "rt16_books_fuzz: mismatch at op %zu: %s\n", op_index, what);
   std::abort();
 }
 
-// Runs one input against lob::rt16_book<Config>. Returns the number of book calls made (for the
+// Runs one input against lob::rt16_books<Config>. Returns the number of book calls made (for the
 // summary line), or aborts via fail() on any divergence from the reference model.
 template <class Config>
 std::size_t run(const std::uint8_t* data, std::size_t size) {
-  using Book = lob::rt16_book<Config>;
+  using Book = lob::rt16_books<Config>;
   using Id = typename Config::order_id;
 
   std::uint32_t num_books = 1u + (data[1] % 3u);
@@ -224,6 +224,8 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
 
 #ifndef LOB_LIBFUZZER
 int main(int argc, char** argv) {
+  // Exercises huge_page_memory_resource::do_is_equal, which no book operation above reaches.
+  if (!lob::huge_page_resource().is_equal(lob::huge_page_resource())) fail(0, "huge_page_resource() is not self-equal");
   if (argc > 1) {
     std::ifstream f(argv[1], std::ios::binary);
     if (f) {
@@ -247,7 +249,7 @@ int main(int argc, char** argv) {
     total_ops += dispatch(buf.data(), buf.size());
   }
   double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-  std::printf("rt16_book_fuzz: %zu inputs, %llu ops, %.2fs\n", inputs, (unsigned long long)total_ops, secs);
+  std::printf("rt16_books_fuzz: %zu inputs, %llu ops, %.2fs\n", inputs, (unsigned long long)total_ops, secs);
   return 0;
 }
 #endif
