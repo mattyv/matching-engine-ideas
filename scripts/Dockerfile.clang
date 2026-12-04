@@ -1,0 +1,21 @@
+# Built once on the box by scripts/x86.sh (docker image inspect / docker build), not pulled from a
+# registry. Starts from gcc:16 -- the pinned GCC scripts/test_header.sh's release step (-O2
+# -DNDEBUG -Werror) still uses -- and adds Clang (FuzzTest's documented toolchain: its fuzzing-mode
+# build needs Clang's -fsanitize-coverage instrumentation), CMake and Ninja for the FuzzTest build,
+# and llvm (llvm-cov/llvm-profdata) for test_header.sh's coverage step. libstdc++, already on the
+# image, is kept -- the header needs no libc++-only feature, so there is no reason to add one.
+FROM gcc:16
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      clang libclang-rt-dev cmake ninja-build llvm git && \
+    rm -rf /var/lib/apt/lists/*
+
+# Mull mutation testing (scripts/mutate_header.sh only). gcc:16's Debian base is trixie, whose
+# plain `clang` metapackage already installed above resolves to clang-19 (LLVM 1:19.0-63), so no
+# separate apt.llvm.org clang is needed -- just the matching Mull plugin, mull-19. Pinned to
+# 0.39.1, the newest version with a trixie (Debian 13) package at the time of writing; `mull`
+# (mull-runner, mull-reporter) is pinned alongside it since mull-19 depends on mull (= 0.39.1).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      curl ca-certificates gnupg && \
+    curl -1sLf 'https://dl.cloudsmith.io/public/mull-project/mull-stable/setup.deb.sh' | bash && \
+    apt-get install -y --no-install-recommends mull-19=0.39.1 mull=0.39.1 && \
+    rm -rf /var/lib/apt/lists/*

@@ -1,0 +1,50 @@
+# Builds tests/rt16_engine_fuzz.cpp against Google FuzzTest. This file exists only because
+# FuzzTest's own build is CMake-based; everything else in the repo (the release/-Werror checks,
+# bench/rt16_engine_check.cpp) stays a direct compiler invocation from scripts/test_header.sh.
+# Needs a recent Clang, CMake and Ninja -- see scripts/Dockerfile.clang and scripts/x86.sh. The Mac
+# cannot configure or build this (no AVX-512; FuzzTest itself is untested here).
+cmake_minimum_required(VERSION 3.19)
+project(rt16_engine_fuzz CXX)
+
+set(CMAKE_CXX_STANDARD 26)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)  # scripts/tidy.sh points clang-tidy at this for the test file
+
+option(LOB_SANITIZE "Build rt16_engine_fuzz_test with ASan+UBSan" OFF)
+# Path to Mull's mull-ir-frontend-N plugin; set only by scripts/mutate_header.sh. Scoped to this
+# one target below, not CMAKE_CXX_FLAGS, so FuzzTest's own fetched dependencies are not
+# instrumented too.
+set(LOB_MULL_PLUGIN "" CACHE STRING "Path to Mull's Clang plugin, or empty to skip")
+
+include(FetchContent)
+FetchContent_Declare(
+  fuzztest
+  GIT_REPOSITORY https://github.com/google/fuzztest.git
+  GIT_TAG c9bd5922d0ba8825ef703e04a65b32d424bbb06b  # main, 2026-12-03; pinned, not "latest"
+  # FuzzTest forces C++17 on itself and Abseil; Abseil's ABI depends on the standard
+  # (std::source_location), so a C++26 test would not link. Build them at our standard.
+  PATCH_COMMAND sed -i "s/CMAKE_CXX_STANDARD 17/CMAKE_CXX_STANDARD 26/" CMakeLists.txt
+)
+# FetchContent_MakeAvailable() (which add_subdirectory()s fuzztest) must run before
+# fuzztest_setup_fuzzing_flags(), per FuzzTest's own CMake quickstart.
+FetchContent_MakeAvailable(fuzztest)
+
+enable_testing()
+include(GoogleTest)
+
+fuzztest_setup_fuzzing_flags()
+
+add_executable(rt16_engine_fuzz_test tests/rt16_engine_fuzz.cpp)
+target_include_directories(rt16_engine_fuzz_test PRIVATE include)
+target_compile_options(rt16_engine_fuzz_test PRIVATE -march=native -Wall -Wextra)
+if(LOB_SANITIZE)
+  target_compile_options(rt16_engine_fuzz_test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
+  target_link_options(rt16_engine_fuzz_test PRIVATE -fsanitize=address,undefined)
+endif()
+if(LOB_MULL_PLUGIN)
+  # -g -grecord-command-line: the debug info Mull needs to map mutants back to source lines.
+  target_compile_options(rt16_engine_fuzz_test PRIVATE
+      -fpass-plugin=${LOB_MULL_PLUGIN} -g -grecord-command-line)
+endif()
+link_fuzztest(rt16_engine_fuzz_test)
+gtest_discover_tests(rt16_engine_fuzz_test)

@@ -1,0 +1,6252 @@
+{
+  "version": 1,
+  "bundleId": "f88776bc-a055-4037-85b5-de656503a0cd",
+  "revision": {
+    "number": 1,
+    "updatedAt": "2026-12-03T13:18:08.819Z",
+    "summary": "Bundle created"
+  },
+  "diagrams": [
+    {
+      "id": "overview",
+      "name": "Overview",
+      "type": "overview",
+      "doc": {
+        "type": "overview",
+        "autoLayoutApplied": true,
+        "nodes": [
+          {
+            "id": "app",
+            "label": "Trading Application",
+            "files": [],
+            "group": "callers",
+            "x": 376.5,
+            "y": 42,
+            "step": 1
+          },
+          {
+            "id": "api",
+            "label": "Order Operations\nAdd, cancel and amend orders",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "engine",
+            "x": 42,
+            "y": 229,
+            "step": 2
+          },
+          {
+            "id": "match",
+            "label": "Matching\nTrades by price, then time",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "engine",
+            "x": 312.5,
+            "y": 384,
+            "step": 3
+          },
+          {
+            "id": "ladders",
+            "label": "Price Ladders\nTrack level totals and best prices",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "state",
+            "x": 682.5,
+            "y": 591,
+            "step": 4
+          },
+          {
+            "id": "queues",
+            "label": "Order Queues\nHold resting orders in arrival order",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "state",
+            "x": 460.5,
+            "y": 746,
+            "step": 5
+          },
+          {
+            "id": "ids",
+            "label": "Order Location Table\nFinds an order by its ID",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "state",
+            "x": 47,
+            "y": 901,
+            "step": 6
+          },
+          {
+            "id": "memory",
+            "label": "Memory Pool\nSupplies huge pages on Linux",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "state",
+            "x": 703.5,
+            "y": 901,
+            "step": 7
+          }
+        ],
+        "edges": [
+          {
+            "from": "app",
+            "to": "api",
+            "label": "submits order requests",
+            "vertices": [
+              {
+                "x": 232,
+                "y": 124
+              },
+              {
+                "x": 232,
+                "y": 163.5
+              },
+              {
+                "x": 232,
+                "y": 203
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.7413304871980827,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          },
+          {
+            "from": "api",
+            "to": "match",
+            "label": "matches incoming orders",
+            "vertices": [
+              {
+                "x": 323,
+                "y": 344.5
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.4203120453359784,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          },
+          {
+            "from": "match",
+            "to": "app",
+            "label": "reports each fill",
+            "vertices": [
+              {
+                "x": 528,
+                "y": 344.5
+              },
+              {
+                "x": 528,
+                "y": 267
+              },
+              {
+                "x": 528,
+                "y": 203
+              },
+              {
+                "x": 528,
+                "y": 163.5
+              },
+              {
+                "x": 528,
+                "y": 124
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.4119882959803822,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          },
+          {
+            "from": "match",
+            "to": "ladders",
+            "label": "finds best opposite price",
+            "vertices": [
+              {
+                "x": 872.5,
+                "y": 486
+              },
+              {
+                "x": 872.5,
+                "y": 525.5
+              },
+              {
+                "x": 872.5,
+                "y": 565
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.8160590655316479,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          },
+          {
+            "from": "match",
+            "to": "queues",
+            "label": "fills oldest orders",
+            "vertices": [
+              {
+                "x": 468.5,
+                "y": 486
+              },
+              {
+                "x": 468.5,
+                "y": 525.5
+              },
+              {
+                "x": 468.5,
+                "y": 565
+              },
+              {
+                "x": 468.5,
+                "y": 629
+              },
+              {
+                "x": 468.5,
+                "y": 706.5
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.48658134840549855,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          },
+          {
+            "from": "api",
+            "to": "queues",
+            "label": "rests, cancels, amends",
+            "vertices": [
+              {
+                "x": 650.5,
+                "y": 344.5
+              },
+              {
+                "x": 650.5,
+                "y": 422
+              },
+              {
+                "x": 650.5,
+                "y": 486
+              },
+              {
+                "x": 650.5,
+                "y": 525.5
+              },
+              {
+                "x": 650.5,
+                "y": 565
+              },
+              {
+                "x": 650.5,
+                "y": 629
+              },
+              {
+                "x": 650.5,
+                "y": 706.5
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.6521451114753866,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          },
+          {
+            "from": "api",
+            "to": "ids",
+            "label": "looks up orders",
+            "vertices": [
+              {
+                "x": 172.5,
+                "y": 344.5
+              },
+              {
+                "x": 172.5,
+                "y": 422
+              },
+              {
+                "x": 172.5,
+                "y": 486
+              },
+              {
+                "x": 172.5,
+                "y": 525.5
+              },
+              {
+                "x": 172.5,
+                "y": 565
+              },
+              {
+                "x": 172.5,
+                "y": 629
+              },
+              {
+                "x": 172.5,
+                "y": 706.5
+              },
+              {
+                "x": 172.5,
+                "y": 784
+              },
+              {
+                "x": 172.5,
+                "y": 861.5
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.5407709845294906,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          },
+          {
+            "from": "ladders",
+            "to": "queues",
+            "label": "points to level queues",
+            "vertices": [
+              {
+                "x": 872.5,
+                "y": 706.5
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.2478899061008653,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          },
+          {
+            "from": "queues",
+            "to": "ids",
+            "label": "records order locations",
+            "vertices": [
+              {
+                "x": 345,
+                "y": 861.5
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.7033528542051257,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          },
+          {
+            "from": "queues",
+            "to": "memory",
+            "label": "allocates storage from",
+            "vertices": [
+              {
+                "x": 879.5,
+                "y": 861.5
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.7572501248929253,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          }
+        ],
+        "groups": [
+          {
+            "id": "callers",
+            "label": "Callers",
+            "labelPosition": {
+              "x": 14,
+              "y": 6
+            }
+          },
+          {
+            "id": "engine",
+            "label": "Matching Engine Logic",
+            "labelPosition": {
+              "x": 14,
+              "y": 6
+            }
+          },
+          {
+            "id": "state",
+            "label": "In-Memory Order Book State",
+            "labelPosition": {
+              "x": 12,
+              "y": 7
+            }
+          }
+        ],
+        "comments": {
+          "__diagram__": [
+            {
+              "id": "tour-overview-__diagram__",
+              "text": "Start here. This is a matching engine: it takes buy and sell orders, trades the ones whose prices cross, and keeps the rest waiting. It runs inside the caller's program, and only one thread may change it. Read next: Architecture, then the flows for entry, matching, cancel, amend and merging, then Order Lifecycle.",
+              "ts": 0
+            }
+          ],
+          "app": [
+            {
+              "id": "tour-overview-app",
+              "text": "The program that uses the engine. It sends new orders, cancels and changes, and receives a report of each trade. It must not call back into the engine while receiving a report.",
+              "ts": 0
+            }
+          ],
+          "api": [
+            {
+              "id": "tour-overview-api",
+              "text": "The three things a caller can do: add, cancel and amend (change) an order. An accepted waiting order gets a handle, a ticket the caller quotes to cancel or amend it later.",
+              "ts": 0
+            }
+          ],
+          "match": [
+            {
+              "id": "tour-overview-match",
+              "text": "Trades a new order against waiting orders on the other side. The best price goes first; at the same price, the earliest in the queue goes first.",
+              "ts": 0
+            }
+          ],
+          "ladders": [
+            {
+              "id": "tour-overview-ladders",
+              "text": "For each instrument and side, tracks which prices have orders waiting and how much waits at each. This lets the engine find the best price without searching every order.",
+              "ts": 0
+            }
+          ],
+          "queues": [
+            {
+              "id": "tour-overview-queues",
+              "text": "Holds the waiting orders at each price in queue order. Orders sit in small blocks called nodes, up to 16 to a node, and a very large order gets a node to itself.",
+              "ts": 0
+            }
+          ],
+          "ids": [
+            {
+              "id": "tour-overview-ids",
+              "text": "Turns a handle into the order's current position, so a cancel needs no search. The caller's own order number is not the lookup key: the engine only stores it and quotes it back on trades.",
+              "ts": 0
+            }
+          ],
+          "memory": [
+            {
+              "id": "tour-overview-memory",
+              "text": "The default source of the large storage areas for orders and the lookup table. On Linux it asks for huge pages (larger memory blocks that are cheaper to address); a caller can supply a different source.",
+              "ts": 0
+            }
+          ],
+          "callers": [
+            {
+              "id": "tour-overview-callers",
+              "text": "Code outside the engine that submits orders and receives trades.",
+              "ts": 0
+            }
+          ],
+          "engine": [
+            {
+              "id": "tour-overview-engine",
+              "text": "The behaviour: accepting requests and trading orders.",
+              "ts": 0
+            }
+          ],
+          "state": [
+            {
+              "id": "tour-overview-state",
+              "text": "What the engine remembers between requests. Its capacity for waiting orders is fixed when it is built.",
+              "ts": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "architecture",
+      "name": "Architecture",
+      "type": "architecture",
+      "doc": {
+        "type": "architecture",
+        "autoLayoutApplied": true,
+        "nodes": [
+          {
+            "id": "caller",
+            "label": "Order Caller\nSubmits orders, receives fills",
+            "files": [],
+            "group": "entry",
+            "x": 42,
+            "y": 257,
+            "step": 1
+          },
+          {
+            "id": "api",
+            "label": "Engine Interface\nHandles add, cancel, amend",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "entry",
+            "x": 644,
+            "y": 289,
+            "step": 2
+          },
+          {
+            "id": "match",
+            "label": "Matcher\nFills by price-time priority",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "ops",
+            "x": 2112,
+            "y": 177.5,
+            "step": 3
+          },
+          {
+            "id": "rest",
+            "label": "Order Resting\nAppends remainder to queue",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "ops",
+            "x": 2096,
+            "y": 335.75,
+            "step": 6
+          },
+          {
+            "id": "remove",
+            "label": "Order Removal\nRemoves cancelled or repriced orders",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "ops",
+            "x": 1346,
+            "y": 258.25,
+            "step": 8
+          },
+          {
+            "id": "merge",
+            "label": "Deferred Node Merger\nCompacts sparse nodes later",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "ops",
+            "x": 2082,
+            "y": 518,
+            "step": 9
+          },
+          {
+            "id": "ladder",
+            "label": "Price Ladder\nLevel totals and occupancy bitmap",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "state",
+            "x": 2796,
+            "y": 81.75,
+            "step": 4
+          },
+          {
+            "id": "nodes",
+            "label": "Order Node Pool\nQueues running totals and tags",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "state",
+            "x": 2796,
+            "y": 413.25,
+            "step": 5
+          },
+          {
+            "id": "ids",
+            "label": "Order ID Tables\nMap order IDs and locations",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "state",
+            "x": 2798,
+            "y": 734.25,
+            "step": 7
+          },
+          {
+            "id": "mem",
+            "label": "Huge Page Memory\nDefault allocator for large tables",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "memory",
+            "x": 2082,
+            "y": 710.5,
+            "step": 10
+          }
+        ],
+        "edges": [
+          {
+            "from": "caller",
+            "to": "api",
+            "label": "sends order requests",
+            "vertices": [
+              {
+                "x": 531,
+                "y": 327
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.501404860014481,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          },
+          {
+            "from": "api",
+            "to": "match",
+            "label": "sends crossing orders",
+            "vertices": [
+              {
+                "x": 1046,
+                "y": 198.75
+              },
+              {
+                "x": 1183,
+                "y": 198.75
+              },
+              {
+                "x": 1320,
+                "y": 198.75
+              },
+              {
+                "x": 1536,
+                "y": 198.75
+              },
+              {
+                "x": 1891,
+                "y": 198.75
+              },
+              {
+                "x": 2056,
+                "y": 198.75
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.5359969455989205,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          },
+          {
+            "from": "api",
+            "to": "rest",
+            "label": "rests unfilled remainder",
+            "vertices": [
+              {
+                "x": 1046,
+                "y": 373.75
+              },
+              {
+                "x": 1183,
+                "y": 373.75
+              },
+              {
+                "x": 1320,
+                "y": 373.75
+              },
+              {
+                "x": 1536,
+                "y": 373.75
+              },
+              {
+                "x": 1891,
+                "y": 373.75
+              },
+              {
+                "x": 2056,
+                "y": 373.75
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.486708542559037,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          },
+          {
+            "from": "api",
+            "to": "remove",
+            "label": "requests cancel or replace",
+            "vertices": [
+              {
+                "x": 1046,
+                "y": 296.25
+              },
+              {
+                "x": 1183,
+                "y": 296.25
+              },
+              {
+                "x": 1320,
+                "y": 296.25
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.5004092401684145,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          },
+          {
+            "from": "ids",
+            "to": "api",
+            "label": "resolves handle location",
+            "vertices": [
+              {
+                "x": 2770,
+                "y": 857.75
+              },
+              {
+                "x": 2629,
+                "y": 857.75
+              },
+              {
+                "x": 2488,
+                "y": 857.75
+              },
+              {
+                "x": 2272,
+                "y": 857.75
+              },
+              {
+                "x": 2056,
+                "y": 857.75
+              },
+              {
+                "x": 1891,
+                "y": 857.75
+              },
+              {
+                "x": 1536,
+                "y": 857.75
+              },
+              {
+                "x": 1320,
+                "y": 857.75
+              },
+              {
+                "x": 1183,
+                "y": 857.75
+              },
+              {
+                "x": 1046,
+                "y": 857.75
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.42278057656053813,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          },
+          {
+            "from": "match",
+            "to": "caller",
+            "label": "reports fills via callback",
+            "vertices": [
+              {
+                "x": 2056,
+                "y": 232.25
+              },
+              {
+                "x": 1891,
+                "y": 232.25
+              },
+              {
+                "x": 1536,
+                "y": 232.25
+              },
+              {
+                "x": 1320,
+                "y": 232.25
+              },
+              {
+                "x": 1183,
+                "y": 232.25
+              },
+              {
+                "x": 1046,
+                "y": 232.25
+              },
+              {
+                "x": 832,
+                "y": 232.25
+              },
+              {
+                "x": 531,
+                "y": 232.25
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.5457855951051002,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          },
+          {
+            "from": "ladder",
+            "to": "match",
+            "label": "supplies best level",
+            "vertices": [
+              {
+                "x": 2770,
+                "y": 195.5
+              },
+              {
+                "x": 2629,
+                "y": 195.5
+              },
+              {
+                "x": 2488,
+                "y": 195.5
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.5639289564449652,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          },
+          {
+            "from": "match",
+            "to": "ladder",
+            "label": "reduces level totals",
+            "vertices": [
+              {
+                "x": 2488,
+                "y": 56
+              },
+              {
+                "x": 2629,
+                "y": 56
+              },
+              {
+                "x": 2770,
+                "y": 56
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.5983276741174346,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          },
+          {
+            "from": "match",
+            "to": "nodes",
+            "label": "consumes resting quantity",
+            "vertices": [
+              {
+                "x": 2488,
+                "y": 283
+              },
+              {
+                "x": 2629,
+                "y": 283
+              },
+              {
+                "x": 2770,
+                "y": 283
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.40465224689964313,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          },
+          {
+            "from": "rest",
+            "to": "nodes",
+            "label": "appends order",
+            "vertices": [
+              {
+                "x": 2488,
+                "y": 373.75
+              },
+              {
+                "x": 2629,
+                "y": 373.75
+              },
+              {
+                "x": 2770,
+                "y": 373.75
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.412336296323687,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          },
+          {
+            "from": "rest",
+            "to": "ladder",
+            "label": "adds total, marks occupancy",
+            "vertices": [
+              {
+                "x": 2488,
+                "y": 103
+              },
+              {
+                "x": 2629,
+                "y": 103
+              },
+              {
+                "x": 2770,
+                "y": 103
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.7242124238389457,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          },
+          {
+            "from": "rest",
+            "to": "ids",
+            "label": "records ID and location",
+            "vertices": [
+              {
+                "x": 2488,
+                "y": 565.75
+              },
+              {
+                "x": 2629,
+                "y": 653.25
+              },
+              {
+                "x": 2770,
+                "y": 653.25
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.5628943031517656,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          },
+          {
+            "from": "remove",
+            "to": "nodes",
+            "label": "compresses out slot",
+            "vertices": [
+              {
+                "x": 1891,
+                "y": 451.25
+              },
+              {
+                "x": 2056,
+                "y": 451.25
+              },
+              {
+                "x": 2272,
+                "y": 451.25
+              },
+              {
+                "x": 2488,
+                "y": 451.25
+              },
+              {
+                "x": 2629,
+                "y": 451.25
+              },
+              {
+                "x": 2770,
+                "y": 451.25
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.562383887153076,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          },
+          {
+            "from": "remove",
+            "to": "ladder",
+            "label": "subtracts quantity",
+            "vertices": [
+              {
+                "x": 1891,
+                "y": 136.5
+              },
+              {
+                "x": 2056,
+                "y": 136.5
+              },
+              {
+                "x": 2272,
+                "y": 136.5
+              },
+              {
+                "x": 2488,
+                "y": 136.5
+              },
+              {
+                "x": 2629,
+                "y": 136.5
+              },
+              {
+                "x": 2770,
+                "y": 136.5
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.5639098418365516,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          },
+          {
+            "from": "remove",
+            "to": "merge",
+            "label": "queues sparse nodes, ticks merges",
+            "vertices": [
+              {
+                "x": 1891,
+                "y": 556
+              },
+              {
+                "x": 2056,
+                "y": 556
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.6628590319389647,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          },
+          {
+            "from": "merge",
+            "to": "nodes",
+            "label": "moves orders, frees node",
+            "vertices": [
+              {
+                "x": 2488,
+                "y": 506.75
+              },
+              {
+                "x": 2629,
+                "y": 506.75
+              },
+              {
+                "x": 2770,
+                "y": 506.75
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.4755364564265838,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          },
+          {
+            "from": "merge",
+            "to": "ids",
+            "label": "repoints moved orders",
+            "vertices": [
+              {
+                "x": 2488,
+                "y": 599.25
+              },
+              {
+                "x": 2629,
+                "y": 700.25
+              },
+              {
+                "x": 2770,
+                "y": 700.25
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.44613795237251713,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          },
+          {
+            "from": "mem",
+            "to": "nodes",
+            "label": "allocates pool",
+            "vertices": [
+              {
+                "x": 2488,
+                "y": 713.25
+              },
+              {
+                "x": 2629,
+                "y": 606.25
+              },
+              {
+                "x": 2770,
+                "y": 606.25
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.37309456767274546,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          },
+          {
+            "from": "mem",
+            "to": "ids",
+            "label": "allocates tables",
+            "vertices": [
+              {
+                "x": 2488,
+                "y": 795.75
+              },
+              {
+                "x": 2629,
+                "y": 795.75
+              },
+              {
+                "x": 2770,
+                "y": 795.75
+              }
+            ],
+            "labelPosition": {
+              "distance": 0.5213896590413543,
+              "offset": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          }
+        ],
+        "groups": [
+          {
+            "id": "entry",
+            "label": "Order Entry",
+            "labelPosition": {
+              "x": 14,
+              "y": 6
+            }
+          },
+          {
+            "id": "ops",
+            "label": "Order Book Operations",
+            "labelPosition": {
+              "x": 12,
+              "y": 7
+            }
+          },
+          {
+            "id": "state",
+            "label": "Book State",
+            "labelPosition": {
+              "x": 14,
+              "y": 6
+            }
+          },
+          {
+            "id": "memory",
+            "label": "Memory Provisioning",
+            "labelPosition": {
+              "x": 14,
+              "y": 6
+            }
+          }
+        ],
+        "comments": {
+          "__diagram__": [
+            {
+              "id": "tour-architecture-__diagram__",
+              "text": "Shows which part does what and what each one changes. Follow a new order (matcher, then resting), then a removal (removal, then merger). One limit the diagram omits: if no space is left for a remainder, the engine reports it as rejected and does not queue it.",
+              "ts": 0
+            }
+          ],
+          "caller": [
+            {
+              "id": "tour-architecture-caller",
+              "text": "Your program. It sends requests and is told about each trade as it happens.",
+              "ts": 0
+            }
+          ],
+          "api": [
+            {
+              "id": "tour-architecture-api",
+              "text": "The front door for add, cancel and amend. It decides which internal work each request needs.",
+              "ts": 0
+            }
+          ],
+          "match": [
+            {
+              "id": "tour-architecture-match",
+              "text": "Trades an incoming order while the best opposite price is acceptable. Each trade happens at the waiting order's price.",
+              "ts": 0
+            }
+          ],
+          "ladder": [
+            {
+              "id": "tour-architecture-ladder",
+              "text": "Records the total quantity at each price and marks which prices are occupied. The matcher reads the marks to jump to the best price.",
+              "ts": 0
+            }
+          ],
+          "nodes": [
+            {
+              "id": "tour-architecture-nodes",
+              "text": "Stores each price's queue as a chain of nodes holding up to 16 orders each. A node keeps running totals (sizes 5, 3, 10 are stored as 5, 8, 18) and a small fixed tag per order, so an order can move up without losing its identity.",
+              "ts": 0
+            }
+          ],
+          "rest": [
+            {
+              "id": "tour-architecture-rest",
+              "text": "Queues whatever part of an order did not trade, at the back of its price. It uses space in the last node if the order fits, and otherwise starts a new node.",
+              "ts": 0
+            }
+          ],
+          "ids": [
+            {
+              "id": "tour-architecture-ids",
+              "text": "Keeps two records: where each handle's order currently sits, and which caller order number belongs to each queue entry. Anything that moves an order must update the first.",
+              "ts": 0
+            }
+          ],
+          "remove": [
+            {
+              "id": "tour-architecture-remove",
+              "text": "Takes a cancelled or re-priced order out of its queue. Later orders keep their relative order.",
+              "ts": 0
+            }
+          ],
+          "merge": [
+            {
+              "id": "tour-architecture-merge",
+              "text": "Cancellations leave nodes part empty. The merger folds such a node into a neighbour a few cancellations later, to save memory.",
+              "ts": 0
+            }
+          ],
+          "mem": [
+            {
+              "id": "tour-architecture-mem",
+              "text": "The default supplier of the large storage areas. It affects speed and memory use, not trading behaviour.",
+              "ts": 0
+            }
+          ],
+          "entry": [
+            {
+              "id": "tour-architecture-entry",
+              "text": "Where requests arrive and results leave.",
+              "ts": 0
+            }
+          ],
+          "ops": [
+            {
+              "id": "tour-architecture-ops",
+              "text": "The work that changes the book (the record of waiting orders): trade, queue, remove and tidy.",
+              "ts": 0
+            }
+          ],
+          "state": [
+            {
+              "id": "tour-architecture-state",
+              "text": "The records those operations share.",
+              "ts": 0
+            }
+          ],
+          "memory": [
+            {
+              "id": "tour-architecture-memory",
+              "text": "Where the large storage areas come from.",
+              "ts": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "order-entry-and-resting",
+      "name": "Order Entry And Resting",
+      "type": "flow",
+      "origin": "llm",
+      "generation": {
+        "focus": "Order Entry And Resting — How add() validates an order, checks the opposite book for a crossable price, matches, then rests or drops the remainder (IOC), including joining the tail node or allocating a new or wide node, tail cache, occupancy bit and handle creation."
+      },
+      "doc": {
+        "type": "flow",
+        "nodes": [
+          {
+            "id": "check",
+            "label": "Assert order preconditions in add()",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "entry",
+            "x": 553,
+            "y": 26,
+            "step": 1
+          },
+          {
+            "id": "cross",
+            "label": "Best opposite level within price limit?",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "entry",
+            "x": 537,
+            "y": 134,
+            "shape": "decision",
+            "step": 2
+          },
+          {
+            "id": "match",
+            "label": "match() fills in price-time priority",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "matching",
+            "x": 673.5,
+            "y": 321,
+            "step": 3
+          },
+          {
+            "id": "rem",
+            "label": "Remainder left and tif is rest?",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "matching",
+            "x": 569,
+            "y": 456,
+            "shape": "decision",
+            "step": 4
+          },
+          {
+            "id": "level",
+            "label": "rest_order(): add quantity to level totals",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "placement",
+            "x": 1035.5,
+            "y": 643,
+            "step": 5
+          },
+          {
+            "id": "fit",
+            "label": "Order fits in existing tail node?",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "placement",
+            "x": 1071.5,
+            "y": 751,
+            "shape": "decision",
+            "step": 6
+          },
+          {
+            "id": "join",
+            "label": "Join tail: write slot, ID, tail cache",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "placement",
+            "x": 1176.5,
+            "y": 912,
+            "step": 7
+          },
+          {
+            "id": "alloc",
+            "label": "alloc_node(): take free or fresh node",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "newnode",
+            "x": 418,
+            "y": 912,
+            "step": 8
+          },
+          {
+            "id": "wide",
+            "label": "Quantity above 65,535 lots?",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "newnode",
+            "x": 458,
+            "y": 1046,
+            "shape": "decision",
+            "step": 9
+          },
+          {
+            "id": "widen",
+            "label": "Set up single-order wide node",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "newnode",
+            "x": 300,
+            "y": 1181,
+            "step": 10
+          },
+          {
+            "id": "narrow",
+            "label": "Set up normal node using tag 0",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "newnode",
+            "x": 596,
+            "y": 1181,
+            "step": 11
+          },
+          {
+            "id": "link",
+            "label": "Link as tail, write ID and cache",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "newnode",
+            "x": 438,
+            "y": 1289,
+            "step": 12
+          },
+          {
+            "id": "handle",
+            "label": "make_handle(): order ID or packed location",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "finish",
+            "x": 689.5,
+            "y": 1476,
+            "step": 13
+          },
+          {
+            "id": "ret",
+            "label": "Return handle, filled and remaining",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "finish",
+            "x": 553,
+            "y": 1611,
+            "step": 14
+          }
+        ],
+        "edges": [
+          {
+            "from": "check",
+            "to": "cross"
+          },
+          {
+            "from": "cross",
+            "to": "match",
+            "label": "yes"
+          },
+          {
+            "from": "cross",
+            "to": "rem",
+            "label": "no, filled = 0"
+          },
+          {
+            "from": "match",
+            "to": "rem",
+            "label": "filled quantity"
+          },
+          {
+            "from": "rem",
+            "to": "level",
+            "label": "yes"
+          },
+          {
+            "from": "rem",
+            "to": "ret",
+            "label": "no: fully filled or IOC drop"
+          },
+          {
+            "from": "level",
+            "to": "fit"
+          },
+          {
+            "from": "fit",
+            "to": "join",
+            "label": "yes: free slot, total fits"
+          },
+          {
+            "from": "fit",
+            "to": "alloc",
+            "label": "no tail, full, or oversize"
+          },
+          {
+            "from": "alloc",
+            "to": "wide"
+          },
+          {
+            "from": "wide",
+            "to": "widen",
+            "label": "yes"
+          },
+          {
+            "from": "wide",
+            "to": "narrow",
+            "label": "no"
+          },
+          {
+            "from": "widen",
+            "to": "link"
+          },
+          {
+            "from": "narrow",
+            "to": "link"
+          },
+          {
+            "from": "link",
+            "to": "handle",
+            "label": "empty level: set head, occupancy bit"
+          },
+          {
+            "from": "join",
+            "to": "handle"
+          },
+          {
+            "from": "handle",
+            "to": "ret",
+            "label": "resting handle"
+          }
+        ],
+        "groups": [
+          {
+            "id": "entry",
+            "label": "Order Entry"
+          },
+          {
+            "id": "matching",
+            "label": "Matching"
+          },
+          {
+            "id": "placement",
+            "label": "Resting at Price Level"
+          },
+          {
+            "id": "newnode",
+            "label": "New Node"
+          },
+          {
+            "id": "finish",
+            "label": "Handle and Result"
+          }
+        ],
+        "comments": {
+          "__diagram__": [
+            {
+              "id": "tour-order-entry-and-resting-__diagram__",
+              "text": "What happens to a new order: trade what can trade, then queue or drop the rest. The diagram omits one outcome: before changing anything for the remainder, the engine checks for free space, and if there is none it reports the remainder as rejected. Trades already made stand.",
+              "ts": 0
+            }
+          ],
+          "check": [
+            {
+              "id": "tour-order-entry-and-resting-check",
+              "text": "Checks that the caller passed a valid instrument, price and quantity. These checks stop the program in test builds and can be switched off in release builds.",
+              "ts": 0
+            }
+          ],
+          "cross": [
+            {
+              "id": "tour-order-entry-and-resting-cross",
+              "text": "Asks whether the best price on the other side is acceptable to this order. If not, there is nothing to trade.",
+              "ts": 0
+            }
+          ],
+          "match": [
+            {
+              "id": "tour-order-entry-and-resting-match",
+              "text": "Trades against waiting orders, best price first and oldest first. The Price-Time Matching flow shows the detail.",
+              "ts": 0
+            }
+          ],
+          "rem": [
+            {
+              "id": "tour-order-entry-and-resting-rem",
+              "text": "Decides the fate of any untraded quantity. It waits in the book unless the caller asked for immediate-or-cancel, which means drop whatever cannot trade now.",
+              "ts": 0
+            }
+          ],
+          "level": [
+            {
+              "id": "tour-order-entry-and-resting-level",
+              "text": "Adds the remainder to the total waiting at its price. The code first confirms that the order can be stored, so a rejected order leaves the totals untouched.",
+              "ts": 0
+            }
+          ],
+          "fit": [
+            {
+              "id": "tour-order-entry-and-resting-fit",
+              "text": "Checks whether the last node at this price can take the order. It needs a free place, and the node's combined quantity must stay within 65,535 lots (units of quantity).",
+              "ts": 0
+            }
+          ],
+          "join": [
+            {
+              "id": "tour-order-entry-and-resting-join",
+              "text": "Appends the order to that last node. This is the cheap, usual path for a queue with room.",
+              "ts": 0
+            }
+          ],
+          "alloc": [
+            {
+              "id": "tour-order-entry-and-resting-alloc",
+              "text": "Gets an empty node, reusing a freed one when possible.",
+              "ts": 0
+            }
+          ],
+          "wide": [
+            {
+              "id": "tour-order-entry-and-resting-wide",
+              "text": "Checks whether the order alone exceeds 65,535 lots, too large for a normal node's totals.",
+              "ts": 0
+            }
+          ],
+          "widen": [
+            {
+              "id": "tour-order-entry-and-resting-widen",
+              "text": "Gives a very large order a whole node to itself.",
+              "ts": 0
+            }
+          ],
+          "narrow": [
+            {
+              "id": "tour-order-entry-and-resting-narrow",
+              "text": "Starts an ordinary node with this order first in it. Later orders can join.",
+              "ts": 0
+            }
+          ],
+          "link": [
+            {
+              "id": "tour-order-entry-and-resting-link",
+              "text": "Attaches the new node to the back of the price's queue. If the price was empty, it also marks the price as occupied.",
+              "ts": 0
+            }
+          ],
+          "handle": [
+            {
+              "id": "tour-order-entry-and-resting-handle",
+              "text": "Creates the ticket for later cancel or amend and records where the order sits. The ticket is the engine's number, not the caller's order number; with the lookup table switched off, the handle is the position itself.",
+              "ts": 0
+            }
+          ],
+          "ret": [
+            {
+              "id": "tour-order-entry-and-resting-ret",
+              "text": "Tells the caller how much traded, how much remains, whether it was rejected and, if it is waiting, its handle.",
+              "ts": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "price-time-matching",
+      "name": "Price-Time Matching",
+      "type": "flow",
+      "origin": "llm",
+      "generation": {
+        "focus": "Price-Time Matching — How match() walks best levels up to the limit price and fills head-node orders fully or partially (including wide orders), reporting each fill, updating running totals and freeing emptied nodes."
+      },
+      "doc": {
+        "type": "flow",
+        "nodes": [
+          {
+            "id": "gate",
+            "label": "Opposite best within limit price?",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "entry",
+            "x": 982,
+            "y": 26,
+            "shape": "decision",
+            "step": 1
+          },
+          {
+            "id": "loop",
+            "label": "Quantity still remaining?",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "walk",
+            "x": 871.5,
+            "y": 213,
+            "shape": "decision",
+            "step": 2
+          },
+          {
+            "id": "best",
+            "label": "best_level exists and within limit?",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "walk",
+            "x": 875.5,
+            "y": 348,
+            "shape": "decision",
+            "step": 3
+          },
+          {
+            "id": "wide",
+            "label": "Level's head node is wide?",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "walk",
+            "x": 640,
+            "y": 483,
+            "shape": "decision",
+            "step": 4
+          },
+          {
+            "id": "wfill",
+            "label": "Report fill of wide order, reduce totals",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "fill",
+            "x": 758,
+            "y": 670,
+            "step": 5
+          },
+          {
+            "id": "fits",
+            "label": "Remaining covers whole node total?",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "fill",
+            "x": 422,
+            "y": 670,
+            "shape": "decision",
+            "step": 8
+          },
+          {
+            "id": "wdone",
+            "label": "Wide order fully taken?",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "fill",
+            "x": 715,
+            "y": 815,
+            "shape": "decision",
+            "step": 6
+          },
+          {
+            "id": "sweep",
+            "label": "Fill every order, subtract node total",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "fill",
+            "x": 299,
+            "y": 815,
+            "step": 9
+          },
+          {
+            "id": "partial",
+            "label": "Fill head orders, last possibly partially; drop_first_k_slots, update totals",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "fill",
+            "x": 963,
+            "y": 805,
+            "step": 10
+          },
+          {
+            "id": "shrink",
+            "label": "set_wide_qty keeps reduced order wide",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "settle",
+            "x": 50,
+            "y": 1012,
+            "step": 7
+          },
+          {
+            "id": "drop",
+            "label": "drop_node unlinks and frees emptied node",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "settle",
+            "x": 479,
+            "y": 1012,
+            "step": 11
+          },
+          {
+            "id": "ret",
+            "label": "Return filled quantity to add()",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "settle",
+            "x": 1406,
+            "y": 1012,
+            "step": 12
+          }
+        ],
+        "edges": [
+          {
+            "from": "gate",
+            "to": "loop",
+            "label": "yes: call match()"
+          },
+          {
+            "from": "gate",
+            "to": "ret",
+            "label": "no: filled = 0"
+          },
+          {
+            "from": "loop",
+            "to": "best",
+            "label": "yes"
+          },
+          {
+            "from": "loop",
+            "to": "ret",
+            "label": "no"
+          },
+          {
+            "from": "best",
+            "to": "wide",
+            "label": "yes: read level head"
+          },
+          {
+            "from": "best",
+            "to": "ret",
+            "label": "no: empty or past limit"
+          },
+          {
+            "from": "wide",
+            "to": "wfill",
+            "label": "yes"
+          },
+          {
+            "from": "wide",
+            "to": "fits",
+            "label": "no"
+          },
+          {
+            "from": "wfill",
+            "to": "wdone"
+          },
+          {
+            "from": "wdone",
+            "to": "drop",
+            "label": "yes"
+          },
+          {
+            "from": "wdone",
+            "to": "shrink",
+            "label": "no"
+          },
+          {
+            "from": "fits",
+            "to": "sweep",
+            "label": "yes"
+          },
+          {
+            "from": "fits",
+            "to": "partial",
+            "label": "no"
+          },
+          {
+            "from": "sweep",
+            "to": "drop"
+          },
+          {
+            "from": "drop",
+            "to": "loop",
+            "label": "next head or level"
+          },
+          {
+            "from": "shrink",
+            "to": "loop",
+            "label": "continue"
+          },
+          {
+            "from": "partial",
+            "to": "ret",
+            "label": "remaining = 0, loop ends"
+          }
+        ],
+        "groups": [
+          {
+            "id": "entry",
+            "label": "Crossing Check"
+          },
+          {
+            "id": "walk",
+            "label": "Walk Best Levels"
+          },
+          {
+            "id": "fill",
+            "label": "Fill Head Node"
+          },
+          {
+            "id": "settle",
+            "label": "Settle and Return"
+          }
+        ],
+        "comments": {
+          "__diagram__": [
+            {
+              "id": "tour-price-time-matching-__diagram__",
+              "text": "How an incoming order trades: best price first, oldest order first, one node at a time. It stops when the order is filled, the other side is empty or the next price is unacceptable.",
+              "ts": 0
+            }
+          ],
+          "gate": [
+            {
+              "id": "tour-price-time-matching-gate",
+              "text": "Skips matching entirely when the best opposite price is not acceptable.",
+              "ts": 0
+            }
+          ],
+          "loop": [
+            {
+              "id": "tour-price-time-matching-loop",
+              "text": "Keeps going while the incoming order still has quantity to trade.",
+              "ts": 0
+            }
+          ],
+          "best": [
+            {
+              "id": "tour-price-time-matching-best",
+              "text": "Finds the best occupied price again, because the previous pass may have emptied one. It stops if there is none within the incoming order's limit.",
+              "ts": 0
+            }
+          ],
+          "wide": [
+            {
+              "id": "tour-price-time-matching-wide",
+              "text": "Looks at the oldest node at that price. A very large order alone in its node is handled separately.",
+              "ts": 0
+            }
+          ],
+          "wfill": [
+            {
+              "id": "tour-price-time-matching-wfill",
+              "text": "Trades with the large order, up to the incoming quantity, and reports the trade.",
+              "ts": 0
+            }
+          ],
+          "wdone": [
+            {
+              "id": "tour-price-time-matching-wdone",
+              "text": "Checks whether the large order is now used up.",
+              "ts": 0
+            }
+          ],
+          "shrink": [
+            {
+              "id": "tour-price-time-matching-shrink",
+              "text": "Keeps a partly traded large order in place with a smaller quantity, so it keeps its turn.",
+              "ts": 0
+            }
+          ],
+          "fits": [
+            {
+              "id": "tour-price-time-matching-fits",
+              "text": "Checks whether the incoming order can take everything in the node. The node's running total answers this in one comparison.",
+              "ts": 0
+            }
+          ],
+          "sweep": [
+            {
+              "id": "tour-price-time-matching-sweep",
+              "text": "Fills every order in the node, oldest first, reporting each one and freeing its handle.",
+              "ts": 0
+            }
+          ],
+          "partial": [
+            {
+              "id": "tour-price-time-matching-partial",
+              "text": "Fills the front orders and possibly part of the next, which keeps its place with the rest. The incoming order is then fully filled.",
+              "ts": 0
+            }
+          ],
+          "drop": [
+            {
+              "id": "tour-price-time-matching-drop",
+              "text": "Removes the used-up node. A price with no nodes left is marked empty.",
+              "ts": 0
+            }
+          ],
+          "ret": [
+            {
+              "id": "tour-price-time-matching-ret",
+              "text": "Reports the total traded, so the remainder can be queued or dropped.",
+              "ts": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "order-cancellation",
+      "name": "Order Cancellation",
+      "type": "flow",
+      "origin": "llm",
+      "generation": {
+        "focus": "Order Cancellation — How cancel() resolves a handle to node and tag, removes the order by compressing totals and tags (or dropping a wide node), updates level state, frees empty nodes and schedules a merge."
+      },
+      "doc": {
+        "type": "flow",
+        "nodes": [
+          {
+            "id": "tick",
+            "label": "Run due merge, if node still qualifies",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "entry",
+            "x": 452,
+            "y": 26,
+            "step": 1
+          },
+          {
+            "id": "resolve",
+            "label": "Resolve handle to node and tag",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "entry",
+            "x": 309.5,
+            "y": 134,
+            "step": 2
+          },
+          {
+            "id": "wide",
+            "label": "Wide node?",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "remove",
+            "x": 360.5,
+            "y": 294,
+            "shape": "decision",
+            "step": 3
+          },
+          {
+            "id": "widesub",
+            "label": "Subtract whole quantity from level totals",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "remove",
+            "x": 26,
+            "y": 429,
+            "step": 4
+          },
+          {
+            "id": "compress",
+            "label": "Find tag slot, compress totals and tags",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "remove",
+            "x": 465.5,
+            "y": 429,
+            "step": 5
+          },
+          {
+            "id": "state",
+            "label": "Update count, free tags, totals, tail cache",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "state",
+            "x": 449.5,
+            "y": 589,
+            "step": 6
+          },
+          {
+            "id": "empty",
+            "label": "Was it the node's last order?",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "state",
+            "x": 505.5,
+            "y": 697,
+            "shape": "decision",
+            "step": 7
+          },
+          {
+            "id": "drop",
+            "label": "Unlink and free node, clear empty level",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "cleanup",
+            "x": 64,
+            "y": 884,
+            "step": 8
+          },
+          {
+            "id": "trigger",
+            "label": "Count now half, quarter or eighth full?",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "cleanup",
+            "x": 514,
+            "y": 884,
+            "shape": "decision",
+            "step": 9
+          },
+          {
+            "id": "park",
+            "label": "Park node in pend_ (no delay: merge now)",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "cleanup",
+            "x": 401.5,
+            "y": 1019,
+            "step": 10
+          },
+          {
+            "id": "cursor",
+            "label": "Advance pend_cursor_",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "cleanup",
+            "x": 590,
+            "y": 1127,
+            "step": 11
+          }
+        ],
+        "edges": [
+          {
+            "from": "tick",
+            "to": "resolve"
+          },
+          {
+            "from": "resolve",
+            "to": "wide"
+          },
+          {
+            "from": "wide",
+            "to": "widesub",
+            "label": "yes"
+          },
+          {
+            "from": "wide",
+            "to": "compress",
+            "label": "no"
+          },
+          {
+            "from": "widesub",
+            "to": "drop"
+          },
+          {
+            "from": "compress",
+            "to": "state"
+          },
+          {
+            "from": "state",
+            "to": "empty"
+          },
+          {
+            "from": "empty",
+            "to": "drop",
+            "label": "yes"
+          },
+          {
+            "from": "empty",
+            "to": "trigger",
+            "label": "no"
+          },
+          {
+            "from": "trigger",
+            "to": "park",
+            "label": "yes"
+          },
+          {
+            "from": "trigger",
+            "to": "cursor",
+            "label": "no"
+          },
+          {
+            "from": "drop",
+            "to": "cursor"
+          },
+          {
+            "from": "park",
+            "to": "cursor"
+          },
+          {
+            "from": "cursor",
+            "to": "tick",
+            "label": "later call: entry comes due"
+          }
+        ],
+        "groups": [
+          {
+            "id": "entry",
+            "label": "Cancel entry and handle lookup"
+          },
+          {
+            "id": "remove",
+            "label": "Order removal"
+          },
+          {
+            "id": "state",
+            "label": "Level state update"
+          },
+          {
+            "id": "cleanup",
+            "label": "Node freeing and merge scheduling"
+          }
+        ],
+        "comments": {
+          "__diagram__": [
+            {
+              "id": "tour-order-cancellation-__diagram__",
+              "text": "How a waiting order is removed, using its handle and without searching the queue. Each cancel also does one small piece of postponed tidying. A caller can optionally warn the engine of a coming cancel so it can fetch the data early; the diagram omits this.",
+              "ts": 0
+            }
+          ],
+          "tick": [
+            {
+              "id": "tour-order-cancellation-tick",
+              "text": "Performs the merge that has come due, if the node still qualifies. It runs before the lookup because a merge can move the order being cancelled.",
+              "ts": 0
+            }
+          ],
+          "resolve": [
+            {
+              "id": "tour-order-cancellation-resolve",
+              "text": "Uses the handle to find the order's node and its tag within that node. The handle must belong to an order that is still waiting.",
+              "ts": 0
+            }
+          ],
+          "wide": [
+            {
+              "id": "tour-order-cancellation-wide",
+              "text": "Checks whether this is a very large order with a node to itself.",
+              "ts": 0
+            }
+          ],
+          "widesub": [
+            {
+              "id": "tour-order-cancellation-widesub",
+              "text": "Subtracts the whole large order from the price total, ready to remove its node.",
+              "ts": 0
+            }
+          ],
+          "compress": [
+            {
+              "id": "tour-order-cancellation-compress",
+              "text": "Removes the order from the node and closes the gap. The running totals behind it drop by its size, so the queue order is preserved.",
+              "ts": 0
+            }
+          ],
+          "state": [
+            {
+              "id": "tour-order-cancellation-state",
+              "text": "Updates the node's order count, frees the tag for reuse and corrects the price total. The handle's ticket is also released once removal finishes.",
+              "ts": 0
+            }
+          ],
+          "empty": [
+            {
+              "id": "tour-order-cancellation-empty",
+              "text": "Checks whether that was the node's only order.",
+              "ts": 0
+            }
+          ],
+          "drop": [
+            {
+              "id": "tour-order-cancellation-drop",
+              "text": "Unlinks the empty node and keeps it for reuse. If it was the last at its price, the price is marked empty.",
+              "ts": 0
+            }
+          ],
+          "trigger": [
+            {
+              "id": "tour-order-cancellation-trigger",
+              "text": "Checks whether exactly 8, 4 or 2 orders remain. Only these moments prompt a merge attempt, which limits wasted effort.",
+              "ts": 0
+            }
+          ],
+          "park": [
+            {
+              "id": "tour-order-cancellation-park",
+              "text": "Notes the node for a merge about eight cancellations later and asks the processor to fetch the neighbouring data early. If the engine is configured with no delay, it merges at once.",
+              "ts": 0
+            }
+          ],
+          "cursor": [
+            {
+              "id": "tour-order-cancellation-cursor",
+              "text": "Moves the waiting list of postponed merges forward by one. Removals, not clock time, drive the delay.",
+              "ts": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "order-amendment",
+      "name": "Order Amendment",
+      "type": "flow",
+      "origin": "llm",
+      "generation": {
+        "focus": "Order Amendment — How amend() either reduces quantity in place at the same price, keeping queue priority, treats an unchanged order as a no-op, or cancels and re-adds with the same ID, which may trade."
+      },
+      "doc": {
+        "type": "flow",
+        "nodes": [
+          {
+            "id": "entry",
+            "label": "Run due merge, then resolve handle",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "lookup",
+            "x": 765.5,
+            "y": 26,
+            "step": 1
+          },
+          {
+            "id": "read",
+            "label": "Read side, price and current quantity",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "lookup",
+            "x": 753.5,
+            "y": 134,
+            "step": 2
+          },
+          {
+            "id": "price",
+            "label": "Same price?",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "decide",
+            "x": 832.5,
+            "y": 294,
+            "shape": "decision",
+            "step": 3
+          },
+          {
+            "id": "qty",
+            "label": "New quantity versus current?",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "decide",
+            "x": 406,
+            "y": 429,
+            "shape": "decision",
+            "step": 4
+          },
+          {
+            "id": "noop",
+            "label": "Return same handle, order unchanged",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "keep",
+            "x": 26,
+            "y": 616,
+            "step": 5
+          },
+          {
+            "id": "reduce",
+            "label": "Reduce totals in place, return handle",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "keep",
+            "x": 370,
+            "y": 616,
+            "step": 6
+          },
+          {
+            "id": "cancel",
+            "label": "Save order ID, then cancel order",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "replace",
+            "x": 989.5,
+            "y": 616,
+            "step": 7
+          },
+          {
+            "id": "cross",
+            "label": "Opposite price crosses new price?",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "replace",
+            "x": 985.5,
+            "y": 777,
+            "shape": "decision",
+            "step": 8
+          },
+          {
+            "id": "match",
+            "label": "Match in price-time priority",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "replace",
+            "x": 924.5,
+            "y": 912,
+            "step": 9
+          },
+          {
+            "id": "left",
+            "label": "Quantity remaining?",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "replace",
+            "x": 960.5,
+            "y": 1047,
+            "shape": "decision",
+            "step": 10
+          },
+          {
+            "id": "rest",
+            "label": "Rest remainder at back of queue",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "replace",
+            "x": 794,
+            "y": 1182,
+            "step": 11
+          },
+          {
+            "id": "result",
+            "label": "Return resting handle, filled and remaining",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "replace",
+            "x": 864.5,
+            "y": 1290,
+            "step": 12
+          }
+        ],
+        "edges": [
+          {
+            "from": "entry",
+            "to": "read"
+          },
+          {
+            "from": "read",
+            "to": "price"
+          },
+          {
+            "from": "price",
+            "to": "qty",
+            "label": "yes"
+          },
+          {
+            "from": "price",
+            "to": "cancel",
+            "label": "no"
+          },
+          {
+            "from": "qty",
+            "to": "noop",
+            "label": "equal"
+          },
+          {
+            "from": "qty",
+            "to": "reduce",
+            "label": "lower"
+          },
+          {
+            "from": "qty",
+            "to": "cancel",
+            "label": "higher"
+          },
+          {
+            "from": "cancel",
+            "to": "cross",
+            "label": "add with same ID"
+          },
+          {
+            "from": "cross",
+            "to": "match",
+            "label": "yes"
+          },
+          {
+            "from": "cross",
+            "to": "rest",
+            "label": "no"
+          },
+          {
+            "from": "match",
+            "to": "left"
+          },
+          {
+            "from": "left",
+            "to": "rest",
+            "label": "yes"
+          },
+          {
+            "from": "left",
+            "to": "result",
+            "label": "no, fully filled"
+          },
+          {
+            "from": "rest",
+            "to": "result"
+          }
+        ],
+        "groups": [
+          {
+            "id": "lookup",
+            "label": "Locate Order"
+          },
+          {
+            "id": "decide",
+            "label": "Classify Amendment"
+          },
+          {
+            "id": "keep",
+            "label": "Keep Queue Priority"
+          },
+          {
+            "id": "replace",
+            "label": "Cancel and Re-add"
+          }
+        ],
+        "comments": {
+          "__diagram__": [
+            {
+              "id": "tour-order-amendment-__diagram__",
+              "text": "Changing an order has two outcomes. Reducing the quantity at the same price keeps its place in the queue; raising the quantity or changing the price sends it to the back.",
+              "ts": 0
+            }
+          ],
+          "entry": [
+            {
+              "id": "tour-order-amendment-entry",
+              "text": "Does any merge that is due, then finds the order from its handle.",
+              "ts": 0
+            }
+          ],
+          "read": [
+            {
+              "id": "tour-order-amendment-read",
+              "text": "Reads the order's current side, price and remaining quantity, to compare with the request.",
+              "ts": 0
+            }
+          ],
+          "price": [
+            {
+              "id": "tour-order-amendment-price",
+              "text": "A changed price always means leaving the current queue.",
+              "ts": 0
+            }
+          ],
+          "qty": [
+            {
+              "id": "tour-order-amendment-qty",
+              "text": "At the same price, the new quantity decides: equal, lower or higher.",
+              "ts": 0
+            }
+          ],
+          "noop": [
+            {
+              "id": "tour-order-amendment-noop",
+              "text": "Nothing changes, and the caller gets the same handle back.",
+              "ts": 0
+            }
+          ],
+          "reduce": [
+            {
+              "id": "tour-order-amendment-reduce",
+              "text": "Shrinks the order where it sits. It keeps its turn and its handle.",
+              "ts": 0
+            }
+          ],
+          "cancel": [
+            {
+              "id": "tour-order-amendment-cancel",
+              "text": "Notes the caller's order number, then removes the order. The engine holds on to its ticket for reuse.",
+              "ts": 0
+            }
+          ],
+          "cross": [
+            {
+              "id": "tour-order-amendment-cross",
+              "text": "Treats the changed order as a new arrival: it may now be able to trade.",
+              "ts": 0
+            }
+          ],
+          "match": [
+            {
+              "id": "tour-order-amendment-match",
+              "text": "Trades the changed order under the usual price and time rules.",
+              "ts": 0
+            }
+          ],
+          "left": [
+            {
+              "id": "tour-order-amendment-left",
+              "text": "Checks whether anything remains after trading.",
+              "ts": 0
+            }
+          ],
+          "rest": [
+            {
+              "id": "tour-order-amendment-rest",
+              "text": "Queues the remainder at the back of its price. If no space is free, it is rejected, and the original order is already gone.",
+              "ts": 0
+            }
+          ],
+          "result": [
+            {
+              "id": "tour-order-amendment-result",
+              "text": "Reports what traded and what remains. A re-queued order keeps its old handle; a fully filled or rejected one returns none.",
+              "ts": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "deferred-node-merging",
+      "name": "Deferred Node Merging",
+      "type": "flow",
+      "origin": "llm",
+      "generation": {
+        "focus": "Deferred Node Merging — How sparse nodes are queued in a ring at occupancy thresholds, later rechecked and merged into the previous or next node, relocating orders in the ID table and recycling the freed node."
+      },
+      "doc": {
+        "type": "flow",
+        "nodes": [
+          {
+            "id": "remove",
+            "label": "Remove cancelled order from its node",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "queue",
+            "x": 521,
+            "y": 26,
+            "step": 1
+          },
+          {
+            "id": "trig",
+            "label": "Exactly 8, 4 or 2 orders left?",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "queue",
+            "x": 545,
+            "y": 134,
+            "shape": "decision",
+            "step": 2
+          },
+          {
+            "id": "enq",
+            "label": "Write node index into pending ring",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "queue",
+            "x": 432.5,
+            "y": 269,
+            "step": 3
+          },
+          {
+            "id": "adv",
+            "label": "Advance ring cursor",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "queue",
+            "x": 589,
+            "y": 377,
+            "step": 4
+          },
+          {
+            "id": "take",
+            "label": "Later cancel or amend empties due slot",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "recheck",
+            "x": 513,
+            "y": 564,
+            "step": 5
+          },
+          {
+            "id": "elig",
+            "label": "Node live, not wide, at most half full?",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "recheck",
+            "x": 509,
+            "y": 672,
+            "shape": "decision",
+            "step": 6
+          },
+          {
+            "id": "pfit",
+            "label": "Previous node can absorb it?",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "merge",
+            "x": 428.5,
+            "y": 859,
+            "shape": "decision",
+            "step": 7
+          },
+          {
+            "id": "nfit",
+            "label": "Next node can absorb it?",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "merge",
+            "x": 638.5,
+            "y": 994,
+            "shape": "decision",
+            "step": 8
+          },
+          {
+            "id": "mprev",
+            "label": "Append orders to previous, update ID table",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "merge",
+            "x": 26,
+            "y": 1129,
+            "step": 9
+          },
+          {
+            "id": "mnext",
+            "label": "Prepend orders to next, update ID table",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "merge",
+            "x": 426,
+            "y": 1129,
+            "step": 10
+          },
+          {
+            "id": "keep",
+            "label": "No merge for this entry",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "outcome",
+            "x": 919.5,
+            "y": 1289,
+            "step": 11
+          },
+          {
+            "id": "free",
+            "label": "Unlink node and push onto free list",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "outcome",
+            "x": 248,
+            "y": 1289,
+            "step": 12
+          }
+        ],
+        "edges": [
+          {
+            "from": "remove",
+            "to": "trig"
+          },
+          {
+            "from": "trig",
+            "to": "enq",
+            "label": "yes"
+          },
+          {
+            "from": "trig",
+            "to": "adv",
+            "label": "no"
+          },
+          {
+            "from": "enq",
+            "to": "adv"
+          },
+          {
+            "from": "adv",
+            "to": "take",
+            "label": "slot comes due later"
+          },
+          {
+            "from": "take",
+            "to": "elig"
+          },
+          {
+            "from": "elig",
+            "to": "pfit",
+            "label": "yes"
+          },
+          {
+            "from": "elig",
+            "to": "keep",
+            "label": "no, or slot empty"
+          },
+          {
+            "from": "pfit",
+            "to": "mprev",
+            "label": "yes: slots and totals fit"
+          },
+          {
+            "from": "pfit",
+            "to": "nfit",
+            "label": "no: missing, wide or full"
+          },
+          {
+            "from": "nfit",
+            "to": "mnext",
+            "label": "yes: slots and totals fit"
+          },
+          {
+            "from": "nfit",
+            "to": "keep",
+            "label": "no: missing, wide or full"
+          },
+          {
+            "from": "mprev",
+            "to": "free"
+          },
+          {
+            "from": "mnext",
+            "to": "free"
+          }
+        ],
+        "groups": [
+          {
+            "id": "queue",
+            "label": "Queue at occupancy threshold"
+          },
+          {
+            "id": "recheck",
+            "label": "Deferred recheck"
+          },
+          {
+            "id": "merge",
+            "label": "Merge and relocate"
+          },
+          {
+            "id": "outcome",
+            "label": "Outcome and recycling"
+          }
+        ],
+        "comments": {
+          "__diagram__": [
+            {
+              "id": "tour-deferred-node-merging-__diagram__",
+              "text": "Why and how part-empty nodes are combined. Cancellations scatter free space and cost memory; merging reclaims it. The work is postponed so the needed data can be fetched in advance.",
+              "ts": 0
+            }
+          ],
+          "remove": [
+            {
+              "id": "tour-deferred-node-merging-remove",
+              "text": "A cancellation has just taken an order out of a node.",
+              "ts": 0
+            }
+          ],
+          "trig": [
+            {
+              "id": "tour-deferred-node-merging-trig",
+              "text": "Only a node left with exactly 8, 4 or 2 orders is a candidate.",
+              "ts": 0
+            }
+          ],
+          "enq": [
+            {
+              "id": "tour-deferred-node-merging-enq",
+              "text": "Adds the node to a short waiting list of merges to try.",
+              "ts": 0
+            }
+          ],
+          "adv": [
+            {
+              "id": "tour-deferred-node-merging-adv",
+              "text": "Every removal moves the waiting list forward, whether or not it added a node.",
+              "ts": 0
+            }
+          ],
+          "take": [
+            {
+              "id": "tour-deferred-node-merging-take",
+              "text": "About eight removals later, a cancel or amend takes the node off the list before doing its own work.",
+              "ts": 0
+            }
+          ],
+          "elig": [
+            {
+              "id": "tour-deferred-node-merging-elig",
+              "text": "Conditions may have changed, so the engine checks again. The node must still be in use, not hold a very large order and be at most half full.",
+              "ts": 0
+            }
+          ],
+          "pfit": [
+            {
+              "id": "tour-deferred-node-merging-pfit",
+              "text": "Tries the node ahead in the same price queue first. It needs enough free places and room within the quantity limit.",
+              "ts": 0
+            }
+          ],
+          "nfit": [
+            {
+              "id": "tour-deferred-node-merging-nfit",
+              "text": "Otherwise tries the node behind, on the same conditions.",
+              "ts": 0
+            }
+          ],
+          "mprev": [
+            {
+              "id": "tour-deferred-node-merging-mprev",
+              "text": "Moves the orders to the end of the node ahead and records their new positions. Queue order and handles are unchanged.",
+              "ts": 0
+            }
+          ],
+          "mnext": [
+            {
+              "id": "tour-deferred-node-merging-mnext",
+              "text": "Moves the orders to the front of the node behind and records their new positions. Queue order and handles are unchanged.",
+              "ts": 0
+            }
+          ],
+          "keep": [
+            {
+              "id": "tour-deferred-node-merging-keep",
+              "text": "Leaves things as they are. A later cancellation may make the node a candidate again.",
+              "ts": 0
+            }
+          ],
+          "free": [
+            {
+              "id": "tour-deferred-node-merging-free",
+              "text": "Removes the emptied node from the queue and keeps it for reuse.",
+              "ts": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "order-add-and-matching",
+      "name": "Order Add And Matching",
+      "type": "dataflow",
+      "origin": "llm",
+      "generation": {
+        "focus": "Order Add And Matching — add() checks the opposite book's occupancy bitmap, then match() walks the best levels' head nodes in price-time priority, emits fill callbacks, trims or frees nodes, updates level and total lot counts, and returns the filled and remaining quantities with any resting handle."
+      },
+      "doc": {
+        "type": "dataflow",
+        "nodes": [
+          {
+            "id": "caller",
+            "label": "Order Caller\nsubmits new orders",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "inputs",
+            "x": 609.5,
+            "y": 26
+          },
+          {
+            "id": "check",
+            "label": "Crossing Check\ncan opposite book trade?",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "inputs",
+            "x": 577.5,
+            "y": 181
+          },
+          {
+            "id": "walker",
+            "label": "Best Level Walker\nprice-time priority loop",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "matching",
+            "x": 599,
+            "y": 388
+          },
+          {
+            "id": "filler",
+            "label": "Head Node Filler\nallocates quantity to orders",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "matching",
+            "x": 689,
+            "y": 569
+          },
+          {
+            "id": "updater",
+            "label": "Book Updater\ntrims or frees nodes",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "matching",
+            "x": 736,
+            "y": 750
+          },
+          {
+            "id": "settle",
+            "label": "Remainder Handler\ncomputes what is left",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "resting",
+            "x": 2357,
+            "y": 569
+          },
+          {
+            "id": "rest",
+            "label": "Resting Order Writer\nappends at level tail",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "resting",
+            "x": 2456,
+            "y": 750
+          },
+          {
+            "id": "index",
+            "label": "Level Index\nbitmap, levels, lot totals",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "storage",
+            "x": 896.5,
+            "y": 957
+          },
+          {
+            "id": "pool",
+            "label": "Node Pool\norder nodes, IDs, free list",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "storage",
+            "x": 1378,
+            "y": 957
+          },
+          {
+            "id": "loc",
+            "label": "ID Location Table\nmaps order ID to slot",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "storage",
+            "x": 2546,
+            "y": 957
+          },
+          {
+            "id": "fillcb",
+            "label": "Fill Callback\ncaller receives each trade",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "outputs",
+            "x": 1456,
+            "y": 750
+          },
+          {
+            "id": "result",
+            "label": "Add Result\nreturned to the caller",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "outputs",
+            "x": 1840,
+            "y": 750
+          }
+        ],
+        "edges": [
+          {
+            "from": "caller",
+            "to": "check",
+            "label": "side, price, quantity, ID"
+          },
+          {
+            "from": "index",
+            "to": "check",
+            "label": "best opposite level"
+          },
+          {
+            "from": "check",
+            "to": "walker",
+            "label": "crossing quantity and limit"
+          },
+          {
+            "from": "check",
+            "to": "settle",
+            "label": "no cross: zero filled"
+          },
+          {
+            "from": "index",
+            "to": "walker",
+            "label": "best level, head node"
+          },
+          {
+            "from": "walker",
+            "to": "filler",
+            "label": "head node, price, remaining"
+          },
+          {
+            "from": "pool",
+            "to": "filler",
+            "label": "running totals, tags, IDs"
+          },
+          {
+            "from": "filler",
+            "to": "fillcb",
+            "label": "resting ID, quantity, price"
+          },
+          {
+            "from": "filler",
+            "to": "updater",
+            "label": "consumed lots and slots"
+          },
+          {
+            "from": "filler",
+            "to": "walker",
+            "label": "remaining quantity"
+          },
+          {
+            "from": "updater",
+            "to": "pool",
+            "label": "trimmed or freed nodes"
+          },
+          {
+            "from": "updater",
+            "to": "index",
+            "label": "lot totals, head, bitmap"
+          },
+          {
+            "from": "walker",
+            "to": "settle",
+            "label": "filled quantity"
+          },
+          {
+            "from": "settle",
+            "to": "rest",
+            "label": "remainder to rest"
+          },
+          {
+            "from": "rest",
+            "to": "pool",
+            "label": "order slot and ID"
+          },
+          {
+            "from": "rest",
+            "to": "index",
+            "label": "lot totals, tail, bitmap"
+          },
+          {
+            "from": "rest",
+            "to": "loc",
+            "label": "node and tag location"
+          },
+          {
+            "from": "rest",
+            "to": "settle",
+            "label": "resting handle"
+          },
+          {
+            "from": "settle",
+            "to": "result",
+            "label": "filled, remaining, resting handle"
+          }
+        ],
+        "groups": [
+          {
+            "id": "inputs",
+            "label": "Order Entry"
+          },
+          {
+            "id": "matching",
+            "label": "Matching"
+          },
+          {
+            "id": "resting",
+            "label": "Remainder and Resting"
+          },
+          {
+            "id": "storage",
+            "label": "Book Storage"
+          },
+          {
+            "id": "outputs",
+            "label": "Outputs"
+          }
+        ],
+        "comments": {}
+      }
+    },
+    {
+      "id": "resting-order-insertion",
+      "name": "Resting Order Insertion",
+      "type": "dataflow",
+      "origin": "llm",
+      "generation": {
+        "focus": "Resting Order Insertion — An unfilled remainder is appended by rest_order() to the level's tail node (using the tail cache) or to a newly allocated normal or wide node, updating running totals, tags, the ID row, the occupancy bit and the ID-table location behind the returned handle."
+      },
+      "doc": {
+        "type": "dataflow",
+        "nodes": [
+          {
+            "id": "add",
+            "label": "Order Add\nsubmits remainder, receives handle",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "entry",
+            "x": 221,
+            "y": 26
+          },
+          {
+            "id": "check",
+            "label": "Tail Room Check\nupdates totals, picks path",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "logic",
+            "x": 350,
+            "y": 233
+          },
+          {
+            "id": "append",
+            "label": "Tail Append\nfills next tail slot",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "logic",
+            "x": 576.5,
+            "y": 388
+          },
+          {
+            "id": "create",
+            "label": "New Node Builder\nallocates normal or wide node",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "logic",
+            "x": 1045,
+            "y": 724
+          },
+          {
+            "id": "handle",
+            "label": "Handle Maker\npacks node and tag",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "logic",
+            "x": 432,
+            "y": 879
+          },
+          {
+            "id": "levels",
+            "label": "Level Table\ntotals, tail cache, occupancy bits",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "store",
+            "x": 1607,
+            "y": 879
+          },
+          {
+            "id": "pool",
+            "label": "Node Pool\nnodes, ID rows, free list",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "store",
+            "x": 1655,
+            "y": 569
+          },
+          {
+            "id": "loc",
+            "label": "ID Location Table\norder ID to location",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "store",
+            "x": 1629,
+            "y": 1060
+          }
+        ],
+        "edges": [
+          {
+            "from": "add",
+            "to": "check",
+            "label": "level index, remainder, order ID"
+          },
+          {
+            "from": "check",
+            "to": "levels",
+            "label": "added quantity to totals"
+          },
+          {
+            "from": "levels",
+            "to": "check",
+            "label": "tail index, tail cache"
+          },
+          {
+            "from": "check",
+            "to": "append",
+            "label": "tail with room"
+          },
+          {
+            "from": "check",
+            "to": "create",
+            "label": "no tail, full, or oversize"
+          },
+          {
+            "from": "append",
+            "to": "pool",
+            "label": "running total, tag, order ID"
+          },
+          {
+            "from": "append",
+            "to": "levels",
+            "label": "new tail cache"
+          },
+          {
+            "from": "pool",
+            "to": "create",
+            "label": "recycled node link"
+          },
+          {
+            "from": "create",
+            "to": "pool",
+            "label": "new node, links, order ID"
+          },
+          {
+            "from": "create",
+            "to": "levels",
+            "label": "head, tail, cache, occupancy bit"
+          },
+          {
+            "from": "append",
+            "to": "handle",
+            "label": "tail node and tag"
+          },
+          {
+            "from": "create",
+            "to": "handle",
+            "label": "new node, tag zero"
+          },
+          {
+            "from": "handle",
+            "to": "loc",
+            "label": "packed location by order ID"
+          },
+          {
+            "from": "handle",
+            "to": "add",
+            "label": "resting order handle"
+          }
+        ],
+        "groups": [
+          {
+            "id": "entry",
+            "label": "Order Entry"
+          },
+          {
+            "id": "logic",
+            "label": "Resting Insertion"
+          },
+          {
+            "id": "store",
+            "label": "Engine Storage"
+          }
+        ],
+        "comments": {}
+      }
+    },
+    {
+      "id": "order-cancellation-2",
+      "name": "Order Cancellation 2",
+      "type": "dataflow",
+      "origin": "llm",
+      "generation": {
+        "focus": "Order Cancellation — A handle, optionally prefetched in two stages, is resolved to (node, tag), and cancel_located() removes the slot from the running totals and tags, updates level totals and the tail cache, and returns empty nodes to the free list."
+      },
+      "doc": {
+        "type": "dataflow",
+        "nodes": [
+          {
+            "id": "caller",
+            "label": "Order Caller\nholds the resting order handle",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "entry",
+            "x": 27,
+            "y": 26
+          },
+          {
+            "id": "prefetch",
+            "label": "Two-Stage Prefetch\noptionally warms cache before cancel",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "entry",
+            "x": 37,
+            "y": 905
+          },
+          {
+            "id": "idtable",
+            "label": "ID Table\nmaps order ID to location",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "locate",
+            "x": 512,
+            "y": 698
+          },
+          {
+            "id": "resolver",
+            "label": "Handle Resolver\nunpacks node and tag",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "locate",
+            "x": 539.5,
+            "y": 207
+          },
+          {
+            "id": "canceller",
+            "label": "Located Canceller\nremoves order from its node",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "mutate",
+            "x": 1344,
+            "y": 388
+          },
+          {
+            "id": "merger",
+            "label": "Deferred Merger\ncombines sparse nodes later",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "mutate",
+            "x": 1284.5,
+            "y": 543
+          },
+          {
+            "id": "dropper",
+            "label": "Empty Node Remover\nunlinks and releases nodes",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "mutate",
+            "x": 1854.5,
+            "y": 698
+          },
+          {
+            "id": "nodes",
+            "label": "Node Pool\nrunning totals and tag rows",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "store",
+            "x": 1268.5,
+            "y": 905
+          },
+          {
+            "id": "levels",
+            "label": "Level State\ntotals, tail cache, occupancy bits",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "store",
+            "x": 1628.5,
+            "y": 905
+          },
+          {
+            "id": "freelist",
+            "label": "Free List\nnodes available for reuse",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "store",
+            "x": 2040.5,
+            "y": 905
+          }
+        ],
+        "edges": [
+          {
+            "from": "caller",
+            "to": "prefetch",
+            "label": "handle, ahead of time"
+          },
+          {
+            "from": "caller",
+            "to": "resolver",
+            "label": "handle to cancel"
+          },
+          {
+            "from": "idtable",
+            "to": "prefetch",
+            "label": "node location (stage two)"
+          },
+          {
+            "from": "idtable",
+            "to": "resolver",
+            "label": "packed location"
+          },
+          {
+            "from": "resolver",
+            "to": "canceller",
+            "label": "(node, tag)"
+          },
+          {
+            "from": "canceller",
+            "to": "nodes",
+            "label": "reads rows, removes slot, frees tag"
+          },
+          {
+            "from": "canceller",
+            "to": "levels",
+            "label": "quantity subtraction, tail cache"
+          },
+          {
+            "from": "canceller",
+            "to": "dropper",
+            "label": "emptied or wide node"
+          },
+          {
+            "from": "canceller",
+            "to": "merger",
+            "label": "sparse node index"
+          },
+          {
+            "from": "merger",
+            "to": "nodes",
+            "label": "moved totals, tags, order IDs"
+          },
+          {
+            "from": "merger",
+            "to": "idtable",
+            "label": "new order locations"
+          },
+          {
+            "from": "merger",
+            "to": "dropper",
+            "label": "drained node"
+          },
+          {
+            "from": "dropper",
+            "to": "nodes",
+            "label": "relinked neighbour nodes"
+          },
+          {
+            "from": "dropper",
+            "to": "levels",
+            "label": "head, tail, cache, occupancy"
+          },
+          {
+            "from": "dropper",
+            "to": "freelist",
+            "label": "released node index"
+          }
+        ],
+        "groups": [
+          {
+            "id": "entry",
+            "label": "Caller and Prefetch"
+          },
+          {
+            "id": "locate",
+            "label": "Handle Resolution"
+          },
+          {
+            "id": "mutate",
+            "label": "Cancellation and Maintenance"
+          },
+          {
+            "id": "store",
+            "label": "Book Storage"
+          }
+        ],
+        "comments": {}
+      }
+    },
+    {
+      "id": "order-amendment-2",
+      "name": "Order Amendment 2",
+      "type": "dataflow",
+      "origin": "llm",
+      "generation": {
+        "focus": "Order Amendment — amend() resolves the handle and either reduces the quantity in place, keeping queue position, or cancels and re-adds the order under the same ID, which may trade and rest again."
+      },
+      "doc": {
+        "type": "dataflow",
+        "nodes": [
+          {
+            "id": "caller",
+            "label": "Caller\nrequests amends, receives fills",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "input",
+            "x": 560.5,
+            "y": 26
+          },
+          {
+            "id": "resolver",
+            "label": "Handle Resolver\nfinds order's node and tag",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "lookup",
+            "x": 26,
+            "y": 233
+          },
+          {
+            "id": "idtable",
+            "label": "ID Table\nmaps order ID to location",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "lookup",
+            "x": 61.5,
+            "y": 1241
+          },
+          {
+            "id": "decide",
+            "label": "Amend Decision\nreduce in place or re-add",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "logic",
+            "x": 1338,
+            "y": 414
+          },
+          {
+            "id": "reduce",
+            "label": "In-place Reducer\nshrinks quantity, keeps queue position",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "logic",
+            "x": 1856.5,
+            "y": 569
+          },
+          {
+            "id": "cancel",
+            "label": "Order Removal\ncancels orders, merges sparse nodes",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "logic",
+            "x": 1168.5,
+            "y": 569
+          },
+          {
+            "id": "match",
+            "label": "Re-add Matching\ntrades against the opposite side",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "logic",
+            "x": 807.5,
+            "y": 905
+          },
+          {
+            "id": "rest",
+            "label": "Remainder Resting\nqueues unfilled quantity at back",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "logic",
+            "x": 646.5,
+            "y": 1060
+          },
+          {
+            "id": "pool",
+            "label": "Order Node Pool\nrunning totals, tags, order IDs",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "store",
+            "x": 2368,
+            "y": 750
+          },
+          {
+            "id": "levels",
+            "label": "Price Levels\nqueues, totals, occupancy bitmap",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "store",
+            "x": 2394,
+            "y": 1241
+          }
+        ],
+        "edges": [
+          {
+            "from": "caller",
+            "to": "resolver",
+            "label": "handle, new price, quantity"
+          },
+          {
+            "from": "idtable",
+            "to": "resolver",
+            "label": "packed location"
+          },
+          {
+            "from": "resolver",
+            "to": "decide",
+            "label": "node index, tag"
+          },
+          {
+            "from": "pool",
+            "to": "decide",
+            "label": "current price, quantity, ID"
+          },
+          {
+            "from": "decide",
+            "to": "reduce",
+            "label": "quantity decrease or no-op"
+          },
+          {
+            "from": "reduce",
+            "to": "pool",
+            "label": "lowered running totals"
+          },
+          {
+            "from": "reduce",
+            "to": "levels",
+            "label": "lower total, tail cache"
+          },
+          {
+            "from": "reduce",
+            "to": "caller",
+            "label": "same handle"
+          },
+          {
+            "from": "decide",
+            "to": "cancel",
+            "label": "old location"
+          },
+          {
+            "from": "cancel",
+            "to": "pool",
+            "label": "removed slot, merged nodes"
+          },
+          {
+            "from": "cancel",
+            "to": "levels",
+            "label": "reduced totals, emptied levels"
+          },
+          {
+            "from": "cancel",
+            "to": "idtable",
+            "label": "merge-relocated locations"
+          },
+          {
+            "from": "decide",
+            "to": "match",
+            "label": "same ID, new terms"
+          },
+          {
+            "from": "levels",
+            "to": "match",
+            "label": "best opposite level"
+          },
+          {
+            "from": "pool",
+            "to": "match",
+            "label": "resting orders, consumed"
+          },
+          {
+            "from": "match",
+            "to": "caller",
+            "label": "fills, result, resting handle"
+          },
+          {
+            "from": "match",
+            "to": "rest",
+            "label": "unfilled quantity"
+          },
+          {
+            "from": "rest",
+            "to": "pool",
+            "label": "appended order"
+          },
+          {
+            "from": "rest",
+            "to": "levels",
+            "label": "total, queue tail, occupancy"
+          },
+          {
+            "from": "rest",
+            "to": "idtable",
+            "label": "new location"
+          }
+        ],
+        "groups": [
+          {
+            "id": "input",
+            "label": "Caller"
+          },
+          {
+            "id": "lookup",
+            "label": "Handle Resolution"
+          },
+          {
+            "id": "logic",
+            "label": "Amend Processing"
+          },
+          {
+            "id": "store",
+            "label": "Book Storage"
+          }
+        ],
+        "comments": {}
+      }
+    },
+    {
+      "id": "deferred-node-merging-2",
+      "name": "Deferred Node Merging 2",
+      "type": "dataflow",
+      "origin": "llm",
+      "generation": {
+        "focus": "Deferred Node Merging — Cancels that leave a node sparse queue it in the pending ring, and a later cancel or amend merges it into a neighbouring node, reassigning tags, ID rows and ID-table locations and freeing the emptied node."
+      },
+      "doc": {
+        "type": "dataflow",
+        "nodes": [
+          {
+            "id": "caller",
+            "label": "Cancel and Amend Requests\nName a resting order",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "input",
+            "x": 1527,
+            "y": 26
+          },
+          {
+            "id": "resolve",
+            "label": "Handle Resolver\nFinds order's node and tag",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "cancel",
+            "x": 2758,
+            "y": 776
+          },
+          {
+            "id": "removal",
+            "label": "Order Removal\nCompresses slot, detects sparse node",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "cancel",
+            "x": 2752,
+            "y": 931
+          },
+          {
+            "id": "ring",
+            "label": "Pending Merge Ring\nDelays sparse node merges",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "cancel",
+            "x": 2722,
+            "y": 1086
+          },
+          {
+            "id": "tick",
+            "label": "Pending Merge Check\nRevalidates the due node",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "merge",
+            "x": 302,
+            "y": 233
+          },
+          {
+            "id": "merger",
+            "label": "Node Merger\nMoves orders into neighbour node",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "merge",
+            "x": 586.5,
+            "y": 388
+          },
+          {
+            "id": "release",
+            "label": "Emptied Node Release\nUnlinks and frees node",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "merge",
+            "x": 86,
+            "y": 569
+          },
+          {
+            "id": "idtable",
+            "label": "ID Table\nOrder ID to location",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "store",
+            "x": 1794,
+            "y": 569
+          },
+          {
+            "id": "pool",
+            "label": "Node Pool\nOrder nodes and free list",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "store",
+            "x": 1651,
+            "y": 1086
+          },
+          {
+            "id": "idrows",
+            "label": "ID Rows\nOrder ID per node tag",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "store",
+            "x": 2090,
+            "y": 569
+          },
+          {
+            "id": "levels",
+            "label": "Price Level Entries\nList ends and tail cache",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "group": "store",
+            "x": 1107,
+            "y": 776
+          }
+        ],
+        "edges": [
+          {
+            "from": "caller",
+            "to": "tick",
+            "label": "merge check, before resolving"
+          },
+          {
+            "from": "caller",
+            "to": "resolve",
+            "label": "order handle"
+          },
+          {
+            "from": "idtable",
+            "to": "resolve",
+            "label": "packed node and tag"
+          },
+          {
+            "from": "resolve",
+            "to": "removal",
+            "label": "node index and tag"
+          },
+          {
+            "from": "removal",
+            "to": "pool",
+            "label": "compressed totals, tags, freed tag"
+          },
+          {
+            "from": "removal",
+            "to": "ring",
+            "label": "sparse node index"
+          },
+          {
+            "from": "ring",
+            "to": "tick",
+            "label": "due node index"
+          },
+          {
+            "from": "pool",
+            "to": "tick",
+            "label": "order count, wide flag"
+          },
+          {
+            "from": "tick",
+            "to": "merger",
+            "label": "eligible sparse node"
+          },
+          {
+            "from": "merger",
+            "to": "pool",
+            "label": "combined totals, reassigned tags"
+          },
+          {
+            "from": "merger",
+            "to": "idrows",
+            "label": "order IDs moved to new tags"
+          },
+          {
+            "from": "merger",
+            "to": "idtable",
+            "label": "new order locations"
+          },
+          {
+            "from": "merger",
+            "to": "release",
+            "label": "drained node"
+          },
+          {
+            "from": "release",
+            "to": "pool",
+            "label": "neighbour links, free-list entry"
+          },
+          {
+            "from": "release",
+            "to": "levels",
+            "label": "head, tail, tail cache"
+          }
+        ],
+        "groups": [
+          {
+            "id": "input",
+            "label": "Requests"
+          },
+          {
+            "id": "cancel",
+            "label": "Removal and Queueing"
+          },
+          {
+            "id": "merge",
+            "label": "Deferred Merging"
+          },
+          {
+            "id": "store",
+            "label": "Engine Storage"
+          }
+        ],
+        "comments": {}
+      }
+    },
+    {
+      "id": "order-lifecycle",
+      "name": "Order Lifecycle",
+      "type": "state",
+      "origin": "llm",
+      "generation": {
+        "focus": "Order Lifecycle — An order from add() through immediate matching to resting, partial fills, in-place amend reduction, cancel-and-re-add amend (back of the new queue, possibly trading), cancellation, full fill or dropped immediate_or_cancel remainder."
+      },
+      "doc": {
+        "type": "state",
+        "nodes": [
+          {
+            "id": "incoming",
+            "label": "Incoming (add)",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 1712.5,
+            "y": 0,
+            "step": 1
+          },
+          {
+            "id": "matching",
+            "label": "Matching",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 137,
+            "y": 135,
+            "step": 2
+          },
+          {
+            "id": "resting",
+            "label": "Resting",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 1009,
+            "y": 270,
+            "step": 3
+          },
+          {
+            "id": "partial",
+            "label": "Resting, partially filled",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 336.5,
+            "y": 405,
+            "step": 4
+          },
+          {
+            "id": "amending",
+            "label": "Cancel-and-re-add (amend)",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 1208,
+            "y": 559,
+            "step": 5
+          },
+          {
+            "id": "filled",
+            "label": "Fully filled",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 540,
+            "y": 559,
+            "step": 6
+          },
+          {
+            "id": "dropped",
+            "label": "IOC remainder dropped",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 1557,
+            "y": 270,
+            "step": 7
+          },
+          {
+            "id": "cancelled",
+            "label": "Cancelled",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 924,
+            "y": 559,
+            "step": 8
+          }
+        ],
+        "edges": [
+          {
+            "from": "incoming",
+            "to": "matching",
+            "label": "add(): best opposite level within limit"
+          },
+          {
+            "from": "incoming",
+            "to": "resting",
+            "label": "add(): no cross, tif rest (rest_order)"
+          },
+          {
+            "from": "incoming",
+            "to": "dropped",
+            "label": "add(): no cross, immediate_or_cancel"
+          },
+          {
+            "from": "matching",
+            "to": "filled",
+            "label": "match(): remaining == 0"
+          },
+          {
+            "from": "matching",
+            "to": "resting",
+            "label": "nothing filled, tif rest"
+          },
+          {
+            "from": "matching",
+            "to": "partial",
+            "label": "partly filled, remainder rests"
+          },
+          {
+            "from": "matching",
+            "to": "dropped",
+            "label": "remainder, immediate_or_cancel"
+          },
+          {
+            "from": "resting",
+            "to": "partial",
+            "label": "match(): partial fill of resting order"
+          },
+          {
+            "from": "resting",
+            "to": "filled",
+            "label": "match(): resting order fully filled"
+          },
+          {
+            "from": "partial",
+            "to": "partial",
+            "label": "match(): further partial fill"
+          },
+          {
+            "from": "partial",
+            "to": "filled",
+            "label": "match(): remaining quantity filled"
+          },
+          {
+            "from": "resting",
+            "to": "resting",
+            "label": "amend(): same price, qty <= current (in place)"
+          },
+          {
+            "from": "partial",
+            "to": "partial",
+            "label": "amend(): same price, qty <= current (in place)"
+          },
+          {
+            "from": "resting",
+            "to": "amending",
+            "label": "amend(): new price or higher qty (cancel_located)"
+          },
+          {
+            "from": "partial",
+            "to": "amending",
+            "label": "amend(): new price or higher qty (cancel_located)"
+          },
+          {
+            "from": "amending",
+            "to": "incoming",
+            "label": "add() with same id, tif rest, back of queue"
+          },
+          {
+            "from": "resting",
+            "to": "cancelled",
+            "label": "cancel()"
+          },
+          {
+            "from": "partial",
+            "to": "cancelled",
+            "label": "cancel()"
+          }
+        ],
+        "groups": [],
+        "comments": {
+          "__diagram__": [
+            {
+              "id": "tour-order-lifecycle-__diagram__",
+              "text": "The states one order passes through, from arrival to leaving the book. One outcome is missing from the diagram: a remainder that finds no free space is rejected instead of waiting.",
+              "ts": 0
+            }
+          ],
+          "incoming": [
+            {
+              "id": "tour-order-lifecycle-incoming",
+              "text": "A new order, or an amended one re-entering, that has not yet traded or queued.",
+              "ts": 0
+            }
+          ],
+          "matching": [
+            {
+              "id": "tour-order-lifecycle-matching",
+              "text": "The order is trading against the other side.",
+              "ts": 0
+            }
+          ],
+          "resting": [
+            {
+              "id": "tour-order-lifecycle-resting",
+              "text": "The order is waiting in the queue for someone to trade with it.",
+              "ts": 0
+            }
+          ],
+          "partial": [
+            {
+              "id": "tour-order-lifecycle-partial",
+              "text": "Part of the order has traded and the rest is still waiting.",
+              "ts": 0
+            }
+          ],
+          "amending": [
+            {
+              "id": "tour-order-lifecycle-amending",
+              "text": "A new price or larger quantity removes the order and enters it again. It loses its turn.",
+              "ts": 0
+            }
+          ],
+          "filled": [
+            {
+              "id": "tour-order-lifecycle-filled",
+              "text": "The whole quantity has traded. Nothing remains to cancel or amend.",
+              "ts": 0
+            }
+          ],
+          "dropped": [
+            {
+              "id": "tour-order-lifecycle-dropped",
+              "text": "The caller asked for immediate-or-cancel, so the untraded part is discarded.",
+              "ts": 0
+            }
+          ],
+          "cancelled": [
+            {
+              "id": "tour-order-lifecycle-cancelled",
+              "text": "The caller withdrew the waiting order.",
+              "ts": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "price-node-lifecycle",
+      "name": "Price Node Lifecycle",
+      "type": "state",
+      "origin": "llm",
+      "generation": {
+        "focus": "Price Node Lifecycle — A pool node from fresh or free-list allocation to being a narrow node (appendable tail or interior, up to 16 orders) or a wide single-order node, through fills, cancels and merges, until drop_node returns it to the free list."
+      },
+      "doc": {
+        "type": "state",
+        "nodes": [
+          {
+            "id": "fresh",
+            "label": "Fresh (never allocated)",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 1698.5,
+            "y": 0
+          },
+          {
+            "id": "free",
+            "label": "Free list",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 1422.5,
+            "y": 732
+          },
+          {
+            "id": "alloc",
+            "label": "Allocated (alloc_node)",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 1702.5,
+            "y": 135
+          },
+          {
+            "id": "tail",
+            "label": "Narrow appendable tail (1-16 orders)",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 523,
+            "y": 270
+          },
+          {
+            "id": "interior",
+            "label": "Narrow interior (1-16 orders)",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 706,
+            "y": 424
+          },
+          {
+            "id": "pending",
+            "label": "Merge pending (pend_ ring)",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 233.5,
+            "y": 578
+          },
+          {
+            "id": "wide",
+            "label": "Wide single-order node",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 1702.5,
+            "y": 578
+          }
+        ],
+        "edges": [
+          {
+            "from": "fresh",
+            "to": "alloc",
+            "label": "alloc_node: free list empty, fresh_++"
+          },
+          {
+            "from": "free",
+            "to": "alloc",
+            "label": "alloc_node: pop free_head_"
+          },
+          {
+            "from": "alloc",
+            "to": "tail",
+            "label": "rest_order: qty <= 65535, link as tail"
+          },
+          {
+            "from": "alloc",
+            "to": "wide",
+            "label": "rest_order: qty > 65535, link as tail"
+          },
+          {
+            "from": "tail",
+            "to": "tail",
+            "label": "rest_order append / partial fill / cancel / amend down"
+          },
+          {
+            "from": "tail",
+            "to": "interior",
+            "label": "rest_order: no room or oversize, new tail linked"
+          },
+          {
+            "from": "interior",
+            "to": "interior",
+            "label": "partial fill / cancel / amend down"
+          },
+          {
+            "from": "interior",
+            "to": "tail",
+            "label": "drop_node of tail: predecessor becomes tail"
+          },
+          {
+            "from": "wide",
+            "to": "wide",
+            "label": "partial fill / amend down (stays wide)"
+          },
+          {
+            "from": "tail",
+            "to": "pending",
+            "label": "cancel leaves 8, 4 or 2 orders (merge_delay > 0)"
+          },
+          {
+            "from": "interior",
+            "to": "pending",
+            "label": "cancel leaves 8, 4 or 2 orders (merge_delay > 0)"
+          },
+          {
+            "from": "pending",
+            "to": "tail",
+            "label": "tick_pending_merge: tail does not merge"
+          },
+          {
+            "from": "pending",
+            "to": "interior",
+            "label": "tick_pending_merge: interior does not merge"
+          },
+          {
+            "from": "pending",
+            "to": "free",
+            "label": "merge_node into prev/next, or emptied by fill/cancel"
+          },
+          {
+            "from": "tail",
+            "to": "free",
+            "label": "drop_node: last order filled/cancelled, or merged away"
+          },
+          {
+            "from": "interior",
+            "to": "free",
+            "label": "drop_node: all filled, last cancelled, or merged away"
+          },
+          {
+            "from": "wide",
+            "to": "free",
+            "label": "drop_node: fully filled, cancelled, or amend re-add"
+          }
+        ],
+        "groups": [],
+        "comments": {}
+      }
+    },
+    {
+      "id": "deferred-node-merge",
+      "name": "Deferred Node Merge",
+      "type": "state",
+      "origin": "llm",
+      "generation": {
+        "focus": "Deferred Node Merge — A sparse node is queued in the pending-merge ring when a cancel leaves it at 8, 4 or 2 orders, then rechecked merge_delay cancels later (ticked by cancel and amend) and merged into its previous or next neighbour, or skipped if freed, wide, refilled or without room."
+      },
+      "doc": {
+        "type": "state",
+        "nodes": [
+          {
+            "id": "nottrig",
+            "label": "Resting Node (not queued)",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 374,
+            "y": 0
+          },
+          {
+            "id": "pending",
+            "label": "Pending in pend_ ring",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 194,
+            "y": 154
+          },
+          {
+            "id": "due",
+            "label": "Due: Recheck",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 209,
+            "y": 443
+          },
+          {
+            "id": "tryprev",
+            "label": "Try Merge into Prev",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 918,
+            "y": 578
+          },
+          {
+            "id": "trynext",
+            "label": "Try Merge into Next",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 781.5,
+            "y": 713
+          },
+          {
+            "id": "merged",
+            "label": "Merged and Freed",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 1240.5,
+            "y": 867
+          },
+          {
+            "id": "skipped",
+            "label": "Skipped",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 435.5,
+            "y": 867
+          },
+          {
+            "id": "freed",
+            "label": "Freed (count = 0)",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 344,
+            "y": 308
+          }
+        ],
+        "edges": [
+          {
+            "from": "nottrig",
+            "to": "pending",
+            "label": "cancel_located leaves count 8, 4 or 2: write pend_ at pend_cursor_"
+          },
+          {
+            "from": "pending",
+            "to": "pending",
+            "label": "cancel advances pend_cursor_; cancel/amend tick other slots"
+          },
+          {
+            "from": "pending",
+            "to": "freed",
+            "label": "drop_node by cancel or match sets count = 0"
+          },
+          {
+            "from": "pending",
+            "to": "due",
+            "label": "tick_pending_merge reads slot after merge_delay cursor advances, clears it"
+          },
+          {
+            "from": "freed",
+            "to": "due",
+            "label": "stale ring entry comes due"
+          },
+          {
+            "from": "due",
+            "to": "skipped",
+            "label": "count == 0, wide, or count > 8"
+          },
+          {
+            "from": "due",
+            "to": "tryprev",
+            "label": "count 1..8 and not wide: merge_node"
+          },
+          {
+            "from": "tryprev",
+            "to": "merged",
+            "label": "prev has slot and total room: append, drop_node"
+          },
+          {
+            "from": "tryprev",
+            "to": "trynext",
+            "label": "no prev, prev wide, or no room"
+          },
+          {
+            "from": "trynext",
+            "to": "merged",
+            "label": "next has slot and total room: prepend, drop_node"
+          },
+          {
+            "from": "trynext",
+            "to": "skipped",
+            "label": "no next, next wide, or no room"
+          },
+          {
+            "from": "skipped",
+            "to": "nottrig",
+            "label": "node left in place if still live"
+          },
+          {
+            "from": "merged",
+            "to": "freed",
+            "label": "node pushed to free_head_, orders relocated in loc_"
+          }
+        ],
+        "groups": [],
+        "comments": {}
+      }
+    },
+    {
+      "id": "order-add-and-matching-2",
+      "name": "Order Add And Matching 2",
+      "type": "sequence",
+      "origin": "llm",
+      "generation": {
+        "focus": "Order Add And Matching — add() checks the opposite book's occupancy bitmap, runs match() in price-time order with fill callbacks (wide-node, full-node and partial-node paths, dropping emptied nodes), and returns the filled and remaining quantities."
+      },
+      "doc": {
+        "type": "sequence",
+        "nodes": [
+          {
+            "id": "caller",
+            "label": "Caller",
+            "files": [],
+            "x": 160,
+            "y": 20
+          },
+          {
+            "id": "add",
+            "label": "rt16_engine add()",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 766,
+            "y": 20
+          },
+          {
+            "id": "occ",
+            "label": "Occupancy Bitmap",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 1029,
+            "y": 20
+          },
+          {
+            "id": "match",
+            "label": "Matcher match()",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 1488,
+            "y": 20
+          },
+          {
+            "id": "book",
+            "label": "Price Levels and Node Pool",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 1961,
+            "y": 20
+          },
+          {
+            "id": "fill",
+            "label": "Fill Callback",
+            "files": [],
+            "x": 2221,
+            "y": 20
+          },
+          {
+            "id": "rest",
+            "label": "rest_order()",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 2481,
+            "y": 20
+          }
+        ],
+        "edges": [
+          {
+            "from": "caller",
+            "to": "add",
+            "label": "add order: instrument, side, price, quantity, id, fill callback, time in force"
+          },
+          {
+            "from": "add",
+            "to": "occ",
+            "label": "best_level() of opposite book"
+          },
+          {
+            "from": "occ",
+            "to": "add",
+            "label": "best opposite level, or nil"
+          },
+          {
+            "from": "add",
+            "to": "match",
+            "label": "if best level is within limit: match()"
+          },
+          {
+            "from": "match",
+            "to": "occ",
+            "label": "while quantity remains: find next best level within limit"
+          },
+          {
+            "from": "match",
+            "to": "book",
+            "label": "read head node of that level (price-time order)"
+          },
+          {
+            "from": "match",
+            "to": "fill",
+            "label": "wide node: fill its single order, wholly or partly"
+          },
+          {
+            "from": "match",
+            "to": "fill",
+            "label": "full node: fill every order in the node"
+          },
+          {
+            "from": "match",
+            "to": "fill",
+            "label": "partial node: fill leading orders, then part of the next"
+          },
+          {
+            "from": "match",
+            "to": "book",
+            "label": "reduce level and book totals; compress partial node's slots"
+          },
+          {
+            "from": "match",
+            "to": "book",
+            "label": "drop_node() for each emptied node"
+          },
+          {
+            "from": "book",
+            "to": "occ",
+            "label": "clear occupancy bit if level is now empty"
+          },
+          {
+            "from": "match",
+            "to": "add",
+            "label": "filled quantity"
+          },
+          {
+            "from": "add",
+            "to": "rest",
+            "label": "if remainder and tif is rest: rest_order() on own book"
+          },
+          {
+            "from": "rest",
+            "to": "add",
+            "label": "handle to resting order"
+          },
+          {
+            "from": "add",
+            "to": "caller",
+            "label": "result: resting handle, filled, remaining"
+          }
+        ],
+        "groups": [],
+        "comments": {}
+      }
+    },
+    {
+      "id": "resting-an-order",
+      "name": "Resting An Order",
+      "type": "sequence",
+      "origin": "llm",
+      "generation": {
+        "focus": "Resting An Order — rest_order() appends the remainder to the level's tail node using the tail cache, or allocates a normal or wide node, links it, sets occupancy, records the order ID and returns a handle through the ID table."
+      },
+      "doc": {
+        "type": "sequence",
+        "nodes": [
+          {
+            "id": "add",
+            "label": "add()",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 160,
+            "y": 20
+          },
+          {
+            "id": "rest",
+            "label": "rest_order()",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 612,
+            "y": 20
+          },
+          {
+            "id": "level",
+            "label": "Level Entry (tail, tail cache)",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 1183,
+            "y": 20
+          },
+          {
+            "id": "pool",
+            "label": "Node Pool",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 1443,
+            "y": 20
+          },
+          {
+            "id": "occ",
+            "label": "Occupancy Bitmap",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 1703,
+            "y": 20
+          },
+          {
+            "id": "ids",
+            "label": "ID Rows",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 1963,
+            "y": 20
+          },
+          {
+            "id": "table",
+            "label": "ID Table / make_handle()",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 2223,
+            "y": 20
+          }
+        ],
+        "edges": [
+          {
+            "from": "add",
+            "to": "rest",
+            "label": "rest the remainder at own-side level index with order ID"
+          },
+          {
+            "from": "rest",
+            "to": "level",
+            "label": "read tail node index, add quantity to level total (and engine total lots)"
+          },
+          {
+            "from": "level",
+            "to": "rest",
+            "label": "tail cache: last running total and free-tag mask"
+          },
+          {
+            "from": "rest",
+            "to": "pool",
+            "label": "if tail has room: append running total and free tag to tail node"
+          },
+          {
+            "from": "rest",
+            "to": "pool",
+            "label": "otherwise: alloc_node() and initialise a normal or wide node"
+          },
+          {
+            "from": "rest",
+            "to": "pool",
+            "label": "new node: link after previous tail, if one exists"
+          },
+          {
+            "from": "rest",
+            "to": "level",
+            "label": "new node: set as tail (and as head if level was empty)"
+          },
+          {
+            "from": "rest",
+            "to": "occ",
+            "label": "if level was empty: set_occ()"
+          },
+          {
+            "from": "rest",
+            "to": "ids",
+            "label": "record order ID at the node's tag slot"
+          },
+          {
+            "from": "rest",
+            "to": "level",
+            "label": "update tail cache (zero for a new wide node)"
+          },
+          {
+            "from": "rest",
+            "to": "table",
+            "label": "make_handle(node, tag, order ID)"
+          },
+          {
+            "from": "table",
+            "to": "table",
+            "label": "with ID table: store packed node and tag under order ID"
+          },
+          {
+            "from": "table",
+            "to": "rest",
+            "label": "handle (order ID, or packed location without table)"
+          },
+          {
+            "from": "rest",
+            "to": "add",
+            "label": "resting handle"
+          }
+        ],
+        "groups": [],
+        "comments": {}
+      }
+    },
+    {
+      "id": "order-cancel",
+      "name": "Order Cancel",
+      "type": "sequence",
+      "origin": "llm",
+      "generation": {
+        "focus": "Order Cancel — cancel() ticks the pending merge, resolves the handle to (node, tag), compresses the slot out with AVX-512 (or removes a wide node whole), updates totals and the tail cache, and frees an emptied node."
+      },
+      "doc": {
+        "type": "sequence",
+        "nodes": [
+          {
+            "id": "caller",
+            "label": "Caller",
+            "files": [],
+            "x": 160,
+            "y": 20
+          },
+          {
+            "id": "engine",
+            "label": "rt16_engine (cancel path)",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 420,
+            "y": 20
+          },
+          {
+            "id": "ring",
+            "label": "Deferred-Merge Ring",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 949,
+            "y": 20
+          },
+          {
+            "id": "idtable",
+            "label": "ID Table",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 1273,
+            "y": 20
+          },
+          {
+            "id": "node",
+            "label": "Price-Level Node Pool",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 1597,
+            "y": 20
+          },
+          {
+            "id": "level",
+            "label": "Level Entry & Totals",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 2035,
+            "y": 20
+          },
+          {
+            "id": "book",
+            "label": "Occupancy Bitmap & Free List",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 2295,
+            "y": 20
+          }
+        ],
+        "edges": [
+          {
+            "from": "caller",
+            "to": "engine",
+            "label": "cancel(instrument, handle)"
+          },
+          {
+            "from": "engine",
+            "to": "ring",
+            "label": "tick_pending_merge(): take the node due now"
+          },
+          {
+            "from": "ring",
+            "to": "node",
+            "label": "if still live, not wide and at most half full: merge_node into a neighbour with room"
+          },
+          {
+            "from": "engine",
+            "to": "idtable",
+            "label": "resolve(handle): look up packed location"
+          },
+          {
+            "from": "idtable",
+            "to": "engine",
+            "label": "(node, tag)"
+          },
+          {
+            "from": "engine",
+            "to": "node",
+            "label": "cancel_located: find tag's slot and derive its quantity from running totals"
+          },
+          {
+            "from": "engine",
+            "to": "node",
+            "label": "AVX-512 compress slot out of totals and tag rows, free the tag (wide node: removed whole instead)"
+          },
+          {
+            "from": "engine",
+            "to": "level",
+            "label": "subtract quantity from level total and resting lots"
+          },
+          {
+            "from": "engine",
+            "to": "level",
+            "label": "update tail cache if this is the tail node (branch-free)"
+          },
+          {
+            "from": "engine",
+            "to": "node",
+            "label": "if node emptied or wide: drop_node unlinks it from the level list"
+          },
+          {
+            "from": "node",
+            "to": "level",
+            "label": "fix head/tail and refresh tail cache from the new tail"
+          },
+          {
+            "from": "node",
+            "to": "book",
+            "label": "clear occupancy bit if level is empty, push node onto free list"
+          },
+          {
+            "from": "engine",
+            "to": "ring",
+            "label": "if node survives at a merge trigger count, queue it; advance cursor"
+          }
+        ],
+        "groups": [],
+        "comments": {}
+      }
+    },
+    {
+      "id": "order-amend",
+      "name": "Order Amend",
+      "type": "sequence",
+      "origin": "llm",
+      "generation": {
+        "focus": "Order Amend — amend() resolves the handle, then either reduces quantity in place keeping queue priority, does nothing if unchanged, or cancels and re-adds with the same ID, which may trade."
+      },
+      "doc": {
+        "type": "sequence",
+        "nodes": [
+          {
+            "id": "caller",
+            "label": "Caller",
+            "files": [],
+            "x": 160,
+            "y": 20
+          },
+          {
+            "id": "amend",
+            "label": "rt16_engine amend()",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 752,
+            "y": 20
+          },
+          {
+            "id": "idmap",
+            "label": "Handle Resolution / ID Table",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 1111,
+            "y": 20
+          },
+          {
+            "id": "book",
+            "label": "Price Level Nodes",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 1470,
+            "y": 20
+          },
+          {
+            "id": "add",
+            "label": "rt16_engine add() / Matching",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 1838,
+            "y": 20
+          }
+        ],
+        "edges": [
+          {
+            "from": "caller",
+            "to": "amend",
+            "label": "amend(instrument, handle, new price, new quantity, fill)"
+          },
+          {
+            "from": "amend",
+            "to": "book",
+            "label": "run any due deferred merge (tick_pending_merge)"
+          },
+          {
+            "from": "amend",
+            "to": "idmap",
+            "label": "resolve(handle)"
+          },
+          {
+            "from": "idmap",
+            "to": "amend",
+            "label": "node index and tag"
+          },
+          {
+            "from": "amend",
+            "to": "book",
+            "label": "read side, current price and current quantity"
+          },
+          {
+            "from": "amend",
+            "to": "book",
+            "label": "[same price, lower qty] reduce running totals and level total in place, keeping queue priority"
+          },
+          {
+            "from": "amend",
+            "to": "caller",
+            "label": "[same price, same or lower qty] return same handle (unchanged qty: no write)"
+          },
+          {
+            "from": "amend",
+            "to": "book",
+            "label": "[otherwise] read order ID, then cancel_located()"
+          },
+          {
+            "from": "amend",
+            "to": "add",
+            "label": "[otherwise] add() with same ID at new price and quantity"
+          },
+          {
+            "from": "add",
+            "to": "book",
+            "label": "match against opposite side if price crosses"
+          },
+          {
+            "from": "add",
+            "to": "caller",
+            "label": "fill callback for each resting order traded"
+          },
+          {
+            "from": "add",
+            "to": "book",
+            "label": "rest any remainder at back of the new queue"
+          },
+          {
+            "from": "add",
+            "to": "idmap",
+            "label": "record new location for the ID"
+          },
+          {
+            "from": "add",
+            "to": "amend",
+            "label": "resting handle, filled and remaining"
+          },
+          {
+            "from": "amend",
+            "to": "caller",
+            "label": "return add() result"
+          }
+        ],
+        "groups": [],
+        "comments": {}
+      }
+    },
+    {
+      "id": "deferred-node-merge-2",
+      "name": "Deferred Node Merge 2",
+      "type": "sequence",
+      "origin": "llm",
+      "generation": {
+        "focus": "Deferred Node Merge — A cancel that leaves a node at a trigger occupancy prefetches its neighbours and queues it in the pending ring, and a later cancel or amend runs merge_node() to fold it into the previous or next node, rewriting ID table locations and freeing it."
+      },
+      "doc": {
+        "type": "sequence",
+        "nodes": [
+          {
+            "id": "caller",
+            "label": "Caller",
+            "files": [],
+            "x": 160,
+            "y": 20
+          },
+          {
+            "id": "engine",
+            "label": "cancel / amend entry",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 420,
+            "y": 20
+          },
+          {
+            "id": "remove",
+            "label": "cancel_located",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 680,
+            "y": 20
+          },
+          {
+            "id": "ring",
+            "label": "Pending Merge Ring",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 1027,
+            "y": 20
+          },
+          {
+            "id": "merge",
+            "label": "merge_node",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 1287,
+            "y": 20
+          },
+          {
+            "id": "nodes",
+            "label": "Node Pool & Level List",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 1774,
+            "y": 20
+          },
+          {
+            "id": "ids",
+            "label": "ID Rows & ID Table",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 2034,
+            "y": 20
+          }
+        ],
+        "edges": [
+          {
+            "from": "caller",
+            "to": "engine",
+            "label": "cancel a resting order"
+          },
+          {
+            "from": "engine",
+            "to": "remove",
+            "label": "pass resolved node and tag"
+          },
+          {
+            "from": "remove",
+            "to": "nodes",
+            "label": "compress order out of node, leaving a trigger occupancy"
+          },
+          {
+            "from": "remove",
+            "to": "nodes",
+            "label": "prefetch next and previous nodes"
+          },
+          {
+            "from": "remove",
+            "to": "ids",
+            "label": "prefetch the node's ID row"
+          },
+          {
+            "from": "remove",
+            "to": "ring",
+            "label": "queue node at cursor, then advance cursor"
+          },
+          {
+            "from": "caller",
+            "to": "engine",
+            "label": "later cancel or amend"
+          },
+          {
+            "from": "engine",
+            "to": "ring",
+            "label": "tick_pending_merge(): take and clear the due slot"
+          },
+          {
+            "from": "ring",
+            "to": "nodes",
+            "label": "check node is live, not wide, at most half full"
+          },
+          {
+            "from": "engine",
+            "to": "merge",
+            "label": "merge_node() on the due node, before resolving the handle"
+          },
+          {
+            "from": "merge",
+            "to": "nodes",
+            "label": "append into previous node, else prepend into next, if it fits"
+          },
+          {
+            "from": "merge",
+            "to": "ids",
+            "label": "move order ids to new row and rewrite ID table locations"
+          },
+          {
+            "from": "merge",
+            "to": "nodes",
+            "label": "drop_node(): unlink and push onto free list"
+          },
+          {
+            "from": "engine",
+            "to": "ids",
+            "label": "resolve the later handle to its current location"
+          }
+        ],
+        "groups": [],
+        "comments": {}
+      }
+    },
+    {
+      "id": "class",
+      "name": "Class",
+      "type": "class",
+      "doc": {
+        "type": "class",
+        "nodes": [
+          {
+            "id": "engine",
+            "label": "rt16_engine<Policy>",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 628.5,
+            "y": 0,
+            "members": [
+              "- nodes_: pmr::vector<node_type>",
+              "- loc_: pmr::vector<u32>",
+              "- levels_: vector<level_entry>",
+              "+ add(instrument, side, price, qty, id, fill, tif): result",
+              "+ cancel(instrument, handle): void",
+              "+ amend(instrument, handle, price, qty, fill): result",
+              "- match(book, qty, limit, fill): u32",
+              "- merge_node(n, node, level): void"
+            ]
+          },
+          {
+            "id": "node",
+            "label": "node_type (64-byte node)",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 0,
+            "y": 210,
+            "members": [
+              "+ next, prev, level: u32",
+              "+ free_tags: u16",
+              "+ count, wide: u8",
+              "+ cum: u16[16]",
+              "+ tags: u8[16]"
+            ]
+          },
+          {
+            "id": "level",
+            "label": "level_entry (price level)",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 57,
+            "y": 366,
+            "members": [
+              "+ head, tail: u32",
+              "+ total: u32",
+              "+ cache: u32"
+            ]
+          },
+          {
+            "id": "handle",
+            "label": "handle",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 742,
+            "y": 375,
+            "members": [
+              "- value_: u64",
+              "+ value(): u64"
+            ]
+          },
+          {
+            "id": "result",
+            "label": "result",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 682,
+            "y": 228,
+            "members": [
+              "+ resting: handle",
+              "+ filled: u32",
+              "+ remaining: u32"
+            ]
+          },
+          {
+            "id": "side",
+            "label": "side «enum»",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 242,
+            "y": 237,
+            "members": [
+              "+ buy",
+              "+ sell"
+            ]
+          },
+          {
+            "id": "tif",
+            "label": "time_in_force «enum»",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 462,
+            "y": 237,
+            "members": [
+              "+ rest",
+              "+ immediate_or_cancel"
+            ]
+          },
+          {
+            "id": "policyc",
+            "label": "rt16_policy «concept»",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 922,
+            "y": 219,
+            "members": [
+              "+ order_id: unsigned type",
+              "+ levels_per_book: u32",
+              "+ tail_cache, id_table, merge: bool",
+              "+ merge_delay: u32"
+            ]
+          },
+          {
+            "id": "defpolicy",
+            "label": "rt16_default_policy",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 1038.25,
+            "y": 486,
+            "members": [
+              "+ order_id: uint32_t",
+              "+ levels_per_book: 128",
+              "+ merge_delay: 8"
+            ]
+          },
+          {
+            "id": "hugepage",
+            "label": "detail::huge_page_memory_resource",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 1265.5,
+            "y": 486,
+            "members": [
+              "- do_allocate(bytes, align): void*",
+              "- do_deallocate(p, bytes, align): void",
+              "- do_is_equal(other): bool"
+            ]
+          },
+          {
+            "id": "pmr",
+            "label": "std::pmr::memory_resource",
+            "files": [],
+            "x": 1237,
+            "y": 255,
+            "members": []
+          }
+        ],
+        "edges": [
+          {
+            "from": "hugepage",
+            "to": "pmr",
+            "kind": "generalization"
+          },
+          {
+            "from": "defpolicy",
+            "to": "policyc",
+            "label": "satisfies",
+            "kind": "realization"
+          },
+          {
+            "from": "engine",
+            "to": "policyc",
+            "label": "constrained template parameter",
+            "kind": "dependency"
+          },
+          {
+            "from": "engine",
+            "to": "defpolicy",
+            "label": "default Policy",
+            "kind": "dependency"
+          },
+          {
+            "from": "engine",
+            "to": "node",
+            "label": "node pool 1..*",
+            "kind": "composition"
+          },
+          {
+            "from": "engine",
+            "to": "level",
+            "label": "instruments × 2 × levels_per_book",
+            "kind": "composition"
+          },
+          {
+            "from": "engine",
+            "to": "pmr",
+            "label": "constructor arg backing pool and ID table",
+            "kind": "dependency"
+          },
+          {
+            "from": "engine",
+            "to": "hugepage",
+            "label": "default via huge_page_resource()",
+            "kind": "dependency"
+          },
+          {
+            "from": "engine",
+            "to": "handle",
+            "label": "returns and resolves",
+            "kind": "dependency"
+          },
+          {
+            "from": "engine",
+            "to": "result",
+            "label": "returned by add/amend",
+            "kind": "dependency"
+          },
+          {
+            "from": "engine",
+            "to": "side",
+            "kind": "dependency"
+          },
+          {
+            "from": "engine",
+            "to": "tif",
+            "kind": "dependency"
+          },
+          {
+            "from": "result",
+            "to": "handle",
+            "label": "resting 1",
+            "kind": "composition"
+          },
+          {
+            "from": "level",
+            "to": "node",
+            "label": "head/tail index 0..1 each",
+            "kind": "association"
+          },
+          {
+            "from": "node",
+            "to": "node",
+            "label": "next/prev index 0..1",
+            "kind": "association"
+          },
+          {
+            "from": "node",
+            "to": "level",
+            "label": "level index 1",
+            "kind": "association"
+          }
+        ],
+        "groups": [],
+        "comments": {}
+      }
+    },
+    {
+      "id": "er",
+      "name": "ER",
+      "type": "er",
+      "doc": {
+        "type": "er",
+        "nodes": [
+          {
+            "id": "policy",
+            "label": "rt16_default_policy",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 0,
+            "y": 318,
+            "members": [
+              "order_id: uint32",
+              "levels_per_book: uint32 = 128",
+              "tail_cache: bool = true",
+              "id_table: bool = true",
+              "merge: bool = true",
+              "merge_delay: uint32 = 8"
+            ]
+          },
+          {
+            "id": "engine",
+            "label": "rt16_engine",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 543.75,
+            "y": 0,
+            "members": [
+              "nodes_: vector<node_type>",
+              "id_rows_: vector<order_id>",
+              "loc_: vector<u32>",
+              "levels_: vector<level_entry>",
+              "occ_: vector<u64>",
+              "words_per_book_: u32",
+              "free_head_: u32",
+              "fresh_: size_t",
+              "node_capacity_: size_t",
+              "id_capacity_: size_t",
+              "instrument_count_: u32",
+              "total_lots_: u64",
+              "pend_: array<u32, ring_size>",
+              "pend_cursor_: u32"
+            ]
+          },
+          {
+            "id": "level",
+            "label": "level_entry",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 294.25,
+            "y": 492,
+            "members": [
+              "head: u32",
+              "tail: u32",
+              "total: u32",
+              "cache: u32 (tail running total + free-tag mask)"
+            ]
+          },
+          {
+            "id": "node",
+            "label": "node_type",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 489.75,
+            "y": 630,
+            "members": [
+              "next: u32",
+              "prev: u32",
+              "level: u32",
+              "free_tags: u16",
+              "count: u8",
+              "wide: u8",
+              "cum: u16[16]",
+              "tags: u8[16]"
+            ]
+          },
+          {
+            "id": "idrow",
+            "label": "id_row",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 565.75,
+            "y": 840,
+            "members": [
+              "ids: order_id[16] (indexed by tag)"
+            ]
+          },
+          {
+            "id": "loc",
+            "label": "loc_ entry",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 758.25,
+            "y": 510,
+            "members": [
+              "index: order_id",
+              "packed: u32 (node_idx << 4 | tag)"
+            ]
+          },
+          {
+            "id": "occ",
+            "label": "occupancy bitmap",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 255,
+            "y": 363,
+            "members": [
+              "words: u64[words_per_book] per book"
+            ]
+          },
+          {
+            "id": "handle",
+            "label": "handle",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 909.25,
+            "y": 363,
+            "members": [
+              "value_: u64 (order_id or packed location)"
+            ]
+          },
+          {
+            "id": "result",
+            "label": "result",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 966.75,
+            "y": 99,
+            "members": [
+              "resting: handle",
+              "filled: u32",
+              "remaining: u32"
+            ]
+          }
+        ],
+        "edges": [
+          {
+            "from": "engine",
+            "to": "policy",
+            "label": "configured by",
+            "kind": "association"
+          },
+          {
+            "from": "engine",
+            "to": "level",
+            "label": "contains (instruments x 2 sides x levels_per_book)",
+            "kind": "association"
+          },
+          {
+            "from": "engine",
+            "to": "node",
+            "label": "pools",
+            "kind": "association"
+          },
+          {
+            "from": "engine",
+            "to": "idrow",
+            "label": "stores",
+            "kind": "association"
+          },
+          {
+            "from": "engine",
+            "to": "loc",
+            "label": "stores (if id_table)",
+            "kind": "association"
+          },
+          {
+            "from": "engine",
+            "to": "occ",
+            "label": "stores",
+            "kind": "association"
+          },
+          {
+            "from": "level",
+            "to": "node",
+            "label": "head / tail",
+            "kind": "association"
+          },
+          {
+            "from": "node",
+            "to": "node",
+            "label": "prev / next (queue or free list)",
+            "kind": "association"
+          },
+          {
+            "from": "node",
+            "to": "level",
+            "label": "belongs to",
+            "kind": "association"
+          },
+          {
+            "from": "node",
+            "to": "idrow",
+            "label": "paired by node index",
+            "kind": "association"
+          },
+          {
+            "from": "loc",
+            "to": "node",
+            "label": "locates (node, tag)",
+            "kind": "association"
+          },
+          {
+            "from": "occ",
+            "to": "level",
+            "label": "marks non-empty",
+            "kind": "association"
+          },
+          {
+            "from": "handle",
+            "to": "loc",
+            "label": "indexes (if id_table)",
+            "kind": "association"
+          },
+          {
+            "from": "handle",
+            "to": "node",
+            "label": "encodes location (if no id_table)",
+            "kind": "association"
+          },
+          {
+            "from": "result",
+            "to": "handle",
+            "label": "returns",
+            "kind": "association"
+          }
+        ],
+        "groups": [],
+        "comments": {}
+      }
+    },
+    {
+      "id": "concurrency",
+      "name": "Concurrency",
+      "type": "concurrency",
+      "doc": {
+        "type": "concurrency",
+        "nodes": [
+          {
+            "id": "caller",
+            "label": "Caller Thread\nsole writer, matches and fills",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 0,
+            "y": 209,
+            "kind": "thread"
+          },
+          {
+            "id": "levels",
+            "label": "Price Levels\nbook totals and occupancy",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 290,
+            "y": 0,
+            "kind": "resource"
+          },
+          {
+            "id": "pool",
+            "label": "Order Node Pool\nqueued orders and free list",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 290,
+            "y": 308,
+            "kind": "resource"
+          },
+          {
+            "id": "loc",
+            "label": "Order Location Table\nfinds orders by identifier",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 290,
+            "y": 88,
+            "kind": "resource"
+          },
+          {
+            "id": "ring",
+            "label": "Deferred Merge Ring\npostponed node compaction",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 290,
+            "y": 418,
+            "kind": "resource"
+          },
+          {
+            "id": "mem",
+            "label": "Huge Page Memory\ndefault backing allocator",
+            "files": [
+              "include/lob/rt16_engine.hpp"
+            ],
+            "x": 290,
+            "y": 198,
+            "kind": "resource"
+          }
+        ],
+        "edges": [
+          {
+            "from": "caller",
+            "to": "levels",
+            "label": "reads, writes"
+          },
+          {
+            "from": "caller",
+            "to": "pool",
+            "label": "reads, writes"
+          },
+          {
+            "from": "caller",
+            "to": "loc",
+            "label": "reads, writes"
+          },
+          {
+            "from": "caller",
+            "to": "ring",
+            "label": "puts to, consumes from"
+          },
+          {
+            "from": "mem",
+            "to": "pool",
+            "label": "hands off memory"
+          },
+          {
+            "from": "mem",
+            "to": "loc",
+            "label": "hands off memory"
+          }
+        ],
+        "groups": [],
+        "comments": {}
+      }
+    }
+  ],
+  "activeId": "architecture",
+  "codeThreads": [
+    {
+      "id": "tour-t1",
+      "file": "include/lob/rt16_engine.hpp",
+      "line": 1004,
+      "snippet": "result add_impl(u32 instrument, side s, u32 price, u32 qty, order_id id,",
+      "anchored": true,
+      "node": "api",
+      "diagramType": "architecture",
+      "comments": [
+        {
+          "id": "tour-c1",
+          "text": "Shared path for a new order and an amend's re-entry: trade, then queue or drop the remainder.",
+          "ts": 0
+        }
+      ]
+    },
+    {
+      "id": "tour-t2",
+      "file": "include/lob/rt16_engine.hpp",
+      "line": 918,
+      "snippet": "u32 match(u32 book, u32 qty, u32 limit_ladder, Fill&& fill) noexcept {",
+      "anchored": true,
+      "node": "match",
+      "diagramType": "architecture",
+      "comments": [
+        {
+          "id": "tour-c2",
+          "text": "The matching loop. Handles a large order's own node, a whole-node fill and a partial fill.",
+          "ts": 0
+        }
+      ]
+    },
+    {
+      "id": "tour-t3",
+      "file": "include/lob/rt16_engine.hpp",
+      "line": 707,
+      "snippet": "[[nodiscard]] rest_outcome rest_order(u32 level_index, u32 qty,",
+      "anchored": false,
+      "node": "rest",
+      "diagramType": "architecture",
+      "comments": [
+        {
+          "id": "tour-c3",
+          "text": "Queues a remainder. Fit and free-space checks come before any change.",
+          "ts": 0
+        }
+      ]
+    },
+    {
+      "id": "tour-t4",
+      "file": "include/lob/rt16_engine.hpp",
+      "line": 736,
+      "snippet": "bool const need_fresh_ticket = has_id_table && ticket_hint == nil;",
+      "anchored": false,
+      "node": "rest",
+      "diagramType": "architecture",
+      "comments": [
+        {
+          "id": "tour-c4",
+          "text": "The rejection check missing from the diagrams: no free node or ticket means nothing changes.",
+          "ts": 0
+        }
+      ]
+    },
+    {
+      "id": "tour-t5",
+      "file": "include/lob/rt16_engine.hpp",
+      "line": 403,
+      "snippet": "struct level_entry {",
+      "anchored": true,
+      "node": "ladder",
+      "diagramType": "architecture",
+      "comments": [
+        {
+          "id": "tour-c5",
+          "text": "One price's record: first node, last node, total and a copy of the last node's state.",
+          "ts": 0
+        }
+      ]
+    },
+    {
+      "id": "tour-t6",
+      "file": "include/lob/rt16_engine.hpp",
+      "line": 368,
+      "snippet": "struct alignas(cache_line_bytes) node_type {",
+      "anchored": true,
+      "node": "nodes",
+      "diagramType": "architecture",
+      "comments": [
+        {
+          "id": "tour-c6",
+          "text": "A node: links, free tags, count, running totals and tag row, in 64 bytes.",
+          "ts": 0
+        }
+      ]
+    },
+    {
+      "id": "tour-t7",
+      "file": "include/lob/rt16_engine.hpp",
+      "line": 600,
+      "snippet": "[[nodiscard]] handle make_handle(u32 node_idx, u32 tag,",
+      "anchored": false,
+      "node": "ids",
+      "diagramType": "architecture",
+      "comments": [
+        {
+          "id": "tour-c7",
+          "text": "Records the order's position under its ticket. Without the table, the handle is the position.",
+          "ts": 0
+        }
+      ]
+    },
+    {
+      "id": "tour-t8",
+      "file": "include/lob/rt16_engine.hpp",
+      "line": 749,
+      "snippet": "void cancel_located(u32 node_idx, u32 tag) noexcept {",
+      "anchored": true,
+      "node": "remove",
+      "diagramType": "architecture",
+      "comments": [
+        {
+          "id": "tour-c8",
+          "text": "Removes one order, then drops the node or considers it for merging.",
+          "ts": 0
+        }
+      ]
+    },
+    {
+      "id": "tour-t9",
+      "file": "include/lob/rt16_engine.hpp",
+      "line": 576,
+      "snippet": "void tick_pending_merge() noexcept {",
+      "anchored": true,
+      "node": "merge",
+      "diagramType": "architecture",
+      "comments": [
+        {
+          "id": "tour-c9",
+          "text": "Takes the due entry, rechecks the node and merges it.",
+          "ts": 0
+        }
+      ]
+    },
+    {
+      "id": "tour-t10",
+      "file": "include/lob/rt16_engine.hpp",
+      "line": 240,
+      "snippet": "result amend(u32 instrument, handle h, u32 new_price, u32 new_qty,",
+      "anchored": true,
+      "node": "api",
+      "diagramType": "overview",
+      "comments": [
+        {
+          "id": "tour-c10",
+          "text": "Amend: reduce in place, or remove and enter again with the same ticket.",
+          "ts": 0
+        }
+      ]
+    },
+    {
+      "id": "tour-t11",
+      "file": "include/lob/rt16_engine.hpp",
+      "line": 821,
+      "snippet": "void merge_node(u32 n, node_type& node, level_entry& level) noexcept {",
+      "anchored": true,
+      "node": "merge",
+      "diagramType": "architecture",
+      "comments": [
+        {
+          "id": "tour-c11",
+          "text": "Tries the node ahead, then the node behind, and updates moved orders' positions.",
+          "ts": 0
+        }
+      ]
+    },
+    {
+      "id": "tour-t12",
+      "file": "include/lob/rt16_engine.hpp",
+      "line": 53,
+      "snippet": "class huge_page_memory_resource final : public std::pmr::memory_resource {",
+      "anchored": true,
+      "node": "mem",
+      "diagramType": "architecture",
+      "comments": [
+        {
+          "id": "tour-c12",
+          "text": "The default memory supplier. Huge pages are requested on Linux only.",
+          "ts": 0
+        }
+      ]
+    },
+    {
+      "id": "tour-t13",
+      "file": "include/lob/rt16_engine.hpp",
+      "line": 313,
+      "snippet": "void hint_cancel(handle h) noexcept {",
+      "anchored": true,
+      "node": "api",
+      "diagramType": "architecture",
+      "comments": [
+        {
+          "id": "tour-c13",
+          "text": "Optional early warning of a cancel or amend. It only fetches data ahead; it changes no orders.",
+          "ts": 0
+        }
+      ]
+    }
+  ],
+  "designs": [],
+  "sourceFolder": "/Users/matthew/Code/matching-engine-ideas/include"
+}
