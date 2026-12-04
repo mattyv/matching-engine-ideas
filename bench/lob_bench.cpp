@@ -3243,6 +3243,9 @@ struct RT16HdrT {
     return (double)(b.memory_bytes() - Book::max_live_orders * sizeof(u32)) /
            1e6;
   }
+  // Every message hints, including adds and matches (h == 0, a live ticket):
+  // skipping them costs a hard-to-predict branch, measured at 2 ns per
+  // message, more than the wasted prefetches.
   void pfc(u64 h) { b.hint_cancel(unpack(h)); }
 };
 #endif

@@ -767,12 +767,13 @@ TEST(RT16EngineFuzz, AmendRejectsAndReleasesTicketWhenPoolIsFull) {
 }
 
 // hint_cancel()'s ring fires the actual prefetch engine_t::prefetch_delay
-// engine operations later; by then the hinted order may already be gone and its
-// ticket recycled or sitting on the free list, so loc_[ticket] can hold a
-// free-list link rather than a location. Drives that path under ASan: hint,
-// then immediately cancel (freeing the ticket, with nothing else claiming
-// it), then tick the ring well past due with further hints of that same dead
-// ticket (a default handle is ticket 0, the one the cancel just freed).
+// tick_hint_ring() calls later; by then the hinted order may already be gone
+// and its ticket recycled or sitting on the free list, so loc_[ticket] can
+// hold a free-list link rather than a location. Drives that path under ASan:
+// hint, then immediately cancel (freeing the ticket, with nothing else
+// claiming it), then tick the ring (only add()/cancel()/amend() tick it, not
+// hint_cancel() itself) well past due, with nothing hinting that ticket
+// again.
 TEST(RT16EngineFuzz, HintCancelOfStaleTicketIsHarmless) {
   using engine_t = lob::rt16_engine<cfg_default>;
   engine_t book(1);
@@ -781,18 +782,591 @@ TEST(RT16EngineFuzz, HintCancelOfStaleTicketIsHarmless) {
   const auto res1 = book.add(0, engine_t::side::sell, 0, 1, 1, noop_fill);
   ASSERT_FALSE(res1.rejected);
   const engine_t::handle h1 = res1.resting;
-  book.hint_cancel(h1);  // queues a prefetch of h1's node, due in a few ops
-  book.cancel(0, h1);    // h1's ticket is free again before the ring ticks
+  book.hint_cancel(h1);  // queues a prefetch of h1's node, due in a few ticks
+  book.cancel(0, h1);    // h1's ticket is free again before the ring reaches it
 
+  // Each add() below ticks the ring once; run enough of them (all at a third
+  // price, so they pack into one node) to carry the ring well past the slot
+  // hint_cancel() wrote.
+  std::vector<engine_t::handle> filler;
   for (std::uint32_t i = 0; i < engine_t::prefetch_delay + 2; ++i) {
-    book.hint_cancel(engine_t::handle{});
+    const auto res =
+        book.add(0, engine_t::side::sell, 2, 1, 100 + i, noop_fill);
+    ASSERT_FALSE(res.rejected);
+    filler.push_back(res.resting);
   }
 
   // The pool is unharmed: a later add still behaves normally.
-  const auto res2 = book.add(0, engine_t::side::sell, 1, 1, 2, noop_fill);
+  const auto res2 = book.add(0, engine_t::side::sell, 1, 1, 200, noop_fill);
   ASSERT_FALSE(res2.rejected);
   book.cancel(0, res2.resting);
+  for (const engine_t::handle h : filler) {
+    book.cancel(0, h);
+  }
+  ASSERT_EQ(book.resting_lots(), std::uint64_t{0});
+}
+
+// T1: amend()'s in-place reduce refreshes the tail cache with a branch-free
+// select (rt16_engine.hpp:299); both operators there only matter when the
+// amended node is the level's tail. Phase 1: the node is the level's only
+// node, so it is the tail. Phase 2: two nodes; the amended order is in the
+// non-tail one, so the cache must be left alone.
+TEST(RT16EngineFuzz, AmendDownAtTailRefreshesTailCache) {
+  constexpr std::uint32_t k_price = 0;  // cluster_price(0) is deterministic
+  std::vector<op> ops1 = {
+      add_op{.instrument_sel = 0,
+             .side_sel = 1,
+             .price_sel = k_price,
+             .qty = 5,
+             .ioc = false},
+      add_op{.instrument_sel = 0,
+             .side_sel = 1,
+             .price_sel = k_price,
+             .qty = 7,
+             .ioc = false},
+      // pick_live_index(1, 2): b=0, a=1 -> idx = 1 % 2 == 1, the tail order.
+      amend_op{.ref_sel = 1, .kind_sel = 1, .qty_sel = 0, .price_sel = 0},
+      add_op{.instrument_sel = 0,
+             .side_sel = 1,
+             .price_sel = k_price,
+             .qty = 10,
+             .ioc = false},
+  };
+  run_default(0, false, ops1);
+  run_default(0, true, ops1);
+
+  std::vector<op> ops2;
+  for (std::uint32_t i = 0; i < 17; ++i) {
+    ops2.push_back(add_op{.instrument_sel = 0,
+                          .side_sel = 1,
+                          .price_sel = k_price,
+                          .qty = 2,
+                          .ioc = false});
+  }
+  // pick_live_index(65537, 17): b=1, a=1 -> idx = 17-1-(1%4) = 15, the last
+  // slot of the first (non-tail) node.
+  ops2.push_back(
+      amend_op{.ref_sel = 65537, .kind_sel = 1, .qty_sel = 0, .price_sel = 0});
+  ops2.push_back(add_op{.instrument_sel = 0,
+                        .side_sel = 1,
+                        .price_sel = k_price,
+                        .qty = 3,
+                        .ioc = false});
+  run_default(0, false, ops2);
+  run_default(0, true, ops2);
+}
+
+// T2: dropping a level's tail node must refresh the cache from the new
+// tail's own last slot, not an off-by-one neighbour (rt16_engine.hpp:649).
+// 17 orders fill node A (16) and start node B (1, the tail). Cancelling an
+// early order in A leaves it short of full; cancelling B's lone order drops
+// B and must re-derive the cache from A's current last slot.
+TEST(RT16EngineFuzz, DropOfTailNodeRefreshesCache) {
+  constexpr std::uint32_t k_price = 0;
+  std::vector<op> ops;
+  for (std::uint32_t i = 0; i < 17; ++i) {
+    ops.push_back(add_op{.instrument_sel = 0,
+                         .side_sel = 1,
+                         .price_sel = k_price,
+                         .qty = 1,
+                         .ioc = false});
+  }
+  // pick_live_index(0, 17): b=0, a=0 -> idx = 0, node A's first slot.
+  ops.push_back(cancel_op{0});
+  // pick_live_index(65536, 16): b=1, a=0 -> idx = 16-1-0 = 15, the last live
+  // order, which is node B's lone one.
+  ops.push_back(cancel_op{65536});
+  ops.push_back(add_op{.instrument_sel = 0,
+                       .side_sel = 1,
+                       .price_sel = k_price,
+                       .qty = 1,
+                       .ioc = false});
+  run_default(0, false, ops);
+  run_default(0, true, ops);
+}
+
+// T3: cancel_located()'s branch-free tail-cache update after a node survives
+// a cancel (rt16_engine.hpp:788). Two orders, one node (the level's tail);
+// cancelling the first leaves the node alive with one order, so the cache
+// must be refreshed from it, not left stale.
+TEST(RT16EngineFuzz, CancelAtTailRefreshesCache) {
+  constexpr std::uint32_t k_price = 0;
+  std::vector<op> ops = {
+      add_op{.instrument_sel = 0,
+             .side_sel = 1,
+             .price_sel = k_price,
+             .qty = 4,
+             .ioc = false},
+      add_op{.instrument_sel = 0,
+             .side_sel = 1,
+             .price_sel = k_price,
+             .qty = 6,
+             .ioc = false},
+      // pick_live_index(0, 2): b=0, a=0 -> idx = 0, the first order.
+      cancel_op{0},
+      add_op{.instrument_sel = 0,
+             .side_sel = 1,
+             .price_sel = k_price,
+             .qty = 9,
+             .ioc = false},
+  };
+  run_default(0, false, ops);
+  run_default(0, true, ops);
+}
+
+// T4: match()'s multi-order sweep loop and its per-slot fill quantity
+// (rt16_engine.hpp:978, 980). Three resting sells (5, 3, 10) at one price,
+// then a crossing IOC buy for 9: must fill 5, then 3, then 1 of the 10,
+// leaving 9 resting. run_ops()'s reference model checks the exact fill
+// sequence.
+TEST(RT16EngineFuzz, PartialSweepFillsInOrder) {
+  constexpr std::uint32_t k_price = 0;  // same cluster_price() for both sides
+  std::vector<op> ops = {
+      add_op{.instrument_sel = 0,
+             .side_sel = 1,
+             .price_sel = k_price,
+             .qty = 5,
+             .ioc = false},
+      add_op{.instrument_sel = 0,
+             .side_sel = 1,
+             .price_sel = k_price,
+             .qty = 3,
+             .ioc = false},
+      add_op{.instrument_sel = 0,
+             .side_sel = 1,
+             .price_sel = k_price,
+             .qty = 10,
+             .ioc = false},
+      add_op{.instrument_sel = 0,
+             .side_sel = 0,
+             .price_sel = k_price,
+             .qty = 9,
+             .ioc = true},
+  };
+  run_default(0, false, ops);
+  run_default(0, true, ops);
+}
+
+// T5: the u16 running-total boundary in rest_order() (max_node_total ==
+// 65535) -- whether a second add joins the tail node or needs a fresh one
+// (rt16_engine.hpp:677, 691), and whether a lone order right at the limit is
+// wrongly classified wide (726).
+TEST(RT16EngineFuzz, QuantityBoundaryAtTailLimit) {
+  using engine_t = lob::rt16_engine<cfg_default>;
+  const auto noop_fill = [](std::uint32_t, std::uint32_t, std::uint32_t,
+                            std::uint32_t) {};
+
+  // 65535 then 1: the pair overflows the u16 total, so the second add must
+  // start a fresh node.
+  {
+    engine_t book(1);
+    const auto a = book.add(0, engine_t::side::sell, 0, 65535, 1, noop_fill);
+    ASSERT_FALSE(a.rejected);
+    EXPECT_EQ(book.node_high_water(), 1U);
+    const auto b = book.add(0, engine_t::side::sell, 0, 1, 2, noop_fill);
+    ASSERT_FALSE(b.rejected);
+    EXPECT_EQ(book.node_high_water(), 2U)
+        << "65535 + 1 exceeds the u16 total; needs a fresh node";
+    book.cancel(0, a.resting);
+    book.cancel(0, b.resting);
+    ASSERT_EQ(book.resting_lots(), std::uint64_t{0});
+  }
+
+  // 65000 then 535: the pair lands exactly on the limit, so the second add
+  // joins the same node.
+  {
+    engine_t book(1);
+    const auto a = book.add(0, engine_t::side::sell, 0, 65000, 1, noop_fill);
+    ASSERT_FALSE(a.rejected);
+    EXPECT_EQ(book.node_high_water(), 1U);
+    const auto b = book.add(0, engine_t::side::sell, 0, 535, 2, noop_fill);
+    ASSERT_FALSE(b.rejected);
+    EXPECT_EQ(book.node_high_water(), 1U)
+        << "65000 + 535 == 65535 exactly; fits the tail node";
+    book.cancel(0, a.resting);
+    book.cancel(0, b.resting);
+    ASSERT_EQ(book.resting_lots(), std::uint64_t{0});
+  }
+
+  // A lone order at exactly the u16 limit must not be classified wide: once
+  // amended down, a later add at the same price should still join its node.
+  {
+    engine_t book(1);
+    const auto a = book.add(0, engine_t::side::sell, 0, 65535, 1, noop_fill);
+    ASSERT_FALSE(a.rejected);
+    const auto amended = book.amend(0, a.resting, 0, 1000, noop_fill);
+    ASSERT_FALSE(amended.rejected);
+    EXPECT_EQ(book.node_high_water(), 1U);
+    const auto b = book.add(0, engine_t::side::sell, 0, 10, 2, noop_fill);
+    ASSERT_FALSE(b.rejected);
+    EXPECT_EQ(book.node_high_water(), 1U)
+        << "65535 must not be classified wide, or the cache goes stale and "
+           "the next add needlessly allocates a fresh node";
+    book.cancel(0, amended.resting);
+    book.cancel(0, b.resting);
+    ASSERT_EQ(book.resting_lots(), std::uint64_t{0});
+  }
+}
+
+// Small merge_delay so a directed test can walk through every tick.
+struct cfg_merge_delay4 : lob::rt16_default_policy {
+  static constexpr std::uint32_t merge_delay = 4;
+  static constexpr std::size_t node_capacity = 16;
+  static constexpr std::size_t max_live_orders = 64;
+};
+
+// T6: the deferred-merge ring's due check (rt16_engine.hpp:591, both
+// operators), its scheduling trigger (800, 801, 802), and that every
+// cancel_located() exit path advances the ring exactly once (766, 794, 822).
+TEST(RT16EngineFuzz, MergeFiresExactlyAtDelay) {
+  using engine_t = lob::rt16_engine<cfg_merge_delay4>;
+  const auto noop_fill = [](std::uint32_t, std::uint32_t, std::uint32_t,
+                            std::uint32_t) {};
+
+  // Positive arm: 16 orders at one price (node A), 1 more starts node B.
+  // Cancelling 8 of A's orders brings its count to 8 (merge_trigger_half),
+  // scheduling a merge due merge_delay cancels/amends later.
+  {
+    engine_t book(1);
+    std::vector<engine_t::handle> a_handles;
+    for (std::uint32_t i = 0; i < 16; ++i) {
+      const auto res = book.add(0, engine_t::side::sell, 10, 1, i, noop_fill);
+      ASSERT_FALSE(res.rejected);
+      a_handles.push_back(res.resting);
+    }
+    const auto b = book.add(0, engine_t::side::sell, 10, 1, 100, noop_fill);
+    ASSERT_FALSE(b.rejected);
+    // A wide order and a lone small order, each alone at its own price, so
+    // cancelling them later exercises the wide-drop and count==1-drop exit
+    // paths without disturbing node A or B.
+    const auto wide =
+        book.add(0, engine_t::side::sell, 20, 100000, 101, noop_fill);
+    ASSERT_FALSE(wide.rejected);
+    const auto lone = book.add(0, engine_t::side::sell, 30, 1, 102, noop_fill);
+    ASSERT_FALSE(lone.rejected);
+    // Node C: a full node at another price, so cancelling two of its orders
+    // (16 -> 14) triggers nothing and drops nothing.
+    std::vector<engine_t::handle> c_handles;
+    for (std::uint32_t i = 0; i < 16; ++i) {
+      const auto res =
+          book.add(0, engine_t::side::sell, 40, 1, 200 + i, noop_fill);
+      ASSERT_FALSE(res.rejected);
+      c_handles.push_back(res.resting);
+    }
+
+    for (std::uint32_t i = 0; i < 8; ++i) {
+      book.cancel(0, a_handles[i]);
+    }
+    const std::size_t free_before = book.free_nodes();
+
+    // Only cancels advance the merge ring. Four more, none touching node A:
+    // a wide cancel and a count==1 cancel (each drops its own node), then two
+    // ordinary cancels. An amend that changes nothing must not advance it.
+    book.cancel(0, wide.resting);
+    EXPECT_EQ(book.free_nodes(), free_before + 1) << "1 of 4: wide drop only";
+    book.cancel(0, lone.resting);
+    EXPECT_EQ(book.free_nodes(), free_before + 2) << "2 of 4: lone drop only";
+    const auto noop = book.amend(0, b.resting, 10, 1, noop_fill);
+    ASSERT_FALSE(noop.rejected);
+    book.cancel(0, c_handles[0]);
+    EXPECT_EQ(book.free_nodes(), free_before + 2) << "3 of 4: not due yet";
+    book.cancel(0, c_handles[1]);
+    EXPECT_EQ(book.free_nodes(), free_before + 3)
+        << "due on the 4th cancel: node A merges into node B";
+
+    for (std::uint32_t i = 2; i < 16; ++i) {
+      book.cancel(0, c_handles[i]);
+    }
+    for (std::uint32_t i = 8; i < 16; ++i) {
+      book.cancel(0, a_handles[i]);
+    }
+    book.cancel(0, b.resting);
+    ASSERT_EQ(book.resting_lots(), std::uint64_t{0});
+  }
+
+  // Negative arm: cancelling one order from a full node (16 -> 15) is not a
+  // merge trigger, so merge_delay further cancels must not free a node. The
+  // further cancels come from a second full node (16 -> 12, no trigger).
+  {
+    engine_t book(1);
+    std::vector<engine_t::handle> handles;
+    std::vector<engine_t::handle> others;
+    for (std::uint32_t i = 0; i < 16; ++i) {
+      const auto res = book.add(0, engine_t::side::sell, 10, 1, i, noop_fill);
+      ASSERT_FALSE(res.rejected);
+      handles.push_back(res.resting);
+      const auto other =
+          book.add(0, engine_t::side::sell, 20, 1, 200 + i, noop_fill);
+      ASSERT_FALSE(other.rejected);
+      others.push_back(other.resting);
+    }
+
+    book.cancel(0, handles[0]);  // 16 -> 15: not half, quarter or eighth
+    const std::size_t free_before = book.free_nodes();
+    for (std::uint32_t i = 0; i < cfg_merge_delay4::merge_delay; ++i) {
+      book.cancel(0, others[i]);
+    }
+    EXPECT_EQ(book.free_nodes(), free_before)
+        << "15 is not a merge trigger; nothing should have been scheduled";
+
+    for (std::uint32_t i = 1; i < 16; ++i) {
+      book.cancel(0, handles[i]);
+    }
+    for (std::uint32_t i = cfg_merge_delay4::merge_delay; i < 16; ++i) {
+      book.cancel(0, others[i]);
+    }
+    ASSERT_EQ(book.resting_lots(), std::uint64_t{0});
+  }
+}
+
+// Immediate merging (no ring) for directed boundary tests.
+struct cfg_merge_immediate : lob::rt16_default_policy {
+  static constexpr std::uint32_t merge_delay = 0;
+  static constexpr std::size_t node_capacity = 32;
+  static constexpr std::size_t max_live_orders = 256;
+};
+
+// Adds `count` orders at `price`: the first count-1 are qty 1 (cancelled by
+// the caller to reach a trigger count), the last is qty `last_qty`, so the
+// node's post-cancel total is exactly (count - 1) + last_qty.
+template <class Book>
+static std::vector<typename Book::handle> fill_node(Book& book,
+                                                    std::uint32_t price,
+                                                    std::uint32_t count,
+                                                    std::uint32_t last_qty,
+                                                    std::uint32_t id_base) {
+  std::vector<typename Book::handle> h;
+  const auto noop_fill = [](std::uint32_t, std::uint32_t, std::uint32_t,
+                            std::uint32_t) {};
+  for (std::uint32_t i = 0; i + 1 < count; ++i) {
+    const auto res =
+        book.add(0, Book::side::sell, price, 1, id_base + i, noop_fill);
+    EXPECT_FALSE(res.rejected);
+    h.push_back(res.resting);
+  }
+  const auto last = book.add(0, Book::side::sell, price, last_qty,
+                             id_base + count, noop_fill);
+  EXPECT_FALSE(last.rejected);
+  h.push_back(last.resting);
+  return h;
+}
+
+// T7: merge_node()'s count and total boundaries, into prev (838, 839 x3)
+// and into next (861, 862, 863 x3), including a refusal when the sums
+// exceed either cap and a prev that is full so the merge goes to next.
+TEST(RT16EngineFuzz, MergeBoundaries) {
+  using engine_t = lob::rt16_engine<cfg_merge_immediate>;
+  constexpr std::uint32_t k_price = 10;
+
+  // Merge into prev at the exact boundary: counts 8 + 8 == 16, totals
+  // 5535 + 60000 == 65535.
+  {
+    engine_t book(1);
+    // 16 orders fill node A, 16 more start node B.
+    auto a = fill_node(book, k_price, 16, 5528, 0);
+    auto b = fill_node(book, k_price, 16, 59993, 100);
+    for (std::uint32_t i = 0; i < 8; ++i) {
+      book.cancel(0, a[i]);
+    }
+    const std::size_t free_before = book.free_nodes();
+    for (std::uint32_t i = 0; i < 8; ++i) {
+      book.cancel(0, b[i]);
+    }
+    EXPECT_EQ(book.free_nodes(), free_before + 1)
+        << "node B (8 orders, total 60000) should merge into node A (8 "
+           "orders, total 5535): 16 <= 16 and 65535 <= 65535";
+    for (std::uint32_t i = 8; i < 16; ++i) {
+      book.cancel(0, a[i]);
+    }
+    for (std::uint32_t i = 8; i < 16; ++i) {
+      book.cancel(0, b[i]);
+    }
+    ASSERT_EQ(book.resting_lots(), std::uint64_t{0});
+  }
+
+  // Totals exceed the cap even though counts fit: must not merge.
+  {
+    engine_t book(1);
+    auto a = fill_node(book, k_price, 16, 59993, 0);   // 8 remain, total 60000
+    auto b = fill_node(book, k_price, 16, 9993, 100);  // 8 remain, total 10000
+    for (std::uint32_t i = 0; i < 8; ++i) {
+      book.cancel(0, a[i]);
+    }
+    const std::size_t free_before = book.free_nodes();
+    for (std::uint32_t i = 0; i < 8; ++i) {
+      book.cancel(0, b[i]);
+    }
+    EXPECT_EQ(book.free_nodes(), free_before)
+        << "60000 + 10000 > 65535; node B must stay separate";
+    for (std::uint32_t i = 8; i < 16; ++i) {
+      book.cancel(0, a[i]);
+    }
+    for (std::uint32_t i = 8; i < 16; ++i) {
+      book.cancel(0, b[i]);
+    }
+    ASSERT_EQ(book.resting_lots(), std::uint64_t{0});
+  }
+
+  // Prev is full (can never take the merge), so it goes to next instead, at
+  // next's exact boundary: counts 8 + 8 == 16, totals 5535 + 60000 == 65535.
+  {
+    engine_t book(1);
+    auto full = fill_node(book, k_price, 16, 1, 0);       // stays full
+    auto trig = fill_node(book, k_price, 16, 5528, 100);  // triggers at 8
+    auto nxt = fill_node(book, k_price, 8, 59993, 200);   // 8, total 60000
+    const std::size_t free_before = book.free_nodes();
+    for (std::uint32_t i = 0; i < 8; ++i) {
+      book.cancel(0, trig[i]);
+    }
+    EXPECT_EQ(book.free_nodes(), free_before + 1)
+        << "node 'full' (16) cannot take the merge; 'trig' (8, total 5535) "
+           "should merge into 'nxt' (8, total 60000) instead";
+    for (std::uint32_t i = 0; i < 16; ++i) {
+      book.cancel(0, full[i]);
+    }
+    for (std::uint32_t i = 8; i < 16; ++i) {
+      book.cancel(0, trig[i]);
+    }
+    for (std::uint32_t i = 0; i < 8; ++i) {
+      book.cancel(0, nxt[i]);
+    }
+    ASSERT_EQ(book.resting_lots(), std::uint64_t{0});
+  }
+}
+
+// T8: merging a node into next refreshes the level's tail cache when next
+// is itself the tail (rt16_engine.hpp:884, 885); otherwise a later add uses
+// a stale cache and corrupts the merged node's tags.
+TEST(RT16EngineFuzz, MergeIntoTailNextRefreshesCache) {
+  using engine_t = lob::rt16_engine<cfg_merge_immediate>;
+  constexpr std::uint32_t k_price = 10;
+  engine_t book(1);
+  auto trig = fill_node(book, k_price, 16, 1, 0);   // triggers at count 8
+  auto tail = fill_node(book, k_price, 4, 1, 100);  // the level's tail node
+
+  const std::size_t free_before = book.free_nodes();
+  for (std::uint32_t i = 0; i < 8; ++i) {
+    book.cancel(0, trig[i]);
+  }
+  EXPECT_EQ(book.free_nodes(), free_before + 1)
+      << "trig (8 remaining) should merge into tail (4), which is the "
+         "level's tail node";
+
+  const auto noop_fill = [](std::uint32_t, std::uint32_t, std::uint32_t,
+                            std::uint32_t) {};
+  const auto added =
+      book.add(0, engine_t::side::sell, k_price, 3, 999, noop_fill);
+  ASSERT_FALSE(added.rejected);
+
+  for (std::uint32_t i = 8; i < 16; ++i) {
+    book.cancel(0, trig[i]);
+  }
+  for (std::uint32_t i = 0; i < 4; ++i) {
+    book.cancel(0, tail[i]);
+  }
+  book.cancel(0, added.resting);
+  ASSERT_EQ(book.resting_lots(), std::uint64_t{0});
+}
+
+// T9: own_level_index()'s instrument-to-book multiply (rt16_engine.hpp:425).
+// An order on instrument 1 must not show up on instrument 0's book.
+TEST(RT16EngineFuzz, LevelTotalIsolatesInstrument) {
+  using engine_t = lob::rt16_engine<cfg_default>;
+  engine_t book(2);
+  const auto noop_fill = [](std::uint32_t, std::uint32_t, std::uint32_t,
+                            std::uint32_t) {};
+  const auto res = book.add(1, engine_t::side::sell, 0, 7, 1, noop_fill);
+  ASSERT_FALSE(res.rejected);
+  EXPECT_EQ(book.level_total(1, engine_t::side::sell, 0), 7U);
+  EXPECT_EQ(book.level_total(0, engine_t::side::sell, 0), 0U);
+  book.cancel(1, res.resting);
   ASSERT_EQ(book.resting_lots(), std::uint64_t{0});
 }
 
 }  // namespace
+
+// Tail-cache and merge mistakes that cost only an extra node, or a merge
+// that should not happen: invisible to fills, visible in node counts.
+TEST(RT16EngineFuzz, TailCacheAndMergeKeepNodeCounts) {
+  const auto noop_fill = [](std::uint32_t, std::uint32_t, std::uint32_t,
+                            std::uint32_t) {};
+  constexpr std::uint32_t k_price = 10;
+
+  // Reducing or cancelling an order in a non-tail node must leave the tail's
+  // cache alone, so the next add still fits the tail.
+  {
+    using engine_t = lob::rt16_engine<cfg_default>;
+    engine_t book(1);
+    constexpr std::uint32_t k_orders = 17;  // a full node, then the tail
+    constexpr std::uint32_t k_qty = 2;
+    std::vector<engine_t::handle> h;
+    for (std::uint32_t i = 0; i < k_orders; ++i) {
+      h.push_back(
+          book.add(0, engine_t::side::sell, k_price, k_qty, i, noop_fill)
+              .resting);
+    }
+    ASSERT_EQ(book.node_high_water(), 2U);
+    ASSERT_FALSE(book.amend(0, h[0], k_price, k_qty - 1, noop_fill).rejected);
+    h.push_back(
+        book.add(0, engine_t::side::sell, k_price, k_qty, k_orders, noop_fill)
+            .resting);
+    EXPECT_EQ(book.node_high_water(), 2U) << "the add fits the tail";
+    // Likewise a cancel in the non-tail node (16 -> 15, no merge trigger).
+    book.cancel(0, h[1]);
+    h.erase(h.begin() + 1);
+    h.push_back(book.add(0, engine_t::side::sell, k_price, k_qty, k_orders + 1,
+                         noop_fill)
+                    .resting);
+    EXPECT_EQ(book.node_high_water(), 2U) << "the add still fits the tail";
+    for (const auto x : h) {
+      book.cancel(0, x);
+    }
+    ASSERT_EQ(book.resting_lots(), std::uint64_t{0});
+  }
+
+  // Cancelling from the tail lowers its cached total: 10000 + 30000, cancel
+  // the 10000, and a 20000 add fits (50000), where a raised total (70000)
+  // would not.
+  {
+    using engine_t = lob::rt16_engine<cfg_default>;
+    engine_t book(1);
+    constexpr std::uint32_t k_small = 10000;
+    constexpr std::uint32_t k_big = 30000;
+    constexpr std::uint32_t k_next = 20000;
+    const auto a =
+        book.add(0, engine_t::side::sell, k_price, k_small, 0, noop_fill);
+    const auto b =
+        book.add(0, engine_t::side::sell, k_price, k_big, 1, noop_fill);
+    book.cancel(0, a.resting);
+    const auto c =
+        book.add(0, engine_t::side::sell, k_price, k_next, 2, noop_fill);
+    EXPECT_EQ(book.node_high_water(), 1U) << "30000 + 20000 fits one node";
+    book.cancel(0, b.resting);
+    book.cancel(0, c.resting);
+    ASSERT_EQ(book.resting_lots(), std::uint64_t{0});
+  }
+
+  // A merge into next must respect the total cap: node A (8 orders, total
+  // 10000 after cancels) must not merge into node B (one order of 60000).
+  {
+    using engine_t = lob::rt16_engine<cfg_merge_immediate>;
+    engine_t book(1);
+    constexpr std::uint32_t k_full = 16;
+    constexpr std::uint32_t k_cancelled = 8;
+    constexpr std::uint32_t k_a_last = 9993;  // 7 ones + 9993 = 10000
+    constexpr std::uint32_t k_b_qty = 60000;
+    auto a = fill_node(book, k_price, k_full, k_a_last, 0);
+    auto b = fill_node(book, k_price, 1, k_b_qty, 100);
+    const std::size_t free_before = book.free_nodes();
+    for (std::uint32_t i = 0; i < k_cancelled; ++i) {
+      book.cancel(0, a[i]);
+    }
+    EXPECT_EQ(book.free_nodes(), free_before)
+        << "10000 + 60000 exceeds a node's 65535 cap: no merge";
+    for (std::uint32_t i = k_cancelled; i < k_full; ++i) {
+      book.cancel(0, a[i]);
+    }
+    book.cancel(0, b[0]);
+    ASSERT_EQ(book.resting_lots(), std::uint64_t{0});
+  }
+}

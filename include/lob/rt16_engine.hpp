@@ -308,15 +308,23 @@ class rt16_engine {
   }
 
   // Call about 8 messages before the cancel() or amend() of `h`, to warm the
-  // cache. With the table, the node prefetch follows prefetch_delay engine
-  // calls later, once the table entry has arrived. A handle that has since
+  // cache. With the table, the node prefetch fires on the prefetch_delay-th
+  // tick_hint_ring() after this call, counting this message's own add(),
+  // cancel() or amend() (which always ticks once) as the first -- by then
+  // the table entry prefetched below has arrived. A handle that has since
   // died is harmless.
   void hint_cancel(handle h) noexcept {
     if constexpr (has_id_table) {
       const u32 ticket = static_cast<u32>(h.value());
       _mm_prefetch(reinterpret_cast<const char*>(&loc_[ticket]), _MM_HINT_T0);
-      const u32 slot = hint_cursor_ & (hint_ring_size - 1);
-      tick_hint_ring();
+      // Does not tick itself: tick_hint_ring() only ever runs from
+      // add()/cancel()/amend(), once per engine call, so this call does not
+      // double-advance the ring. The next tick (this message's own) reads
+      // slot hint_cursor_ & mask; the slot that tick reads prefetch_delay-1
+      // calls after that one is (hint_cursor_ + hint_ring_size - 1) & mask
+      // -- write there.
+      const u32 slot =
+          (hint_cursor_ + hint_ring_size - 1) & (hint_ring_size - 1);
       hint_ring_[slot] = ticket;
     } else {
       _mm_prefetch(reinterpret_cast<const char*>(
