@@ -1,5 +1,7 @@
 # matching-engine-ideas
 
+**Resuming? Read `docs/handover.md` first** (state of the header engine's performance gap, untested last change, next steps).
+
 Matt's exploration of faster order-book queue layouts for an exchange matching engine on x86.
 It started as a thought experiment (a price level's FIFO queue stored as a unary bitmap) and
 became a benchmark study. This file is the brief for anyone picking the work up cold.
