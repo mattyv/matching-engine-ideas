@@ -3175,9 +3175,19 @@ static u64 steal_ticks() {
 // constructor below checks the node pool and exits loudly rather than
 // silently running out if a run ever needs more -- raise them if that
 // happens.
+// Experiment knobs: -DRT16HDR_PF_DELAY=8, -DRT16HDR_FLATTEN.
+#ifndef RT16HDR_PF_DELAY
+#define RT16HDR_PF_DELAY 4
+#endif
+#ifdef RT16HDR_FLATTEN
+#define RT16HDR_FLAT [[gnu::flatten]]
+#else
+#define RT16HDR_FLAT
+#endif
 struct RT16HdrPolicy : lob::rt16_default_policy {
   static constexpr std::size_t node_capacity = 10'100'000;
   static constexpr std::size_t max_live_orders = 5'100'000;
+  static constexpr std::uint32_t prefetch_delay = RT16HDR_PF_DELAY;
 };
 struct RT16HdrT {
   using Book = lob::rt16_engine<RT16HdrPolicy>;
@@ -3220,14 +3230,14 @@ struct RT16HdrT {
     }
   }
   static Handle unpack(u64 h) { return Handle(h & 0xFFFFFFFFULL); }
-  u64 add(u32 g, u32 qty, u32 ext) {
+  RT16HDR_FLAT u64 add(u32 g, u32 qty, u32 ext) {
     u32 book = g / Book::levels_per_book, price = g % Book::levels_per_book;
     auto res = b.add(book, Book::side::sell, price, qty, ext,
                      [](u32, u32, u32, u32) {});
     return ((u64)book << 32) | res.resting.value();
   }
-  void cancel(u64 h) { b.cancel((u32)(h >> 32), unpack(h)); }
-  void match(u32 book, u32 Qty) {
+  RT16HDR_FLAT void cancel(u64 h) { b.cancel((u32)(h >> 32), unpack(h)); }
+  RT16HDR_FLAT void match(u32 book, u32 Qty) {
     b.add(
         book, Book::side::buy, Book::levels_per_book - 1, Qty, 0,
         [&](u32 id, u32 qty, u32, u32) { cks += mix(id) * (u64)qty; },

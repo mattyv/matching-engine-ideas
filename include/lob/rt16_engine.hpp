@@ -190,7 +190,7 @@ class rt16_engine {
     const u32 book_count = instrument_count * 2;
     levels_.assign(static_cast<std::size_t>(book_count) * levels_per_book,
                    level_entry{});
-    occ_.assign(static_cast<std::size_t>(book_count) * words_per_book_, 0);
+    occ_.assign(static_cast<std::size_t>(book_count) * words_per_book, 0);
     if constexpr (has_merge && merge_delay > 0) {
       pend_.fill(nil);
     }
@@ -269,7 +269,7 @@ class rt16_engine {
           return result{h, 0, new_qty};
         }
       }
-      const order_id id = id_row(node_idx)[0].client;
+      const order_id id = entry_client(id_row(node_idx)[0]);
       cancel_located(node_idx, 0);
       return add_impl(instrument, s, new_price, new_qty, id, fill,
                       time_in_force::rest, ticket);
@@ -301,7 +301,7 @@ class rt16_engine {
         return result{h, 0, new_qty};
       }
     }
-    const order_id id = id_row(node_idx)[tag].client;
+    const order_id id = entry_client(id_row(node_idx)[tag]);
     cancel_located(node_idx, tag);
     return add_impl(instrument, s, new_price, new_qty, id, fill,
                     time_in_force::rest, ticket);
@@ -349,9 +349,9 @@ class rt16_engine {
   }
   [[nodiscard]] std::size_t memory_bytes() const noexcept {
     std::size_t bytes = (fresh_ * sizeof(node_type)) +
-                        (fresh_ * slots_per_node * sizeof(id_entry));
+                        (fresh_ * slots_per_node * sizeof(row_entry));
     if constexpr (has_id_table) {
-      bytes += loc_.size() * sizeof(u32);
+      bytes += loc_.size() * sizeof(ticket_entry);
     }
     return bytes;
   }
@@ -368,6 +368,9 @@ class rt16_engine {
       static_cast<u16>(all_tags_free & ~u16{1});
   static constexpr u32 tail_cache_shift = std::numeric_limits<u16>::digits;
   static constexpr u32 bits_per_word = std::numeric_limits<u64>::digits;
+  // occ_'s per-book word count, a compile-time bound for best_level()'s loop.
+  static constexpr u32 words_per_book =
+      (levels_per_book + bits_per_word - 1) / bits_per_word;
   static constexpr u32 merge_trigger_half =
       static_cast<u32>(slots_per_node) / 2;
   static constexpr u32 merge_trigger_quarter =
@@ -396,12 +399,29 @@ class rt16_engine {
                 "rt16_engine: slots_per_node must equal the free-tag mask's "
                 "bit width (u16 free_tags, one bit per slot)");
 
-  // Side by side so a full fill can release the ticket without a lookup.
-  // Without the table the ticket is unused.
-  struct id_entry {
-    u32 ticket;
+  // A node's row entry: with the table, the ticket (the client id lives
+  // with it in loc_, below); without one, the client id directly, since
+  // there is no ticket.
+  using row_entry = std::conditional_t<has_id_table, u32, order_id>;
+
+  // The client id lives with the ticket, not in the node row, because
+  // cancels and adds already touch loc_[ticket]; a fill reads it from
+  // there too. location is the packed (node, tag) for a live ticket, or
+  // the free-list link for a free one.
+  struct ticket_entry {
+    u32 location;
     order_id client;
   };
+
+  // An order's client id from its row entry: looked up in loc_ when the
+  // row holds a ticket, otherwise the row already holds the client.
+  [[nodiscard]] order_id entry_client(row_entry entry) const noexcept {
+    if constexpr (has_id_table) {
+      return loc_[entry].client;
+    } else {
+      return entry;
+    }
+  }
 
   struct rest_outcome {
     handle h;
@@ -540,9 +560,9 @@ class rt16_engine {
     std::memcpy(node.cum, &q, sizeof(q));
   }
 
-  [[nodiscard]] std::span<id_entry, slots_per_node> id_row(
+  [[nodiscard]] std::span<row_entry, slots_per_node> id_row(
       u32 node_idx) noexcept {
-    return std::span<id_entry, slots_per_node>(
+    return std::span<row_entry, slots_per_node>(
         id_rows_.data() + (static_cast<std::size_t>(node_idx) * slots_per_node),
         slots_per_node);
   }
@@ -559,26 +579,29 @@ class rt16_engine {
   [[nodiscard]] u32 alloc_ticket() noexcept {
     if (ticket_free_head_ != nil) [[likely]] {
       const u32 t = ticket_free_head_;
-      ticket_free_head_ = loc_[t];
+      ticket_free_head_ = loc_[t].location;
       return t;
     }
     assert(fresh_tickets_ < max_live_orders);
     return static_cast<u32>(fresh_tickets_++);
   }
   void release_ticket(u32 ticket) noexcept {
-    loc_[ticket] = ticket_free_head_;
+    loc_[ticket].location = ticket_free_head_;
     ticket_free_head_ = ticket;
   }
-  void release_filled(u32 ticket) noexcept {
+  // entry is the row entry read at a filled order's old (node, tag): with
+  // the table it is the ticket to release; without one there is no ticket.
+  void release_filled(row_entry entry) noexcept {
     if constexpr (has_id_table) {
-      release_ticket(ticket);
+      release_ticket(entry);
     }
   }
 
-  [[nodiscard]] handle make_handle(u32 node_idx, u32 tag, u32 ticket) noexcept {
+  [[nodiscard]] handle make_handle(u32 node_idx, u32 tag, u32 ticket,
+                                   order_id id) noexcept {
     const u32 packed = pack_location(node_idx, tag);
     if constexpr (has_id_table) {
-      loc_[static_cast<std::size_t>(ticket)] = packed;
+      loc_[static_cast<std::size_t>(ticket)] = ticket_entry{packed, id};
       return handle{static_cast<u64>(ticket)};
     } else {
       return handle{static_cast<u64>(packed)};
@@ -610,7 +633,7 @@ class rt16_engine {
       hint_ring_[slot] = nil;
       ++hint_cursor_;
       if (ticket != nil) {
-        const u32 node_idx = unpack_node(loc_[ticket]);
+        const u32 node_idx = unpack_node(loc_[ticket].location);
         // A dead ticket's entry is a free-list link, not a location.
         if (node_idx < node_capacity) {
           _mm_prefetch(reinterpret_cast<const char*>(&nodes_[node_idx]),
@@ -621,8 +644,9 @@ class rt16_engine {
   }
   // Resolves a handle to the (node, tag) it currently names.
   [[nodiscard]] std::pair<u32, u32> resolve(handle h) const noexcept {
-    const u32 packed = has_id_table ? loc_[static_cast<std::size_t>(h.value())]
-                                    : static_cast<u32>(h.value());
+    const u32 packed = has_id_table
+                           ? loc_[static_cast<std::size_t>(h.value())].location
+                           : static_cast<u32>(h.value());
     return {unpack_node(packed), unpack_tag(packed)};
   }
 
@@ -720,11 +744,15 @@ class rt16_engine {
       node.tags[count] = static_cast<u8>(tag);
       node.count = static_cast<u8>(count + 1);
       node.free_tags = static_cast<u16>(free_tags);
-      id_row(node_idx)[tag] = id_entry{ticket, id};
+      if constexpr (has_id_table) {
+        id_row(node_idx)[tag] = ticket;
+      } else {
+        id_row(node_idx)[tag] = id;
+      }
       if constexpr (has_tail_cache) {
         level.cache = pack_tail_cache(last_total + qty, free_tags);
       }
-      return {make_handle(node_idx, tag, ticket), true};
+      return {make_handle(node_idx, tag, ticket, id), true};
     }
     const u32 m = alloc_node();
     node_type& node = nodes_[m];
@@ -751,12 +779,16 @@ class rt16_engine {
       set_occ(level_index);
     }
     level.tail = m;
-    id_row(m)[0] = id_entry{ticket, id};
+    if constexpr (has_id_table) {
+      id_row(m)[0] = ticket;
+    } else {
+      id_row(m)[0] = id;
+    }
     if constexpr (has_tail_cache) {
       level.cache =
           node.wide ? 0U : pack_tail_cache(qty, all_tags_free_except_0);
     }
-    return {make_handle(m, 0, ticket), true};
+    return {make_handle(m, 0, ticket, id), true};
   }
 
   // Cancels the order at (node_idx, tag). The caller has run
@@ -851,10 +883,11 @@ class rt16_engine {
               std::countr_zero(static_cast<unsigned>(prev_node.free_tags)));
           prev_node.free_tags &= prev_node.free_tags - 1;
           prev_node.tags[count_p + i] = static_cast<u8>(t);
-          const id_entry ident = id_row(n)[node.tags[i]];
-          id_row(p)[t] = ident;
+          const row_entry entry = id_row(n)[node.tags[i]];
+          id_row(p)[t] = entry;
           if constexpr (has_id_table) {
-            loc_[static_cast<std::size_t>(ident.ticket)] = pack_location(p, t);
+            loc_[static_cast<std::size_t>(entry)].location =
+                pack_location(p, t);
           }
         }
         prev_node.count = static_cast<u8>(count_p + count_n);
@@ -880,10 +913,11 @@ class rt16_engine {
               std::countr_zero(static_cast<unsigned>(next_node.free_tags)));
           next_node.free_tags &= next_node.free_tags - 1;
           next_node.tags[i] = static_cast<u8>(t);
-          const id_entry ident = id_row(n)[node.tags[i]];
-          id_row(x)[t] = ident;
+          const row_entry entry = id_row(n)[node.tags[i]];
+          id_row(x)[t] = entry;
           if constexpr (has_id_table) {
-            loc_[static_cast<std::size_t>(ident.ticket)] = pack_location(x, t);
+            loc_[static_cast<std::size_t>(entry)].location =
+                pack_location(x, t);
           }
         }
         next_node.count = static_cast<u8>(count_x + count_n);
@@ -902,18 +936,18 @@ class rt16_engine {
   void set_occ(u32 level_index) noexcept {
     const u32 book = level_index / levels_per_book;
     const u32 local = level_index % levels_per_book;
-    occ_[(static_cast<std::size_t>(book) * words_per_book_) +
+    occ_[(static_cast<std::size_t>(book) * words_per_book) +
          (local / bits_per_word)] |= u64{1} << (local % bits_per_word);
   }
   void clear_occ(u32 level_index) noexcept {
     const u32 book = level_index / levels_per_book;
     const u32 local = level_index % levels_per_book;
-    occ_[(static_cast<std::size_t>(book) * words_per_book_) +
+    occ_[(static_cast<std::size_t>(book) * words_per_book) +
          (local / bits_per_word)] &= ~(u64{1} << (local % bits_per_word));
   }
   [[nodiscard, gnu::always_inline]] u32 best_level(u32 book) const noexcept {
-    const u32 base = book * words_per_book_;
-    for (u32 w = 0; w < words_per_book_; ++w) {
+    const u32 base = book * words_per_book;
+    for (u32 w = 0; w < words_per_book; ++w) {
       const u64 word = occ_[base + w];
       if (word != 0) {
         return (book * levels_per_book) + (w * bits_per_word) +
@@ -950,12 +984,12 @@ class rt16_engine {
         const auto ids = id_row(n);
         const u32 wq = wide_qty(node);
         const u32 taken = remaining < wq ? remaining : wq;
-        fill(ids[0].client, taken, price, wq - taken);
+        fill(entry_client(ids[0]), taken, price, wq - taken);
         level.total -= taken;
         total_lots_ -= taken;
         remaining -= taken;
         if (taken == wq) {
-          release_filled(ids[0].ticket);
+          release_filled(ids[0]);
           drop_node(n, node, level);
         } else {
           set_wide_qty(
@@ -972,8 +1006,8 @@ class rt16_engine {
         u32 prev = 0;
         for (u32 i = 0; i < count; ++i) {
           const u32 e = node.cum[i];
-          fill(ids[node.tags[i]].client, e - prev, price, 0);
-          release_filled(ids[node.tags[i]].ticket);
+          fill(entry_client(ids[node.tags[i]]), e - prev, price, 0);
+          release_filled(ids[node.tags[i]]);
           prev = e;
         }
         remaining -= total;
@@ -985,8 +1019,8 @@ class rt16_engine {
         u32 prev = 0;
         for (u32 i = 0; i < k; ++i) {
           const u32 e = node.cum[i];
-          fill(ids[node.tags[i]].client, e - prev, price, 0);
-          release_filled(ids[node.tags[i]].ticket);
+          fill(entry_client(ids[node.tags[i]]), e - prev, price, 0);
+          release_filled(ids[node.tags[i]]);
           node.free_tags =
               static_cast<u16>(node.free_tags | (1U << node.tags[i]));
           prev = e;
@@ -994,7 +1028,7 @@ class rt16_engine {
         const u32 rem = remaining - prev;
         if (rem != 0) {
           const u32 leaves = (node.cum[k] - prev) - rem;
-          fill(ids[node.tags[k]].client, rem, price, leaves);
+          fill(entry_client(ids[node.tags[k]]), rem, price, leaves);
         }
         drop_first_k_slots(node.cum, node.tags, k, remaining);
         if (k != 0) {
@@ -1062,11 +1096,10 @@ class rt16_engine {
   }
 
   std::pmr::vector<node_type> nodes_;
-  std::pmr::vector<id_entry> id_rows_;
-  std::pmr::vector<u32> loc_;  // only meaningful when has_id_table
+  std::pmr::vector<row_entry> id_rows_;
+  std::pmr::vector<ticket_entry> loc_;  // only meaningful when has_id_table
   std::vector<level_entry> levels_;
   std::vector<u64> occ_;
-  u32 words_per_book_{(levels_per_book + bits_per_word - 1) / bits_per_word};
   u32 free_head_ = nil;
   std::size_t free_count_ = 0;  // nodes chained from free_head_
   std::size_t fresh_ = 0;
