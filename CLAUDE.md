@@ -18,7 +18,7 @@ header-only in `include/lob/`.**
 | `bench/rt16_engine_check.cpp` | Replays the bench workloads through `rt16_engine` (seven configs) against the reference. |
 | `bench/classic_engine_check.cpp` | Differential test: identical two-sided streams (marketable limits, IOC, both amend kinds, pool and ticket exhaustion) through both engines; fills, results and level totals must match exactly. |
 | `tests/rt16_engine_fuzz.cpp`, `CMakeLists.txt` | FuzzTest property test of `rt16_engine` (seven configs). CMake only because FuzzTest needs it. |
-| `scripts/test_header.sh`, `mutate_header.sh`, `mull.yml`, `tidy.sh` | Fuzz + coverage, Mull mutation test, clang-tidy. Written for the rented box via `scripts/x86.sh` / `Dockerfile.clang`; not yet ported to this machine (local clang cannot build the header: `std::start_lifetime_as`). |
+| `scripts/test_header.sh`, `mutate_header.sh`, `mull.yml`, `tidy.sh` | Fuzz + coverage, Mull mutation test, clang-tidy. Run natively (`make fuzz`, `make mutate`), pinned to the compact cores; LLVM 19 (to match mull-19) with GCC 16's libstdc++. clang-tidy is not installed. |
 | `scripts/e2e_run.sh` | Driver for Aeron end-to-end runs. |
 | `results/classicblk_local` | The fair comparison, `rt16blk` vs `classicblk` (6 Dec 2026). |
 | `results/clientrow_local` | Client id in the node row, before/after. |

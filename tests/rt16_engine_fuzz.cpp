@@ -499,10 +499,12 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
               {.handle = entry.h.value(),
                .order_id = 0,
                .instrument = entry.instrument,
-               .price = 0,
+               // A cancel's price and side are unused; give them junk (mostly
+               // out of range) so process()'s look-ahead clamp is exercised.
+               .price = static_cast<std::uint32_t>(entry.id * 2654435761U),
                .qty = 0,
                .type = static_cast<std::uint8_t>(lob::request_type::cancel),
-               .side = 0,
+               .side = static_cast<std::uint8_t>(entry.id >> 3),
                .tif = 0,
                .flags = 0});
         } else {
