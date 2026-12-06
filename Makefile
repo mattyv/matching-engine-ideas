@@ -3,6 +3,8 @@
 #   make aeron        fetch and build the Aeron C client and media driver
 #   make aeron-clean  remove them
 #   make e2e          build build/aeron_e2e (end-to-end Aeron inbound benchmark)
+#   make lob_bench    build build/lob_bench (the benchmark harness)
+#   make check        build and run the two header checks (release build)
 #
 # Aeron builds with CMake itself; this file only pins the release and drives it.
 # Off the benchmark cores: taskset -c 4-11,16-23 make aeron
@@ -14,16 +16,38 @@ AERON_BUILD   := build/aeron-build
 AERON_PREFIX  := build/aeron
 JOBS          ?= 16
 
-.PHONY: aeron aeron-clean e2e
+.PHONY: aeron aeron-clean e2e lob_bench check
 
 E2E_CXX      ?= g++
-E2E_CXXFLAGS := -O2 -march=native -std=c++26 -DNDEBUG -DLOB_WITH_HEADER -DLOB_NO_MAIN \
+E2E_CXXFLAGS := -O2 -march=native -std=c++26 -DNDEBUG -DLOB_NO_MAIN \
                 -Iinclude -Ibuild/aeron/include
 E2E_LIBS     := build/aeron/lib/libaeron_static.a -lpthread -ldl -lm -lrt
 
+HDRS         := include/lob/rt16_engine.hpp include/lob/classic_engine.hpp include/lob/request.hpp
+CXX_BENCH    ?= g++-16
+BENCH_FLAGS  := -O2 -march=native -std=c++26 -DNDEBUG -Iinclude
+
 e2e: build/aeron_e2e
 
-build/aeron_e2e: bench/aeron_e2e.cpp bench/lob_bench.cpp include/lob/rt16_engine.hpp include/lob/classic_engine.hpp include/lob/request.hpp $(AERON_PREFIX)/.built
+lob_bench: build/lob_bench
+
+build/lob_bench: bench/lob_bench.cpp $(HDRS)
+	@mkdir -p build
+	$(CXX_BENCH) $(BENCH_FLAGS) bench/lob_bench.cpp -o $@
+
+build/rt16_engine_check: bench/rt16_engine_check.cpp bench/lob_bench.cpp $(HDRS)
+	@mkdir -p build
+	$(CXX_BENCH) $(BENCH_FLAGS) bench/rt16_engine_check.cpp -o $@
+
+build/classic_engine_check: bench/classic_engine_check.cpp $(HDRS)
+	@mkdir -p build
+	$(CXX_BENCH) $(BENCH_FLAGS) bench/classic_engine_check.cpp -o $@
+
+check: build/rt16_engine_check build/classic_engine_check
+	build/rt16_engine_check
+	build/classic_engine_check
+
+build/aeron_e2e: bench/aeron_e2e.cpp bench/lob_bench.cpp $(HDRS) $(AERON_PREFIX)/.built
 	$(E2E_CXX) $(E2E_CXXFLAGS) bench/aeron_e2e.cpp -o $@ $(E2E_LIBS)
 
 aeron: $(AERON_PREFIX)/.built

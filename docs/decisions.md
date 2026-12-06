@@ -1,6 +1,6 @@
 # Decisions
 
-Newest last. One line each: what was decided and why. Measured results go in `findings.md`.
+Newest last. One line each: what was decided and why. Measured results: `results/*/README.md` (current) and `archive/docs/findings.md` (research phase).
 
 | Date | Decision | Why |
 |---|---|---|
@@ -26,3 +26,6 @@ Newest last. One line each: what was decided and why. Measured results go in `fi
 | 5 Dec 2026 | Look-ahead is input-only. The matcher may read ahead in the block it drained, to prefetch, but it emits each request's output (acks, fills, market data) right after applying that request, in order and unconflated: never per block. | Publishing at the end of a block would delay the first request in a burst by the rest of the block (about 1–2.5 µs for 50) and tempt conflation, which hides prices that traded and reverted within a block. Per-request output makes batching invisible to participants, as with T7's order-by-order EOBI feed. |
 | 5 Dec 2026 | Open: the failover gate (output waits until the journal or standby holds the input) releases output in batches. Either advance the journal and replicator positions per message, or accept the delay as the price of zero data loss. | Decide when the queue and journal are built. |
 | 5 Dec 2026 | The engine owns the block API: `process(block, fill, done)` over 32-byte pointer-free `lob::request` records, with look-ahead prefetch inside the loop (policy `lookahead_table` 8, `lookahead_node` 4). `hint_cancel`, its ring and `prefetch_delay` are gone. `process()` trusts its input (asserts only). | One call instead of two, and the look-ahead costs nothing for a block of one. The ring cost about 2.8 ns per message, about 1.5 ns of it the per-call tick with no hints. |
+| 6 Dec 2026 | Client id moves back into the node row, beside the ticket (`{ticket, client}`, 128-byte row). | IBS: a fill's id row read and `loc_[ticket].client` read were two dependent DRAM misses. Matches sweeping 8+ orders 735 → 485 ns; adds +1–2 ns. Reverses `f407651`. |
+| 6 Dec 2026 | `classic_engine.hpp`: classic with `rt16_engine`'s full contract, as the baseline. | The bench classic skipped tickets, crossing check and results, so it measured contract cost, not layout. Fair result: equal p50, rt16 p99 0.22–0.95× on mixed sizes, level on large, ~55% of the memory. |
+| 6 Dec 2026 | The engine moves forward header-only (`include/lob/`); the research benches, results and docs go to `archive/`. | Matt. `lob_bench` keeps only the workload, reference model, harness and the header engines (`rt16blk`, `classicblk`, `rt16hdr`, `noop`); workloads bit-identical to the archived bench, timings within 1%. |

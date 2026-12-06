@@ -9,7 +9,7 @@
 //
 // Build: make e2e   (needs make aeron first). Run:
 //   AERON_DIR=/dev/shm/aeron-e2e taskset -c 0-23 ./build/aeron_e2e 500 \
-//     only=classicm+pfc,rt16blk load=1M,10M burst=1,100,1000 csv=FILE
+//     only=classicblk,rt16blk load=1M,10M burst=1,100,1000 csv=FILE
 // A media driver must already be running on AERON_DIR (scripts/e2e_run.sh
 // starts one on a compact core). Options as lob_bench plus aeron_dir=,
 // term=BYTES (default 256m), verify=1 (check every frame header), mcore=2,
@@ -39,14 +39,9 @@
 #define MADV_POPULATE_WRITE 23
 #endif
 
-// One 32-byte payload per timed message. Generic engines: the harness message
-// and its recorded handle. rt16blk: a lob::request.
-struct Pay {
-  Msg m;  // 20 bytes
-  u32 pad;
-  u64 h;
-};
-static_assert(sizeof(Pay) == 32 && alignof(Pay) == 8);
+// One 32-byte payload per timed message: a lob::request.
+using Pay = lob::request;
+static_assert(sizeof(Pay) == 32);
 
 static constexpr size_t kFrame = 64, kHdr = 32;
 static constexpr size_t kBlockFrames = 64;
@@ -156,39 +151,20 @@ static void on_block(void* cd, const uint8_t* buf, size_t len, int32_t,
   u64* ticks = s.ticks + s.k;
   u8* types = s.types + s.k;
   const uint8_t* pl = buf + kHdr;
-  if constexpr (IsBlk<B>) {
-    b.b.process(
-        lob::strided_requests(reinterpret_cast<const std::byte*>(pl), kFrame,
-                              cnt),
-        [&](u32 id, u32 qty, u32, u32) { b.cks += mix(id) * (u64)qty; },
-        [&](size_t j, const auto&) {
-          const u64 now = __rdtsc();
-          const uint8_t* f = buf + j * kFrame;
-          ticks[j] = now - *(const u64*)(f + 24);
-          const auto& r = *(const lob::request*)(f + kHdr);
-          types[j] = r.type == (u8)lob::request_type::cancel  ? CANCEL
-                     : r.type == (u8)lob::request_type::amend ? AMEND
-                     : r.side == (u8)B::Book::side::buy ? MATCH
-                                                                : ADD;
-        });
-  } else {
-    // The same look-ahead as pf_hook, inside the block only.
-    for (size_t j = 0; j < cnt; ++j) {
-      auto pay = [&](size_t i) {
-        return (const Pay*)(pl + i * kFrame);
-      };
-      if constexpr (IsPFC<B>::value) {
-        if (j + 8 < cnt) b.pfc(pay(j + 8)->h);
-        if constexpr (B::MAPPED)
-          if (j + 4 < cnt) b.pfc2(pay(j + 4)->h);
-      }
-      const Pay* p = pay(j);
-      apply(b, p->m, p->h);
-      const u64 now = __rdtsc();
-      ticks[j] = now - *(const u64*)(buf + j * kFrame + 24);
-      types[j] = (u8)p->m.type;
-    }
-  }
+  b.b.process(
+      lob::strided_requests(reinterpret_cast<const std::byte*>(pl), kFrame,
+                            cnt),
+      [&](u32 id, u32 qty, u32, u32) { b.cks += mix(id) * (u64)qty; },
+      [&](size_t j, const auto&) {
+        const u64 now = __rdtsc();
+        const uint8_t* f = buf + j * kFrame;
+        ticks[j] = now - *(const u64*)(f + 24);
+        const auto& r = *(const lob::request*)(f + kHdr);
+        types[j] = r.type == (u8)lob::request_type::cancel  ? CANCEL
+                   : r.type == (u8)lob::request_type::amend ? AMEND
+                   : r.side == (u8)B::Book::side::buy       ? MATCH
+                                                            : ADD;
+      });
   s.k += cnt;
 }
 
@@ -207,8 +183,6 @@ static void matcher_main(const Workload& w, Variant& v, Shared* sh, u64* ticks,
   }
   CK(rc);
   // Engine and warm-up, directly as the load test does.
-  g_slotOf = nullptr;
-  g_orderIds = w.nAdds;
   auto bp = std::make_unique<B>(w.nBooks, v.hw + 1, true);
   B& b = *bp;
   const Msg* m = w.msgs.data();
@@ -321,55 +295,15 @@ struct Eng {
                   const Params&, int);
 };
 
-static void build_generic(Eng& e, const Workload& w) {
-  size_t n = w.msgs.size() - w.timedFrom;
-  e.pay.assign(n, Pay{});
-  for (size_t k = 0; k < n; ++k) {
-    e.pay[k].m = w.msgs[w.timedFrom + k];
-    e.pay[k].h = e.v.hnd[w.timedFrom + k];
-  }
-}
 // The same requests RT16BlkT::prepare builds.
+template <class B>
 static void build_blk(Eng& e, const Workload& w) {
-  using Book = RT16HdrT::Book;
   size_t n = w.msgs.size() - w.timedFrom;
-  e.pay.assign(n, Pay{});
+  e.pay.resize(n);
   const u64* h = e.v.hnd.data();
-  for (size_t k = 0; k < n; ++k) {
-    const size_t i = w.timedFrom + k;
-    const Msg& m = w.msgs[i];
-    lob::request q{};
-    if (m.type == ADD) {
-      const u32 g = m.book * P + m.price;
-      q.type = (u8)lob::request_type::add;
-      q.instrument = g / Book::levels_per_book;
-      q.price = g % Book::levels_per_book;
-      q.qty = m.qty;
-      q.order_id = m.ext;
-      q.side = (u8)Book::side::sell;
-    } else if (m.type == CANCEL) {
-      q.type = (u8)lob::request_type::cancel;
-      q.instrument = (u32)(h[i] >> 32);
-      q.handle = h[i] & 0xFFFFFFFFULL;
-    } else if (m.type == AMEND) {
-      q.type = (u8)lob::request_type::amend;
-      q.side = (u8)Book::side::sell;  // every resting order in the workload
-      q.instrument = (u32)(h[i] >> 32);
-      q.handle = h[i] & 0xFFFFFFFFULL;
-      q.price = m.price;
-      q.qty = m.qty;
-    } else {
-      q.type = (u8)lob::request_type::add;
-      q.instrument = m.book;
-      q.price = Book::levels_per_book - 1;
-      q.qty = m.qty;
-      q.side = (u8)Book::side::buy;
-      q.tif = (u8)Book::time_in_force::immediate_or_cancel;
-    }
-    static_assert(sizeof(q) == sizeof(Pay));
-    static_assert(ClassicBlkT::Book::levels_per_book == Book::levels_per_book);
-    memcpy(&e.pay[k], &q, sizeof q);
-  }
+  for (size_t k = 0; k < n; ++k)
+    e.pay[k] = to_request<typename B::Book>(w.msgs[w.timedFrom + k],
+                                            h[w.timedFrom + k]);
 }
 
 struct Res {
@@ -387,7 +321,7 @@ int main(int argc, char** argv) {
   u32 perBook = 10000;
   size_t timed = 2000000;
   const char* csvName = "e2e.csv";
-  std::string only = "classic+pfc,classicm+pfc,rt16td+pfc,rt16blk";
+  std::string only = "rt16blk,classicblk";
   double churn = 2.0, amendFrac = 0;
   u64 seedOff = 0;  // seed=N: a different workload draw; 0 = the historical one
   std::vector<double> loadRates;
@@ -489,47 +423,12 @@ int main(int argc, char** argv) {
         return ("," + only + ",").find("," + std::string(nm) + ",") !=
                std::string::npos;
       };
-      if (want("classic+pfc")) {
-        auto e = std::make_unique<Eng>();
-        bind<PFC<ClassicBook>>(e->v);
-        e->matcher = matcher_main<PFC<ClassicBook>>;
-        e->v.rec(w);
-        build_generic(*e, w);
-        engs.push_back(std::move(e));
-      }
-      if (want("classicm+pfc")) {
-        using T = PFC<ClassicT<false, true>>;
-        auto e = std::make_unique<Eng>();
-        bind<T>(e->v);
-        e->matcher = matcher_main<T>;
-        e->v.rec(w);
-        build_generic(*e, w);
-        engs.push_back(std::move(e));
-      }
-      if (want("rt16td+pfc")) {
-        using T = PFC<RT16T<false, true, true, true, true, false, true>>;
-        auto e = std::make_unique<Eng>();
-        bind<T>(e->v);
-        e->matcher = matcher_main<T>;
-        e->v.rec(w);
-        build_generic(*e, w);
-        engs.push_back(std::move(e));
-      }
-      if (want("rt16tdk+pfc")) {
-        using T = PFC<RT16T<false, true, true, true, true, false, true, true>>;
-        auto e = std::make_unique<Eng>();
-        bind<T>(e->v);
-        e->matcher = matcher_main<T>;
-        e->v.rec(w);
-        build_generic(*e, w);
-        engs.push_back(std::move(e));
-      }
       if (want("rt16blk")) {
         auto e = std::make_unique<Eng>();
         bind<RT16BlkT>(e->v);
         e->matcher = matcher_main<RT16BlkT>;
         e->v.rec(w);
-        build_blk(*e, w);
+        build_blk<RT16BlkT>(*e, w);
         engs.push_back(std::move(e));
       }
       if (want("classicblk")) {
@@ -537,7 +436,7 @@ int main(int argc, char** argv) {
         bind<ClassicBlkT>(e->v);
         e->matcher = matcher_main<ClassicBlkT>;
         e->v.rec(w);
-        build_blk(*e, w);
+        build_blk<ClassicBlkT>(*e, w);
         engs.push_back(std::move(e));
       }
       if (engs.empty()) {
