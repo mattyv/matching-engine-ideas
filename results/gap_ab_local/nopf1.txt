@@ -1,0 +1,31 @@
+# 2026-12-05T11:12:01+08:00 no-prefetch split, mixed only, core 2 isolated
+== pass 1 a587c2e
+  rt16td        thr ns/msg min   42.6 med   43.5 max   44.0 | lat mean   87.3  p50 add    30 cxl   140 match    70 | p99 add   140 cxl   411 match   661 | mean add  35.2 cxl 151.2 match  96.1 |   462348 slots    59.2 MB OK
+  rt16td+pfc    thr ns/msg min   23.6 med   23.7 max   23.8 | lat mean   43.2  p50 add    30 cxl    40 match    70 | p99 add   150 cxl   160 match   651 | mean add  38.2 cxl  43.3 match  95.3 |   462348 slots    59.2 MB OK
+  rt16hdr       thr ns/msg min   45.7 med   46.6 max   47.4 | lat mean   84.0  p50 add    30 cxl   130 match    70 | p99 add    60 cxl   401 match   651 | mean add  32.9 cxl 146.4 match  95.2 |   462348 slots   127.6 MB OK
+  rt16hdr+pfc   thr ns/msg min   24.5 med   24.9 max   25.2 | lat mean   38.2  p50 add    30 cxl    40 match    60 | p99 add    70 cxl    90 match   631 | mean add  33.3 cxl  38.0 match  92.0 |   462348 slots   127.6 MB OK
+== pass 1 99e92ea
+  rt16td        thr ns/msg min   42.8 med   43.1 max   44.0 | lat mean   86.5  p50 add    30 cxl   140 match    60 | p99 add   130 cxl   411 match   631 | mean add  34.0 cxl 151.2 match  91.8 |   462348 slots    59.2 MB OK
+  rt16td+pfc    thr ns/msg min   23.5 med   23.7 max   23.9 | lat mean   42.1  p50 add    30 cxl    40 match    60 | p99 add   140 cxl   150 match   621 | mean add  37.3 cxl  42.5 match  90.2 |   462348 slots    59.2 MB OK
+  rt16hdr       thr ns/msg min   49.8 med   51.1 max   51.9 | lat mean   86.0  p50 add    30 cxl   140 match    60 | p99 add   130 cxl   401 match   761 | mean add  35.5 cxl 147.6 match  97.4 |   462348 slots    88.8 MB OK
+  rt16hdr+pfc   thr ns/msg min   30.4 med   30.7 max   31.1 | lat mean   43.1  p50 add    30 cxl    40 match    60 | p99 add   150 cxl   170 match   751 | mean add  38.1 cxl  43.1 match  95.6 |   462348 slots    88.8 MB OK
+== pass 2 a587c2e
+  rt16td        thr ns/msg min   43.0 med   43.3 max   43.7 | lat mean   84.1  p50 add    30 cxl   140 match    70 | p99 add   100 cxl   401 match   601 | mean add  33.4 cxl 146.2 match  90.9 |   462348 slots    59.2 MB OK
+  rt16td+pfc    thr ns/msg min   23.2 med   23.4 max   23.8 | lat mean   42.1  p50 add    30 cxl    40 match    60 | p99 add   140 cxl   150 match   621 | mean add  37.3 cxl  42.3 match  90.9 |   462348 slots    59.2 MB OK
+  rt16hdr       thr ns/msg min   45.2 med   46.3 max   46.6 | lat mean   83.5  p50 add    30 cxl   130 match    70 | p99 add    60 cxl   401 match   651 | mean add  33.0 cxl 145.0 match  95.7 |   462348 slots   127.6 MB OK
+  rt16hdr+pfc   thr ns/msg min   24.4 med   25.0 max   25.8 | lat mean   38.2  p50 add    30 cxl    40 match    60 | p99 add    60 cxl    90 match   631 | mean add  33.4 cxl  37.8 match  91.7 |   462348 slots   127.6 MB OK
+== pass 2 99e92ea
+  rt16td        thr ns/msg min   42.7 med   43.2 max   44.0 | lat mean   87.5  p50 add    30 cxl   140 match    60 | p99 add   140 cxl   411 match   641 | mean add  34.9 cxl 152.2 match  94.1 |   462348 slots    59.2 MB OK
+  rt16td+pfc    thr ns/msg min   23.6 med   23.8 max   24.2 | lat mean   43.0  p50 add    30 cxl    40 match    60 | p99 add   140 cxl   160 match   651 | mean add  38.0 cxl  43.3 match  93.6 |   462348 slots    59.2 MB OK
+  rt16hdr       thr ns/msg min   49.9 med   50.3 max   50.5 | lat mean   85.8  p50 add    30 cxl   140 match    60 | p99 add   130 cxl   401 match   741 | mean add  35.3 cxl 147.3 match  96.6 |   462348 slots    88.8 MB OK
+  rt16hdr+pfc   thr ns/msg min   30.4 med   30.7 max   31.4 | lat mean   42.8  p50 add    30 cxl    40 match    60 | p99 add   140 cxl   170 match   731 | mean add  37.8 cxl  42.9 match  95.1 |   462348 slots    88.8 MB OK
+== pass 3 a587c2e
+  rt16td        thr ns/msg min   42.6 med   42.7 max   43.1 | lat mean   85.7  p50 add    30 cxl   140 match    60 | p99 add   130 cxl   401 match   631 | mean add  34.5 cxl 148.6 match  92.2 |   462348 slots    59.2 MB OK
+  rt16td+pfc    thr ns/msg min   23.1 med   23.5 max   23.7 | lat mean   42.3  p50 add    30 cxl    40 match    60 | p99 add   140 cxl   150 match   631 | mean add  37.4 cxl  42.3 match  92.8 |   462348 slots    59.2 MB OK
+  rt16hdr       thr ns/msg min   45.0 med   45.9 max   46.7 | lat mean   81.8  p50 add    30 cxl   130 match    60 | p99 add    50 cxl   391 match   601 | mean add  32.3 cxl 142.5 match  90.2 |   462348 slots   127.6 MB OK
+  rt16hdr+pfc   thr ns/msg min   24.3 med   24.8 max   25.2 | lat mean   38.1  p50 add    30 cxl    40 match    60 | p99 add    70 cxl    90 match   631 | mean add  33.4 cxl  37.7 match  91.7 |   462348 slots   127.6 MB OK
+== pass 3 99e92ea
+  rt16td        thr ns/msg min   42.4 med   42.7 max   43.4 | lat mean   89.4  p50 add    30 cxl   140 match    70 | p99 add   140 cxl   421 match   671 | mean add  35.5 cxl 155.5 match  97.4 |   462348 slots    59.2 MB OK
+  rt16td+pfc    thr ns/msg min   23.1 med   23.2 max   23.5 | lat mean   44.0  p50 add    30 cxl    40 match    70 | p99 add   150 cxl   170 match   671 | mean add  38.9 cxl  44.1 match  97.4 |   462348 slots    59.2 MB OK
+  rt16hdr       thr ns/msg min   49.8 med   50.6 max   51.9 | lat mean   95.2  p50 add    30 cxl   150 match    60 | p99 add   160 cxl   441 match   862 | mean add  40.6 cxl 161.3 match 110.5 |   462348 slots    88.8 MB OK
+  rt16hdr+pfc   thr ns/msg min   30.3 med   30.8 max   30.9 | lat mean   43.9  p50 add    30 cxl    40 match    60 | p99 add   150 cxl   170 match   771 | mean add  38.8 cxl  43.5 match 100.4 |   462348 slots    88.8 MB OK

@@ -23,8 +23,11 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <deque>
 #include <iterator>
+#include <ranges>
+#include <span>
 #include <tuple>
 #include <variant>
 #include <vector>
@@ -133,10 +136,15 @@ struct amend_op {
   std::uint32_t qty_sel;
   std::uint32_t price_sel;
 };
-struct prefetch_op {
-  std::uint32_t ref_sel;
+enum class request_kind { add, cancel, amend };
+using sub_op = std::variant<add_op, cancel_op, amend_op>;
+// A block handed to process(). Cancel and amend targets are orders resting
+// before the block that no earlier request in it changed.
+struct block_op {
+  std::vector<sub_op> reqs;
+  std::uint8_t reps = 0;  // the requests run reps+1 times, each time varied
 };
-using op = std::variant<add_op, cancel_op, amend_op, prefetch_op>;
+using op = std::variant<add_op, cancel_op, amend_op, block_op>;
 
 auto qty_domain() {
   // Mostly small: an order above 65,535 lots takes a wide node to itself, and
@@ -169,8 +177,22 @@ auto amend_op_domain() {
       ref_domain(), fuzztest::InRange<std::uint8_t>(0, 3), qty_domain(),
       fuzztest::InRange<std::uint32_t>(0, k_price_sel_max));
 }
-auto prefetch_op_domain() {
-  return fuzztest::StructOf<prefetch_op>(ref_domain());
+constexpr std::size_t k_max_block = 24;
+auto block_op_domain() {
+  auto sub_add = fuzztest::Map([](const add_op& o) { return sub_op{o}; },
+                               add_op_domain());
+  return fuzztest::StructOf<block_op>(
+      fuzztest::VectorOf(
+          fuzztest::OneOf(
+              sub_add, sub_add,
+              fuzztest::Map([](const cancel_op& o) { return sub_op{o}; },
+                            cancel_op_domain()),
+              fuzztest::Map([](const cancel_op& o) { return sub_op{o}; },
+                            cancel_op_domain()),
+              fuzztest::Map([](const amend_op& o) { return sub_op{o}; },
+                            amend_op_domain())))
+          .WithMaxSize(k_max_block),
+      fuzztest::InRange<std::uint8_t>(0, 3));
 }
 auto ops_domain() {
   auto add =
@@ -182,8 +204,8 @@ auto ops_domain() {
                                cancel_op_domain()),
                  fuzztest::Map([](const amend_op& o) { return op{o}; },
                                amend_op_domain()),
-                 fuzztest::Map([](const prefetch_op& o) { return op{o}; },
-                               prefetch_op_domain())))
+                 fuzztest::Map([](const block_op& o) { return op{o}; },
+                               block_op_domain())))
       .WithMaxSize(k_max_ops);
 }
 
@@ -231,8 +253,12 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
     std::uint8_t side;
     std::uint32_t price;
     typename Book::handle h;
+    // Block path: a handle not yet known (process() has not run the request).
+    std::uint64_t serial = 0;
+    bool pending = false;
   };
   std::vector<Live> live;
+  std::uint64_t serial_counter = 0;
 
   std::vector<std::uint32_t> free_ids;
   std::uint32_t fresh_id = 0;
@@ -347,6 +373,285 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
             ? mid_base + (sel % first_few)
             : (sel % levels);
     return price >= levels ? levels - 1 : price;
+  };
+
+
+  // Resting total at one model level.
+  const auto model_level_total = [&](std::uint32_t inst, std::uint8_t side,
+                                     std::uint32_t price) {
+    std::uint64_t t = 0;
+    for (const model_order& mo : model[inst][side][price]) {
+      t += mo.qty;
+    }
+    return t;
+  };
+
+  // What the model says request i of a block must do.
+  struct expected {
+    request_kind kind;
+    std::vector<fill_t> fills;
+    std::uint32_t filled = 0;
+    std::uint32_t remaining = 0;
+    bool resting = false;
+    bool in_place = false;
+    std::uint64_t serial = 0;       // live entry whose handle this fixes up
+    typename Book::handle h;        // amend: the handle the order had
+    std::uint64_t total_after = 0;  // resting lots once this request is done
+  };
+
+  // Builds a block against the model, runs engine.process() on it, and
+  // checks every request's result, fills and resting lots as it completes.
+  // Requests are built one after another against the model, so they hold
+  // whatever the engine will do, as long as it never rejects: a block only
+  // adds or amends with a free node and ticket to spare for each request.
+  const auto run_block = [&](const block_op& b, std::size_t r,
+                             bool as_strided) {
+    // Short vectors are what the fuzzer finds first; repeating them reaches
+    // blocks longer than the look-ahead.
+    std::vector<sub_op> subs;
+    for (std::uint32_t rep = 0; rep <= b.reps; ++rep) {
+      for (sub_op sub : b.reqs) {
+        std::visit(
+            [&](auto& o) {
+              if constexpr (requires { o.ref_sel; }) {
+                o.ref_sel += rep * 0x9E3779B1U;
+              }
+              if constexpr (requires { o.price_sel; }) {
+                o.price_sel += rep;
+              }
+            },
+            sub);
+        subs.push_back(sub);
+      }
+    }
+    const std::size_t room_nodes = book.free_nodes();
+    const bool safe =
+        room_nodes >= subs.size() &&
+        (!Book::has_id_table ||
+         live.size() + subs.size() <= Book::max_live_orders);
+    std::vector<lob::request> reqs;
+    std::vector<expected> exps;
+    for (const sub_op& sub : subs) {
+      expected e;
+      if (const auto* o = std::get_if<add_op>(&sub)) {
+        std::uint32_t id32;
+        if (!safe || !alloc_id(id32)) {
+          continue;
+        }
+        const std::uint32_t inst = o->instrument_sel % instrument_count;
+        const std::uint8_t side_u8 = o->side_sel & 1U;
+        const std::uint32_t price = cluster_price(o->price_sel);
+        if (!o->ioc &&
+            o->qty > k_u32_max - model_level_total(inst, side_u8, price)) {
+          free_ids.push_back(id32);
+          continue;
+        }
+        auto [fills, filled, remaining, resting] =
+            ref_add(inst, side_u8, price, o->qty, static_cast<Id>(id32),
+                    o->ioc);
+        e.kind = request_kind::add;
+        e.fills = fills;
+        e.filled = filled;
+        e.remaining = remaining;
+        e.resting = resting;
+        if (resting) {
+          e.serial = ++serial_counter;
+          live.push_back({static_cast<Id>(id32), inst, side_u8, price, {},
+                          e.serial, true});
+        } else {
+          free_ids.push_back(id32);
+        }
+        reqs.push_back({.handle = 0,
+                        .order_id = id32,
+                        .instrument = inst,
+                        .price = price,
+                        .qty = o->qty,
+                        .type = static_cast<std::uint8_t>(lob::request_type::add),
+                        .side = side_u8,
+                        .tif = static_cast<std::uint8_t>(
+                            o->ioc ? tif_t::immediate_or_cancel
+                                   : tif_t::rest),
+                        .flags = 0});
+      } else {
+        std::vector<std::size_t> known;
+        for (std::size_t i = 0; i < live.size(); ++i) {
+          if (!live[i].pending) {
+            known.push_back(i);
+          }
+        }
+        if (known.empty()) {
+          continue;
+        }
+        if (const auto* c = std::get_if<cancel_op>(&sub)) {
+          const std::size_t idx =
+              known[pick_live_index(c->ref_sel, known.size())];
+          const Live entry = live[idx];
+          auto& dq = model[entry.instrument][entry.side][entry.price];
+          const auto it = std::find_if(
+              dq.begin(), dq.end(),
+              [&](const model_order& mo) { return mo.id == entry.id; });
+          model_total -= it->qty;
+          dq.erase(it);
+          live.erase(live.begin() + static_cast<std::ptrdiff_t>(idx));
+          free_ids.push_back(static_cast<std::uint32_t>(entry.id));
+          e.kind = request_kind::cancel;
+          reqs.push_back(
+              {.handle = entry.h.value(),
+               .order_id = 0,
+               .instrument = entry.instrument,
+               .price = 0,
+               .qty = 0,
+               .type = static_cast<std::uint8_t>(lob::request_type::cancel),
+               .side = 0,
+               .tif = 0,
+               .flags = 0});
+        } else {
+          const auto* o = std::get_if<amend_op>(&sub);
+          if (!safe) {
+            continue;
+          }
+          const std::size_t idx =
+              known[pick_live_index(o->ref_sel, known.size())];
+          const Live entry = live[idx];
+          auto& dq = model[entry.instrument][entry.side][entry.price];
+          const auto it = std::find_if(
+              dq.begin(), dq.end(),
+              [&](const model_order& mo) { return mo.id == entry.id; });
+          const std::uint32_t qty_cur = it->qty;
+          std::uint32_t new_price = entry.price;
+          std::uint32_t new_qty = qty_cur;
+          if (o->kind_sel == 1 && qty_cur > 1) {
+            new_qty = 1U + (o->qty_sel % (qty_cur - 1));
+          } else if (o->kind_sel == 2) {
+            new_qty = qty_cur + 1U + (o->qty_sel % k_qty_up_jitter);
+          } else if (o->kind_sel == 3) {
+            new_price = cluster_price(o->price_sel);
+            new_qty = o->qty_sel;
+          }
+          bool want_in_place = new_price == entry.price && new_qty <= qty_cur;
+          if (!want_in_place &&
+              new_qty > k_u32_max - model_level_total(entry.instrument,
+                                                      entry.side, new_price)) {
+            new_price = entry.price;
+            new_qty = qty_cur;
+            want_in_place = true;
+          }
+          e.kind = request_kind::amend;
+          e.in_place = want_in_place;
+          e.h = entry.h;
+          e.filled = 0;
+          e.remaining = new_qty;
+          e.resting = true;
+          if (want_in_place) {
+            model_total -= qty_cur - new_qty;
+            it->qty = new_qty;
+          } else {
+            model_total -= it->qty;
+            dq.erase(it);
+            auto [fills2, filled2, remaining2, resting2] =
+                ref_add(entry.instrument, entry.side, new_price, new_qty,
+                        entry.id, false);
+            e.fills = fills2;
+            e.filled = filled2;
+            e.remaining = remaining2;
+            e.resting = resting2;
+            // consume_level may have removed other orders from live, so
+            // find this one again by id.
+            for (std::size_t i = 0; i < live.size(); ++i) {
+              if (live[i].id != entry.id) {
+                continue;
+              }
+              if (resting2) {
+                live[i].price = new_price;
+                if (!Book::has_id_table) {
+                  live[i].pending = true;
+                  live[i].serial = ++serial_counter;
+                  e.serial = live[i].serial;
+                }
+              } else {
+                live.erase(live.begin() + static_cast<std::ptrdiff_t>(i));
+              }
+              break;
+            }
+            if (!resting2) {
+              free_ids.push_back(static_cast<std::uint32_t>(entry.id));
+            }
+          }
+          reqs.push_back(
+              {.handle = entry.h.value(),
+               .order_id = 0,
+               .instrument = entry.instrument,
+               .price = new_price,
+               .qty = new_qty,
+               .type = static_cast<std::uint8_t>(lob::request_type::amend),
+               .side = 0,
+               .tif = 0,
+               .flags = 0});
+        }
+      }
+      e.total_after = model_total;
+      exps.push_back(std::move(e));
+    }
+
+    std::vector<fill_t> cur;
+    std::size_t calls = 0;
+    const auto fill_cb = [&](Id rid, std::uint32_t rqty, std::uint32_t rprice,
+                             std::uint32_t rleaves) {
+      cur.push_back({rid, rqty, rprice, rleaves});
+    };
+    const auto done_cb = [&](std::size_t i,
+                             const typename Book::result& res) {
+      ASSERT_EQ(i, calls) << "op " << r << " done() out of order";
+      ASSERT_LT(i, exps.size());
+      ++calls;
+      const expected& e = exps[i];
+      ASSERT_FALSE(res.rejected) << "op " << r << " req " << i << " rejected";
+      ASSERT_EQ(res.filled, e.filled) << "op " << r << " req " << i;
+      ASSERT_EQ(res.remaining, e.remaining) << "op " << r << " req " << i;
+      ASSERT_EQ(cur, e.fills) << "op " << r << " req " << i << " fills";
+      ASSERT_EQ(book.resting_lots(), e.total_after)
+          << "op " << r << " req " << i << " resting lots at done()";
+      cur.clear();
+      if (e.kind == request_kind::cancel) {
+        ASSERT_EQ(res.resting, typename Book::handle{});
+      } else if (e.kind == request_kind::amend && e.in_place) {
+        ASSERT_EQ(res.resting, e.h);
+      } else if (e.resting && e.kind == request_kind::amend &&
+                 Book::has_id_table) {
+        ASSERT_EQ(res.resting, e.h);
+      }
+      if (e.resting && e.serial != 0) {
+        if constexpr (Book::has_id_table) {
+          ASSERT_LT(res.resting.value(), Book::max_live_orders);
+        }
+        for (Live& lv : live) {
+          if (lv.serial == e.serial) {
+            lv.h = res.resting;
+            lv.pending = false;
+            break;
+          }
+        }
+      }
+    };
+    if (as_strided) {
+      // 64-byte frames, request 32 bytes in, as behind an Aeron header.
+      constexpr std::size_t k_frame = 64;
+      constexpr std::size_t k_header = 32;
+      std::vector<std::uint64_t> raw((reqs.size() * k_frame / 8) + 8, 0);
+      auto* bytes = reinterpret_cast<std::byte*>(raw.data());
+      for (std::size_t i = 0; i < reqs.size(); ++i) {
+        std::memcpy(bytes + (i * k_frame) + k_header, &reqs[i],
+                    sizeof(lob::request));
+      }
+      book.process(lob::strided_requests(bytes + k_header, k_frame, reqs.size()),
+                   fill_cb, done_cb);
+    } else {
+      book.process(std::span<const lob::request>(reqs), fill_cb, done_cb);
+    }
+    ASSERT_EQ(calls, reqs.size()) << "op " << r << " done() call count";
+    for (const Live& lv : live) {
+      ASSERT_FALSE(lv.pending) << "op " << r << " handle never delivered";
+    }
   };
 
   for (std::size_t r = 0; r < ops.size(); ++r) {
@@ -525,12 +830,8 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
         }
       }
     } else {
-      const auto* pf = std::get_if<prefetch_op>(&ops[r]);
-      typename Book::handle h{};
-      if (!live.empty()) {
-        h = live[pf->ref_sel % live.size()].h;
-      }
-      book.hint_cancel(h);
+      ASSERT_NO_FATAL_FAILURE(
+          run_block(std::get<block_op>(ops[r]), r, (r % 2U) == 1U));
     }
     ASSERT_EQ(book.resting_lots(), model_total) << "after op " << r;
   }
@@ -766,44 +1067,86 @@ TEST(RT16EngineFuzz, AmendRejectsAndReleasesTicketWhenPoolIsFull) {
   ASSERT_EQ(book.resting_lots(), std::uint64_t{0});
 }
 
-// hint_cancel()'s ring fires the actual prefetch engine_t::prefetch_delay
-// tick_hint_ring() calls later; by then the hinted order may already be gone
-// and its ticket recycled or sitting on the free list, so loc_[ticket] can
-// hold a free-list link rather than a location. Drives that path under ASan:
-// hint, then immediately cancel (freeing the ticket, with nothing else
-// claiming it), then tick the ring (only add()/cancel()/amend() tick it, not
-// hint_cancel() itself) well past due, with nothing hinting that ticket
-// again.
-TEST(RT16EngineFuzz, HintCancelOfStaleTicketIsHarmless) {
-  using engine_t = lob::rt16_engine<cfg_default>;
-  engine_t book(1);
-  const auto noop_fill = [](std::uint32_t, std::uint32_t, std::uint32_t,
-                            std::uint32_t) {};
-  const auto res1 = book.add(0, engine_t::side::sell, 0, 1, 1, noop_fill);
-  ASSERT_FALSE(res1.rejected);
-  const engine_t::handle h1 = res1.resting;
-  book.hint_cancel(h1);  // queues a prefetch of h1's node, due in a few ticks
-  book.cancel(0, h1);    // h1's ticket is free again before the ring reaches it
-
-  // Each add() below ticks the ring once; run enough of them (all at a third
-  // price, so they pack into one node) to carry the ring well past the slot
-  // hint_cancel() wrote.
-  std::vector<engine_t::handle> filler;
-  for (std::uint32_t i = 0; i < engine_t::prefetch_delay + 2; ++i) {
-    const auto res =
-        book.add(0, engine_t::side::sell, 2, 1, 100 + i, noop_fill);
-    ASSERT_FALSE(res.rejected);
-    filler.push_back(res.resting);
+// process() prefetches ahead for every request type, including adds (handle
+// 0) and cancels of tickets freed earlier in the same block. Blocks of
+// 0, 1, 2, 5, 9 and 33 requests walk every look-ahead tail under ASan.
+TEST(RT16EngineFuzz, ProcessBlockSizes) {
+  const add_op make_add{.instrument_sel = 0,
+                        .side_sel = 1,
+                        .price_sel = 0,
+                        .qty = 1,
+                        .ioc = false};
+  for (const std::size_t n : {0U, 1U, 2U, 5U, 9U, 33U}) {
+    std::vector<op> ops(40, make_add);
+    block_op adds;
+    for (std::size_t i = 0; i < n; ++i) {
+      adds.reqs.emplace_back(make_add);
+    }
+    block_op cancels;
+    for (std::size_t i = 0; i < n; ++i) {
+      cancels.reqs.emplace_back(cancel_op{static_cast<std::uint32_t>(
+          k_pick_spread | (i * k_cancel_stride))});
+    }
+    block_op mixed;
+    for (std::size_t i = 0; i < n; ++i) {
+      mixed.reqs.emplace_back(
+          i % 3 == 0 ? sub_op{make_add}
+                     : (i % 3 == 1 ? sub_op{cancel_op{static_cast<std::uint32_t>(
+                                         k_pick_spread | (i * 5))}}
+                                   : sub_op{amend_op{.ref_sel = 3,
+                                                     .kind_sel = 3,
+                                                     .qty_sel = 4,
+                                                     .price_sel = 9}}));
+    }
+    ops.emplace_back(adds);
+    ops.emplace_back(cancels);
+    ops.emplace_back(mixed);
+    ops.emplace_back(cancels);
+    run_default(0, false, ops);
+    run_default(1, true, ops);
+    run_no_tail_cache(0, false, ops);
+    run_no_merge(0, true, ops);
+    run_no_table(0, false, ops);
+    run_merge_delay0(0, true, ops);
+    run_small_levels(0, false, ops);
+    run_big_levels(0, true, ops);
   }
+}
 
-  // The pool is unharmed: a later add still behaves normally.
-  const auto res2 = book.add(0, engine_t::side::sell, 1, 1, 200, noop_fill);
-  ASSERT_FALSE(res2.rejected);
-  book.cancel(0, res2.resting);
-  for (const engine_t::handle h : filler) {
-    book.cancel(0, h);
+// The two block views agree with the layout the matcher relies on.
+static_assert(std::ranges::random_access_range<lob::strided_requests>);
+static_assert(std::ranges::sized_range<lob::strided_requests>);
+static_assert(std::same_as<std::ranges::range_reference_t<lob::strided_requests>,
+                           const lob::request&>);
+static_assert(std::ranges::random_access_range<std::span<const lob::request>>);
+
+TEST(RT16EngineFuzz, StridedRequestsWalksFrames) {
+  constexpr std::size_t k_frame = 64;
+  std::vector<std::uint64_t> raw(8 * k_frame / 8, 0);
+  auto* bytes = reinterpret_cast<std::byte*>(raw.data());
+  for (std::uint32_t i = 0; i < 8; ++i) {
+    lob::request q{};
+    q.qty = 100 + i;
+    std::memcpy(bytes + (i * k_frame) + 32, &q, sizeof(q));
   }
-  ASSERT_EQ(book.resting_lots(), std::uint64_t{0});
+  const lob::strided_requests v(bytes + 32, k_frame, 8);
+  ASSERT_EQ(v.size(), std::size_t{8});
+  std::uint32_t expect = 100;
+  for (const lob::request& q : v) {
+    EXPECT_EQ(q.qty, expect++);
+  }
+  EXPECT_EQ(v[3].qty, 103U);
+  EXPECT_EQ(v.end() - v.begin(), 8);
+  auto it = v.begin();
+  EXPECT_EQ((it++)->qty, 100U);
+  EXPECT_EQ((it--)->qty, 101U);
+  EXPECT_EQ((--(it += 5))->qty, 104U);
+  EXPECT_EQ((2 + it)->qty, 106U);
+  EXPECT_EQ((it - 4)->qty, 100U);
+  EXPECT_EQ((it -= 1)->qty, 103U);
+  EXPECT_TRUE(v.begin() < it);
+  EXPECT_FALSE(it < v.begin());
+  EXPECT_TRUE(it != v.end());
 }
 
 // T1: amend()'s in-place reduce refreshes the tail cache with a branch-free

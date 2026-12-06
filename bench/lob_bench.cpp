@@ -144,8 +144,13 @@ static inline u32 tix(u32 ext) { return g_slotOf ? g_slotOf[ext] : ext; }
 // Set from the table= command-line option; read by the three lambdas in
 // bind<B>.
 static bool g_tableLive = false;
+static u32 g_blk = 64;  // blk=N: cap on a process() block (rt16blk)
 
-enum : u32 { ADD = 0, CANCEL = 1, MATCH = 2 };
+// AMEND (amend=F): ext names the live order; book, price and qty are its new
+// price and size. Same price and a lower size reduces in place (keeps queue
+// priority); anything else is cancel + re-add at the back, as
+// lob::rt16_engine::amend() does. Adds are all sells, so a re-add never trades.
+enum : u32 { ADD = 0, CANCEL = 1, MATCH = 2, AMEND = 3 };
 struct Msg {
   u32 type, book, price, qty, ext;
 };
@@ -197,6 +202,10 @@ struct NoopBook {
     return 0;
   }
   void cancel(u64 h) { keep(h); }
+  u64 amend(u64 h, u32 g, u32 q) {
+    keep(h + g + q);
+    return h;
+  }
   void match(u32 b, u32 q) { keep(b + q); }
   u64 lots() const { return 0; }
   u32 high_water() const { return 0; }
@@ -316,6 +325,25 @@ struct ClassicT {
     L.total -= o.qty;
     totalLots -= o.qty;
     unlink(i, o, L);
+  }
+  // Same level and no larger: reduce in place, keeping queue position.
+  // Otherwise cancel and re-add at the back of g (the handle is unchanged for
+  // the mapped book: tix(ext); for the plain one, alloc() hands back the slot
+  // just freed).
+  u64 amend(u64 h, u32 g, u32 qty) {
+    u32 i = (u32)h;
+    if constexpr (MAP) i = loc[h];
+    Order& o = pool[i];
+    if (o.level == g && qty <= o.qty) {
+      const u32 d = o.qty - qty;
+      o.qty = qty;
+      L_.lv[g].total -= d;
+      totalLots -= d;
+      return h;
+    }
+    const u32 ext = get_id(i, o);
+    cancel(h);
+    return add(g, qty, ext);
   }
   // Prefetch hooks for the "+pf" variants: pf1 runs 8 messages ahead, pf2 runs
   // 4 ahead and may read what pf1 fetched to find the next line.
@@ -1020,9 +1048,15 @@ struct Node64PBook {
 // trigger is unchanged, but it only prefetches the node's neighbours and
 // identity line and remembers the node; the merge itself runs 8 cancels later,
 // once those lines have arrived. Only meaningful with M and Q true.
+// TK (rt16tdk): the header engine's ticket bookkeeping, for a like-for-like
+// comparison with rt16blk. loc entries become {location, client} pairs, the
+// node row holds the ticket instead of the client id, tickets come from a LIFO
+// free list, and a fill reads the client from loc and frees the ticket, as
+// rt16_engine's entry_client and release_filled do. Needs M.
 template <bool X, bool TC, bool BF = false, bool M = false, bool Q = false,
-          bool NOMERGE = false, bool DEF = false>
+          bool NOMERGE = false, bool DEF = false, bool TK = false>
 struct RT16T {
+  static_assert(!TK || M);
   u32* idp(u32 n) {
     if constexpr (X)
       return nodes[n].ids;
@@ -1031,6 +1065,7 @@ struct RT16T {
   }
   static const char* name() {
     if constexpr (M) {
+      if constexpr (TK) return "rt16tdk";
       if constexpr (TC && DEF) return "rt16td";
       if constexpr (TC) return "rt16tq";
       if constexpr (DEF) return "rt16d";
@@ -1055,6 +1090,7 @@ struct RT16T {
   u32* loc = nullptr;
   Ladder L_;
   u32 freeHead = NIL, fresh = 0, cap;
+  u32 tkFree = NIL, tkFresh = 0;  // TK: ticket free list and next fresh ticket
   u64 cks = 0, totalLots = 0;
   // rt16d (DEF): a ring of up to 8 pending merges, each due 8 cancels after it
   // was scheduled.
@@ -1070,7 +1106,7 @@ struct RT16T {
     // rt16m (M): ext-id -> handle table, so a merged-away node's orders can
     // still be found by cancel.
     if constexpr (M) {
-      Aloc.init((size_t)g_orderIds * 4, touch);
+      Aloc.init((size_t)g_orderIds * (TK ? 8 : 4), touch);
       loc = (u32*)Aloc.p;
     }
     if constexpr (DEF)
@@ -1079,6 +1115,36 @@ struct RT16T {
   u32 high_water() const { return fresh; }
   u64 lots() const { return totalLots; }
   double mb() const { return fresh * 128.0 / 1e6; }
+  // The location word of loc entry t (TK: the first of a pair).
+  u32& lref(u32 t) {
+    if constexpr (TK)
+      return loc[2 * (size_t)t];
+    else
+      return loc[t];
+  }
+  // A row entry's client id (TK: looked up through the ticket).
+  u32 client(u32 rowv) {
+    if constexpr (TK)
+      return loc[2 * (size_t)rowv + 1];
+    else
+      return rowv;
+  }
+  u32 new_ticket(u32 ext) {
+    u32 t;
+    if (tkFree != NIL) {
+      t = tkFree;
+      tkFree = loc[2 * (size_t)t];
+    } else
+      t = tkFresh++;
+    loc[2 * (size_t)t + 1] = ext;
+    return t;
+  }
+  void release_ticket(u32 t) {
+    if constexpr (TK) {
+      loc[2 * (size_t)t] = tkFree;
+      tkFree = t;
+    }
+  }
   u32 alloc() {
     if (freeHead != NIL) {
       u32 i = freeHead;
@@ -1138,12 +1204,14 @@ struct RT16T {
         N.cum[c] = (u16)(last + qty);
         N.tags[c] = (u8)tag;
         N.cnt = (u8)(c + 1);
-        idp(n)[tag] = ext;
+        u32 rid = ext;
+        if constexpr (TK) rid = new_ticket(ext);
+        idp(n)[tag] = rid;
         if constexpr (TC) L.pad = ((last + qty) << 16) | ft;
         u64 hd = ((u64)n << 4) | tag;
         if constexpr (M) {
-          u32 ti = tix(ext);
-          loc[ti] = (u32)hd;
+          u32 ti = TK ? rid : tix(ext);
+          lref(ti) = (u32)hd;
           return ti;
         }
         return hd;
@@ -1169,25 +1237,27 @@ struct RT16T {
       L_.set(g);
     }
     L.tail = m;
-    idp(m)[0] = ext;
+    u32 rid = ext;
+    if constexpr (TK) rid = new_ticket(ext);
+    idp(m)[0] = rid;
     if constexpr (TC) L.pad = (qty << 16) | 0xFFFEu;
     u64 hd = (u64)m << 4;
     if constexpr (M) {
-      u32 ti = tix(ext);
-      loc[ti] = (u32)hd;
+      u32 ti = TK ? rid : tix(ext);
+      lref(ti) = (u32)hd;
       return ti;
     }
     return hd;
   }
   void pfc(u64 h) {
     if constexpr (M)
-      _mm_prefetch((const char*)(&loc[h]), _MM_HINT_T0);
+      _mm_prefetch((const char*)(&lref((u32)h)), _MM_HINT_T0);
     else
       _mm_prefetch((const char*)(&nodes[(u32)(h >> 4)]), _MM_HINT_T0);
   }
   void pfc2(u64 h) {
     if constexpr (M)
-      _mm_prefetch((const char*)(&nodes[loc[h] >> 4]), _MM_HINT_T0);
+      _mm_prefetch((const char*)(&nodes[lref((u32)h) >> 4]), _MM_HINT_T0);
   }
   void pf1(const Msg& m, u64 h) {
     if (m.type == CANCEL)
@@ -1217,11 +1287,11 @@ struct RT16T {
       }
     }
   }
-  void cancel(u64 h) {
+  // rt16d (DEF): a merge scheduled 8 cancels ago comes due now, before a
+  // cancel's or amend's own order is looked up -- that merge may move the very
+  // order about to be found via loc[h].
+  void run_due() {
     if constexpr (DEF) {
-      // A merge scheduled 8 cancels ago comes due now, before this cancel's own
-      // order is looked up -- that merge may move the very order this cancel is
-      // about to find via loc[h].
       u32 due = pend[pendN & 7];
       pend[pendN & 7] = NIL;
       if (due != NIL) {
@@ -1229,7 +1299,50 @@ struct RT16T {
         if (D.cnt != 0 && D.cnt <= 8) merge_node(due, D, L_.lv[D.level]);
       }
     }
-    if constexpr (M) h = loc[h];
+  }
+  void cancel(u64 h) {
+    run_due();
+    cancel_body(h);
+  }
+  // As rt16_engine::amend(): same level and a lower size reduces in place
+  // (queue position kept; ticks the merge ring like the header, without
+  // advancing it); same size is a no-op; otherwise cancel and re-add at the
+  // back of g. The re-add takes the same handle: tix(ext) for M, and for TK
+  // the ticket the cancel just pushed on the LIFO free list.
+  u64 amend(u64 h, u32 g, u32 qty) {
+    run_due();
+    u64 hd = h;
+    if constexpr (M) hd = lref((u32)h);
+    const u32 n = (u32)(hd >> 4), tag = (u32)(hd & 15);
+    Node& N = nodes[n];
+    __m128i trow = _mm_loadu_si128((const __m128i*)N.tags);
+    const u32 r = _tzcnt_u32(
+        (u32)_mm_movemask_epi8(_mm_cmpeq_epi8(trow, _mm_set1_epi8((char)tag))) &
+        ((1u << N.cnt) - 1));
+    const u32 cur = (u32)N.cum[r] - (r ? (u32)N.cum[r - 1] : 0u);
+    if (N.level == g && qty <= cur) {
+      const u32 d = cur - qty;
+      __m256i row = _mm256_loadu_si256((const __m256i*)N.cum);
+      row = _mm256_mask_sub_epi16(row, (__mmask16)(0xFFFFu << r), row,
+                                  _mm256_set1_epi16((short)d));
+      _mm256_storeu_si256((__m256i*)N.cum, row);
+      Level& L = L_.lv[g];
+      L.total -= d;
+      totalLots -= d;
+      if constexpr (TC)
+        if (L.tail == n) L.pad -= d << 16;
+      return h;
+    }
+    const u32 ext = client(idp(n)[tag]);
+    cancel_body(h);
+    return add(g, qty, ext);
+  }
+  void cancel_body(u64 h) {
+    if constexpr (M) {
+      const u32 tk = (u32)h;
+      h = lref(tk);
+      release_ticket(tk);  // TK: the header engine frees the ticket on cancel
+    }
     u32 n = (u32)(h >> 4), tag = (u32)(h & 15);
     Node& N = nodes[n];
     Level& L = L_.lv[N.level];
@@ -1314,7 +1427,7 @@ struct RT16T {
           Pn.tags[cP + i] = (u8)t;
           u32 ident = idp(n)[N.tags[i]];
           idp(p)[t] = ident;
-          loc[tix(ident)] = ((u32)p << 4) | t;
+          lref(TK ? ident : tix(ident)) = ((u32)p << 4) | t;
         }
         Pn.cnt = (u8)(cP + cN);
         // If N was the tail, Pn becomes the new tail; drop_node (below) reloads
@@ -1337,7 +1450,7 @@ struct RT16T {
           Xn.tags[i] = (u8)t;
           u32 ident = idp(n)[N.tags[i]];
           idp(x)[t] = ident;
-          loc[tix(ident)] = ((u32)x << 4) | t;
+          lref(TK ? ident : tix(ident)) = ((u32)x << 4) | t;
         }
         Xn.cnt = (u8)(cX + cN);
         // N can never be the tail here (x = N.next is non-NIL), so drop_node
@@ -1363,7 +1476,8 @@ struct RT16T {
         u32 prev = 0;
         for (u32 i = 0; i < c; ++i) {
           u32 e = N.cum[i];
-          cks += mix(cd[N.tags[i]]) * (u64)(e - prev);
+          cks += mix(client(cd[N.tags[i]])) * (u64)(e - prev);
+          release_ticket(cd[N.tags[i]]);
           prev = e;
         }
         Qty -= T;
@@ -1378,12 +1492,13 @@ struct RT16T {
             prev = 0;
         for (u32 i = 0; i < k; ++i) {
           u32 e = N.cum[i];
-          cks += mix(cd[N.tags[i]]) * (u64)(e - prev);
+          cks += mix(client(cd[N.tags[i]])) * (u64)(e - prev);
+          release_ticket(cd[N.tags[i]]);
           N.freeTags = (u16)(N.freeTags | (1u << N.tags[i]));
           prev = e;
         }
         u32 rem = Qty - prev;
-        if (rem) cks += mix(cd[N.tags[k]]) * (u64)rem;
+        if (rem) cks += mix(client(cd[N.tags[k]])) * (u64)rem;
         row = _mm256_subs_epu16(row, q);
         if (k) {
           __mmask16 keep = (__mmask16)(0xFFFFu << k);
@@ -2531,10 +2646,11 @@ struct CK8T {
 //           match  = resting orders the match touched
 static const char* const kSizeBin[5] = {"1", "2-4", "5-19", "20-99", "100+"};
 static const char* const kDepthBin[4] = {"top", "1-7", "8-31", "32+"};
-static const char* const kQueueBin[3][4] = {
+static const char* const kQueueBin[4][4] = {
     {"empty", "1-15", "16-63", "64+"},
     {"oldest", "front half", "back half", "newest"},
-    {"1", "2-3", "4-7", "8+"}};
+    {"1", "2-3", "4-7", "8+"},
+    {"size down", "price move", "-", "-"}};  // amend: its kind
 static inline u8 size_bin(u32 q) {
   return q <= 1 ? 0 : q <= 4 ? 1 : q <= 19 ? 2 : q <= 99 ? 3 : 4;
 }
@@ -2550,7 +2666,8 @@ struct Workload {
   size_t timedFrom = 0;
   u32 nAdds = 0, nBooks = 0, liveTarget = 0;
   u64 refCks = 0, refLots = 0;
-  size_t nAdd = 0, nCancel = 0, nMatch = 0;
+  size_t nAdd = 0, nCancel = 0, nMatch = 0, nAmend = 0;
+  size_t nAmendAll = 0;  // amends anywhere, warm-up included
   // table=live: slotOf[ext] is the live table slot handed to that order (a LIFO
   // free list, reused as orders die); nSlots is the count of distinct slots
   // ever handed out.
@@ -2564,6 +2681,7 @@ struct Cfg {
   size_t timed;
   double churn;
   u64 seed;
+  double amend = 0;  // amend=F: fraction of warm-up and timed steps that amend
 };
 
 static u32 draw_qty(Rng& r, int mix) {
@@ -2600,9 +2718,16 @@ static u32 draw_match(Rng& r, int mix) {
 }
 
 static Workload generate(const Cfg& c) {
+  // seq: arrival order at the order's current level. Equal to its index
+  // unless an amend re-added it, so amend=0 workloads are unchanged.
   struct RO {
     u32 g, qty;
     bool alive;
+    u32 seq;
+  };
+  // A queue entry is stale once its order is dead or re-added elsewhere.
+  struct QE {
+    u32 e, seq;
   };
   Workload w;
   w.nBooks = c.nBooks;
@@ -2611,7 +2736,8 @@ static Workload generate(const Cfg& c) {
   w.liveTarget = target;
   size_t G = (size_t)c.nBooks * P;
   std::vector<RO> o;
-  std::vector<std::deque<u32>> q(G);
+  std::vector<std::deque<QE>> q(G);
+  u32 nextSeq = 0;
   std::vector<u64> tot(G, 0);
   std::vector<u32> cnt(G, 0);
   std::vector<u32> live, pos;
@@ -2643,8 +2769,8 @@ static Workload generate(const Cfg& c) {
     u32 price = (u32)(P * u * u);
     if (price >= P) price = P - 1;
     u32 g = book * P + price, qty = draw_qty(r, c.mix), e = (u32)o.size();
-    o.push_back({g, qty, true});
-    q[g].push_back(e);
+    o.push_back({g, qty, true, nextSeq});
+    q[g].push_back({e, nextSeq++});
     tot[g] += qty;
     pos.push_back((u32)live.size());
     live.push_back(e);
@@ -2665,7 +2791,10 @@ static Workload generate(const Cfg& c) {
     w.msgs.push_back({ADD, book, price, qty, e});
     w.refLots += qty;
   };
-  auto do_cancel = [&]() {
+  auto valid = [&](const QE& x) {
+    return o[x.e].alive && o[x.e].seq == x.seq;
+  };
+  auto pick_live = [&]() {  // cancel's and amend's target
     u32 e = NIL;
     if (c.loc > 0 && r.uni() < c.loc)
       for (int k = 0; k < 4 && e == NIL; ++k) {
@@ -2673,15 +2802,18 @@ static Workload generate(const Cfg& c) {
         if (cand != NIL && o[cand].alive) e = cand;
       }
     if (e == NIL) e = live[r.below((u32)live.size())];
-    {  // order indices rise with arrival, so within a level they give the queue
-       // order
+    return e;
+  };
+  auto do_cancel = [&]() {
+    u32 e = pick_live();
+    {  // seq rises with arrival, so within a level it gives the queue order
       auto& dq = q[o[e].g];
-      while (!o[dq.front()].alive) dq.pop_front();
-      while (!o[dq.back()].alive) dq.pop_back();
-      u32 f = dq.front(), b = dq.back();
-      u8 where = e == f                            ? 0
-                 : e == b                          ? 3
-                 : (u64)(e - f) * 2 < (u64)(b - f) ? 1
+      while (!valid(dq.front())) dq.pop_front();
+      while (!valid(dq.back())) dq.pop_back();
+      u32 s = o[e].seq, f = dq.front().seq, b = dq.back().seq;
+      u8 where = s == f                            ? 0
+                 : s == b                          ? 3
+                 : (u64)(s - f) * 2 < (u64)(b - f) ? 1
                                                    : 2;
       w.bin.push_back(
           make_bin(size_bin(o[e].qty), depth_bin(o[e].g % P), where));
@@ -2690,6 +2822,37 @@ static Workload generate(const Cfg& c) {
     w.refLots -= o[e].qty;
     kill(e);
     w.msgs.push_back({CANCEL, 0, 0, 0, e});
+  };
+  // 70% size down in place (new size uniform in [1, old-1]); 30%, or any
+  // 1-lot, a price move of 1-3 ticks either way at the same size (re-added at
+  // the back). All resting orders are sells and matches are IOC, so nothing
+  // ever crosses. The live count does not change.
+  auto do_amend = [&]() {
+    u32 e = pick_live();
+    RO& x = o[e];
+    const u32 book = x.g / P, price = x.g % P, old = x.qty;
+    const bool move = old == 1 || r.uni() >= 0.7;
+    w.bin.push_back(make_bin(size_bin(old), depth_bin(price), move ? 1 : 0));
+    if (!move) {
+      const u32 nq = 1 + r.below(old - 1);
+      x.qty = nq;
+      tot[x.g] -= old - nq;
+      w.refLots -= old - nq;
+      w.msgs.push_back({AMEND, book, price, nq, e});
+      return;
+    }
+    const u32 d = 1 + r.below(3);
+    const bool up = r.below(2) != 0;
+    u32 np = up ? price + d : price - d;  // wraps past 0: caught below
+    if (np >= P) np = up ? price - d : price + d;
+    tot[x.g] -= old;
+    --cnt[x.g];
+    x.g = book * P + np;
+    tot[x.g] += old;
+    ++cnt[x.g];
+    x.seq = nextSeq++;
+    q[x.g].push_back({e, x.seq});
+    w.msgs.push_back({AMEND, book, np, old, e});
   };
   auto do_match = [&]() {
     u32 book = pick_book(), Q = draw_match(r, c.mix);
@@ -2701,11 +2864,11 @@ static Workload generate(const Cfg& c) {
     for (u32 p = 0; p < P && Q; ++p) {
       size_t g = (size_t)book * P + p;
       while (tot[g] && Q) {
-        u32 e = q[g].front();
-        if (!o[e].alive) {
+        if (!valid(q[g].front())) {
           q[g].pop_front();
           continue;
         }
+        u32 e = q[g].front().e;
         u32 t = Q < o[e].qty ? Q : o[e].qty;
         w.refCks += mix(e) * t;
         o[e].qty -= t;
@@ -2726,6 +2889,13 @@ static Workload generate(const Cfg& c) {
                                         : 3);
   };
   auto step = [&](bool count) {
+    // amend=0 draws nothing extra, so existing workloads are unchanged.
+    if (c.amend > 0 && !live.empty() && r.uni() < c.amend) {
+      do_amend();
+      ++w.nAmendAll;
+      if (count) ++w.nAmend;
+      return;
+    }
     double u = r.uni();
     if (u < 0.05) {
       do_match();
@@ -2752,6 +2922,9 @@ static Workload generate(const Cfg& c) {
 }
 
 // -------------------------------------------------------------- harness
+// A variant with BLOCK is driven through prepare() and run(), not apply().
+template <class B>
+inline constexpr bool IsBlk = requires { B::BLOCK; };
 template <class B>
 static inline void pf_hook(B& b, const Msg* m, const u64* h, size_t i,
                            size_t n) {
@@ -2793,6 +2966,17 @@ static inline void load_pf_hook(B& b, const Msg* m, const u64* h, size_t i,
     if (i + 4 < n && arrived(i + 4)) b.pf2(m[i + 4], h[i + 4]);
   }
 }
+// AMEND on a variant without amend(): stop loudly rather than misreport.
+template <class B>
+static inline u64 do_amend(B& b, u64 h, u32 g, u32 q) {
+  if constexpr (requires { b.amend(h, g, q); })
+    return b.amend(h, g, q);
+  else {
+    fprintf(stderr, "%s does not implement AMEND; run it with amend=0\n",
+            B::name());
+    exit(1);
+  }
+}
 template <class B>
 static inline void apply(B& b, const Msg& m, u64 h) {
   switch (m.type) {
@@ -2801,6 +2985,9 @@ static inline void apply(B& b, const Msg& m, u64 h) {
       break;
     case CANCEL:
       b.cancel(h);
+      break;
+    case AMEND:
+      do_amend(b, h, m.book * P + m.price, m.qty);
       break;
     default:
       b.match(m.book, m.qty);
@@ -2819,7 +3006,7 @@ struct BinStat {
   double mean, p50, p99;
 };
 struct OpLat {
-  double p50[3] = {0, 0, 0}, p99[3] = {0, 0, 0}, mu[3] = {0, 0, 0}, mean = 0;
+  double p50[4] = {}, p99[4] = {}, mu[4] = {}, mean = 0;
   std::vector<BinStat> bins;
 };
 // Load-test mode (load=): mean/p50/p90/p99/p99.9/p99.99/max in ns, computed by
@@ -2861,6 +3048,7 @@ struct LoadStat {
   double addP50 = 0, addP99 = 0, addP999 = 0, addMax = 0;
   double cxlP50 = 0, cxlP99 = 0, cxlP999 = 0, cxlMax = 0;
   double matchP50 = 0, matchP99 = 0, matchP999 = 0, matchMax = 0;
+  double amdP50 = 0, amdP99 = 0, amdP999 = 0, amdMax = 0;
   double lateFrac = 0;
   u64 maxBacklog = 0;
 };
@@ -2907,6 +3095,9 @@ static void bind(Variant& v) {
       else if (m.type == CANCEL) {
         v.hnd[i] = h[m.ext];
         b.cancel(v.hnd[i]);
+      } else if (m.type == AMEND) {
+        v.hnd[i] = h[m.ext];  // a re-add may hand back a new handle
+        h[m.ext] = do_amend(b, v.hnd[i], m.book * P + m.price, m.qty);
       } else
         b.match(m.book, m.qty);
     }
@@ -2928,12 +3119,25 @@ static void bind(Variant& v) {
     const u64* h = v.hnd.data();
     size_t n = w.msgs.size();
     for (size_t i = 0; i < w.timedFrom; ++i) apply(b, m[i], h[i]);
-    double t0 = now_ns();
-    for (size_t i = w.timedFrom; i < n; ++i) {
-      pf_hook(b, m, h, i, n);
-      apply(b, m[i], h[i]);
+    double t0, t1;
+    if constexpr (IsBlk<B>) {
+      b.prepare(w, h);
+      const size_t nt = n - w.timedFrom;
+      t0 = now_ns();
+      for (size_t k = 0; k < nt;) {
+        const size_t cnt = std::min<size_t>(g_blk, nt - k);
+        b.run(k, cnt, [](size_t, const auto&) {});
+        k += cnt;
+      }
+      t1 = now_ns();
+    } else {
+      t0 = now_ns();
+      for (size_t i = w.timedFrom; i < n; ++i) {
+        pf_hook(b, m, h, i, n);
+        apply(b, m[i], h[i]);
+      }
+      t1 = now_ns();
     }
-    double t1 = now_ns();
     keep(b.cks);
     return (t1 - t0) / (double)(n - w.timedFrom);
   };
@@ -2950,10 +3154,10 @@ static void bind(Variant& v) {
     const u64* h = v.hnd.data();
     size_t n = w.msgs.size();
     for (size_t i = 0; i < w.timedFrom; ++i) apply(b, m[i], h[i]);
-    std::vector<u32> lat[3];
+    std::vector<u32> lat[4];
     for (auto& x : lat) x.reserve(n - w.timedFrom);
-    double sum = 0, sumk[3] = {0, 0, 0};
-    std::vector<std::vector<u32>> binned[3];
+    double sum = 0, sumk[4] = {0, 0, 0, 0};
+    std::vector<std::vector<u32>> binned[4];
     for (auto& x : binned) x.resize(128);
     for (size_t i = w.timedFrom; i < n; ++i) {
       _mm_lfence();
@@ -2972,7 +3176,7 @@ static void bind(Variant& v) {
     }
     OpLat r;
     r.mean = sum / (double)(n - w.timedFrom) * nsPerTick;
-    for (int k = 0; k < 3; ++k) {
+    for (int k = 0; k < 4; ++k) {
       auto& x = lat[k];
       if (x.empty()) continue;
       r.mu[k] = sumk[k] / (double)x.size() * nsPerTick;
@@ -2982,7 +3186,7 @@ static void bind(Variant& v) {
       std::nth_element(x.begin(), x.begin() + z, x.end());
       r.p99[k] = x[z] * nsPerTick;
     }
-    for (int k = 0; k < 3; ++k)
+    for (int k = 0; k < 4; ++k)
       for (int bi = 0; bi < 128; ++bi) {
         auto& x = binned[k][bi];
         if (x.size() < 50) continue;  // too few to mean anything
@@ -3033,9 +3237,38 @@ static void bind(Variant& v) {
                                     // before the timed loop
     u64 maxBacklog = 0, prevArr = 0;
     size_t lateCount = 0;
+    if constexpr (IsBlk<B>) b.prepare(w, h);  // before the clock starts
     _mm_lfence();
     u64 t0 = __rdtsc();
     _mm_lfence();
+    if constexpr (IsBlk<B>) {
+      // Block mode: each step takes every message that has arrived and is not
+      // yet applied (at least the one it waited for), up to g_blk, and gives
+      // each its own plain rdtsc as it completes.
+      for (size_t k = 0; k < nTimed;) {
+        u64 arr = t0 + (k / N) * (u64)N * period;
+        u64 now = __rdtsc();
+        bool late = now >= arr;
+        if (!late) {
+          do {
+            now = __rdtsc();
+          } while (now < arr);
+        }
+        u64 gmax = (now - t0) / ((u64)N * period);
+        size_t lastArrived =
+            (size_t)std::min<u64>((u64)nTimed - 1, (gmax + 1) * (u64)N - 1);
+        u64 backlog = (u64)(lastArrived - k + 1);
+        if (backlog > maxBacklog) maxBacklog = backlog;
+        size_t cnt = (size_t)std::min<u64>(backlog, g_blk);
+        lateCount += late ? cnt : cnt - 1;
+        b.run(k, cnt, [&](size_t j, const auto&) {
+          size_t kk = k + j;
+          recs[kk].ticks = __rdtsc() - (t0 + (kk / N) * (u64)N * period);
+          recs[kk].type = (u8)m[w.timedFrom + kk].type;
+        });
+        k += cnt;
+      }
+    } else
     for (size_t k = 0; k < nTimed; ++k) {
       size_t i = w.timedFrom + k;
       u64 arr = t0 + (k / N) * (u64)N * period;
@@ -3066,14 +3299,14 @@ static void bind(Variant& v) {
       apply(b, m[i], h[i]);
       recs[k].type = (u8)m[i].type;
     }
-    recs[nTimed - 1].ticks = __rdtsc() - prevArr;
+    if constexpr (!IsBlk<B>) recs[nTimed - 1].ticks = __rdtsc() - prevArr;
     keep(b.cks);
     ls.ok = std::string(B::name()) == "noop" ||
             (b.cks == w.refCks && b.lots() == w.refLots);
     ls.n = nTimed;
     ls.lateFrac = (double)lateCount / (double)nTimed;
     ls.maxBacklog = maxBacklog;
-    std::vector<u64> all, addL, cxlL, matL;
+    std::vector<u64> all, addL, cxlL, matL, amdL;
     all.reserve(nTimed);
     for (const Rec& rr : recs) {
       all.push_back(rr.ticks);
@@ -3081,6 +3314,8 @@ static void bind(Variant& v) {
         addL.push_back(rr.ticks);
       else if (rr.type == CANCEL)
         cxlL.push_back(rr.ticks);
+      else if (rr.type == AMEND)
+        amdL.push_back(rr.ticks);
       else
         matL.push_back(rr.ticks);
     }
@@ -3107,6 +3342,11 @@ static void bind(Variant& v) {
     ls.matchP99 = pm.p99;
     ls.matchP999 = pm.p999;
     ls.matchMax = pm.mx;
+    PctFull pd = pct_full(amdL, nsPerTick);
+    ls.amdP50 = pd.p50;
+    ls.amdP99 = pd.p99;
+    ls.amdP999 = pd.p999;
+    ls.amdMax = pd.mx;
     return ls;
   };
 }
@@ -3168,6 +3408,7 @@ static u64 steal_ticks() {
 // Build: g++ -O2 -march=native -std=c++26 -DNDEBUG -DLOB_WITH_HEADER -Iinclude
 //        bench/lob_bench.cpp -o lob_bench_hdr
 #ifdef LOB_WITH_HEADER
+#include "lob/classic_engine.hpp"
 #include "lob/rt16_engine.hpp"
 // Sized for the documented maximum run (CLAUDE.md: up to 500 books, 10,000
 // resting orders per book -- liveTarget 5,000,000), with the same 2x + slack
@@ -3175,10 +3416,7 @@ static u64 steal_ticks() {
 // constructor below checks the node pool and exits loudly rather than
 // silently running out if a run ever needs more -- raise them if that
 // happens.
-// Experiment knobs: -DRT16HDR_PF_DELAY=8, -DRT16HDR_FLATTEN.
-#ifndef RT16HDR_PF_DELAY
-#define RT16HDR_PF_DELAY 4
-#endif
+// Experiment knob: -DRT16HDR_FLATTEN.
 #ifdef RT16HDR_FLATTEN
 #define RT16HDR_FLAT [[gnu::flatten]]
 #else
@@ -3187,16 +3425,11 @@ static u64 steal_ticks() {
 struct RT16HdrPolicy : lob::rt16_default_policy {
   static constexpr std::size_t node_capacity = 10'100'000;
   static constexpr std::size_t max_live_orders = 5'100'000;
-  static constexpr std::uint32_t prefetch_delay = RT16HDR_PF_DELAY;
 };
 struct RT16HdrT {
   using Book = lob::rt16_engine<RT16HdrPolicy>;
   using Handle = Book::handle;
   static const char* name() { return "rt16hdr"; }
-  // hint_cancel() is one call 8 messages ahead; the engine's own ring
-  // (RT16HdrPolicy::prefetch_delay) brings the actual node prefetch due
-  // closer to the real cancel, so there is no second external stage left
-  // for pf_hook's MAPPED-gated call to make.
   static constexpr bool MAPPED = false;
   Book b;
   u64 cks = 0;
@@ -3237,6 +3470,12 @@ struct RT16HdrT {
     return ((u64)book << 32) | res.resting.value();
   }
   RT16HDR_FLAT void cancel(u64 h) { b.cancel((u32)(h >> 32), unpack(h)); }
+  RT16HDR_FLAT u64 amend(u64 h, u32 g, u32 qty) {
+    const u32 book = (u32)(h >> 32);
+    auto res = b.amend(book, unpack(h), g % Book::levels_per_book, qty,
+                       [&](u32 id, u32 q, u32, u32) { cks += mix(id) * (u64)q; });
+    return ((u64)book << 32) | res.resting.value();
+  }
   RT16HDR_FLAT void match(u32 book, u32 Qty) {
     b.add(
         book, Book::side::buy, Book::levels_per_book - 1, Qty, 0,
@@ -3253,12 +3492,174 @@ struct RT16HdrT {
     return (double)(b.memory_bytes() - Book::max_live_orders * sizeof(u32)) /
            1e6;
   }
-  // Every message hints, including adds and matches (h == 0, a live ticket):
-  // skipping them costs a hard-to-predict branch, measured at 2 ns per
-  // message, more than the wasted prefetches.
-  void pfc(u64 h) { b.hint_cancel(unpack(h)); }
+};
+
+// rt16blk: the same engine and policy, driven through process(). The harness
+// builds the request array for the timed messages before the clock starts
+// (that is the input side's work, not the matcher's) and hands process()
+// blocks of at most g_blk requests. Warm-up still goes through add/cancel.
+struct RT16BlkT : RT16HdrT {
+  using RT16HdrT::RT16HdrT;
+  static const char* name() { return "rt16blk"; }
+  static constexpr bool BLOCK = true;
+  std::vector<lob::request> reqs;  // reqs[k] is timed message timedFrom + k
+  // h[i] is message i's recorded handle: instrument << 32 | ticket.
+  void prepare(const Workload& w, const u64* h) {
+    reqs.assign(w.msgs.size() - w.timedFrom, lob::request{});
+    for (size_t k = 0; k < reqs.size(); ++k) {
+      const size_t i = w.timedFrom + k;
+      const Msg& m = w.msgs[i];
+      lob::request& q = reqs[k];
+      if (m.type == ADD) {
+        const u32 g = m.book * P + m.price;
+        q.type = (u8)lob::request_type::add;
+        q.instrument = g / Book::levels_per_book;
+        q.price = g % Book::levels_per_book;
+        q.qty = m.qty;
+        q.order_id = m.ext;
+        q.side = (u8)Book::side::sell;
+      } else if (m.type == CANCEL) {
+        q.type = (u8)lob::request_type::cancel;
+        q.instrument = (u32)(h[i] >> 32);
+        q.handle = h[i] & 0xFFFFFFFFULL;
+      } else if (m.type == AMEND) {
+        q.type = (u8)lob::request_type::amend;
+        q.side = (u8)Book::side::sell;  // every resting order in the workload
+        q.instrument = (u32)(h[i] >> 32);
+        q.handle = h[i] & 0xFFFFFFFFULL;
+        static_assert(Book::levels_per_book == P);
+        q.price = m.price;
+        q.qty = m.qty;
+      } else {
+        q.type = (u8)lob::request_type::add;
+        q.instrument = m.book;
+        q.price = Book::levels_per_book - 1;
+        q.qty = m.qty;
+        q.side = (u8)Book::side::buy;
+        q.tif = (u8)Book::time_in_force::immediate_or_cancel;
+      }
+    }
+  }
+  // Applies timed messages k .. k+cnt-1; done(j, result) gets j relative to k.
+  template <class Done>
+  void run(size_t k, size_t cnt, Done&& done) {
+    b.process(
+        std::span<const lob::request>(reqs.data() + k, cnt),
+        [&](u32 id, u32 qty, u32, u32) { cks += mix(id) * (u64)qty; },
+        done);
+  }
+};
+
+// classicblk: lob::classic_engine<> (include/lob/classic_engine.hpp), the
+// baseline with rt16_engine's full contract (tickets, crossing check, results,
+// leaves, rejects), driven exactly as rt16blk is: process() blocks of at most
+// g_blk requests built before the clock starts, warm-up through add/cancel.
+// Same pool sizing as RT16HdrPolicy: node_capacity counts 32-byte orders here,
+// max_live_orders is the ticket table.
+struct ClassicHdrPolicy : lob::classic_default_policy {
+  static constexpr std::size_t node_capacity = 5'100'000;
+  static constexpr std::size_t max_live_orders = 5'100'000;
+};
+struct ClassicBlkT {
+  using Book = lob::classic_engine<ClassicHdrPolicy>;
+  using Handle = Book::handle;
+  static const char* name() { return "classicblk"; }
+  static constexpr bool MAPPED = false;
+  static constexpr bool BLOCK = true;
+  Book b;
+  u64 cks = 0;
+  ClassicBlkT(u32 nBooks, u32 capacity, bool) : b(nBooks) {
+    // The pool holds live orders; the harness's capacity hint is 2 * liveTarget
+    // + 65536 (nodes, with slack), so only the ticket table bounds this run.
+    (void)capacity;
+    if (g_tableLive) {
+      fprintf(stderr, "classicblk does not support table=live\n");
+      exit(1);
+    }
+  }
+  static Handle unpack(u64 h) { return Handle(h & 0xFFFFFFFFULL); }
+  u64 add(u32 g, u32 qty, u32 ext) {
+    u32 book = g / Book::levels_per_book, price = g % Book::levels_per_book;
+    auto res = b.add(book, Book::side::sell, price, qty, ext,
+                     [](u32, u32, u32, u32) {});
+    return ((u64)book << 32) | res.resting.value();
+  }
+  void cancel(u64 h) { b.cancel((u32)(h >> 32), unpack(h)); }
+  u64 amend(u64 h, u32 g, u32 qty) {
+    const u32 book = (u32)(h >> 32);
+    auto res = b.amend(book, unpack(h), g % Book::levels_per_book, qty,
+                       [&](u32 id, u32 q, u32, u32) { cks += mix(id) * (u64)q; });
+    return ((u64)book << 32) | res.resting.value();
+  }
+  void match(u32 book, u32 Qty) {
+    b.add(
+        book, Book::side::buy, Book::levels_per_book - 1, Qty, 0,
+        [&](u32 id, u32 qty, u32, u32) { cks += mix(id) * (u64)qty; },
+        Book::time_in_force::immediate_or_cancel);
+  }
+  u64 lots() const { return b.resting_lots(); }
+  u32 high_water() const { return (u32)b.node_high_water(); }
+  // memory_bytes() counts the whole ticket table; subtract it as rt16hdr does.
+  double mb() const {
+    return (double)(b.memory_bytes() - Book::max_live_orders * sizeof(u32)) /
+           1e6;
+  }
+  std::vector<lob::request> reqs;  // reqs[k] is timed message timedFrom + k
+  // h[i] is message i's recorded handle: instrument << 32 | ticket.
+  void prepare(const Workload& w, const u64* h) {
+    static_assert(Book::levels_per_book == P);
+    reqs.assign(w.msgs.size() - w.timedFrom, lob::request{});
+    for (size_t k = 0; k < reqs.size(); ++k) {
+      const size_t i = w.timedFrom + k;
+      const Msg& m = w.msgs[i];
+      lob::request& q = reqs[k];
+      if (m.type == ADD) {
+        const u32 g = m.book * P + m.price;
+        q.type = (u8)lob::request_type::add;
+        q.instrument = g / Book::levels_per_book;
+        q.price = g % Book::levels_per_book;
+        q.qty = m.qty;
+        q.order_id = m.ext;
+        q.side = (u8)Book::side::sell;
+      } else if (m.type == CANCEL) {
+        q.type = (u8)lob::request_type::cancel;
+        q.instrument = (u32)(h[i] >> 32);
+        q.handle = h[i] & 0xFFFFFFFFULL;
+      } else if (m.type == AMEND) {
+        q.type = (u8)lob::request_type::amend;
+        q.side = (u8)Book::side::sell;  // every resting order in the workload
+        q.instrument = (u32)(h[i] >> 32);
+        q.handle = h[i] & 0xFFFFFFFFULL;
+        q.price = m.price;
+        q.qty = m.qty;
+      } else {
+        q.type = (u8)lob::request_type::add;
+        q.instrument = m.book;
+        q.price = Book::levels_per_book - 1;
+        q.qty = m.qty;
+        q.side = (u8)Book::side::buy;
+        q.tif = (u8)Book::time_in_force::immediate_or_cancel;
+      }
+    }
+  }
+  // Applies timed messages k .. k+cnt-1; done(j, result) gets j relative to k.
+  template <class Done>
+  void run(size_t k, size_t cnt, Done&& done) {
+    b.process(
+        std::span<const lob::request>(reqs.data() + k, cnt),
+        [&](u32 id, u32 qty, u32, u32) { cks += mix(id) * (u64)qty; },
+        done);
+  }
 };
 #endif
+
+// The per-workload header line. Unchanged at amend=0 (scripts parse it).
+[[maybe_unused]] static void print_workload(u32 nb, const Workload& w, const char* mix) {
+  printf("\nbooks=%u live=%u mix=%s  (timed adds %zu, cancels %zu, matches %zu",
+         nb, w.liveTarget, mix, w.nAdd, w.nCancel, w.nMatch);
+  if (w.nAmendAll) printf(", amends %zu", w.nAmend);
+  printf("; %zu warm-up msgs)\n", w.timedFrom);
+}
 
 #ifndef LOB_NO_MAIN  // bench/lob_gbench.cpp includes this file for the books
                      // and the workload
@@ -3268,7 +3669,8 @@ int main(int argc, char** argv) {
   size_t timed = 2000000;
   const char* csvName = "results.csv";
   std::string only;
-  double churn = 2.0;
+  double churn = 2.0, amendFrac = 0;
+  u64 seedOff = 0;  // seed=N: a different workload draw; 0 = the historical one
   std::vector<double> loadRates;
   std::vector<u32> burstSizes{1};
   bool loadMode = false;
@@ -3309,8 +3711,14 @@ int main(int argc, char** argv) {
       csvName = argv[i] + 4;
     else if (a.rfind("churn=", 0) == 0)
       churn = atof(a.c_str() + 6);
+    else if (a.rfind("amend=", 0) == 0)
+      amendFrac = atof(a.c_str() + 6);
+    else if (a.rfind("seed=", 0) == 0)
+      seedOff = strtoull(a.c_str() + 5, nullptr, 10);
     else if (a.rfind("table=", 0) == 0)
       g_tableLive = (a.substr(6) == "live");
+    else if (a.rfind("blk=", 0) == 0)
+      g_blk = (u32)std::max(1, atoi(a.c_str() + 4));
     else if (a.rfind("only=", 0) == 0)
       only = a.substr(5);
     else if (a.rfind("load=", 0) == 0) {
@@ -3329,8 +3737,10 @@ int main(int argc, char** argv) {
   while (now_ns() - a < 2e8) {
   }
   double nsPerTick = (now_ns() - a) / (double)(__rdtsc() - t0);
-  printf("tsc %.3f GHz, %u orders per book, %zu timed messages, table=%s\n",
+  printf("tsc %.3f GHz, %u orders per book, %zu timed messages, table=%s",
          1.0 / nsPerTick, perBook, timed, g_tableLive ? "live" : "all");
+  if (amendFrac > 0) printf(", amend=%g", amendFrac);
+  printf("\n");
 
   std::vector<double> calC, calM;
   u64 steal0 = steal_ticks();
@@ -3352,7 +3762,7 @@ int main(int argc, char** argv) {
   fprintf(csv,
           "books,live,mix,variant,thr_min,thr_med,thr_max,lat_mean,add_p50,"
           "cancel_p50,match_p50,add_p99,cancel_p99,match_p99,slots,mb,ok,add_"
-          "mean,cancel_mean,match_mean\n");
+          "mean,cancel_mean,match_mean,amend_p50,amend_p99,amend_mean\n");
   FILE* lcsv = nullptr;
   if (loadMode) {
     lcsv = fopen((std::string(csvName) + ".load.csv").c_str(), "w");
@@ -3360,13 +3770,15 @@ int main(int argc, char** argv) {
         lcsv,
         "books,mix,variant,rate,burst,ok,n,mean,p50,p90,p99,p999,p9999,max,add_"
         "p50,add_p99,add_p999,add_max,cancel_p50,cancel_p99,cancel_p999,cancel_"
-        "max,match_p50,match_p99,match_p999,match_max,late_frac,max_backlog\n");
+        "max,match_p50,match_p99,match_p999,match_max,late_frac,max_backlog,"
+        "amend_p50,amend_p99,amend_p999,amend_max\n");
   }
   for (u32 nb : books)
     // retired: the 1-lots and small mixes (settled). To bring them back, start
     // mixi at 0.
     for (int mixi = 2; mixi < 4; ++mixi) {
-      Cfg c{nb, perBook, mixi, 0.5, timed, churn, 99 + nb * 7 + mixi};
+      Cfg c{nb, perBook, mixi, 0.5, timed, churn, 99 + nb * 7 + mixi + seedOff * 1000,
+            amendFrac};
       Workload w = generate(c);
       Variant v[MAXV];
       int NV = 0;
@@ -3474,9 +3886,15 @@ int main(int argc, char** argv) {
         bind<RT16T<false, true, true, true, true, false, true>>(v[NV++]);
       if (want("rt16td+pfc", false))
         bind<PFC<RT16T<false, true, true, true, true, false, true>>>(v[NV++]);
+      if (want("rt16tdk+pfc", false))
+        bind<PFC<RT16T<false, true, true, true, true, false, true, true>>>(
+            v[NV++]);
 #ifdef LOB_WITH_HEADER
       if (want("rt16hdr", false)) bind<RT16HdrT>(v[NV++]);
-      if (want("rt16hdr+pfc", false)) bind<PFC<RT16HdrT>>(v[NV++]);
+      // retired: if (want("rt16hdr+pfc", false)) bind<PFC<RT16HdrT>>(v[NV++]);
+      // (hint_cancel() is gone; rt16blk replaces it)
+      if (want("rt16blk", false)) bind<RT16BlkT>(v[NV++]);
+      if (want("classicblk", false)) bind<ClassicBlkT>(v[NV++]);
 #endif
       // bm256ts, bm256tl: bm256t's tail cache with the cancel upkeep's load
       // removed -- bm256ts stores to a branch-free selected address in the side
@@ -3509,12 +3927,9 @@ int main(int argc, char** argv) {
       }
       for (int k = 0; k < NV; ++k)
         v[k].rec(w);  // correctness check: runs in every mode
+      const bool am = w.nAmend > 0;
       if (loadMode) {
-        printf(
-            "\nbooks=%u live=%u mix=%s  (timed adds %zu, cancels %zu, matches "
-            "%zu; %zu warm-up msgs)\n",
-            nb, w.liveTarget, mixName[mixi], w.nAdd, w.nCancel, w.nMatch,
-            w.timedFrom);
+        print_workload(nb, w, mixName[mixi]);
         for (int k = 0; k < NV; ++k) {
           for (double rate : loadRates) {
             for (u32 burst : burstSizes) {
@@ -3529,16 +3944,20 @@ int main(int argc, char** argv) {
                   ls.addP50, ls.addP99, ls.cxlP50, ls.cxlP99, ls.matchP50,
                   ls.matchP99, ls.lateFrac * 100.0,
                   (unsigned long long)ls.maxBacklog);
+              if (am)
+                printf("  %-13s   amend p50 %6.1f p99 %8.1f p999 %9.1f max %10.1f\n",
+                       "", ls.amdP50, ls.amdP99, ls.amdP999, ls.amdMax);
               fprintf(lcsv,
                       "%u,%s,%s,%.0f,%u,%d,%zu,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%."
                       "2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%."
-                      "2f,%.2f,%.4f,%llu\n",
+                      "2f,%.2f,%.4f,%llu,%.2f,%.2f,%.2f,%.2f\n",
                       nb, mixName[mixi], v[k].name, rate, burst, (int)ls.ok,
                       ls.n, ls.mean, ls.p50, ls.p90, ls.p99, ls.p999, ls.p9999,
                       ls.mx, ls.addP50, ls.addP99, ls.addP999, ls.addMax,
                       ls.cxlP50, ls.cxlP99, ls.cxlP999, ls.cxlMax, ls.matchP50,
                       ls.matchP99, ls.matchP999, ls.matchMax, ls.lateFrac,
-                      (unsigned long long)ls.maxBacklog);
+                      (unsigned long long)ls.maxBacklog, ls.amdP50, ls.amdP99,
+                      ls.amdP999, ls.amdMax);
             }
           }
         }
@@ -3551,11 +3970,7 @@ int main(int argc, char** argv) {
           for (int k = 0; k < NV; ++k) t[k].push_back(v[k].thr(w));
         for (int k = 0; k < NV; ++k) ol[k] = v[k].lat(w, nsPerTick);
         calibrate();
-        printf(
-            "\nbooks=%u live=%u mix=%s  (timed adds %zu, cancels %zu, matches "
-            "%zu; %zu warm-up msgs)\n",
-            nb, w.liveTarget, mixName[mixi], w.nAdd, w.nCancel, w.nMatch,
-            w.timedFrom);
+        print_workload(nb, w, mixName[mixi]);
         for (int k = 0; k < NV; ++k) {
           std::sort(t[k].begin(), t[k].end());
           printf(
@@ -3567,14 +3982,18 @@ int main(int argc, char** argv) {
               ol[k].p50[0], ol[k].p50[1], ol[k].p50[2], ol[k].p99[0],
               ol[k].p99[1], ol[k].p99[2], ol[k].mu[0], ol[k].mu[1], ol[k].mu[2],
               v[k].hw, v[k].mb, v[k].ok ? "OK" : "MISMATCH");
+          if (am)
+            printf("  %-13s amend p50 %5.0f p99 %5.0f mean %5.1f\n", "",
+                   ol[k].p50[3], ol[k].p99[3], ol[k].mu[3]);
           fprintf(csv,
                   "%u,%u,%s,%s,%.2f,%.2f,%.2f,%.2f,%.1f,%.1f,%.1f,%.1f,%.1f,%."
-                  "1f,%u,%.1f,%d,%.2f,%.2f,%.2f\n",
+                  "1f,%u,%.1f,%d,%.2f,%.2f,%.2f,%.1f,%.1f,%.2f\n",
                   nb, w.liveTarget, mixName[mixi], v[k].name, t[k][0],
                   t[k][R / 2], t[k][R - 1], ol[k].mean, ol[k].p50[0],
                   ol[k].p50[1], ol[k].p50[2], ol[k].p99[0], ol[k].p99[1],
                   ol[k].p99[2], v[k].hw, v[k].mb, (int)v[k].ok, ol[k].mu[0],
-                  ol[k].mu[1], ol[k].mu[2]);
+                  ol[k].mu[1], ol[k].mu[2], ol[k].p50[3], ol[k].p99[3],
+                  ol[k].mu[3]);
         }
         for (int k = 0; k < NV; ++k)
           for (const BinStat& b : ol[k].bins)
@@ -3582,6 +4001,7 @@ int main(int argc, char** argv) {
                     mixName[mixi], v[k].name,
                     b.type == ADD      ? "add"
                     : b.type == CANCEL ? "cancel"
+                    : b.type == AMEND  ? "amend"
                                        : "match",
                     kSizeBin[b.bin & 7], kDepthBin[(b.bin >> 3) & 3],
                     kQueueBin[b.type][(b.bin >> 5) & 3], b.n, b.mean, b.p50,

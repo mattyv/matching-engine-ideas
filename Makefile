@@ -1,0 +1,51 @@
+# Third-party builds. Everything lands under build/, which git ignores.
+#
+#   make aeron        fetch and build the Aeron C client and media driver
+#   make aeron-clean  remove them
+#   make e2e          build build/aeron_e2e (end-to-end Aeron inbound benchmark)
+#
+# Aeron builds with CMake itself; this file only pins the release and drives it.
+# Off the benchmark cores: taskset -c 4-11,16-23 make aeron
+
+AERON_VERSION := 1.54.3
+AERON_REPO    := https://github.com/aeron-io/aeron.git
+AERON_SRC     := build/aeron-src
+AERON_BUILD   := build/aeron-build
+AERON_PREFIX  := build/aeron
+JOBS          ?= 16
+
+.PHONY: aeron aeron-clean e2e
+
+E2E_CXX      ?= g++
+E2E_CXXFLAGS := -O2 -march=native -std=c++26 -DNDEBUG -DLOB_WITH_HEADER -DLOB_NO_MAIN \
+                -Iinclude -Ibuild/aeron/include
+E2E_LIBS     := build/aeron/lib/libaeron_static.a -lpthread -ldl -lm -lrt
+
+e2e: build/aeron_e2e
+
+build/aeron_e2e: bench/aeron_e2e.cpp bench/lob_bench.cpp include/lob/rt16_engine.hpp include/lob/classic_engine.hpp include/lob/request.hpp $(AERON_PREFIX)/.built
+	$(E2E_CXX) $(E2E_CXXFLAGS) bench/aeron_e2e.cpp -o $@ $(E2E_LIBS)
+
+aeron: $(AERON_PREFIX)/.built
+
+$(AERON_SRC)/.fetched:
+	rm -rf $(AERON_SRC)
+	git clone --quiet --depth 1 --branch $(AERON_VERSION) $(AERON_REPO) $(AERON_SRC)
+	touch $@
+
+$(AERON_PREFIX)/.built: $(AERON_SRC)/.fetched
+	cmake -S $(AERON_SRC) -B $(AERON_BUILD) -G Ninja \
+	  -DCMAKE_BUILD_TYPE=Release \
+	  -DCMAKE_INSTALL_PREFIX=$(abspath $(AERON_PREFIX)) \
+	  -DBUILD_AERON_DRIVER=ON \
+	  -DBUILD_AERON_ARCHIVE_API=OFF \
+	  -DAERON_TESTS=OFF \
+	  -DAERON_SYSTEM_TESTS=OFF \
+	  -DAERON_BUILD_SAMPLES=ON \
+	  -DAERON_INSTALL_TARGETS=ON
+	cmake --build $(AERON_BUILD) -j $(JOBS)
+	cmake --install $(AERON_BUILD)
+	touch $@
+
+aeron-clean:
+	rm -rf $(AERON_SRC) $(AERON_BUILD) $(AERON_PREFIX)

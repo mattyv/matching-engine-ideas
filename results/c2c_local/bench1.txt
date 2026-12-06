@@ -1,0 +1,19 @@
+CPU: AMD Ryzen AI 9 HX PRO 370 w/ Radeon 890M
+Num cores: 7
+Num iterations per samples: 5000
+Num samples: 300
+
+1) CAS latency on a single shared cache line
+
+           0       1       2       3      12       4       5   
+      0
+      1   23±0 
+      2   24±0    22±0 
+      3   21±0    18±0    20±0 
+     12   20±0    23±0    22±0    23±0 
+      4   74±0    74±0    89±2    74±1    74±0 
+      5   80±1    74±0    74±0    73±0    76±0    38±0 
+
+    Min  latency: 18.2ns ±0.0 cores: (3,1)
+    Max  latency: 88.9ns ±2.1 cores: (4,2)
+    Mean latency: 48.4ns

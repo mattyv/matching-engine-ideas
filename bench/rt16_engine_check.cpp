@@ -19,8 +19,8 @@
 // itself rests or crosses. For each (book count, size mix) this replays the
 // generated workload through lob::rt16_engine<> (default config == "rt16td":
 // tail cache + ID table + deferred merging) twice -- once plainly, once
-// calling hint_cancel() 8 messages ahead, which must not change the result --
-// and through five other configs: four that each flip one knob off (or, for
+// driving it through process() in blocks of mixed sizes, which must not change
+// the result -- and through five other configs: four that each flip one knob off (or, for
 // merge_delay, to immediate merging) -- tail_cache=false, merge=false,
 // id_table=false with merge=false, and merge_delay=0 -- and one, WideBook,
 // with levels_per_book = 200 (not a multiple of 64, and more than the two
@@ -38,7 +38,11 @@
 // through as the client id reported on a fill, never used to index anything.
 #define LOB_NO_MAIN
 #include <cstdio>
+#include <algorithm>
 #include <cstdlib>
+#include <iterator>
+#include <span>
+#include <string>
 #include <vector>
 
 #include "lob/rt16_engine.hpp"
@@ -94,9 +98,12 @@ struct WideBook : lob::rt16_default_policy {
 // one lob::rt16_engine<BookConfig>, reproducing the benchmark's checksum
 // formula via the fill callback, and reports whether the final checksum and
 // resting-lots total match the reference model.
+// With `recorded` null, calls add/cancel one by one and stores in `recorded`
+// the handle each message uses. With it set, feeds the same messages through
+// process() in blocks of varying size.
 template <class BookConfig>
-bool replay(const Workload& w, bool use_prefetch, const char* label, u32 nb,
-            int mixIdx) {
+bool replay(const Workload& w, std::vector<std::uint64_t>* recorded,
+            bool use_process, const char* label, u32 nb, int mixIdx) {
   using Book = lob::rt16_engine<BookConfig>;
   using Handle = typename Book::handle;
   using Side = typename Book::side;
@@ -135,11 +142,59 @@ bool replay(const Workload& w, bool use_prefetch, const char* label, u32 nb,
   };
   auto restfill = [](OrderId, std::uint32_t, std::uint32_t, std::uint32_t) {};
   const size_t n = w.msgs.size();
+  if (use_process) {
+    std::vector<lob::request> reqs(n);
+    for (size_t i = 0; i < n; ++i) {
+      const Msg& m = w.msgs[i];
+      lob::request q{};
+      q.instrument = m.book;
+      q.price = m.price;
+      q.qty = m.qty;
+      q.side = static_cast<std::uint8_t>(Side::sell);
+      if (m.type == ADD) {
+        q.type = static_cast<std::uint8_t>(lob::request_type::add);
+        q.order_id = m.ext;
+      } else if (m.type == CANCEL) {
+        q.type = static_cast<std::uint8_t>(lob::request_type::cancel);
+        q.handle = (*recorded)[i];
+      } else {
+        q.type = static_cast<std::uint8_t>(lob::request_type::add);
+        q.side = static_cast<std::uint8_t>(Side::buy);
+        q.price = Book::levels_per_book - 1;
+        q.tif = static_cast<std::uint8_t>(Tif::immediate_or_cancel);
+      }
+      reqs[i] = q;
+    }
+    // A cancel names its order's book, which only the order's add knows.
+    for (size_t i = 0; i < n; ++i) {
+      const Msg& m = w.msgs[i];
+      if (m.type == ADD) {
+        extBook[m.ext] = m.book;
+      } else if (m.type == CANCEL) {
+        reqs[i].instrument = extBook[m.ext];
+      }
+    }
+    static constexpr size_t cuts[] = {64, 1, 9, 33, 8, 0, 17};
+    size_t pos = 0;
+    size_t k = 0;
+    while (pos < n) {
+      const size_t len = std::min(cuts[k++ % std::size(cuts)], n - pos);
+      b.process(std::span<const lob::request>(reqs.data() + pos, len), fillcb,
+                [](size_t, const typename Book::result&) {});
+      pos += len;
+    }
+    bool ok = cks == w.refCks && b.resting_lots() == w.refLots;
+    std::printf("%-28s books=%-4u mix=%d  %s\n", label, nb, mixIdx,
+                ok ? "OK" : "MISMATCH");
+    return ok;
+  }
+  if (recorded != nullptr) {
+    recorded->assign(n, 0);
+  }
   for (size_t i = 0; i < n; ++i) {
     const Msg& m = w.msgs[i];
-    if (use_prefetch && i + 8 < n) {
-      const Msg& fm = w.msgs[i + 8];
-      b.hint_cancel(fm.type == CANCEL ? h[fm.ext] : Handle{});
+    if (m.type == CANCEL && recorded != nullptr) {
+      (*recorded)[i] = h[m.ext].value();
     }
     if (m.type == ADD) {
       extBook[m.ext] = m.book;
@@ -174,14 +229,22 @@ int main() {
       Workload w = generate(Cfg{nb, 10000, mixIdx, 0.5, 2000000, 2.0,
                                 99 + (u64)nb * 7 + (u64)mixIdx});
       std::printf("-- books=%u mix=%d (%s) --\n", nb, mixIdx, mixName[mixIdx]);
-      allOk &= replay<Default>(w, false, "default (rt16td)", nb, mixIdx);
-      allOk &= replay<Default>(w, true, "default +hint_cancel", nb, mixIdx);
-      allOk &= replay<NoTailCache>(w, false, "tail_cache=false", nb, mixIdx);
-      allOk &= replay<MergeOff>(w, false, "merge=false", nb, mixIdx);
-      allOk &=
-          replay<NoTable>(w, false, "id_table=false,merge=false", nb, mixIdx);
-      allOk &= replay<ImmediateMerge>(w, false, "merge_delay=0", nb, mixIdx);
-      allOk &= replay<WideBook>(w, false, "levels_per_book=200", nb, mixIdx);
+      // Single calls record each cancel's handle; process() reuses them.
+      std::vector<std::uint64_t> rec;
+      const auto both = [&](auto tag, const char* name) {
+        using Cfg_ = decltype(tag);
+        const std::string n1 = std::string(name);
+        bool ok = replay<Cfg_>(w, &rec, false, n1.c_str(), nb, mixIdx);
+        const std::string n2 = n1 + " via process()";
+        ok &= replay<Cfg_>(w, &rec, true, n2.c_str(), nb, mixIdx);
+        return ok;
+      };
+      allOk &= both(Default{}, "default (rt16td)");
+      allOk &= both(NoTailCache{}, "tail_cache=false");
+      allOk &= both(MergeOff{}, "merge=false");
+      allOk &= both(NoTable{}, "id_table=false,merge=false");
+      allOk &= both(ImmediateMerge{}, "merge_delay=0");
+      allOk &= both(WideBook{}, "levels_per_book=200");
     }
   }
   std::printf("%s\n", allOk ? "ALL OK" : "SOME MISMATCHED");

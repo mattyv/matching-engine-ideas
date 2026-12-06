@@ -1,0 +1,26 @@
+tsc 1.996 GHz, 10000 orders per book, 2000000 timed messages, table=all, amend=0.2
+
+books=500 live=5000000 mix=large  (timed adds 804374, cancels 714774, matches 80658, amends 400194; 26000000 warm-up msgs)
+  classic+pfc   thr ns/msg min   13.6 med   13.8 max   14.5 | lat mean   33.9  p50 add    30 cxl    30 match    60 | p99 add    40 cxl    40 match   491 | mean add  28.4 cxl  30.2 match 114.9 |  5000029 slots   160.0 MB OK
+                amend p50    30 p99    90 mean  35.0
+  rt16td+pfc    thr ns/msg min   25.7 med   26.2 max   26.4 | lat mean   40.6  p50 add    30 cxl    40 match    60 | p99 add    60 cxl    80 match   331 | mean add  31.0 cxl  38.0 match  80.9 |   465596 slots    59.6 MB OK
+                amend p50    40 p99   210 mean  56.6
+  rt16tdk+pfc   thr ns/msg min   27.5 med   27.9 max   28.4 | lat mean   43.1  p50 add    30 cxl    40 match   140 | p99 add    90 cxl   100 match   461 | mean add  31.0 cxl  38.2 match 141.4 |   465596 slots    59.6 MB OK
+                amend p50    40 p99   210 mean  56.3
+  rt16blk       thr ns/msg min   31.5 med   31.7 max   32.0 | lat mean  103.8  p50 add    30 cxl   140 match   140 | p99 add    90 cxl   391 match   461 | mean add  32.0 cxl 146.3 match 140.7 |   465596 slots    80.0 MB OK
+                amend p50   140 p99   481 mean 164.8
+
+books=500 live=5000000 mix=mixed  (timed adds 854979, cancels 665386, matches 79781, amends 399854; 26000000 warm-up msgs)
+  classic+pfc   thr ns/msg min   18.5 med   18.7 max   18.9 | lat mean   37.7  p50 add    30 cxl    30 match    50 | p99 add    50 cxl    40 match  4057 | mean add  28.8 cxl  30.9 match 192.3 |  5000026 slots   160.0 MB OK
+                amend p50    40 p99   120 mean  37.5
+  rt16td+pfc    thr ns/msg min   27.6 med   27.8 max   28.2 | lat mean   45.6  p50 add    30 cxl    40 match    70 | p99 add    60 cxl    80 match   781 | mean add  31.3 cxl  39.0 match  97.1 |   463380 slots    59.3 MB OK
+                amend p50    50 p99   250 mean  76.8
+  rt16tdk+pfc   thr ns/msg min   30.0 med   30.5 max   30.9 | lat mean   47.3  p50 add    30 cxl    40 match    80 | p99 add   120 cxl   100 match  1262 | mean add  31.4 cxl  39.0 match 131.8 |   463380 slots    59.3 MB OK
+                amend p50    50 p99   260 mean  78.0
+  rt16blk       thr ns/msg min   34.8 med   35.0 max   35.3 | lat mean  100.8  p50 add    30 cxl   140 match    80 | p99 add   110 cxl   391 match  1302 | mean add  32.5 cxl 147.0 match 145.8 |   463380 slots    79.7 MB OK
+                amend p50   150 p99   421 mean 161.1
+
+noise cpu  n=12  min 1.170  med 1.171  max 1.173 ns/op  (max/min 1.00x)
+noise mem  n=12  min 65.241  med 67.989  max 71.015 ns/op  (max/min 1.09x)
+steal ticks during run: 0
+AnonHugePages:     32768 kB (at exit)

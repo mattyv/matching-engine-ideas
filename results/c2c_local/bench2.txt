@@ -1,0 +1,19 @@
+CPU: AMD Ryzen AI 9 HX PRO 370 w/ Radeon 890M
+Num cores: 7
+Num iterations per samples: 5000
+Num samples: 300
+
+2) Single-writer single-reader latency on two shared cache lines
+
+           0       1       2       3      12       4       5   
+      0
+      1   45±0 
+      2   43±0    41±0 
+      3   47±0    45±0    45±0 
+     12   22±0    44±0    44±0    46±0 
+      4  190±2   182±1   178±1   202±3   179±1 
+      5  181±1   191±3   182±2   178±0   197±3    73±0 
+
+    Min  latency: 21.9ns ±0.1 cores: (12,0)
+    Max  latency: 201.5ns ±3.2 cores: (4,3)
+    Mean latency: 112.2ns
