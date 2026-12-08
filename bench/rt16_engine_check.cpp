@@ -18,11 +18,11 @@
 // those resting sells -- the buy side is never otherwise touched, so it never
 // itself rests or crosses. For each (book count, size mix) this replays the
 // generated workload through lob::rt16_engine<> (default config == "rt16td":
-// tail cache + ID table + deferred merging) twice -- once plainly, once
+// tail cache + ticket table + deferred merging) twice -- once plainly, once
 // driving it through process() in blocks of mixed sizes, which must not change
-// the result -- and through five other configs: four that each flip one knob off (or, for
-// merge_delay, to immediate merging) -- tail_cache=false, merge=false,
-// id_table=false with merge=false, and merge_delay=0 -- and one, WideBook,
+// the result -- and through four other configs: three that each flip one knob off (or, for
+// merge_delay, to immediate merging) -- tail_cache=false, merge=false and
+// merge_delay=0 -- and one, WideBook,
 // with levels_per_book = 200 (not a multiple of 64, and more than the two
 // occupancy words 128 needs), proving the header's occupancy bitmap
 // genuinely works for any levels_per_book rather than only the default's
@@ -32,10 +32,9 @@
 // Handle convention: this program replays under the equivalent of the
 // benchmark's table=all mode (the default -- table=live is a harness-only
 // indirection through g_slotOf/tix() that the header does not implement).
-// The handle each BookConfig's add() returns -- a caller-assigned (node, tag)
-// without the ID table, or an engine-assigned ticket with it -- is what gets
+// The handle each add() returns (generation << 32 | ticket) is what gets
 // passed to cancel(); the external order id (Msg::ext) is only ever carried
-// through as the client id reported on a fill, never used to index anything.
+// through as the owner reported on a fill, never used to index anything.
 #define LOB_NO_MAIN
 #include <cstdio>
 #include <algorithm>
@@ -72,13 +71,6 @@ struct MergeOff : lob::rt16_default_policy {
   static constexpr std::size_t node_capacity = kCheckNodeCapacity;
   static constexpr std::size_t max_live_orders = kCheckMaxLiveOrders;
 };
-struct NoTable : lob::rt16_default_policy {
-  static constexpr bool id_table = false;
-  static constexpr bool merge = false;
-  static constexpr std::size_t node_capacity = kCheckNodeCapacity;
-  // Unused without the table; the concept allows any value here.
-  static constexpr std::size_t max_live_orders = kCheckMaxLiveOrders;
-};
 struct ImmediateMerge : lob::rt16_default_policy {
   static constexpr std::uint32_t merge_delay = 0;
   static constexpr std::size_t node_capacity = kCheckNodeCapacity;
@@ -108,7 +100,6 @@ bool replay(const Workload& w, std::vector<std::uint64_t>* recorded,
   using Handle = typename Book::handle;
   using Side = typename Book::side;
   using Tif = typename Book::time_in_force;
-  using OrderId = typename BookConfig::order_id;
   static_assert(Book::levels_per_book >= P,
                 "rt16_engine_check: a BookConfig's levels_per_book must be at "
                 "least as wide as the "
@@ -119,8 +110,7 @@ bool replay(const Workload& w, std::vector<std::uint64_t>* recorded,
   const std::size_t neededNodes =
       static_cast<std::size_t>(2 * w.liveTarget + 65536);
   if (neededNodes > Book::node_capacity ||
-      (Book::has_id_table &&
-       static_cast<std::size_t>(w.liveTarget) > Book::max_live_orders)) {
+      static_cast<std::size_t>(w.liveTarget) > Book::max_live_orders) {
     std::fprintf(stderr,
                  "%-28s books=%-4u mix=%d  needs more capacity than its "
                  "policy provides (liveTarget=%llu, node_capacity=%zu, "
@@ -136,11 +126,13 @@ bool replay(const Workload& w, std::vector<std::uint64_t>* recorded,
   // remember it itself, keyed by the same external id as `h`.
   std::vector<u32> extBook(w.nAdds);
   u64 cks = 0;
-  auto fillcb = [&](OrderId id, std::uint32_t qty, std::uint32_t /*price*/,
+  auto fillcb = [&](std::uint32_t /*ticket*/, std::uint32_t owner,
+                    std::uint32_t qty, std::uint32_t /*price*/,
                     std::uint32_t /*leaves*/) {
-    cks += mix(static_cast<u64>(id)) * static_cast<u64>(qty);
+    cks += mix(static_cast<u64>(owner)) * static_cast<u64>(qty);
   };
-  auto restfill = [](OrderId, std::uint32_t, std::uint32_t, std::uint32_t) {};
+  auto restfill = [](std::uint32_t, std::uint32_t, std::uint32_t,
+                     std::uint32_t, std::uint32_t) {};
   const size_t n = w.msgs.size();
   if (use_process) {
     std::vector<lob::request> reqs(n);
@@ -153,7 +145,7 @@ bool replay(const Workload& w, std::vector<std::uint64_t>* recorded,
       q.side = static_cast<std::uint8_t>(Side::sell);
       if (m.type == ADD) {
         q.type = static_cast<std::uint8_t>(lob::request_type::add);
-        q.order_id = m.ext;
+        q.owner = m.ext;
       } else if (m.type == CANCEL) {
         q.type = static_cast<std::uint8_t>(lob::request_type::cancel);
         q.handle = (*recorded)[i];
@@ -199,12 +191,12 @@ bool replay(const Workload& w, std::vector<std::uint64_t>* recorded,
     if (m.type == ADD) {
       extBook[m.ext] = m.book;
       h[m.ext] = b.add(m.book, Side::sell, m.price, m.qty,
-                       static_cast<OrderId>(m.ext), restfill, Tif::rest)
+                       m.ext, restfill, Tif::rest)
                      .resting;
     } else if (m.type == CANCEL)
-      b.cancel(extBook[m.ext], h[m.ext]);
+      b.cancel(h[m.ext]);
     else
-      b.add(m.book, Side::buy, Book::levels_per_book - 1, m.qty, OrderId{0},
+      b.add(m.book, Side::buy, Book::levels_per_book - 1, m.qty, 0u,
             fillcb, Tif::immediate_or_cancel);
   }
   bool ok = cks == w.refCks && b.resting_lots() == w.refLots;
@@ -242,7 +234,6 @@ int main() {
       allOk &= both(Default{}, "default (rt16td)");
       allOk &= both(NoTailCache{}, "tail_cache=false");
       allOk &= both(MergeOff{}, "merge=false");
-      allOk &= both(NoTable{}, "id_table=false,merge=false");
       allOk &= both(ImmediateMerge{}, "merge_delay=0");
       allOk &= both(WideBook{}, "levels_per_book=200");
     }

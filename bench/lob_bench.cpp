@@ -498,7 +498,8 @@ struct LoadStat {
 };
 struct Variant {
   const char* name;
-  std::vector<u64> hnd;
+  std::vector<u64> hnd;    // message i's handle value (generation << 32 | ticket)
+  std::vector<u32> hbook;  // message i's book: the look-ahead hint for cancel/amend
   u32 hw = 0;
   bool ok = false;
   double mb = 0;
@@ -514,16 +515,21 @@ static void bind(Variant& v) {
   v.rec = [&v](const Workload& w) {
     B b(w.nBooks, 2 * w.liveTarget + 65536, false);
     std::vector<u64> h(w.nAdds);
+    std::vector<u32> hb(w.nAdds);  // each order's book, kept beside its handle
     v.hnd.assign(w.msgs.size(), 0);
+    v.hbook.assign(w.msgs.size(), 0);
     for (size_t i = 0; i < w.msgs.size(); ++i) {
       const Msg& m = w.msgs[i];
-      if (m.type == ADD)
+      if (m.type == ADD) {
         h[m.ext] = b.add(m.book * P + m.price, m.qty, m.ext);
-      else if (m.type == CANCEL) {
+        hb[m.ext] = m.book;
+      } else if (m.type == CANCEL) {
         v.hnd[i] = h[m.ext];
+        v.hbook[i] = hb[m.ext];
         b.cancel(v.hnd[i]);
       } else if (m.type == AMEND) {
         v.hnd[i] = h[m.ext];  // a re-add may hand back a new handle
+        v.hbook[i] = hb[m.ext];
         h[m.ext] = b.amend(v.hnd[i], m.book * P + m.price, m.qty);
       } else
         b.match(m.book, m.qty);
@@ -541,7 +547,7 @@ static void bind(Variant& v) {
     for (size_t i = 0; i < w.timedFrom; ++i) apply(b, m[i], h[i]);
     double t0, t1;
     if constexpr (IsBlk<B>) {
-      b.prepare(w, h);
+      b.prepare(w, h, v.hbook.data());
       const size_t nt = n - w.timedFrom;
       t0 = now_ns();
       for (size_t k = 0; k < nt;) {
@@ -638,7 +644,7 @@ static void bind(Variant& v) {
                                     // before the timed loop
     u64 maxBacklog = 0, prevArr = 0;
     size_t lateCount = 0;
-    if constexpr (IsBlk<B>) b.prepare(w, h);  // before the clock starts
+    if constexpr (IsBlk<B>) b.prepare(w, h, v.hbook.data());  // before the clock starts
     _mm_lfence();
     u64 t0 = __rdtsc();
     _mm_lfence();
@@ -798,9 +804,12 @@ static const u32 CHASE_N = 1u << 23;
 // ------------------------------------------------- header engine adapters
 // Benchmark book b is instrument b: an ADD rests on the SELL side at the given
 // price; a MATCH is an immediate_or_cancel BUY at the most aggressive price,
-// which can only trade against those resting sells. The harness's per-message
-// calls never pass an instrument to cancel(), so add() packs it into the high
-// bits of the u64 handle it returns and cancel() unpacks it again.
+// which can only trade against those resting sells. The u64 these variants
+// pass around is the engine's handle (generation << 32 | ticket) whole; a
+// cancel or amend needs no instrument, and the book travels in a parallel array
+// (Variant::hbook) only as process()'s look-ahead hint. The owner of each add is
+// the workload's per-order id (Msg::ext), which fills report and the checksum
+// mixes, as before tickets carried a separate owner.
 // Sized for the documented maximum run (up to 500 books, 10,000 resting orders
 // per book -- liveTarget 5,000,000), with the same 2x + slack margin the
 // harness's node-capacity hint uses. The constructors check the node pool and
@@ -817,9 +826,10 @@ struct ClassicHdrPolicy : lob::classic_default_policy {
 };
 
 // The request the block variants feed to process() for timed message i;
-// h is the handle recorded for it: instrument << 32 | ticket.
+// h is the handle recorded for it (generation << 32 | ticket) and book the
+// order's book, which cancel and amend carry as a look-ahead hint only.
 template <class Book>
-static lob::request to_request(const Msg& m, u64 h) {
+static lob::request to_request(const Msg& m, u64 h, u32 book) {
   static_assert(Book::levels_per_book == P);
   lob::request q{};
   if (m.type == ADD) {
@@ -827,17 +837,17 @@ static lob::request to_request(const Msg& m, u64 h) {
     q.instrument = m.book;
     q.price = m.price;
     q.qty = m.qty;
-    q.order_id = m.ext;
+    q.owner = m.ext;
     q.side = (u8)Book::side::sell;
   } else if (m.type == CANCEL) {
     q.type = (u8)lob::request_type::cancel;
-    q.instrument = (u32)(h >> 32);
-    q.handle = h & 0xFFFFFFFFULL;
+    q.instrument = book;
+    q.handle = h;
   } else if (m.type == AMEND) {
     q.type = (u8)lob::request_type::amend;
     q.side = (u8)Book::side::sell;  // every resting order in the workload
-    q.instrument = (u32)(h >> 32);
-    q.handle = h & 0xFFFFFFFFULL;
+    q.instrument = book;
+    q.handle = h;
     q.price = m.price;
     q.qty = m.qty;
   } else {
@@ -874,24 +884,27 @@ struct RT16HdrT {
       exit(1);
     }
   }
-  static Handle unpack(u64 h) { return Handle(h & 0xFFFFFFFFULL); }
+  static Handle unpack(u64 h) { return Handle(h); }
   u64 add(u32 g, u32 qty, u32 ext) {
     u32 book = g / Book::levels_per_book, price = g % Book::levels_per_book;
     auto res = b.add(book, Book::side::sell, price, qty, ext,
-                     [](u32, u32, u32, u32) {});
-    return ((u64)book << 32) | res.resting.value();
+                     [](u32, u32, u32, u32, u32) {});
+    return res.resting.value();
   }
-  void cancel(u64 h) { b.cancel((u32)(h >> 32), unpack(h)); }
+  void cancel(u64 h) { b.cancel(unpack(h)); }
   u64 amend(u64 h, u32 g, u32 qty) {
-    const u32 book = (u32)(h >> 32);
-    auto res = b.amend(book, unpack(h), g % Book::levels_per_book, qty,
-                       [&](u32 id, u32 q, u32, u32) { cks += mix(id) * (u64)q; });
-    return ((u64)book << 32) | res.resting.value();
+    auto res = b.amend(unpack(h), g % Book::levels_per_book, qty,
+                       [&](u32, u32 owner, u32 q, u32, u32) {
+                         cks += mix(owner) * (u64)q;
+                       });
+    return res.resting.value();
   }
   void match(u32 book, u32 Qty) {
     b.add(
         book, Book::side::buy, Book::levels_per_book - 1, Qty, 0,
-        [&](u32 id, u32 qty, u32, u32) { cks += mix(id) * (u64)qty; },
+        [&](u32, u32 owner, u32 qty, u32, u32) {
+          cks += mix(owner) * (u64)qty;
+        },
         Book::time_in_force::immediate_or_cancel);
   }
   u64 lots() const { return b.resting_lots(); }
@@ -899,8 +912,7 @@ struct RT16HdrT {
   // memory_bytes() counts the whole ID table (sized to max_live_orders, not to
   // this run), so subtract that fixed size to keep the column comparable.
   double mb() const {
-    return (double)(b.memory_bytes() - Book::max_live_orders * sizeof(u32)) /
-           1e6;
+    return (double)(b.memory_bytes() - Book::max_live_orders * 8) / 1e6;
   }
 };
 
@@ -913,18 +925,21 @@ struct RT16BlkT : RT16HdrT {
   static const char* name() { return "rt16blk"; }
   static constexpr bool BLOCK = true;
   std::vector<lob::request> reqs;  // reqs[k] is timed message timedFrom + k
-  // h[i] is message i's recorded handle: instrument << 32 | ticket.
-  void prepare(const Workload& w, const u64* h) {
+  // h[i] is message i's recorded handle, hb[i] its book (the look-ahead hint).
+  void prepare(const Workload& w, const u64* h, const u32* hb) {
     reqs.resize(w.msgs.size() - w.timedFrom);
     for (size_t k = 0; k < reqs.size(); ++k)
-      reqs[k] = to_request<Book>(w.msgs[w.timedFrom + k], h[w.timedFrom + k]);
+      reqs[k] = to_request<Book>(w.msgs[w.timedFrom + k], h[w.timedFrom + k],
+                                 hb[w.timedFrom + k]);
   }
   // Applies timed messages k .. k+cnt-1; done(j, result) gets j relative to k.
   template <class Done>
   void run(size_t k, size_t cnt, Done&& done) {
     b.process(
         std::span<const lob::request>(reqs.data() + k, cnt),
-        [&](u32 id, u32 qty, u32, u32) { cks += mix(id) * (u64)qty; },
+        [&](u32, u32 owner, u32 qty, u32, u32) {
+          cks += mix(owner) * (u64)qty;
+        },
         done);
   }
 };
@@ -943,44 +958,49 @@ struct ClassicBlkT {
   // The pool holds live orders; the harness's capacity hint is 2 * liveTarget
   // + 65536 (nodes, with slack), so only the ticket table bounds this run.
   ClassicBlkT(u32 nBooks, u32, bool) : b(nBooks) {}
-  static Handle unpack(u64 h) { return Handle(h & 0xFFFFFFFFULL); }
+  static Handle unpack(u64 h) { return Handle(h); }
   u64 add(u32 g, u32 qty, u32 ext) {
     u32 book = g / Book::levels_per_book, price = g % Book::levels_per_book;
     auto res = b.add(book, Book::side::sell, price, qty, ext,
-                     [](u32, u32, u32, u32) {});
-    return ((u64)book << 32) | res.resting.value();
+                     [](u32, u32, u32, u32, u32) {});
+    return res.resting.value();
   }
-  void cancel(u64 h) { b.cancel((u32)(h >> 32), unpack(h)); }
+  void cancel(u64 h) { b.cancel(unpack(h)); }
   u64 amend(u64 h, u32 g, u32 qty) {
-    const u32 book = (u32)(h >> 32);
-    auto res = b.amend(book, unpack(h), g % Book::levels_per_book, qty,
-                       [&](u32 id, u32 q, u32, u32) { cks += mix(id) * (u64)q; });
-    return ((u64)book << 32) | res.resting.value();
+    auto res = b.amend(unpack(h), g % Book::levels_per_book, qty,
+                       [&](u32, u32 owner, u32 q, u32, u32) {
+                         cks += mix(owner) * (u64)q;
+                       });
+    return res.resting.value();
   }
   void match(u32 book, u32 Qty) {
     b.add(
         book, Book::side::buy, Book::levels_per_book - 1, Qty, 0,
-        [&](u32 id, u32 qty, u32, u32) { cks += mix(id) * (u64)qty; },
+        [&](u32, u32 owner, u32 qty, u32, u32) {
+          cks += mix(owner) * (u64)qty;
+        },
         Book::time_in_force::immediate_or_cancel);
   }
   u64 lots() const { return b.resting_lots(); }
   u32 high_water() const { return (u32)b.node_high_water(); }
   // memory_bytes() counts the whole ticket table; subtract it as rt16hdr does.
   double mb() const {
-    return (double)(b.memory_bytes() - Book::max_live_orders * sizeof(u32)) /
-           1e6;
+    return (double)(b.memory_bytes() - Book::max_live_orders * 8) / 1e6;
   }
   std::vector<lob::request> reqs;  // reqs[k] is timed message timedFrom + k
-  void prepare(const Workload& w, const u64* h) {
+  void prepare(const Workload& w, const u64* h, const u32* hb) {
     reqs.resize(w.msgs.size() - w.timedFrom);
     for (size_t k = 0; k < reqs.size(); ++k)
-      reqs[k] = to_request<Book>(w.msgs[w.timedFrom + k], h[w.timedFrom + k]);
+      reqs[k] = to_request<Book>(w.msgs[w.timedFrom + k], h[w.timedFrom + k],
+                                 hb[w.timedFrom + k]);
   }
   template <class Done>
   void run(size_t k, size_t cnt, Done&& done) {
     b.process(
         std::span<const lob::request>(reqs.data() + k, cnt),
-        [&](u32 id, u32 qty, u32, u32) { cks += mix(id) * (u64)qty; },
+        [&](u32, u32 owner, u32 qty, u32, u32) {
+          cks += mix(owner) * (u64)qty;
+        },
         done);
   }
 };

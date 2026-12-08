@@ -1,10 +1,15 @@
 // Differential test: lob::classic_engine against lob::rt16_engine.
 //
 // Identical random two-sided request streams go through both engines and
-// every observable must be identical: each fill (client, qty, price, leaves)
-// in order, each result (handle value, filled, remaining, rejected), and the
-// resting totals (overall and per level). Handles match too: both engines
-// hand out tickets from a LIFO free list in the same order.
+// every observable must be identical: each fill (ticket, owner, qty, price,
+// leaves) in order, each result (handle value, filled, remaining, rejected,
+// stale), and the resting totals (overall and per level). Handles match too:
+// both engines hand out tickets from a LIFO free list in the same order and
+// bump a ticket's generation on reuse, retiring it at the policy's limit.
+// A share of cancels and amends carry stale or forged handles (a graveyard of
+// dead ones, handle 0, all ones, tickets never issued, a live handle's
+// generation off by one, random values); both engines must refuse them alike
+// (result.stale, no fills, no state change).
 //
 // Two modes per config: direct add/cancel/amend calls, and process() blocks.
 // For process() a third rt16 engine (the generator, driven call by call) runs
@@ -53,7 +58,8 @@ static int g_failures = 0;
   } while (0)
 
 struct Fill {
-  u64 client;
+  u32 ticket;
+  u64 owner;
   u32 qty, price, leaves;
   bool operator==(const Fill&) const = default;
 };
@@ -61,6 +67,7 @@ struct Res {
   u64 handle;
   u32 filled, remaining;
   bool rejected;
+  bool stale;
   bool operator==(const Res&) const = default;
 };
 
@@ -71,7 +78,6 @@ struct Config {
   bool pool_limited;  // classic limit is node_capacity (else the tickets)
   u32 big_qty_pct;    // percent of adds with a large size (rt16 wide nodes)
   u32 price_span;     // adds use prices in [mid - span, mid + span]
-  bool u64_ids;
 };
 
 template <class Policy>
@@ -79,12 +85,11 @@ struct EngineOf;
 
 // Policies are built from the config's compile-time knobs.
 template <u32 LPB, std::size_t LIVE, std::size_t CLASSIC_POOL,
-          std::size_t CLASSIC_TICKETS, bool Wide64, u32 LaT, u32 LaN, bool Tail,
+          std::size_t CLASSIC_TICKETS, u32 GenBits, u32 LaT, u32 LaN, bool Tail,
           bool Merge, u32 Delay>
 struct Pol {
-  using id_t = std::conditional_t<Wide64, u64, u32>;
   struct rt : lob::rt16_default_policy {
-    using order_id = id_t;
+    static constexpr u32 generation_bits = GenBits;
     static constexpr u32 levels_per_book = LPB;
     static constexpr bool tail_cache = Tail;
     static constexpr bool merge = Merge;
@@ -95,7 +100,7 @@ struct Pol {
     static constexpr std::size_t max_live_orders = LIVE;
   };
   struct cl : lob::classic_default_policy {
-    using order_id = id_t;
+    static constexpr u32 generation_bits = GenBits;
     static constexpr u32 levels_per_book = LPB;
     static constexpr u32 lookahead_table = LaT;
     static constexpr u32 lookahead_node = LaN;
@@ -114,7 +119,6 @@ template <class P>
 struct Runner {
   using RT = lob::rt16_engine<typename P::rt>;
   using CL = lob::classic_engine<typename P::cl>;
-  using id_t = typename P::id_t;
   static constexpr u32 LPB = RT::levels_per_book;
   static_assert(RT::levels_per_book == CL::levels_per_book);
   static_assert(static_cast<int>(RT::side::buy) ==
@@ -128,6 +132,7 @@ struct Runner {
   CL cl;
   std::unordered_map<u64, Live> live;
   std::vector<u64> ids;
+  std::vector<u64> graveyard;  // handles of orders that are dead for good
   u64 next_id = 1;
   bool gen_used = false;  // process() mode drives the generator engine
   u64 op_count = 0;
@@ -135,7 +140,7 @@ struct Runner {
   // coverage counters
   u64 n_add = 0, n_ioc = 0, n_cancel = 0, n_amend_in = 0, n_amend_re = 0,
       n_amend_same = 0, n_cross = 0, n_partial_rest = 0, n_fills = 0,
-      n_reject = 0, n_amend_reject = 0, n_big = 0;
+      n_reject = 0, n_amend_reject = 0, n_big = 0, n_stale = 0;
 
   Runner(const Config& c, u64 seed)
       : cfg(c), rng(seed), rt(c.instruments), gen(c.instruments),
@@ -152,13 +157,51 @@ struct Runner {
     ids.pop_back();
     live.erase(id);
   }
+  void bury(u64 handle) {
+    if (graveyard.size() < 512) {
+      graveyard.push_back(handle);
+    } else {
+      graveyard[rng() % graveyard.size()] = handle;
+    }
+  }
+  // A cancel or amend request with a handle that names no live order.
+  lob::request stale_op() {
+    lob::request r{};
+    r.type = static_cast<std::uint8_t>(rnd(2) == 0 ? lob::request_type::cancel
+                                                   : lob::request_type::amend);
+    r.instrument = rnd(cfg.instruments);
+    r.side = static_cast<std::uint8_t>(rnd(2));
+    r.price = pick_price(r.side);
+    r.qty = pick_qty();
+    const u32 k = rnd(8);
+    if ((k < 3 || ids.empty()) && !graveyard.empty()) {
+      r.handle = graveyard[rnd(static_cast<u32>(graveyard.size()))];
+    } else if (k == 3 && !ids.empty()) {  // a live ticket, generation off by one
+      const u64 h = live.at(ids[rnd(static_cast<u32>(ids.size()))]).handle;
+      r.handle = rnd(2) == 0 ? h + (u64{1} << 32) : h - (u64{1} << 32);
+    } else if (k == 4) {
+      r.handle = rnd(2) == 0 ? 0 : ~u64{0};
+    } else if (k == 5) {  // ticket never issued, any generation
+      r.handle = (u64{rnd(1000)} << 32) | (cfg.live_cap + rnd(4));
+    } else if (k == 6) {  // anywhere in the ticket range, generation 0
+      r.handle = rnd(cfg.live_cap + 2);
+    } else {
+      r.handle = rng();
+    }
+    return r;
+  }
   // Update the model from one op's fills and result (uses the generator's).
   void note_fills(const std::vector<Fill>& fs) {
     for (const Fill& f : fs) {
+      // The fill names the resting order's ticket: the low half of its handle.
+      EXPECT(f.ticket == static_cast<u32>(live.at(f.owner).handle),
+             "fill ticket %u vs handle %llx", f.ticket,
+             (unsigned long long)live.at(f.owner).handle);
       if (f.leaves == 0) {
-        forget(f.client);
+        bury(live.at(f.owner).handle);
+        forget(f.owner);
       } else {
-        live.at(f.client).qty = f.leaves;
+        live.at(f.owner).qty = f.leaves;
       }
     }
   }
@@ -189,6 +232,9 @@ struct Runner {
     lob::request r{};
     const u32 k = rnd(100);
     ++op_count;
+    if (rnd(100) < 8) {
+      return stale_op();
+    }
     if (k < cancel_pct() && !ids.empty()) {  // cancel
       const u64 id = ids[rnd(static_cast<u32>(ids.size()))];
       const Live& l = live.at(id);
@@ -234,7 +280,7 @@ struct Runner {
       r.price = pick_price(r.side);
     }
     r.qty = pick_qty();
-    r.order_id = next_id++;
+    r.owner = static_cast<u32>(next_id++);
     r.tif = static_cast<std::uint8_t>(rnd(100) < 25 ? 1 : 0);
     return r;
   }
@@ -242,33 +288,42 @@ struct Runner {
   // Apply one request to engine E in call-by-call form.
   template <class E>
   static auto apply(E& e, const lob::request& r, std::vector<Fill>& out) {
-    auto fill = [&](id_t id, u32 q, u32 p, u32 lv) {
-      out.push_back(Fill{static_cast<u64>(id), q, p, lv});
+    auto fill = [&](u32 t, u32 owner, u32 q, u32 p, u32 lv) {
+      out.push_back(Fill{t, owner, q, p, lv});
     };
     using H = typename E::handle;
     switch (static_cast<lob::request_type>(r.type)) {
       case lob::request_type::add:
         return e.add(r.instrument, static_cast<typename E::side>(r.side),
-                     r.price, r.qty, static_cast<id_t>(r.order_id), fill,
+                     r.price, r.qty, r.owner, fill,
                      static_cast<typename E::time_in_force>(r.tif));
-      case lob::request_type::cancel:
-        e.cancel(r.instrument, H{r.handle});
-        return typename E::result{H{}, 0, 0};
+      case lob::request_type::cancel: {
+        const bool ok = e.cancel(H{r.handle});
+        return typename E::result{H{}, 0, 0, false, !ok};
+      }
       case lob::request_type::amend:
-        return e.amend(r.instrument, H{r.handle}, r.price, r.qty, fill);
+        return e.amend(H{r.handle}, r.price, r.qty, fill);
     }
     std::abort();
   }
   template <class E>
   static Res to_res(const typename E::result& x) {
-    return Res{x.resting.value(), x.filled, x.remaining, x.rejected};
+    return Res{x.resting.value(), x.filled, x.remaining, x.rejected, x.stale};
   }
 
   // Update the model after the generator applied r with result g.
   void note_result(const lob::request& r, const Res& g,
                    const std::vector<Fill>& fs) {
     const auto t = static_cast<lob::request_type>(r.type);
+    if (g.stale) {  // refused: nothing changed, no fills, nothing to learn
+      EXPECT(fs.empty() && g.filled == 0 && g.remaining == 0 &&
+                 g.handle == 0 && !g.rejected,
+             "a stale result carries fills or a handle");
+      ++n_stale;
+      return;
+    }
     if (t == lob::request_type::cancel) {
+      bury(live.at(target_id).handle);
       forget(target_id);
       ++n_cancel;
       return;
@@ -282,9 +337,9 @@ struct Runner {
       if (g.rejected) ++n_reject;
       note_fills(fs);
       if (g.remaining != 0 && r.tif == 0 && !g.rejected) {
-        live[r.order_id] = Live{g.handle, r.instrument, r.side, r.price,
-                                g.remaining, ids.size()};
-        ids.push_back(r.order_id);
+        live[r.owner] = Live{g.handle, r.instrument, r.side, r.price,
+                             g.remaining, ids.size()};
+        ids.push_back(r.owner);
       }
       return;
     }
@@ -306,9 +361,12 @@ struct Runner {
     forget(id);
     note_fills(fs);
     if (g.remaining != 0 && !g.rejected) {
+      EXPECT(g.handle == l.handle, "amend moved the handle");
       live[id] = Live{g.handle, r.instrument, r.side, r.price, g.remaining,
                       ids.size()};
       ids.push_back(id);
+    } else {
+      bury(l.handle);  // filled in full or rejected: the old handle is stale
     }
   }
 
@@ -331,11 +389,11 @@ struct Runner {
       std::vector<Fill> fr, fc;
       const Res a = to_res<RT>(apply(rt, r, fr));
       const Res b = to_res<CL>(apply(cl, r, fc));
-      EXPECT(a == b, "op %zu type %u: result rt(h=%llu f=%u r=%u rej=%d) "
-                     "cl(h=%llu f=%u r=%u rej=%d)",
+      EXPECT(a == b, "op %zu type %u: result rt(h=%llu f=%u r=%u rej=%d st=%d) "
+                     "cl(h=%llu f=%u r=%u rej=%d st=%d)",
              k, r.type, (unsigned long long)a.handle, a.filled, a.remaining,
-             a.rejected, (unsigned long long)b.handle, b.filled, b.remaining,
-             b.rejected);
+             a.rejected, a.stale, (unsigned long long)b.handle, b.filled,
+             b.remaining, b.rejected, b.stale);
       EXPECT(fr == fc, "op %zu type %u: fill sequences differ (rt %zu, cl %zu)",
              k, r.type, fr.size(), fc.size());
       n_fills += fr.size();
@@ -374,8 +432,8 @@ struct Runner {
         using E = std::remove_reference_t<decltype(eng)>;
         eng.process(
             block,
-            [&](id_t id, u32 q, u32 p, u32 lv) {
-              fo.push_back(Fill{static_cast<u64>(id), q, p, lv});
+            [&](u32 t, u32 owner, u32 q, u32 p, u32 lv) {
+              fo.push_back(Fill{t, owner, q, p, lv});
             },
             [&](size_t i, const typename E::result& x) {
               ro.emplace_back(i, to_res<E>(x));
@@ -401,9 +459,7 @@ struct Runner {
         EXPECT(ra[i].first == i && rb[i].first == i, "done index");
         EXPECT(ra[i].second == rb[i].second,
                "block req %zu type %u: result mismatch", i, blk[i].type);
-        if (static_cast<lob::request_type>(blk[i].type) !=
-            lob::request_type::cancel)
-          EXPECT(ra[i].second == gres[i], "rt16 process vs rt16 call-by-call");
+        EXPECT(ra[i].second == gres[i], "rt16 process vs rt16 call-by-call");
       }
       EXPECT(fa == fb, "block fill sequences differ (rt %zu, cl %zu)",
              fa.size(), fb.size());
@@ -422,9 +478,13 @@ struct Runner {
     std::vector<u64> all = ids;
     for (u64 id : all) {
       const Live l = live.at(id);
-      rt.cancel(l.inst, typename RT::handle{l.handle});
-      cl.cancel(l.inst, typename CL::handle{l.handle});
-      if (gen_used) gen.cancel(l.inst, typename RT::handle{l.handle});
+      EXPECT(rt.cancel(typename RT::handle{l.handle}), "drain: live handle stale");
+      EXPECT(cl.cancel(typename CL::handle{l.handle}), "drain: live handle stale");
+      if (gen_used) gen.cancel(typename RT::handle{l.handle});
+      EXPECT(!rt.cancel(typename RT::handle{l.handle}) &&
+                 !cl.cancel(typename CL::handle{l.handle}),
+             "drain: a second cancel was not refused");
+      bury(l.handle);
       forget(id);
     }
     EXPECT(rt.resting_lots() == 0 && cl.resting_lots() == 0, "drain");
@@ -451,14 +511,15 @@ bool run_config(const Config& cfg, u64 seed, size_t ops, bool blocks) {
     std::printf(
         "%-26s %-7s seed %llu OK  (adds %llu ioc %llu cancels %llu amend: "
         "in-place %llu re-add %llu same %llu; crossing %llu, part-fill+rest "
-        "%llu, fills %llu, rejects %llu (amend %llu), big %llu)\n",
+        "%llu, fills %llu, rejects %llu (amend %llu), big %llu, stale %llu)\n",
         cfg.name, blocks ? "process" : "direct", (unsigned long long)seed,
         (unsigned long long)r.n_add, (unsigned long long)r.n_ioc,
         (unsigned long long)r.n_cancel, (unsigned long long)r.n_amend_in,
         (unsigned long long)r.n_amend_re, (unsigned long long)r.n_amend_same,
         (unsigned long long)r.n_cross, (unsigned long long)r.n_partial_rest,
         (unsigned long long)r.n_fills, (unsigned long long)r.n_reject,
-        (unsigned long long)r.n_amend_reject, (unsigned long long)r.n_big);
+        (unsigned long long)r.n_amend_reject, (unsigned long long)r.n_big,
+        (unsigned long long)r.n_stale);
     return true;
   } catch (int) {
     std::printf("%-26s %-7s seed %llu FAILED\n", cfg.name,
@@ -467,38 +528,66 @@ bool run_config(const Config& cfg, u64 seed, size_t ops, bool blocks) {
   }
 }
 
-//          LPB LIVE  CPOOL CTICK  u64  LaT LaN Tail  Merge Delay
-using P1 = Pol<16, 64, 64, 4096, false, 8, 4, true, true, 8>;
-using P2 = Pol<64, 300, 300, 300, false, 6, 2, false, false, 0>;
-using P3 = Pol<128, 1500, 1500, 5000, false, 8, 4, true, true, 0>;
+//          LPB LIVE  CPOOL CTICK  gen LaT LaN Tail  Merge Delay
+using P1 = Pol<16, 64, 64, 4096, 32, 8, 4, true, true, 8>;
+using P2 = Pol<64, 300, 300, 300, 32, 6, 2, false, false, 0>;
+using P3 = Pol<128, 1500, 1500, 5000, 32, 8, 4, true, true, 0>;
 // pool-limited classic: pool 40, tickets plenty; rt16 live == 40
-using P4 = Pol<200, 40, 40, 5000, false, 12, 3, true, false, 0>;
-// ticket-limited classic: pool plenty, tickets 30; u64 ids
-using P5 = Pol<32, 30, 5000, 30, true, 8, 4, true, true, 4>;
-using P6 = Pol<48, 3, 3, 3, false, 5, 4, true, true, 8>;  // tiny
-using P7 = Pol<256, 100000, 100000, 100000, true, 8, 4, true, true, 8>;
+using P4 = Pol<200, 40, 40, 5000, 32, 12, 3, true, false, 0>;
+// ticket-limited classic: pool plenty, tickets 30
+using P5 = Pol<32, 30, 5000, 30, 32, 8, 4, true, true, 4>;
+using P6 = Pol<48, 3, 3, 3, 32, 5, 4, true, true, 8>;  // tiny
+using P7 = Pol<256, 100000, 100000, 100000, 32, 8, 4, true, true, 8>;
+// 3-bit generations: tickets wrap, retire, and the table runs dry
+using P8 = Pol<32, 2000, 5000, 2000, 3, 8, 4, true, true, 4>;
+using P9 = Pol<64, 40, 40, 40, 1, 6, 2, true, false, 0>;  // 1 bit: fast exhaustion
 
 }  // namespace
 
+// memory_bytes() from the layout: fresh orders x 32 bytes + ticket table x 8.
+struct Small : lob::classic_default_policy {
+  static constexpr std::size_t node_capacity = 4;
+  static constexpr std::size_t max_live_orders = 5;
+};
+bool memory_bytes_exact() {
+  lob::classic_engine<Small> e(1);
+  auto nf = [](u32, u32, u32, u32, u32) {};
+  using E = lob::classic_engine<Small>;
+  bool ok = e.memory_bytes() == 5u * 8u;
+  const auto a = e.add(0, E::side::sell, 1, 1, 1, nf).resting;
+  e.add(0, E::side::sell, 2, 1, 2, nf);
+  e.add(0, E::side::sell, 3, 1, 3, nf);
+  ok &= e.memory_bytes() == 3u * 32u + 5u * 8u;
+  e.cancel(a);
+  ok &= e.memory_bytes() == 3u * 32u + 5u * 8u;  // high-water mark
+  std::printf("%-26s %s\n", "classic memory_bytes", ok ? "OK" : "FAILED");
+  return ok;
+}
+
 int main() {
   bool ok = true;
+  ok &= memory_bytes_exact();
   const u64 seeds[] = {1, 2, 3, 0xC0FFEE};
   const size_t N = 40000;
   for (u64 seed : seeds) {
     for (bool blocks : {false, true}) {
-      ok &= run_config<P1>({"lpb16 live64 merge", 2, 64, false, 3, 6, false},
+      ok &= run_config<P1>({"lpb16 live64 merge", 2, 64, false, 3, 6},
                            seed, N, blocks);
-      ok &= run_config<P2>({"lpb64 live300 plain", 1, 300, false, 2, 12, false},
+      ok &= run_config<P2>({"lpb64 live300 plain", 1, 300, false, 2, 12},
                            seed, N, blocks);
-      ok &= run_config<P3>({"lpb128 3inst", 3, 1500, false, 1, 20, false}, seed,
+      ok &= run_config<P3>({"lpb128 3inst", 3, 1500, false, 1, 20}, seed,
                            N, blocks);
-      ok &= run_config<P4>({"lpb200 classic-pool=40", 2, 40, true, 4, 30, false},
+      ok &= run_config<P4>({"lpb200 classic-pool=40", 2, 40, true, 4, 30},
                            seed, N, blocks);
       ok &= run_config<P5>(
-          {"lpb32 tickets=30 u64id", 2, 30, false, 5, 8, true}, seed, N, blocks);
-      ok &= run_config<P6>({"lpb48 live=3 tiny", 1, 3, true, 0, 5, false}, seed,
+          {"lpb32 tickets=30", 2, 30, false, 5, 8}, seed, N, blocks);
+      ok &= run_config<P6>({"lpb48 live=3 tiny", 1, 3, true, 0, 5}, seed,
                            N, blocks);
-      ok &= run_config<P7>({"lpb256 big pool u64id", 4, 100000, false, 2, 60, true},
+      ok &= run_config<P7>({"lpb256 big pool", 4, 100000, false, 2, 60},
+                           seed, N, blocks);
+      ok &= run_config<P8>({"lpb32 3-bit generations", 2, 2000, false, 2, 8},
+                           seed, N, blocks);
+      ok &= run_config<P9>({"lpb64 1-bit generations", 1, 40, false, 0, 6},
                            seed, N, blocks);
     }
   }

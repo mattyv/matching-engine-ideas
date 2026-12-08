@@ -154,7 +154,9 @@ static void on_block(void* cd, const uint8_t* buf, size_t len, int32_t,
   b.b.process(
       lob::strided_requests(reinterpret_cast<const std::byte*>(pl), kFrame,
                             cnt),
-      [&](u32 id, u32 qty, u32, u32) { b.cks += mix(id) * (u64)qty; },
+      [&](u32, u32 owner, u32 qty, u32, u32) {
+        b.cks += mix(owner) * (u64)qty;
+      },
       [&](size_t j, const auto&) {
         const u64 now = __rdtsc();
         const uint8_t* f = buf + j * kFrame;
@@ -301,9 +303,10 @@ static void build_blk(Eng& e, const Workload& w) {
   size_t n = w.msgs.size() - w.timedFrom;
   e.pay.resize(n);
   const u64* h = e.v.hnd.data();
+  const u32* hb = e.v.hbook.data();
   for (size_t k = 0; k < n; ++k)
-    e.pay[k] = to_request<typename B::Book>(w.msgs[w.timedFrom + k],
-                                            h[w.timedFrom + k]);
+    e.pay[k] = to_request<typename B::Book>(
+        w.msgs[w.timedFrom + k], h[w.timedFrom + k], hb[w.timedFrom + k]);
 }
 
 struct Res {

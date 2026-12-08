@@ -19,7 +19,7 @@ namespace lob {
 
 namespace detail {
 
-// Default allocator for the node pool and ID table. On Linux it mmaps in
+// Default allocator for the node pool and ticket table. On Linux it mmaps in
 // 2 MiB multiples and asks for huge pages, so a big pool needs few TLB
 // entries. Elsewhere it uses new and delete.
 class huge_page_memory_resource final : public std::pmr::memory_resource {
@@ -62,16 +62,22 @@ class huge_page_memory_resource final : public std::pmr::memory_resource {
 
 enum class request_type : std::uint8_t { add, cancel, amend };
 
+// The client's own account or trader id, stored with a resting order and
+// reported back in fills. The engine never sees client order ids; "order id"
+// in the engines means the handle (the exchange order id) only.
+using owner_id = std::uint32_t;
+
 // One wire request, 32 bytes, no pointers: half a cache line behind a 32-byte
 // frame header. Fields a type does not use are 0. side and tif hold the
 // engine's side and time_in_force values.
 struct request {
-  std::uint64_t handle;    // cancel, amend: the handle value from add()
-  std::uint64_t order_id;  // add: the client's id
-  std::uint32_t instrument;
-  std::uint32_t price;  // add, amend
-  std::uint32_t qty;    // add, amend
-  std::uint8_t type;    // request_type
+  std::uint64_t handle;       // cancel, amend: the handle value from add()
+  std::uint32_t owner;        // add: the client's own account/trader id
+  std::uint32_t reserved0;    // 0; future location hint
+  std::uint32_t instrument;   // add; cancel, amend: a look-ahead hint only
+  std::uint32_t price;        // add, amend
+  std::uint32_t qty;          // add, amend
+  std::uint8_t type;          // request_type
   std::uint8_t side;  // add; amend: a look-ahead hint only, never trusted
   std::uint8_t tif;
   std::uint8_t flags;  // reserved, 0

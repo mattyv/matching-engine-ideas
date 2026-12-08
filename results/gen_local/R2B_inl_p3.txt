@@ -1,0 +1,37 @@
+tsc 1.996 GHz, 10000 orders per book, 2000000 timed messages, aeron dir /dev/shm/aeron-gen2-3-inl, term 256m, matcher cpu 2, producer cpu 3, conductors cpu 6/7
+
+books=500 live=5000000 mix=large  (timed adds 804786, cancels 716790, matches 79525, amends 398899; 26000000 warm-up msgs)
+  rt16blk       aeron rate    1000000 burst     1 n  2000000 OK | mean  163.3 p50   92.2 p90   332.6 p99    500.9 p999    2007.6 p9999    13784.4 max    41950.3 | add p50   66.1 p99    246.4 p999    1827.2 | cxl p50  236.4 p99    522.9 p999    2081.7 | match p50   98.2 p99    456.8 p999    1981.5 | maxblk 42 backpressure 0 admin 0 pad 0 bad 0 minflt m 0 p 0
+                  amend p50  240.4 p99    541.0 p999    2165.8 max    41950.3
+  classicblk    aeron rate    1000000 burst     1 n  2000000 OK | mean  161.3 p50   88.2 p90   334.6 p99    504.9 p999    1917.4 p9999    13536.0 max    43489.0 | add p50   64.1 p99    248.4 p999    1799.2 | cxl p50  236.4 p99    526.9 p999    1999.5 | match p50  104.2 p99    555.0 p999    1801.2 | maxblk 44 backpressure 0 admin 0 pad 0 bad 0 minflt m 0 p 0
+                  amend p50  240.4 p99    537.0 p999    2059.6 max    35252.5
+  rt16blk       aeron rate    1000000 burst   100 n  2000000 OK | mean 3456.4 p50 3295.8 p90  5369.5 p99   8505.1 p999   28290.1 p9999    38267.8 max    69994.0 | add p50 3285.8 p99   8515.1 p999   28420.4 | cxl p50 3295.8 p99   8535.1 p999   28370.3 | match p50 3335.9 p99   8455.0 p999   27618.9 | maxblk 64 backpressure 0 admin 0 pad 0 bad 0 minflt m 0 p 0
+                  amend p50 3305.9 p99   8455.0 p999   27939.5 max    69232.7
+  classicblk    aeron rate    1000000 burst   100 n  2000000 OK | mean 3140.1 p50 3005.3 p90  4828.6 p99   7583.4 p999   26226.5 p9999    38398.0 max    59034.6 | add p50 2995.3 p99   7603.5 p999   26226.5 | cxl p50 3005.3 p99   7583.4 p999   26206.4 | match p50 3065.4 p99   7733.7 p999   26046.1 | maxblk 64 backpressure 0 admin 0 pad 0 bad 0 minflt m 0 p 0
+                  amend p50 3015.3 p99   7533.3 p999   26306.6 max    59014.6
+  rt16blk       aeron rate   10000000 burst     1 n  2000000 OK | mean  494.4 p50  450.8 p90   771.4 p99   1322.3 p999    6311.2 p9999    16268.8 max    19274.1 | add p50  400.7 p99   1272.3 p999    6331.2 | cxl p50  480.9 p99   1342.4 p999    6291.1 | match p50  440.8 p99   1372.4 p999    6511.5 | maxblk 64 backpressure 0 admin 0 pad 0 bad 0 minflt m 0 p 0
+                  amend p50  490.9 p99   1342.4 p999    6231.0 max    19164.0
+  classicblk    aeron rate   10000000 burst     1 n  2000000 OK | mean  355.1 p50  320.6 p90   561.0 p99   1102.0 p999    7353.0 p9999    17491.0 max    28059.7 | add p50  261.0 p99   1061.9 p999    7463.2 | cxl p50  350.6 p99   1112.0 p999    7272.9 | match p50  320.6 p99   1172.1 p999    6671.8 | maxblk 64 backpressure 0 admin 0 pad 0 bad 0 minflt m 0 p 0
+                  amend p50  360.6 p99   1142.0 p999    7373.1 max    27989.6
+  rt16blk       aeron rate   10000000 burst   100 n  2000000 OK | mean 4761.2 p50 4488.0 p90  7453.2 p99  12121.5 p999   70695.2 p9999    86914.0 max    93495.6 | add p50 4477.9 p99  12091.4 p999   69913.9 | cxl p50 4467.9 p99  12131.5 p999   69903.8 | match p50 4638.2 p99  12121.5 p999   68932.1 | maxblk 64 backpressure 0 admin 0 pad 0 bad 0 minflt m 0 p 0
+                  amend p50 4488.0 p99  12141.5 p999   73249.8 max    93495.6
+  classicblk    aeron rate   10000000 burst   100 n  2000000 OK | mean 2816.3 p50 2825.0 p90  4417.8 p99   5309.4 p999    8715.4 p9999    17991.9 max    22910.6 | add p50 2815.0 p99   5309.4 p999    8655.3 | cxl p50 2825.0 p99   5299.4 p999    8765.5 | match p50 2865.1 p99   5379.5 p999    8805.6 | maxblk 64 backpressure 0 admin 0 pad 0 bad 0 minflt m 0 p 0
+                  amend p50 2835.0 p99   5319.4 p999    8655.3 max    22509.9
+
+books=500 live=5000000 mix=mixed  (timed adds 856183, cancels 663549, matches 79806, amends 400462; 26000000 warm-up msgs)
+  rt16blk       aeron rate    1000000 burst     1 n  2000000 OK | mean  158.8 p50   88.2 p90   330.6 p99    512.9 p999    2081.7 p9999    12955.0 max    77451.2 | add p50   66.1 p99    248.4 p999    1901.4 | cxl p50  214.4 p99    524.9 p999    2079.7 | match p50   92.2 p99   1224.2 p999    2770.9 | maxblk 64 backpressure 0 admin 0 pad 0 bad 0 minflt m 0 p 0
+                  amend p50  228.4 p99    549.0 p999    2027.6 max    74652.3
+  classicblk    aeron rate    1000000 burst     1 n  2000000 OK | mean  171.3 p50   86.2 p90   334.6 p99    625.1 p999    6990.4 p9999    13437.8 max    21810.6 | add p50   66.1 p99    318.6 p999    6429.4 | cxl p50  180.3 p99    569.0 p999    5988.6 | match p50   94.2 p99   5030.9 p999   11558.5 | maxblk 22 backpressure 0 admin 0 pad 0 bad 0 minflt m 0 p 0
+                  amend p50  196.3 p99    603.1 p999    6227.0 max    21053.3
+  rt16blk       aeron rate    1000000 burst   100 n  2000000 OK | mean 3630.2 p50 3486.2 p90  5730.2 p99   8665.4 p999   26947.7 p9999    60146.6 max    90530.4 | add p50 3466.1 p99   8625.3 p999   26777.4 | cxl p50 3486.2 p99   8635.3 p999   27118.0 | match p50 3536.3 p99   8895.8 p999   26927.7 | maxblk 64 backpressure 0 admin 0 pad 0 bad 0 minflt m 0 p 1
+                  amend p50 3496.2 p99   8735.5 p999   27078.0 max    90530.4
+  classicblk    aeron rate    1000000 burst   100 n  2000000 OK | mean 3319.1 p50 3015.3 p90  5129.1 p99  13113.2 p999   26637.2 p9999    37356.2 max    58343.4 | add p50 3005.3 p99  13303.6 p999   26657.2 | cxl p50 3005.3 p99  12742.6 p999   26517.0 | match p50 3135.6 p99  14215.2 p999   27128.1 | maxblk 64 backpressure 0 admin 0 pad 0 bad 0 minflt m 0 p 0
+                  amend p50 3025.4 p99  13033.1 p999   26577.1 max    58343.4
+  rt16blk       aeron rate   10000000 burst     1 n  2000000 OK | mean  650.7 p50  530.9 p90   971.7 p99   2193.9 p999   20265.9 p9999    87004.1 max    96060.2 | add p50  480.9 p99   2153.8 p999   20576.5 | cxl p50  561.0 p99   2163.8 p999   19254.1 | match p50  521.4 p99   2544.5 p999   28129.8 | maxblk 64 backpressure 0 admin 0 pad 0 bad 0 minflt m 0 p 0
+                  amend p50  571.0 p99   2213.9 p999   18422.6 max    96060.2
+  classicblk    aeron rate   10000000 burst     1 n  2000000 OK | mean  717.3 p50  370.7 p90   971.7 p99   8445.0 p999   17120.3 p9999    41693.9 max    53705.1 | add p50  310.6 p99   8555.2 p999   17380.8 | cxl p50  400.7 p99   8134.4 p999   16970.1 | match p50  360.6 p99   9476.8 p999   17491.0 | maxblk 64 backpressure 0 admin 0 pad 0 bad 0 minflt m 0 p 0
+                  amend p50  410.7 p99   8414.9 p999   16859.9 max    53705.1
+  rt16blk       aeron rate   10000000 burst   100 n  2000000 OK | mean 3257.3 p50 3195.7 p90  5169.2 p99   6651.8 p999   16038.4 p9999    67880.3 max    77307.0 | add p50 3175.6 p99   6661.8 p999   15958.3 | cxl p50 3205.7 p99   6611.7 p999   15858.1 | match p50 3245.8 p99   6772.0 p999   16709.6 | maxblk 64 backpressure 0 admin 0 pad 0 bad 0 minflt m 0 p 0
+                  amend p50 3205.7 p99   6661.8 p999   16298.9 max    77236.8
+  classicblk    aeron rate   10000000 burst   100 n  2000000 OK | mean 3215.8 p50 2965.3 p90  4908.7 p99  12051.4 p999   19594.7 p9999    34521.2 max    47313.8 | add p50 2955.2 p99  12181.6 p999   19845.2 | cxl p50 2955.2 p99  11710.7 p999   19204.0 | match p50 3075.4 p99  12812.7 p999   21347.8 | maxblk 64 backpressure 0 admin 0 pad 0 bad 0 minflt m 0 p 0
+                  amend p50 2985.3 p99  12051.4 p999   19334.3 max    47233.7

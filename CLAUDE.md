@@ -10,18 +10,18 @@ header-only in `include/lob/`.**
 
 | Path | What |
 |---|---|
-| `include/lob/rt16_engine.hpp` | The engine. Add/cancel/amend with matching internal, for a set of instruments, each with a buy and a sell side, sharing one node pool and one ticket table. `process(block, fill, done)` applies a block of 32-byte `lob::request` records in order, prefetching ahead within the block (handle path: ticket → node; price path: level → tail node and id row). Handles are tickets (up to `max_live_orders`); the caller's order id is reported back in fills, stored beside the ticket in the node's 128-byte id row. Every fill reports `leaves`; a full pool gives `result::rejected`, not an assert. One policy type sets order id type, levels per side, tail cache, ticket table, merging, merge delay, look-ahead distances, `node_capacity`, `max_live_orders`. **C++26**; checks are `assert` (off with `-DNDEBUG`); storage is `std::pmr` on huge pages. |
+| `include/lob/rt16_engine.hpp` | The engine. Add/cancel/amend with matching internal, for a set of instruments, each with a buy and a sell side, sharing one node pool and one ticket table. `process(block, fill, done)` applies a block of 32-byte `lob::request` records in order, prefetching ahead within the block (handle path: ticket → node; price path: level → tail node and id row). The handle (the exchange order id) is `generation << 32 | ticket`: tickets are reused LIFO (up to `max_live_orders`), each reuse bumps the generation, and a cancel or amend with a handle that names no live order is refused (`cancel` returns false, `amend`/`process()` give `result::stale`) for any 64-bit value. The client's own account/trader id (`owner`, u32) is stored with the ticket in the node's 128-byte row and reported in fills with the ticket. Every fill reports `leaves`; a full pool gives `result::rejected`, not an assert. One policy type sets levels per side, tail cache, merging, merge delay, look-ahead distances, `node_capacity`, `max_live_orders`, `generation_bits`. **C++26**; checks are `assert` (off with `-DNDEBUG`); storage is `std::pmr` on huge pages. |
 | `include/lob/classic_engine.hpp` | The baseline: price ladder plus an intrusive doubly linked list of 32-byte orders, with exactly `rt16_engine`'s contract (tickets, crossing check, results, rejects, `process()` look-ahead). Every claim about `rt16` is made against this. |
 | `include/lob/request.hpp` | Shared by both: `request`, `request_type`, `strided_requests` (views an Aeron block in place), the huge-page memory resource. |
 | `bench/lob_bench.cpp` | In-process harness: workload generator (size mixes, amends, `seed=`), reference model (prints `OK`/`MISMATCH`), throughput, serialised latency, latency bins by type/size/depth/orders swept (`FILE.bins.csv`), load test (`load=`, `burst=`, `FILE.load.csv`). Variants: `rt16blk`, `classicblk` (default), `rt16hdr` (per-message calls), `noop`. |
 | `bench/aeron_e2e.cpp` | End to end: a producer process publishes requests over Aeron IPC; the matcher drains blocks and calls `process()`. Variants `rt16blk`, `classicblk`. |
-| `bench/rt16_engine_check.cpp` | Replays the bench workloads through `rt16_engine` (seven configs) against the reference. |
-| `bench/classic_engine_check.cpp` | Differential test: identical two-sided streams (marketable limits, IOC, both amend kinds, pool and ticket exhaustion) through both engines; fills, results and level totals must match exactly. |
+| `bench/rt16_engine_check.cpp` | Replays the bench workloads through `rt16_engine` (five configs, each plain and via `process()`) against the reference. |
+| `bench/classic_engine_check.cpp` | Differential test: identical two-sided streams (marketable limits, IOC, both amend kinds, pool and ticket exhaustion, stale and forged handles, 3-bit and 1-bit generations) through both engines; fills, results (including `stale`) and level totals must match exactly. |
 | `tests/rt16_engine_fuzz.cpp`, `CMakeLists.txt` | FuzzTest property test of `rt16_engine` (seven configs). CMake only because FuzzTest needs it. |
 | `scripts/test_header.sh`, `mutate_header.sh`, `mull.yml`, `tidy.sh` | Fuzz + coverage, Mull mutation test, clang-tidy. Run natively (`make fuzz`, `make mutate`), pinned to the compact cores; LLVM 19 (to match mull-19) with GCC 16's libstdc++. clang-tidy is not installed. |
 | `scripts/e2e_run.sh` | Driver for Aeron end-to-end runs. |
 | `results/classicblk_local` | The fair comparison, `rt16blk` vs `classicblk` (6 Dec 2026). |
-| `results/clientrow_local` | Client id in the node row, before/after. |
+| `results/clientrow_local` | Client id in the node row, before/after (now the owner). |
 | `results/header_check/` | Mutation-test results and accepted survivors. |
 | `docs/decisions.md` | Design decisions, one line each, with the reason. |
 | `docs/next-steps.md` | The plan. |
@@ -50,6 +50,8 @@ Fair comparison, 500 books, mixed sizes, 20% amends (`results/classicblk_local`)
   100, 0.86-0.95× in bursts of 1000. Level on large orders.
 - **Matches sweeping 8+ orders**: 487 ns against 1988. Adds 33 against 40 ns.
 - **Memory**: about 55% of classic's.
+- **8 Dec**: ticket generations cost rt16 about +3 ns on cancel/amend; classicblk got 5-20% faster
+  in the same change (untraced), so the rt16/classic ratios above are now smaller (`results/gen_local`).
 - Known gaps: the workload is one-sided (resting sells, IOC buys) with an assumed size mix; the
   checks cover two-sided flow but nothing times it. The in-process harness calls `process()` per
   timed message, so cancels there get no look-ahead (equal for both engines).
@@ -58,12 +60,14 @@ Fair comparison, 500 books, mixed sizes, 20% amends (`results/classicblk_local`)
 
 - **Node**: one 64-byte block holding a run of orders at one price level. Not a "word".
 - **Slot**: an order's position inside a node (1st, 2nd, ...).
-- **Row**: an array with one entry per order. The id row (`{ticket, client}`) sits outside the node.
+- **Row**: an array with one entry per order. The id row (`{ticket, owner}`) sits outside the node.
 - **Tag**: a small fixed number an order gets when it joins a node, stored in the tag row. The
   location is (node, tag), so orders shuffle down without their ticket's entry changing.
 - **Running totals**: a row holding the cumulative size up to and including each order.
 - **Tail cache**: the tail node's state copied into the level entry so an add need not read the node.
-- **Ticket**: the handle given to the client; `loc_[ticket]` holds the order's (node, tag).
+- **Ticket**: an index into the ticket table; `loc_[ticket]` holds the order's (node, tag) and the ticket's generation.
+- **Generation**: how many times a ticket has been handed out (from 1). The handle is `generation << 32 | ticket`, so a stale handle never matches a reused ticket. A ticket past `generation_bits` is retired.
+- **Owner**: the client's own account/trader id (u32), kept in the row and reported in fills. The engine never sees client order ids; "order id" means the handle.
 - **Classic**: the baseline, `classic_engine.hpp`.
 
 ## Rules learned the hard way
