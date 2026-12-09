@@ -23,6 +23,7 @@ header-only in `include/lob/`.**
 | `scripts/test_header.sh`, `mutate_header.sh`, `mull.yml`, `tidy.sh` | Fuzz + coverage, Mull mutation test, clang-tidy. Run natively (`make fuzz`, `make mutate`), pinned to the compact cores; LLVM 19 (to match mull-19) with GCC 16's libstdc++. clang-tidy is not installed. |
 | `scripts/e2e_run.sh` | Driver for Aeron end-to-end runs. |
 | `results/classicblk_local` | The fair comparison, `rt16blk` vs `classicblk` (6 Dec 2026). |
+| `results/aeron_local` | rt16blk vs classicblk through Aeron, 5 passes (9 Dec 2026): the current state below. |
 | `results/clientrow_local` | Client id in the node row, before/after (now the owner). |
 | `results/header_check/` | Mutation-test results and accepted survivors. |
 | `docs/decisions.md` | Design decisions, one line each, with the reason. |
@@ -43,17 +44,20 @@ Sanitizer build of a check: `g++-16 -O1 -g -march=native -std=c++26 -Iinclude -W
 Machine: ThinkPad P14s Gen 6 (Zen 5, AVX-512). Benchmark core 2; two-process tests on 1-3 and
 13-15; driver on a compact core. Isolation, perf and timing rules are in `~/.claude/CLAUDE.md`.
 
-## Current state (6 Dec 2026)
+## Current state (9 Dec 2026)
 
-Fair comparison, 500 books, mixed sizes, 20% amends (`results/classicblk_local`):
-- **p50**: `rt16blk` and `classicblk` within a few % everywhere. Tickets, crossing check and
-  results cost both engines the same.
-- **p99 through Aeron**: `rt16blk` 0.22-0.24× classic at 10M/s single, about 0.5× in bursts of
-  100, 0.86-0.95× in bursts of 1000. Level on large orders.
-- **Matches sweeping 8+ orders**: 487 ns against 1988. Adds 33 against 40 ns.
+Fair comparison, 500 books, 20% amends, through Aeron, 5 passes (`results/aeron_local`):
+- **p50**: `rt16blk` now trails `classicblk`: 1.4-1.5× at 10M/s single, 8-10% in bursts, level
+  at 1M/s single. Every pass. Cause: rt16 is about 15% slower per message in process (36.9 vs
+  31.3 ns/msg; cancel +11, amend +26 ns) since classic got 5-20% faster on 8 Dec, untraced
+  (`results/gen_local`).
+- **p99, mixed sizes**: `rt16blk` well ahead: 2.2 against 8.4 µs at 10M/s single, 7.0 against
+  12.2 µs in bursts of 100, 0.53/0.76 µs at 1M/s. Level at bursts of 1000 and on the large mix.
+- **Far tail**: p99.9 2-12 µs, p99.99 10-21 µs, max 25-56 µs at 1M/s single, the same for both
+  engines, so outside the book code. Not yet split between Aeron, producer and machine.
+- **Matches sweeping 8+ orders**: 487 ns against 1988 (6 Dec). Wide orders (above 65,535 lots):
+  matches about 1.8× faster than classic, no cost when absent (`results/wide_local`).
 - **Memory**: about 55% of classic's.
-- **8 Dec**: ticket generations cost rt16 about +3 ns on cancel/amend; classicblk got 5-20% faster
-  in the same change (untraced), so the rt16/classic ratios above are now smaller (`results/gen_local`).
 - Known gaps: the workload is one-sided (resting sells, IOC buys) with an assumed size mix; the
   checks cover two-sided flow but nothing times it. The in-process harness calls `process()` per
   timed message, so cancels there get no look-ahead (equal for both engines).
