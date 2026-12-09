@@ -1,0 +1,294 @@
+=== MERGECOUNT block (engine 0x7ffc5bb10170) ===
+cancels reaching cancel_located: 9622902  (wide 0, last-order/freed 300703, partial 9322199)
+amends (live, past merge_waiting_node): 4602765  in-place 3218514  cancel+readd 1384251
+ring: overwrites of non-nil slot at write: 0; duplicate (same node, same epoch) entries seen at due: 0
+merge_waiting_node slots taken: 12841416  nil: 11570902 (90.1%)  non-nil: 1270514
+trig     triggers    pf_next    pf_prev     pf_row |        due     reused reused+fld     freed0       wide   refilled
+8          647377     321362     587117     647377 |     647377          0          0          0          0        181
+4          317556      15607     303321     317556 |     317556          0          0          0          0          0
+2          305581        364     279320     305581 |     305581          4          4         13          0          0
+all       1270514     337333    1169758    1270514 |    1270514          4          4         13          0        181
+(due/reused/freed0/wide/refilled/attempted are per trigger kind; reused = node epoch changed since trigger, and then freed0/wide/refilled are not split out: they are counted under same-epoch only)
+trig    attempted  into_prev  into_next    no_room  next_read |  prev_nil prev_wide prev_full | fold%trg fold%att
+8          647196      73045      45687     528464     248636 |     60254         0    513897 |   18.3%   18.3%
+4          317556      11276       6084     300196       7741 |     14235         0    292045 |    5.5%    5.5%
+2          305568      13516        261     291791        325 |     26245         0    265807 |    4.5%    4.5%
+all       1270320      97837      52032    1120451     256702 |    100734         0   1071749 |   11.8%   11.8%
+next-side detail when prev failed: next_nil 915781 next_wide 0 next_full 204670
+reused-epoch entries that went on to fold-attempt: into_prev 0 into_next 0 no_room 4
+prefetch lines issued 2777605; lines consumed by a fold (approx: prev-fold uses prev+row=2, next-fold uses prev+next+row=3, incl. reused-node folds): 351770 (12.7%)
+triggers ending in a fold: 149869 of 1270514 = 11.8%
+=== end MERGECOUNT block ===
+=== MERGECOUNT block (engine 0x7ffc5bb10170) ===
+cancels reaching cancel_located: 9622902  (wide 0, last-order/freed 300703, partial 9322199)
+amends (live, past merge_waiting_node): 4602765  in-place 3218514  cancel+readd 1384251
+ring: overwrites of non-nil slot at write: 0; duplicate (same node, same epoch) entries seen at due: 0
+merge_waiting_node slots taken: 12841416  nil: 11570902 (90.1%)  non-nil: 1270514
+trig     triggers    pf_next    pf_prev     pf_row |        due     reused reused+fld     freed0       wide   refilled
+8          647377     321362     587117     647377 |     647377          0          0          0          0        181
+4          317556      15607     303321     317556 |     317556          0          0          0          0          0
+2          305581        364     279320     305581 |     305581          4          4         13          0          0
+all       1270514     337333    1169758    1270514 |    1270514          4          4         13          0        181
+(due/reused/freed0/wide/refilled/attempted are per trigger kind; reused = node epoch changed since trigger, and then freed0/wide/refilled are not split out: they are counted under same-epoch only)
+trig    attempted  into_prev  into_next    no_room  next_read |  prev_nil prev_wide prev_full | fold%trg fold%att
+8          647196      73045      45687     528464     248636 |     60254         0    513897 |   18.3%   18.3%
+4          317556      11276       6084     300196       7741 |     14235         0    292045 |    5.5%    5.5%
+2          305568      13516        261     291791        325 |     26245         0    265807 |    4.5%    4.5%
+all       1270320      97837      52032    1120451     256702 |    100734         0   1071749 |   11.8%   11.8%
+next-side detail when prev failed: next_nil 915781 next_wide 0 next_full 204670
+reused-epoch entries that went on to fold-attempt: into_prev 0 into_next 0 no_room 4
+prefetch lines issued 2777605; lines consumed by a fold (approx: prev-fold uses prev+row=2, next-fold uses prev+next+row=3, incl. reused-node folds): 351770 (12.7%)
+triggers ending in a fold: 149869 of 1270514 = 11.8%
+=== end MERGECOUNT block ===
+=== MERGECOUNT block (engine 0x7ffc5bb10170) ===
+cancels reaching cancel_located: 9622902  (wide 0, last-order/freed 300703, partial 9322199)
+amends (live, past merge_waiting_node): 4602765  in-place 3218514  cancel+readd 1384251
+ring: overwrites of non-nil slot at write: 0; duplicate (same node, same epoch) entries seen at due: 0
+merge_waiting_node slots taken: 12841416  nil: 11570902 (90.1%)  non-nil: 1270514
+trig     triggers    pf_next    pf_prev     pf_row |        due     reused reused+fld     freed0       wide   refilled
+8          647377     321362     587117     647377 |     647377          0          0          0          0        181
+4          317556      15607     303321     317556 |     317556          0          0          0          0          0
+2          305581        364     279320     305581 |     305581          4          4         13          0          0
+all       1270514     337333    1169758    1270514 |    1270514          4          4         13          0        181
+(due/reused/freed0/wide/refilled/attempted are per trigger kind; reused = node epoch changed since trigger, and then freed0/wide/refilled are not split out: they are counted under same-epoch only)
+trig    attempted  into_prev  into_next    no_room  next_read |  prev_nil prev_wide prev_full | fold%trg fold%att
+8          647196      73045      45687     528464     248636 |     60254         0    513897 |   18.3%   18.3%
+4          317556      11276       6084     300196       7741 |     14235         0    292045 |    5.5%    5.5%
+2          305568      13516        261     291791        325 |     26245         0    265807 |    4.5%    4.5%
+all       1270320      97837      52032    1120451     256702 |    100734         0   1071749 |   11.8%   11.8%
+next-side detail when prev failed: next_nil 915781 next_wide 0 next_full 204670
+reused-epoch entries that went on to fold-attempt: into_prev 0 into_next 0 no_room 4
+prefetch lines issued 2777605; lines consumed by a fold (approx: prev-fold uses prev+row=2, next-fold uses prev+next+row=3, incl. reused-node folds): 351770 (12.7%)
+triggers ending in a fold: 149869 of 1270514 = 11.8%
+=== end MERGECOUNT block ===
+=== MERGECOUNT block (engine 0x7ffc5bb10170) ===
+cancels reaching cancel_located: 9622902  (wide 0, last-order/freed 300703, partial 9322199)
+amends (live, past merge_waiting_node): 4602765  in-place 3218514  cancel+readd 1384251
+ring: overwrites of non-nil slot at write: 0; duplicate (same node, same epoch) entries seen at due: 0
+merge_waiting_node slots taken: 12841416  nil: 11570902 (90.1%)  non-nil: 1270514
+trig     triggers    pf_next    pf_prev     pf_row |        due     reused reused+fld     freed0       wide   refilled
+8          647377     321362     587117     647377 |     647377          0          0          0          0        181
+4          317556      15607     303321     317556 |     317556          0          0          0          0          0
+2          305581        364     279320     305581 |     305581          4          4         13          0          0
+all       1270514     337333    1169758    1270514 |    1270514          4          4         13          0        181
+(due/reused/freed0/wide/refilled/attempted are per trigger kind; reused = node epoch changed since trigger, and then freed0/wide/refilled are not split out: they are counted under same-epoch only)
+trig    attempted  into_prev  into_next    no_room  next_read |  prev_nil prev_wide prev_full | fold%trg fold%att
+8          647196      73045      45687     528464     248636 |     60254         0    513897 |   18.3%   18.3%
+4          317556      11276       6084     300196       7741 |     14235         0    292045 |    5.5%    5.5%
+2          305568      13516        261     291791        325 |     26245         0    265807 |    4.5%    4.5%
+all       1270320      97837      52032    1120451     256702 |    100734         0   1071749 |   11.8%   11.8%
+next-side detail when prev failed: next_nil 915781 next_wide 0 next_full 204670
+reused-epoch entries that went on to fold-attempt: into_prev 0 into_next 0 no_room 4
+prefetch lines issued 2777605; lines consumed by a fold (approx: prev-fold uses prev+row=2, next-fold uses prev+next+row=3, incl. reused-node folds): 351770 (12.7%)
+triggers ending in a fold: 149869 of 1270514 = 11.8%
+=== end MERGECOUNT block ===
+=== MERGECOUNT block (engine 0x7ffc5bb10170) ===
+cancels reaching cancel_located: 9622902  (wide 0, last-order/freed 300703, partial 9322199)
+amends (live, past merge_waiting_node): 4602765  in-place 3218514  cancel+readd 1384251
+ring: overwrites of non-nil slot at write: 0; duplicate (same node, same epoch) entries seen at due: 0
+merge_waiting_node slots taken: 12841416  nil: 11570902 (90.1%)  non-nil: 1270514
+trig     triggers    pf_next    pf_prev     pf_row |        due     reused reused+fld     freed0       wide   refilled
+8          647377     321362     587117     647377 |     647377          0          0          0          0        181
+4          317556      15607     303321     317556 |     317556          0          0          0          0          0
+2          305581        364     279320     305581 |     305581          4          4         13          0          0
+all       1270514     337333    1169758    1270514 |    1270514          4          4         13          0        181
+(due/reused/freed0/wide/refilled/attempted are per trigger kind; reused = node epoch changed since trigger, and then freed0/wide/refilled are not split out: they are counted under same-epoch only)
+trig    attempted  into_prev  into_next    no_room  next_read |  prev_nil prev_wide prev_full | fold%trg fold%att
+8          647196      73045      45687     528464     248636 |     60254         0    513897 |   18.3%   18.3%
+4          317556      11276       6084     300196       7741 |     14235         0    292045 |    5.5%    5.5%
+2          305568      13516        261     291791        325 |     26245         0    265807 |    4.5%    4.5%
+all       1270320      97837      52032    1120451     256702 |    100734         0   1071749 |   11.8%   11.8%
+next-side detail when prev failed: next_nil 915781 next_wide 0 next_full 204670
+reused-epoch entries that went on to fold-attempt: into_prev 0 into_next 0 no_room 4
+prefetch lines issued 2777605; lines consumed by a fold (approx: prev-fold uses prev+row=2, next-fold uses prev+next+row=3, incl. reused-node folds): 351770 (12.7%)
+triggers ending in a fold: 149869 of 1270514 = 11.8%
+=== end MERGECOUNT block ===
+=== MERGECOUNT block (engine 0x7ffc5bb10170) ===
+cancels reaching cancel_located: 9622902  (wide 0, last-order/freed 300703, partial 9322199)
+amends (live, past merge_waiting_node): 4602765  in-place 3218514  cancel+readd 1384251
+ring: overwrites of non-nil slot at write: 0; duplicate (same node, same epoch) entries seen at due: 0
+merge_waiting_node slots taken: 12841416  nil: 11570902 (90.1%)  non-nil: 1270514
+trig     triggers    pf_next    pf_prev     pf_row |        due     reused reused+fld     freed0       wide   refilled
+8          647377     321362     587117     647377 |     647377          0          0          0          0        181
+4          317556      15607     303321     317556 |     317556          0          0          0          0          0
+2          305581        364     279320     305581 |     305581          4          4         13          0          0
+all       1270514     337333    1169758    1270514 |    1270514          4          4         13          0        181
+(due/reused/freed0/wide/refilled/attempted are per trigger kind; reused = node epoch changed since trigger, and then freed0/wide/refilled are not split out: they are counted under same-epoch only)
+trig    attempted  into_prev  into_next    no_room  next_read |  prev_nil prev_wide prev_full | fold%trg fold%att
+8          647196      73045      45687     528464     248636 |     60254         0    513897 |   18.3%   18.3%
+4          317556      11276       6084     300196       7741 |     14235         0    292045 |    5.5%    5.5%
+2          305568      13516        261     291791        325 |     26245         0    265807 |    4.5%    4.5%
+all       1270320      97837      52032    1120451     256702 |    100734         0   1071749 |   11.8%   11.8%
+next-side detail when prev failed: next_nil 915781 next_wide 0 next_full 204670
+reused-epoch entries that went on to fold-attempt: into_prev 0 into_next 0 no_room 4
+prefetch lines issued 2777605; lines consumed by a fold (approx: prev-fold uses prev+row=2, next-fold uses prev+next+row=3, incl. reused-node folds): 351770 (12.7%)
+triggers ending in a fold: 149869 of 1270514 = 11.8%
+=== end MERGECOUNT block ===
+=== MERGECOUNT block (engine 0x7ffc5bb10130) ===
+cancels reaching cancel_located: 9622902  (wide 0, last-order/freed 300703, partial 9322199)
+amends (live, past merge_waiting_node): 4602765  in-place 3218514  cancel+readd 1384251
+ring: overwrites of non-nil slot at write: 0; duplicate (same node, same epoch) entries seen at due: 0
+merge_waiting_node slots taken: 12841416  nil: 11570902 (90.1%)  non-nil: 1270514
+trig     triggers    pf_next    pf_prev     pf_row |        due     reused reused+fld     freed0       wide   refilled
+8          647377     321362     587117     647377 |     647377          0          0          0          0        181
+4          317556      15607     303321     317556 |     317556          0          0          0          0          0
+2          305581        364     279320     305581 |     305581          4          4         13          0          0
+all       1270514     337333    1169758    1270514 |    1270514          4          4         13          0        181
+(due/reused/freed0/wide/refilled/attempted are per trigger kind; reused = node epoch changed since trigger, and then freed0/wide/refilled are not split out: they are counted under same-epoch only)
+trig    attempted  into_prev  into_next    no_room  next_read |  prev_nil prev_wide prev_full | fold%trg fold%att
+8          647196      73045      45687     528464     248636 |     60254         0    513897 |   18.3%   18.3%
+4          317556      11276       6084     300196       7741 |     14235         0    292045 |    5.5%    5.5%
+2          305568      13516        261     291791        325 |     26245         0    265807 |    4.5%    4.5%
+all       1270320      97837      52032    1120451     256702 |    100734         0   1071749 |   11.8%   11.8%
+next-side detail when prev failed: next_nil 915781 next_wide 0 next_full 204670
+reused-epoch entries that went on to fold-attempt: into_prev 0 into_next 0 no_room 4
+prefetch lines issued 2777605; lines consumed by a fold (approx: prev-fold uses prev+row=2, next-fold uses prev+next+row=3, incl. reused-node folds): 351770 (12.7%)
+triggers ending in a fold: 149869 of 1270514 = 11.8%
+=== end MERGECOUNT block ===
+=== MERGECOUNT block (engine 0x7ffc5bb10170) ===
+cancels reaching cancel_located: 10770648  (wide 0, last-order/freed 415370, partial 10355278)
+amends (live, past merge_waiting_node): 4599380  in-place 1540416  cancel+readd 3058964
+ring: overwrites of non-nil slot at write: 0; duplicate (same node, same epoch) entries seen at due: 0
+merge_waiting_node slots taken: 12311064  nil: 10872190 (88.3%)  non-nil: 1438874
+trig     triggers    pf_next    pf_prev     pf_row |        due     reused reused+fld     freed0       wide   refilled
+8          719649     363963     643734     719649 |     719649          0          0          1          0        194
+4          359710      19549     325008     359710 |     359710          1          1         10          0          0
+2          359516        476     299315     359516 |     359515          9          8         49          0          0
+all       1438875     383988    1268057    1438875 |    1438874         10          9         60          0        194
+(due/reused/freed0/wide/refilled/attempted are per trigger kind; reused = node epoch changed since trigger, and then freed0/wide/refilled are not split out: they are counted under same-epoch only)
+trig    attempted  into_prev  into_next    no_room  next_read |  prev_nil prev_wide prev_full | fold%trg fold%att
+8          719454      85897      51750     581807     278441 |     75887         0    557670 |   19.1%   19.1%
+4          359700      13097       7965     338638       9806 |     34692         0    311911 |    5.9%    5.9%
+2          359465      13662        356     345447        418 |     60148         0    285655 |    3.9%    3.9%
+all       1438619     112656      60071    1265892     288665 |    170727         0   1155236 |   12.0%   12.0%
+next-side detail when prev failed: next_nil 1037298 next_wide 0 next_full 228594
+reused-epoch entries that went on to fold-attempt: into_prev 0 into_next 0 no_room 9
+prefetch lines issued 3090920; lines consumed by a fold (approx: prev-fold uses prev+row=2, next-fold uses prev+next+row=3, incl. reused-node folds): 405525 (13.1%)
+triggers ending in a fold: 172727 of 1438875 = 12.0%
+=== end MERGECOUNT block ===
+=== MERGECOUNT block (engine 0x7ffc5bb10170) ===
+cancels reaching cancel_located: 10770648  (wide 0, last-order/freed 415370, partial 10355278)
+amends (live, past merge_waiting_node): 4599380  in-place 1540416  cancel+readd 3058964
+ring: overwrites of non-nil slot at write: 0; duplicate (same node, same epoch) entries seen at due: 0
+merge_waiting_node slots taken: 12311064  nil: 10872190 (88.3%)  non-nil: 1438874
+trig     triggers    pf_next    pf_prev     pf_row |        due     reused reused+fld     freed0       wide   refilled
+8          719649     363963     643734     719649 |     719649          0          0          1          0        194
+4          359710      19549     325008     359710 |     359710          1          1         10          0          0
+2          359516        476     299315     359516 |     359515          9          8         49          0          0
+all       1438875     383988    1268057    1438875 |    1438874         10          9         60          0        194
+(due/reused/freed0/wide/refilled/attempted are per trigger kind; reused = node epoch changed since trigger, and then freed0/wide/refilled are not split out: they are counted under same-epoch only)
+trig    attempted  into_prev  into_next    no_room  next_read |  prev_nil prev_wide prev_full | fold%trg fold%att
+8          719454      85897      51750     581807     278441 |     75887         0    557670 |   19.1%   19.1%
+4          359700      13097       7965     338638       9806 |     34692         0    311911 |    5.9%    5.9%
+2          359465      13662        356     345447        418 |     60148         0    285655 |    3.9%    3.9%
+all       1438619     112656      60071    1265892     288665 |    170727         0   1155236 |   12.0%   12.0%
+next-side detail when prev failed: next_nil 1037298 next_wide 0 next_full 228594
+reused-epoch entries that went on to fold-attempt: into_prev 0 into_next 0 no_room 9
+prefetch lines issued 3090920; lines consumed by a fold (approx: prev-fold uses prev+row=2, next-fold uses prev+next+row=3, incl. reused-node folds): 405525 (13.1%)
+triggers ending in a fold: 172727 of 1438875 = 12.0%
+=== end MERGECOUNT block ===
+=== MERGECOUNT block (engine 0x7ffc5bb10170) ===
+cancels reaching cancel_located: 10770648  (wide 0, last-order/freed 415370, partial 10355278)
+amends (live, past merge_waiting_node): 4599380  in-place 1540416  cancel+readd 3058964
+ring: overwrites of non-nil slot at write: 0; duplicate (same node, same epoch) entries seen at due: 0
+merge_waiting_node slots taken: 12311064  nil: 10872190 (88.3%)  non-nil: 1438874
+trig     triggers    pf_next    pf_prev     pf_row |        due     reused reused+fld     freed0       wide   refilled
+8          719649     363963     643734     719649 |     719649          0          0          1          0        194
+4          359710      19549     325008     359710 |     359710          1          1         10          0          0
+2          359516        476     299315     359516 |     359515          9          8         49          0          0
+all       1438875     383988    1268057    1438875 |    1438874         10          9         60          0        194
+(due/reused/freed0/wide/refilled/attempted are per trigger kind; reused = node epoch changed since trigger, and then freed0/wide/refilled are not split out: they are counted under same-epoch only)
+trig    attempted  into_prev  into_next    no_room  next_read |  prev_nil prev_wide prev_full | fold%trg fold%att
+8          719454      85897      51750     581807     278441 |     75887         0    557670 |   19.1%   19.1%
+4          359700      13097       7965     338638       9806 |     34692         0    311911 |    5.9%    5.9%
+2          359465      13662        356     345447        418 |     60148         0    285655 |    3.9%    3.9%
+all       1438619     112656      60071    1265892     288665 |    170727         0   1155236 |   12.0%   12.0%
+next-side detail when prev failed: next_nil 1037298 next_wide 0 next_full 228594
+reused-epoch entries that went on to fold-attempt: into_prev 0 into_next 0 no_room 9
+prefetch lines issued 3090920; lines consumed by a fold (approx: prev-fold uses prev+row=2, next-fold uses prev+next+row=3, incl. reused-node folds): 405525 (13.1%)
+triggers ending in a fold: 172727 of 1438875 = 12.0%
+=== end MERGECOUNT block ===
+=== MERGECOUNT block (engine 0x7ffc5bb10170) ===
+cancels reaching cancel_located: 10770648  (wide 0, last-order/freed 415370, partial 10355278)
+amends (live, past merge_waiting_node): 4599380  in-place 1540416  cancel+readd 3058964
+ring: overwrites of non-nil slot at write: 0; duplicate (same node, same epoch) entries seen at due: 0
+merge_waiting_node slots taken: 12311064  nil: 10872190 (88.3%)  non-nil: 1438874
+trig     triggers    pf_next    pf_prev     pf_row |        due     reused reused+fld     freed0       wide   refilled
+8          719649     363963     643734     719649 |     719649          0          0          1          0        194
+4          359710      19549     325008     359710 |     359710          1          1         10          0          0
+2          359516        476     299315     359516 |     359515          9          8         49          0          0
+all       1438875     383988    1268057    1438875 |    1438874         10          9         60          0        194
+(due/reused/freed0/wide/refilled/attempted are per trigger kind; reused = node epoch changed since trigger, and then freed0/wide/refilled are not split out: they are counted under same-epoch only)
+trig    attempted  into_prev  into_next    no_room  next_read |  prev_nil prev_wide prev_full | fold%trg fold%att
+8          719454      85897      51750     581807     278441 |     75887         0    557670 |   19.1%   19.1%
+4          359700      13097       7965     338638       9806 |     34692         0    311911 |    5.9%    5.9%
+2          359465      13662        356     345447        418 |     60148         0    285655 |    3.9%    3.9%
+all       1438619     112656      60071    1265892     288665 |    170727         0   1155236 |   12.0%   12.0%
+next-side detail when prev failed: next_nil 1037298 next_wide 0 next_full 228594
+reused-epoch entries that went on to fold-attempt: into_prev 0 into_next 0 no_room 9
+prefetch lines issued 3090920; lines consumed by a fold (approx: prev-fold uses prev+row=2, next-fold uses prev+next+row=3, incl. reused-node folds): 405525 (13.1%)
+triggers ending in a fold: 172727 of 1438875 = 12.0%
+=== end MERGECOUNT block ===
+=== MERGECOUNT block (engine 0x7ffc5bb10170) ===
+cancels reaching cancel_located: 10770648  (wide 0, last-order/freed 415370, partial 10355278)
+amends (live, past merge_waiting_node): 4599380  in-place 1540416  cancel+readd 3058964
+ring: overwrites of non-nil slot at write: 0; duplicate (same node, same epoch) entries seen at due: 0
+merge_waiting_node slots taken: 12311064  nil: 10872190 (88.3%)  non-nil: 1438874
+trig     triggers    pf_next    pf_prev     pf_row |        due     reused reused+fld     freed0       wide   refilled
+8          719649     363963     643734     719649 |     719649          0          0          1          0        194
+4          359710      19549     325008     359710 |     359710          1          1         10          0          0
+2          359516        476     299315     359516 |     359515          9          8         49          0          0
+all       1438875     383988    1268057    1438875 |    1438874         10          9         60          0        194
+(due/reused/freed0/wide/refilled/attempted are per trigger kind; reused = node epoch changed since trigger, and then freed0/wide/refilled are not split out: they are counted under same-epoch only)
+trig    attempted  into_prev  into_next    no_room  next_read |  prev_nil prev_wide prev_full | fold%trg fold%att
+8          719454      85897      51750     581807     278441 |     75887         0    557670 |   19.1%   19.1%
+4          359700      13097       7965     338638       9806 |     34692         0    311911 |    5.9%    5.9%
+2          359465      13662        356     345447        418 |     60148         0    285655 |    3.9%    3.9%
+all       1438619     112656      60071    1265892     288665 |    170727         0   1155236 |   12.0%   12.0%
+next-side detail when prev failed: next_nil 1037298 next_wide 0 next_full 228594
+reused-epoch entries that went on to fold-attempt: into_prev 0 into_next 0 no_room 9
+prefetch lines issued 3090920; lines consumed by a fold (approx: prev-fold uses prev+row=2, next-fold uses prev+next+row=3, incl. reused-node folds): 405525 (13.1%)
+triggers ending in a fold: 172727 of 1438875 = 12.0%
+=== end MERGECOUNT block ===
+=== MERGECOUNT block (engine 0x7ffc5bb10170) ===
+cancels reaching cancel_located: 10770648  (wide 0, last-order/freed 415370, partial 10355278)
+amends (live, past merge_waiting_node): 4599380  in-place 1540416  cancel+readd 3058964
+ring: overwrites of non-nil slot at write: 0; duplicate (same node, same epoch) entries seen at due: 0
+merge_waiting_node slots taken: 12311064  nil: 10872190 (88.3%)  non-nil: 1438874
+trig     triggers    pf_next    pf_prev     pf_row |        due     reused reused+fld     freed0       wide   refilled
+8          719649     363963     643734     719649 |     719649          0          0          1          0        194
+4          359710      19549     325008     359710 |     359710          1          1         10          0          0
+2          359516        476     299315     359516 |     359515          9          8         49          0          0
+all       1438875     383988    1268057    1438875 |    1438874         10          9         60          0        194
+(due/reused/freed0/wide/refilled/attempted are per trigger kind; reused = node epoch changed since trigger, and then freed0/wide/refilled are not split out: they are counted under same-epoch only)
+trig    attempted  into_prev  into_next    no_room  next_read |  prev_nil prev_wide prev_full | fold%trg fold%att
+8          719454      85897      51750     581807     278441 |     75887         0    557670 |   19.1%   19.1%
+4          359700      13097       7965     338638       9806 |     34692         0    311911 |    5.9%    5.9%
+2          359465      13662        356     345447        418 |     60148         0    285655 |    3.9%    3.9%
+all       1438619     112656      60071    1265892     288665 |    170727         0   1155236 |   12.0%   12.0%
+next-side detail when prev failed: next_nil 1037298 next_wide 0 next_full 228594
+reused-epoch entries that went on to fold-attempt: into_prev 0 into_next 0 no_room 9
+prefetch lines issued 3090920; lines consumed by a fold (approx: prev-fold uses prev+row=2, next-fold uses prev+next+row=3, incl. reused-node folds): 405525 (13.1%)
+triggers ending in a fold: 172727 of 1438875 = 12.0%
+=== end MERGECOUNT block ===
+=== MERGECOUNT block (engine 0x7ffc5bb10130) ===
+cancels reaching cancel_located: 10770648  (wide 0, last-order/freed 415370, partial 10355278)
+amends (live, past merge_waiting_node): 4599380  in-place 1540416  cancel+readd 3058964
+ring: overwrites of non-nil slot at write: 0; duplicate (same node, same epoch) entries seen at due: 0
+merge_waiting_node slots taken: 12311064  nil: 10872190 (88.3%)  non-nil: 1438874
+trig     triggers    pf_next    pf_prev     pf_row |        due     reused reused+fld     freed0       wide   refilled
+8          719649     363963     643734     719649 |     719649          0          0          1          0        194
+4          359710      19549     325008     359710 |     359710          1          1         10          0          0
+2          359516        476     299315     359516 |     359515          9          8         49          0          0
+all       1438875     383988    1268057    1438875 |    1438874         10          9         60          0        194
+(due/reused/freed0/wide/refilled/attempted are per trigger kind; reused = node epoch changed since trigger, and then freed0/wide/refilled are not split out: they are counted under same-epoch only)
+trig    attempted  into_prev  into_next    no_room  next_read |  prev_nil prev_wide prev_full | fold%trg fold%att
+8          719454      85897      51750     581807     278441 |     75887         0    557670 |   19.1%   19.1%
+4          359700      13097       7965     338638       9806 |     34692         0    311911 |    5.9%    5.9%
+2          359465      13662        356     345447        418 |     60148         0    285655 |    3.9%    3.9%
+all       1438619     112656      60071    1265892     288665 |    170727         0   1155236 |   12.0%   12.0%
+next-side detail when prev failed: next_nil 1037298 next_wide 0 next_full 228594
+reused-epoch entries that went on to fold-attempt: into_prev 0 into_next 0 no_room 9
+prefetch lines issued 3090920; lines consumed by a fold (approx: prev-fold uses prev+row=2, next-fold uses prev+next+row=3, incl. reused-node folds): 405525 (13.1%)
+triggers ending in a fold: 172727 of 1438875 = 12.0%
+=== end MERGECOUNT block ===

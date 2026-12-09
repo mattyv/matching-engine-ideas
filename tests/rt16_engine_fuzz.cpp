@@ -1987,7 +1987,7 @@ TEST(RT16EngineFuzz, MergeFiresExactlyAtDelay) {
       others.push_back(other.resting);
     }
 
-    book.cancel(handles[0]);  // 16 -> 15: not half, quarter or eighth
+    book.cancel(handles[0]);  // 16 -> 15: not half
     const std::size_t free_before = book.free_nodes();
     for (std::uint32_t i = 0; i < cfg_merge_delay4::merge_delay; ++i) {
       book.cancel(others[i]);

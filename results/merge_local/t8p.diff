@@ -1,0 +1,21 @@
+--- include/lob/rt16_engine.hpp	2026-12-09 20:25:58.533320765 +0800
++++ /tmp/claude-1000/s/036148300217/scratchpad/t8p/include/lob/rt16_engine.hpp	2026-12-09 22:46:07.703447249 +0800
+@@ -1161,15 +1161,10 @@
+     // node on the waiting list for the tidy-up that runs merge_delay cancels
+     // from now. The trigger stays a branch: branch-free forms were measured
+     // and rejected.
+-    const bool trigger = node.count == merge_trigger_half ||
+-                         node.count == merge_trigger_quarter ||
+-                         node.count == merge_trigger_eighth;
++    const bool trigger = node.count == merge_trigger_half;  // t8 experiment
++    (void)merge_trigger_quarter; (void)merge_trigger_eighth;
+     if (trigger) {
+-      if (node.next != nil) {
+-        _mm_prefetch(reinterpret_cast<const char*>(&nodes_[node.next]),
+-                     _MM_HINT_T0);
+-      }
+-      if (node.prev != nil) {
++      if (node.prev != nil) {  // t8p experiment: no next prefetch
+         _mm_prefetch(reinterpret_cast<const char*>(&nodes_[node.prev]),
+                      _MM_HINT_T0);
+       }

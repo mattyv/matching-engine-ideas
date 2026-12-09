@@ -1,0 +1,280 @@
+--- include/lob/rt16_engine.hpp	2026-12-09 20:25:58.533320765 +0800
++++ /tmp/claude-1000/s/036148300217/scratchpad/mergecount/include/lob/rt16_engine.hpp	2026-12-09 22:42:47.808432598 +0800
+@@ -77,6 +77,8 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <cstdio>
++#include <vector>
+ #include <bit>
+ #include <cassert>
+ #include <concepts>
+@@ -233,6 +235,97 @@
+ template <rt16_policy Policy = rt16_default_policy>
+ class rt16_engine {
+  private:
++  struct merge_counters {
++    // context
++    std::uint64_t cancels_reaching_located = 0, cancels_wide = 0, cancels_last_order = 0,
++        cancels_partial = 0;  // partial = non-wide, node keeps >=1 order
++    std::uint64_t amends_live = 0, amends_in_place = 0, amends_cancel_readd = 0;
++    // triggers by count index 0:8 1:4 2:2
++    std::uint64_t trig[3] = {}, pf_next[3] = {}, pf_prev[3] = {}, pf_row[3] = {};
++    std::uint64_t ring_overwrites = 0, ring_overwrite_of_live = 0;
++    // merge_waiting_node, indexed by trigger kind
++    std::uint64_t slots_taken = 0, slot_nil = 0;
++    std::uint64_t due[3] = {};
++    std::uint64_t reused[3] = {}, reused_fold[3] = {};
++    std::uint64_t freed0[3] = {}, wide[3] = {}, refilled[3] = {}, attempted[3] = {};
++    // merge_node outcomes
++    std::uint64_t into_prev[3] = {}, into_next[3] = {}, no_room[3] = {};
++    std::uint64_t prev_nil[3] = {}, prev_wide[3] = {}, prev_full[3] = {};
++    std::uint64_t next_read[3] = {}, next_nil[3] = {}, next_wide[3] = {}, next_full[3] = {};
++    std::uint64_t reused_into_prev = 0, reused_into_next = 0, reused_no_room = 0;
++    std::uint64_t dup_entries_same_node = 0;
++  };
++  merge_counters mc_;
++  std::vector<std::uint32_t> node_epoch_;
++  std::array<std::uint32_t, Policy::merge_delay> pend_epoch_{};
++  std::array<std::uint8_t, Policy::merge_delay> pend_kind_{};
++  std::uint8_t cur_kind_ = 0;
++  bool cur_reused_ = false;
++  int last_fold_ = 0;  // 0 none, 1 prev, 2 next
++
++  static double pct(std::uint64_t num, std::uint64_t den) {
++    return den ? 100.0 * double(num) / double(den) : 0.0;
++  }
++  void print_counters() const {
++    const merge_counters& c = mc_;
++    const char* nm[3] = {"8", "4", "2"};
++    std::uint64_t T = c.trig[0] + c.trig[1] + c.trig[2];
++    auto sum = [](const std::uint64_t* a) { return a[0] + a[1] + a[2]; };
++    std::fprintf(stderr, "=== MERGECOUNT block (engine %p) ===\n", (const void*)this);
++    std::fprintf(stderr, "cancels reaching cancel_located: %llu  (wide %llu, last-order/freed %llu, partial %llu)\n",
++        (unsigned long long)c.cancels_reaching_located, (unsigned long long)c.cancels_wide,
++        (unsigned long long)c.cancels_last_order, (unsigned long long)c.cancels_partial);
++    std::fprintf(stderr, "amends (live, past merge_waiting_node): %llu  in-place %llu  cancel+readd %llu\n",
++        (unsigned long long)c.amends_live, (unsigned long long)c.amends_in_place,
++        (unsigned long long)c.amends_cancel_readd);
++    std::fprintf(stderr, "ring: overwrites of non-nil slot at write: %llu; duplicate (same node, same epoch) entries seen at due: %llu\n",
++        (unsigned long long)c.ring_overwrites, (unsigned long long)c.dup_entries_same_node);
++    std::fprintf(stderr, "merge_waiting_node slots taken: %llu  nil: %llu (%.1f%%)  non-nil: %llu\n",
++        (unsigned long long)c.slots_taken, (unsigned long long)c.slot_nil,
++        pct(c.slot_nil, c.slots_taken), (unsigned long long)(c.slots_taken - c.slot_nil));
++    std::fprintf(stderr, "%-6s %10s %10s %10s %10s | %10s %10s %10s %10s %10s %10s\n", "trig", "triggers",
++        "pf_next", "pf_prev", "pf_row", "due", "reused", "reused+fld", "freed0", "wide", "refilled");
++    for (int k = 0; k < 3; ++k)
++      std::fprintf(stderr, "%-6s %10llu %10llu %10llu %10llu | %10llu %10llu %10llu %10llu %10llu %10llu\n", nm[k],
++          (unsigned long long)c.trig[k], (unsigned long long)c.pf_next[k], (unsigned long long)c.pf_prev[k],
++          (unsigned long long)c.pf_row[k], (unsigned long long)c.due[k], (unsigned long long)c.reused[k],
++          (unsigned long long)c.reused_fold[k], (unsigned long long)c.freed0[k], (unsigned long long)c.wide[k],
++          (unsigned long long)c.refilled[k]);
++    std::fprintf(stderr, "%-6s %10llu %10llu %10llu %10llu | %10llu %10llu %10llu %10llu %10llu %10llu\n", "all",
++        (unsigned long long)T, (unsigned long long)sum(c.pf_next), (unsigned long long)sum(c.pf_prev),
++        (unsigned long long)sum(c.pf_row), (unsigned long long)sum(c.due), (unsigned long long)sum(c.reused),
++        (unsigned long long)sum(c.reused_fold), (unsigned long long)sum(c.freed0), (unsigned long long)sum(c.wide),
++        (unsigned long long)sum(c.refilled));
++    std::fprintf(stderr, "(due/reused/freed0/wide/refilled/attempted are per trigger kind; reused = node epoch changed since trigger, and then freed0/wide/refilled are not split out: they are counted under same-epoch only)\n");
++    std::fprintf(stderr, "%-6s %10s %10s %10s %10s %10s | %9s %9s %9s | %7s %7s\n", "trig", "attempted", "into_prev",
++        "into_next", "no_room", "next_read", "prev_nil", "prev_wide", "prev_full", "fold%trg", "fold%att");
++    for (int k = 0; k < 3; ++k)
++      std::fprintf(stderr, "%-6s %10llu %10llu %10llu %10llu %10llu | %9llu %9llu %9llu | %6.1f%% %6.1f%%\n", nm[k],
++          (unsigned long long)c.attempted[k], (unsigned long long)c.into_prev[k], (unsigned long long)c.into_next[k],
++          (unsigned long long)c.no_room[k], (unsigned long long)c.next_read[k], (unsigned long long)c.prev_nil[k],
++          (unsigned long long)c.prev_wide[k], (unsigned long long)c.prev_full[k],
++          pct(c.into_prev[k] + c.into_next[k], c.trig[k]),
++          pct(c.into_prev[k] + c.into_next[k], c.attempted[k]));
++    std::uint64_t F = sum(c.into_prev) + sum(c.into_next);
++    std::fprintf(stderr, "%-6s %10llu %10llu %10llu %10llu %10llu | %9llu %9llu %9llu | %6.1f%% %6.1f%%\n", "all",
++        (unsigned long long)sum(c.attempted), (unsigned long long)sum(c.into_prev),
++        (unsigned long long)sum(c.into_next), (unsigned long long)sum(c.no_room),
++        (unsigned long long)sum(c.next_read), (unsigned long long)sum(c.prev_nil),
++        (unsigned long long)sum(c.prev_wide), (unsigned long long)sum(c.prev_full), pct(F, T),
++        pct(F, sum(c.attempted)));
++    std::fprintf(stderr, "next-side detail when prev failed: next_nil %llu next_wide %llu next_full %llu\n",
++        (unsigned long long)sum(c.next_nil), (unsigned long long)sum(c.next_wide), (unsigned long long)sum(c.next_full));
++    std::fprintf(stderr, "reused-epoch entries that went on to fold-attempt: into_prev %llu into_next %llu no_room %llu\n",
++        (unsigned long long)c.reused_into_prev, (unsigned long long)c.reused_into_next, (unsigned long long)c.reused_no_room);
++    std::uint64_t pf_total = sum(c.pf_next) + sum(c.pf_prev) + sum(c.pf_row);
++    std::uint64_t pf_useful = sum(c.into_prev) * 2 /*prev node + own row*/ + sum(c.into_next) * 3 /*prev read, next, row*/;
++    std::fprintf(stderr, "prefetch lines issued %llu; lines consumed by a fold (approx: prev-fold uses prev+row=2, next-fold uses prev+next+row=3, incl. reused-node folds): %llu (%.1f%%)\n",
++        (unsigned long long)pf_total, (unsigned long long)pf_useful, pct(pf_useful, pf_total));
++    std::fprintf(stderr, "triggers ending in a fold: %llu of %llu = %.1f%%\n", (unsigned long long)F,
++        (unsigned long long)T, pct(F, T));
++    std::fprintf(stderr, "=== end MERGECOUNT block ===\n");
++  }
++
+   using u8 = std::uint8_t;
+   using u16 = std::uint16_t;
+   using u32 = std::uint32_t;
+@@ -276,6 +369,7 @@
+     levels_.assign(static_cast<std::size_t>(book_count) * levels_per_book,
+                    level_entry{});
+     pend_.fill(nil);
++    node_epoch_.assign(node_capacity, 0);
+   }
+ 
+   // Not copyable or movable: the engine's counters and free lists point into
+@@ -285,7 +379,7 @@
+   rt16_engine& operator=(const rt16_engine&) = delete;
+   rt16_engine(rt16_engine&&) = delete;
+   rt16_engine& operator=(rt16_engine&&) = delete;
+-  ~rt16_engine() = default;
++  ~rt16_engine() { print_counters(); }
+ 
+   // Adds an order. It trades against the opposite side as far as `price`
+   // allows, best price first and oldest first at each price. Then it rests
+@@ -365,6 +459,7 @@
+     }
+     // Tidy up first: it can move orders, so look this one up only afterwards.
+     merge_waiting_node();
++    ++mc_.amends_live;
+     const auto [node_idx, tag] =
+         resolve(ticket_table_type::ticket_of(order_handle));
+     node_type& node = nodes_[node_idx];
+@@ -373,6 +468,7 @@
+     const side book_side = layout::side_of(book);
+     const u32 ladder = layout::ladder_of(node.level);
+     const u32 current_price = layout::ladder_index(book_side, ladder);
++    bool mc_in_place_ = false;
+ 
+     // A wide node holds exactly one order, and its tag is 0.
+     const bool wide = node.wide;
+@@ -396,9 +492,11 @@
+         level.total -= diff;
+         total_lots_ -= diff;
+         if (wide) [[unlikely]] {
++          ++mc_.amends_in_place;
+           node.set_wide_qty(new_qty);
+           return result{order_handle, 0, new_qty};
+         }
++        ++mc_.amends_in_place;
+         node.reduce_totals_slot(slot, diff);
+         // Update the tail cache without a branch, as a cancel does. Here the
+         // node keeps all its orders, so the special case for a node that has
+@@ -411,6 +509,7 @@
+         return result{order_handle, 0, new_qty};
+       }
+     }
++    ++mc_.amends_cancel_readd;
+     const owner_id owner = id_row(node_idx)[tag].owner;
+     cancel_located(node_idx, tag);
+     return add_impl(instrument, book_side, new_price, new_qty, owner, fill,
+@@ -957,8 +1056,30 @@
+     const u32 slot = pend_cursor_ & (ring_size - 1);
+     const u32 due = pend_[slot];
+     pend_[slot] = nil;
++    ++mc_.slots_taken;
++    if (due == nil) ++mc_.slot_nil;
+     if (due != nil) {
+       node_type& due_node = nodes_[due];
++      const int kind = pend_kind_[slot];
++      const bool was_reused = node_epoch_[due] != pend_epoch_[slot];
++      ++mc_.due[kind];
++      if (was_reused) {
++        ++mc_.reused[kind];
++      } else if (due_node.count == 0) {
++        ++mc_.freed0[kind];
++      } else if (due_node.wide) {
++        ++mc_.wide[kind];
++      } else if (due_node.count > merge_trigger_half) {
++        ++mc_.refilled[kind];
++      }
++      cur_kind_ = static_cast<std::uint8_t>(kind);
++      cur_reused_ = was_reused;
++      if (!(due_node.count != 0 && !due_node.wide && due_node.count <= merge_trigger_half)) {
++        // no fold attempt
++      } else {
++        ++mc_.attempted[kind];
++        if (was_reused) ++mc_.reused_fold[kind];
++      }
+       // Whichever trigger put the node on the list, the test now is "at most
+       // half full". The triggers are fixed at half, a quarter and an eighth
+       // full. Make that a policy setting if another is measured.
+@@ -981,6 +1102,7 @@
+       const u32 node_idx = free_head_;
+       free_head_ = nodes_[node_idx].next;
+       --free_count_;
++      ++node_epoch_[node_idx];
+       return node_idx;
+     }
+     assert(fresh_ < node_capacity);
+@@ -1117,7 +1239,9 @@
+   void cancel_located(u32 node_idx, u32 tag) noexcept {
+     node_type& node = nodes_[node_idx];
+     level_entry& level = levels_[node.level];
++    ++mc_.cancels_reaching_located;
+     if (node.wide) [[unlikely]] {
++      ++mc_.cancels_wide;
+       // A wide node holds one order, so the whole node goes.
+       const u32 qty = node.wide_qty();
+       level.total -= qty;
+@@ -1148,6 +1272,7 @@
+     level.cache = (level.cache & (is_tail - 1)) | (updated & (0U - is_tail));
+ 
+     if (count == 1) {
++      ++mc_.cancels_last_order;
+       drop_node(node_idx, node, level);
+       ++pend_cursor_;
+       return;
+@@ -1164,7 +1289,19 @@
+     const bool trigger = node.count == merge_trigger_half ||
+                          node.count == merge_trigger_quarter ||
+                          node.count == merge_trigger_eighth;
++    ++mc_.cancels_partial;
+     if (trigger) {
++      const int kind = node.count == merge_trigger_half ? 0 : node.count == merge_trigger_quarter ? 1 : 2;
++      ++mc_.trig[kind];
++      if (node.next != nil) ++mc_.pf_next[kind];
++      if (node.prev != nil) ++mc_.pf_prev[kind];
++      ++mc_.pf_row[kind];
++      {
++        const u32 ring_slot = pend_cursor_ & (ring_size - 1);
++        if (pend_[ring_slot] != nil) ++mc_.ring_overwrites;
++        pend_kind_[ring_slot] = static_cast<std::uint8_t>(kind);
++        pend_epoch_[ring_slot] = node_epoch_[node_idx];
++      }
+       if (node.next != nil) {
+         _mm_prefetch(reinterpret_cast<const char*>(&nodes_[node.next]),
+                      _MM_HINT_T0);
+@@ -1207,6 +1344,8 @@
+     const u32 count_moving = node.count;
+     const u32 last_moving = node.last_total();
+     const u32 prev_idx = node.prev;
++    if (prev_idx == nil) ++mc_.prev_nil[cur_kind_];
++    else if (nodes_[prev_idx].wide) ++mc_.prev_wide[cur_kind_];
+     if (prev_idx != nil && !nodes_[prev_idx].wide) {
+       node_type& prev_node = nodes_[prev_idx];
+       const u32 count_prev = prev_node.count;
+@@ -1227,10 +1366,16 @@
+         }
+         prev_node.count = static_cast<u8>(count_prev + count_moving);
+         drop_node(node_idx, node, level);
++        ++mc_.into_prev[cur_kind_];
++        if (cur_reused_) ++mc_.reused_into_prev;
+         return;
+       }
++      ++mc_.prev_full[cur_kind_];
+     }
+     const u32 next_idx = node.next;
++    if (next_idx == nil) ++mc_.next_nil[cur_kind_];
++    else if (nodes_[next_idx].wide) ++mc_.next_wide[cur_kind_];
++    else ++mc_.next_read[cur_kind_];
+     if (next_idx != nil && !nodes_[next_idx].wide) {
+       node_type& next_node = nodes_[next_idx];
+       const u32 count_next = next_node.count;
+@@ -1262,8 +1407,14 @@
+                                         next_node.free_tags);
+         }
+         drop_node(node_idx, node, level);
++        ++mc_.into_next[cur_kind_];
++        if (cur_reused_) ++mc_.reused_into_next;
++        return;
+       }
++      ++mc_.next_full[cur_kind_];
+     }
++    ++mc_.no_room[cur_kind_];
++    if (cur_reused_) ++mc_.reused_no_room;
+   }
+ 
+   // Trades up to `qty` lots against `book`, best price first and oldest

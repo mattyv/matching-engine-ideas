@@ -590,17 +590,18 @@ class rt16_engine {
   using layout = detail::book_layout<levels_per_book>;
   using ticket_table_type =
       detail::ticket_table<max_live_orders, generation_bits>;
-  // A cancel that leaves a node exactly half, a quarter or an eighth full
-  // asks for a tidy-up of that node (see merge_waiting_node()). These are
-  // equality tests, so a node asks once each time it shrinks past one of
-  // those, not on every cancel below them.
+  // A cancel that leaves a node exactly half full (8 orders of 16) asks for
+  // a tidy-up of that node (see merge_waiting_node()). It is an equality
+  // test, so a node asks once as it shrinks past half, not on every cancel
+  // below it. Only half is a trigger: a node that could not fold at 8
+  // orders almost never folds later at 4 or 2, because its neighbours are
+  // still full. Measured on 9 Dec 2026 (results/merge_local), 18% of the
+  // asks at 8 orders ended in a fold, against 5.5% at 4 and 4.5% at 2, so
+  // those two extra triggers spent about 45% of the merging prefetch traffic
+  // for about 21% of the folds. Asking only at half was faster in every seed
+  // and cost 0.6 MB more memory.
   static constexpr u32 merge_trigger_half =
       static_cast<u32>(slots_per_node) / 2;
-  static constexpr u32 merge_trigger_quarter =
-      static_cast<u32>(slots_per_node) / 4;
-  static constexpr u32 merge_trigger_eighth =
-      static_cast<u32>(slots_per_node) /
-      8;  // NOLINT(readability-magic-numbers)
 
   static constexpr std::size_t cache_line_bytes = 64;
 
@@ -959,9 +960,10 @@ class rt16_engine {
     pend_[slot] = nil;
     if (due != nil) {
       node_type& due_node = nodes_[due];
-      // Whichever trigger put the node on the list, the test now is "at most
-      // half full". The triggers are fixed at half, a quarter and an eighth
-      // full. Make that a policy setting if another is measured.
+      // The node went on the list when a cancel left it half full. By now
+      // further cancels may have emptied it more, so the test is "at most
+      // half full". The trigger is fixed at half; make it a policy setting
+      // if another is measured.
       if (due_node.count != 0 && !due_node.wide &&
           due_node.count <= merge_trigger_half) {
         merge_node(due, due_node, levels_[due_node.level]);
@@ -1161,10 +1163,7 @@ class rt16_engine {
     // node on the waiting list for the tidy-up that runs merge_delay cancels
     // from now. The trigger stays a branch: branch-free forms were measured
     // and rejected.
-    const bool trigger = node.count == merge_trigger_half ||
-                         node.count == merge_trigger_quarter ||
-                         node.count == merge_trigger_eighth;
-    if (trigger) {
+    if (node.count == merge_trigger_half) {
       if (node.next != nil) {
         _mm_prefetch(reinterpret_cast<const char*>(&nodes_[node.next]),
                      _MM_HINT_T0);
