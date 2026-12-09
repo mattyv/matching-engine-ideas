@@ -1,0 +1,99 @@
+--- include/lob/rt16_engine.hpp	2026-12-09 19:11:48.803444690 +0800
++++ /tmp/claude-1000/s/036148300217/scratchpad/nowide/include/lob/rt16_engine.hpp	2026-12-09 19:24:21.627559598 +0800
+@@ -358,7 +358,7 @@
+     const u32 current_price = layout::ladder_index(s, ladder);
+ 
+     // A wide node holds exactly one order, and its tag is 0.
+-    const bool wide = node.wide;
++    const bool wide = kWideOn && node.wide;
+     assert(!wide || tag == 0);
+     u32 slot = 0;
+     u32 current_qty;
+@@ -555,6 +555,7 @@
+       static_cast<u32>(std::countr_zero(slots_per_node));
+   static constexpr u32 tag_mask = static_cast<u32>(slots_per_node) - 1;
+   static constexpr u32 max_node_total = std::numeric_limits<u16>::max();
++  static constexpr bool kWideOn = false;  // nowide experiment: wide nodes compiled out
+   // A node's free_tags has one bit per tag, set while no order holds that
+   // tag. A new node's first order takes tag 0.
+   static constexpr u16 all_tags_free =
+@@ -874,7 +875,7 @@
+     const node_type& node = nodes_[n];
+     u32 first;
+     u32 tag = 0;
+-    if (node.wide) [[unlikely]] {
++    if (kWideOn && node.wide) [[unlikely]] {
+       first = node.wide_qty();
+     } else {
+       first = node.totals[0];
+@@ -935,7 +936,7 @@
+       // Whichever trigger put the node on the list, the test now is "at most
+       // half full". The triggers are fixed at half, a quarter and an eighth
+       // full. Make that a policy setting if another is measured.
+-      if (due_node.count != 0 && !due_node.wide &&
++      if (due_node.count != 0 && !(kWideOn && due_node.wide) &&
+           due_node.count <= merge_trigger_half) {
+         merge_node(due, due_node, levels_[due_node.level]);
+       }
+@@ -1057,14 +1058,8 @@
+     node.level = level_index;
+     node.next = nil;
+     node.prev = node_idx;
+-    if (qty > max_node_total) [[unlikely]] {
+-      // Too big for a 16-bit total: the order gets a wide node to itself.
+-      node.wide = 1;
+-      node.count = 1;
+-      node.tags[0] = 0;
+-      node.free_tags = 0;
+-      node.set_wide_qty(qty);
+-    } else {
++    assert(qty <= max_node_total);  // nowide experiment: no wide nodes
++    {
+       node.wide = 0;
+       node.totals[0] = static_cast<u16>(qty);
+       node.tags[0] = 0;
+@@ -1080,7 +1075,7 @@
+     level.tail = m;
+     id_row(m)[0] = row_entry{ticket, owner};
+     level.cache =
+-        node.wide ? 0U : pack_tail_cache(qty, all_tags_free_except_0);
++        (kWideOn && node.wide) ? 0U : pack_tail_cache(qty, all_tags_free_except_0);
+     return {make_handle(m, 0, ticket, gen), true};
+   }
+ 
+@@ -1090,7 +1085,7 @@
+   void cancel_located(u32 node_idx, u32 tag) noexcept {
+     node_type& node = nodes_[node_idx];
+     level_entry& level = levels_[node.level];
+-    if (node.wide) [[unlikely]] {
++    if (kWideOn && node.wide) [[unlikely]] {
+       // A wide node holds one order, so the whole node goes.
+       const u32 qty = node.wide_qty();
+       level.total -= qty;
+@@ -1180,7 +1175,7 @@
+     const u32 count_n = node.count;
+     const u32 last_n = node.last_total();
+     const u32 p = node.prev;
+-    if (p != nil && !nodes_[p].wide) {
++    if (p != nil && !(kWideOn && nodes_[p].wide)) {
+       node_type& prev_node = nodes_[p];
+       const u32 count_p = prev_node.count;
+       const u32 last_p = prev_node.last_total();
+@@ -1202,7 +1197,7 @@
+       }
+     }
+     const u32 x = node.next;
+-    if (x != nil && !nodes_[x].wide) {
++    if (x != nil && !(kWideOn && nodes_[x].wide)) {
+       node_type& next_node = nodes_[x];
+       const u32 count_x = next_node.count;
+       const u32 last_x = next_node.last_total();
+@@ -1260,7 +1255,7 @@
+       level_entry& level = levels_[g];
+       const u32 n = level.head;
+       node_type& node = nodes_[n];
+-      if (node.wide) [[unlikely]] {
++      if (kWideOn && node.wide) [[unlikely]] {
+         // A wide node holds one order, so trade against it directly.
+         const auto ids = id_row(n);
+         const u32 wq = node.wide_qty();

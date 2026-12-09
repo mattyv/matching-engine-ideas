@@ -20,6 +20,9 @@
 //   csv=FILE, only=LIST|all, seed=N (another workload draw; 0 is the original),
 //   churn=X warm-up churn as a multiple of the default (2.0; raise it to age
 //   every book), amend=F fraction of steps that amend an order (0),
+//   wide=F fraction of adds and of match sizes drawn from 65536-262143 lots
+//   instead of the size mix (0): orders too big for 16-bit running totals,
+//   which rt16 holds in a node of their own. wide=0 draws nothing extra.
 //   blk=N cap on a process() block (64),
 //   load=LIST  comma-separated arrival rates in messages/sec (K/M suffixes ok,
 //              e.g. 1M,5M,10M,20M). Presence switches into load-test mode.
@@ -191,6 +194,7 @@ struct Cfg {
   double churn;
   u64 seed;
   double amend = 0;  // amend=F: fraction of warm-up and timed steps that amend
+  double wide = 0;   // wide=F: fraction of adds and matches sized 65536-262143
 };
 
 static u32 draw_qty(Rng& r, int mix) {
@@ -225,6 +229,11 @@ static u32 draw_match(Rng& r, int mix) {
   return draw_qty(r, 3) +
          draw_qty(r, 3);  // aggressors run a little larger than resting orders
 }
+
+// wide=F: a size from 65536 to 262143 lots. size_bin() puts these in its top
+// bin (100+). Keep F small: engine level totals are u32, so a level must stay
+// under 4 billion lots (per=10000, F<=0.05 is far below that).
+static u32 draw_wide(Rng& r) { return 65536 + r.below(262144 - 65536); }
 
 static Workload generate(const Cfg& c) {
   // seq: arrival order at the order's current level. Equal to its index
@@ -272,6 +281,7 @@ static Workload generate(const Cfg& c) {
     u32 price = (u32)(P * u * u);
     if (price >= P) price = P - 1;
     u32 g = book * P + price, qty = draw_qty(r, c.mix), e = (u32)o.size();
+    if (c.wide > 0 && r.uni() < c.wide) qty = draw_wide(r);
     o.push_back({g, qty, true, nextSeq});
     q[g].push_back({e, nextSeq++});
     tot[g] += qty;
@@ -352,6 +362,7 @@ static Workload generate(const Cfg& c) {
   };
   auto do_match = [&]() {
     u32 book = pick_book(), Q = draw_match(r, c.mix);
+    if (c.wide > 0 && r.uni() < c.wide) Q = draw_wide(r);
     w.msgs.push_back({MATCH, book, 0, Q, 0});
     u32 touched = 0;
     u8 szb = size_bin(Q);
@@ -1020,7 +1031,7 @@ int main(int argc, char** argv) {
   size_t timed = 2000000;
   const char* csvName = "results.csv";
   std::string only;
-  double churn = 2.0, amendFrac = 0;
+  double churn = 2.0, amendFrac = 0, wideFrac = 0;
   u64 seedOff = 0;  // seed=N: a different workload draw; 0 = the historical one
   std::vector<double> loadRates;
   std::vector<u32> burstSizes{1};
@@ -1064,6 +1075,8 @@ int main(int argc, char** argv) {
       churn = atof(a.c_str() + 6);
     else if (a.rfind("amend=", 0) == 0)
       amendFrac = atof(a.c_str() + 6);
+    else if (a.rfind("wide=", 0) == 0)
+      wideFrac = atof(a.c_str() + 5);
     else if (a.rfind("seed=", 0) == 0)
       seedOff = strtoull(a.c_str() + 5, nullptr, 10);
     else if (a.rfind("blk=", 0) == 0)
@@ -1089,6 +1102,7 @@ int main(int argc, char** argv) {
   printf("tsc %.3f GHz, %u orders per book, %zu timed messages",
          1.0 / nsPerTick, perBook, timed);
   if (amendFrac > 0) printf(", amend=%g", amendFrac);
+  if (wideFrac > 0) printf(", wide=%g", wideFrac);
   printf("\n");
 
   std::vector<double> calC, calM;
@@ -1123,7 +1137,7 @@ int main(int argc, char** argv) {
     // mixi at 0.
     for (int mixi = 2; mixi < 4; ++mixi) {
       Cfg c{nb, perBook, mixi, 0.5, timed, churn, 99 + nb * 7 + mixi + seedOff * 1000,
-            amendFrac};
+            amendFrac, wideFrac};
       Workload w = generate(c);
       Variant v[MAXV];
       int NV = 0;

@@ -27,6 +27,17 @@
 // Wide nodes. The totals are 16-bit, so one order above 65,535 lots cannot
 // share a node. It gets a node to itself, called wide, which keeps the
 // order's size as one 32-bit number across the first two entries.
+// Example: a 100,000-lot order gets a node with count 1, tag 0, and 100,000
+// stored across totals[0] and totals[1]. Every path that reads sizes checks
+// the node's wide flag first, because the running-total arithmetic would
+// misread that number as two 16-bit totals.
+//
+// Why keep them. Measured 9 Dec 2026 (results/wide_local), 500 books:
+// with no wide orders, a build with the wide checks compiled out showed no
+// difference that held across all five seeds. The flag sits on a line
+// already loaded, and the branch always goes the same way. With 1% of orders and matches at 65,536 to
+// 262,143 lots (lob_bench wide=0.01), throughput was unchanged, matches
+// stayed about 1.8x faster than classic, and memory rose 89 to 102 MB.
 //
 // Tickets and handles. The handle is (generation << 32 | ticket). A ticket is
 // a number given to each resting order, up to Policy::max_live_orders at
