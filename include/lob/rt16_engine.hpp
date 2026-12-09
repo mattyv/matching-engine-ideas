@@ -119,29 +119,32 @@ inline constexpr std::size_t rt16_max_tickets =
 // What a policy struct must provide, and the limits on its numbers. Each
 // setting is explained on rt16_default_policy below. A policy that breaks a
 // limit fails to compile, with the clause that failed in the message.
-template <class C>
+template <class Policy>
 concept rt16_policy =
     requires {
-      { C::levels_per_book } -> std::convertible_to<std::uint32_t>;
-      { C::merge_delay } -> std::convertible_to<std::uint32_t>;
-      { C::lookahead_table } -> std::convertible_to<std::uint32_t>;
-      { C::lookahead_node } -> std::convertible_to<std::uint32_t>;
-      { C::node_capacity } -> std::convertible_to<std::size_t>;
-      { C::max_live_orders } -> std::convertible_to<std::size_t>;
-      { C::generation_bits } -> std::convertible_to<std::uint32_t>;
-    } && C::levels_per_book > 0 &&
+      { Policy::levels_per_book } -> std::convertible_to<std::uint32_t>;
+      { Policy::merge_delay } -> std::convertible_to<std::uint32_t>;
+      { Policy::lookahead_table } -> std::convertible_to<std::uint32_t>;
+      { Policy::lookahead_node } -> std::convertible_to<std::uint32_t>;
+      { Policy::node_capacity } -> std::convertible_to<std::size_t>;
+      { Policy::max_live_orders } -> std::convertible_to<std::size_t>;
+      { Policy::generation_bits } -> std::convertible_to<std::uint32_t>;
+    } && Policy::levels_per_book > 0 &&
     // The waiting list for tidy-ups is indexed with a mask, not a modulo.
-    C::merge_delay >= 1 &&
-    std::has_single_bit(static_cast<std::uint32_t>(C::merge_delay)) &&
+    Policy::merge_delay >= 1 &&
+    std::has_single_bit(static_cast<std::uint32_t>(Policy::merge_delay)) &&
     // A ticket entry is read lookahead_node requests early, so it must have
     // been asked for earlier still.
-    C::lookahead_node > 0 && C::lookahead_table > C::lookahead_node &&
+    Policy::lookahead_node > 0 &&
+    Policy::lookahead_table > Policy::lookahead_node &&
     // A location packs (node << 4) | tag into 31 bits.
-    C::node_capacity > 0 && C::node_capacity <= detail::rt16_max_nodes &&
+    Policy::node_capacity > 0 &&
+    Policy::node_capacity <= detail::rt16_max_nodes &&
     // Tickets are 31 bits, with one value kept to end the free list.
-    C::max_live_orders > 0 && C::max_live_orders <= detail::rt16_max_tickets &&
+    Policy::max_live_orders > 0 &&
+    Policy::max_live_orders <= detail::rt16_max_tickets &&
     // The generation is the top half of a 64-bit handle.
-    C::generation_bits >= 1 && C::generation_bits <= 32;
+    Policy::generation_bits >= 1 && Policy::generation_bits <= 32;
 
 // The engine's settings. They are fixed at compile time, because nobody
 // changes them at startup and constants let the compiler fold arithmetic.
@@ -308,34 +311,35 @@ class rt16_engine {
   // immediate_or_cancel order needs no ticket and is still accepted.
   template <class Fill>
     requires std::invocable<Fill&, u32, owner_id, u32, u32, u32>
-  result add(u32 instrument, side s, u32 price, u32 qty, owner_id owner,
+  result add(u32 instrument, side book_side, u32 price, u32 qty, owner_id owner,
              Fill&& fill, time_in_force tif = time_in_force::rest) noexcept {
-    return add_impl(instrument, s, price, qty, owner, fill, tif, handle{});
+    return add_impl(instrument, book_side, price, qty, owner, fill, tif,
+                    handle{});
   }
 
-  // Cancels the live resting order `h`, a handle from add() or amend().
-  // Returns true if it cancelled the order. Returns false, having changed
-  // nothing (not even the waiting list of nodes to tidy up), if `h` names no
-  // live order. Any 64-bit value may be passed.
+  // Cancels the live resting order the handle names, a handle from add() or
+  // amend(). Returns true if it cancelled the order. Returns false, having
+  // changed nothing (not even the waiting list of nodes to tidy up), if the
+  // handle names no live order. Any 64-bit value may be passed.
   //
   // Forced inline because GCC stopped inlining it into process() once it
   // gained the live check (whole run, results/gen_local: 100.3G instructions
   // without the forced inline, 94.5G with it).
-  [[gnu::always_inline]] bool cancel(handle h) noexcept {
-    if (!tickets_.is_live(h)) [[unlikely]] {
+  [[gnu::always_inline]] bool cancel(handle order_handle) noexcept {
+    if (!tickets_.is_live(order_handle)) [[unlikely]] {
       return false;
     }
     // Tidy up first: it can move orders, so look this one up only afterwards.
     merge_waiting_node();
-    const u32 ticket = ticket_table_type::ticket_of(h);
+    const u32 ticket = ticket_table_type::ticket_of(order_handle);
     const auto [node_idx, tag] = resolve(ticket);
     cancel_located(node_idx, tag);
     tickets_.release(ticket);
     return true;
   }
 
-  // Changes the price or size of the resting order `h`. Instrument and side
-  // come from the resting order.
+  // Changes the price or size of the resting order the handle names.
+  // Instrument and side come from the resting order.
   //
   // Keeping its place. Same price and a smaller size: the order is reduced in
   // place and keeps its place in the queue. Same price and same size changes
@@ -352,21 +356,23 @@ class rt16_engine {
   // nothing.
   template <class Fill>
     requires std::invocable<Fill&, u32, owner_id, u32, u32, u32>
-  result amend(handle h, u32 new_price, u32 new_qty, Fill&& fill) noexcept {
+  result amend(handle order_handle, u32 new_price, u32 new_qty,
+               Fill&& fill) noexcept {
     assert(new_price < levels_per_book);
     assert(new_qty >= 1);
-    if (!tickets_.is_live(h)) [[unlikely]] {
+    if (!tickets_.is_live(order_handle)) [[unlikely]] {
       return result{handle{}, 0, 0, false, true};
     }
     // Tidy up first: it can move orders, so look this one up only afterwards.
     merge_waiting_node();
-    const auto [node_idx, tag] = resolve(ticket_table_type::ticket_of(h));
+    const auto [node_idx, tag] =
+        resolve(ticket_table_type::ticket_of(order_handle));
     node_type& node = nodes_[node_idx];
     const u32 book = layout::book_of(node.level);
     const u32 instrument = layout::instrument_of(book);
-    const side s = layout::side_of(book);
+    const side book_side = layout::side_of(book);
     const u32 ladder = layout::ladder_of(node.level);
-    const u32 current_price = layout::ladder_index(s, ladder);
+    const u32 current_price = layout::ladder_index(book_side, ladder);
 
     // A wide node holds exactly one order, and its tag is 0.
     const bool wide = node.wide;
@@ -382,7 +388,7 @@ class rt16_engine {
     }
     if (new_price == current_price) {
       if (new_qty == current_qty) {
-        return result{h, 0, new_qty};
+        return result{order_handle, 0, new_qty};
       }
       if (new_qty < current_qty) {
         const u32 diff = current_qty - new_qty;
@@ -391,7 +397,7 @@ class rt16_engine {
         total_lots_ -= diff;
         if (wide) [[unlikely]] {
           node.set_wide_qty(new_qty);
-          return result{h, 0, new_qty};
+          return result{order_handle, 0, new_qty};
         }
         node.reduce_totals_slot(slot, diff);
         // Update the tail cache without a branch, as a cancel does. Here the
@@ -402,23 +408,24 @@ class rt16_engine {
             unpack_tail_total(level.cache) - diff, node.free_tags);
         level.cache =
             (level.cache & (is_tail - 1)) | (updated & (0U - is_tail));
-        return result{h, 0, new_qty};
+        return result{order_handle, 0, new_qty};
       }
     }
     const owner_id owner = id_row(node_idx)[tag].owner;
     cancel_located(node_idx, tag);
-    return add_impl(instrument, s, new_price, new_qty, owner, fill,
-                    time_in_force::rest, h);
+    return add_impl(instrument, book_side, new_price, new_qty, owner, fill,
+                    time_in_force::rest, order_handle);
   }
 
-  // Applies block[0..n) strictly in order, each request as add(), cancel() or
-  // amend() would handle it. `fill` is add()'s.
+  // Applies block[0..block_size) strictly in order, each request as add(),
+  // cancel() or amend() would handle it. `fill` is add()'s.
   //
-  // When results come out. done(i, result) runs right after request i and
-  // before request i+1 is touched, never at the end of the block, so the
-  // first request in a burst does not wait for the rest. A cancel reports a
-  // default handle and zero filled and remaining, with `stale` set if the
-  // handle named no live order. An amend's result is amend()'s.
+  // When results come out. done(req_index, result) runs right after request
+  // req_index and before request req_index+1 is touched, never at the end of
+  // the block, so the first request in a burst does not wait for the rest. A
+  // cancel reports a default handle and zero filled and remaining, with
+  // `stale` set if the handle named no live order. An amend's result is
+  // amend()'s.
   //
   // Look-ahead. While it works, it looks ahead in the block and asks the CPU
   // to start loading what later requests will need, so their data has arrived
@@ -433,26 +440,29 @@ class rt16_engine {
   // whether the sender may touch that order is the gateway's job. A cancel's
   // or amend's instrument and side are hints for the look-ahead only, and may
   // hold any value.
-  template <std::ranges::random_access_range R, class Fill, class Done>
-    requires std::ranges::sized_range<R> &&
-             std::same_as<std::ranges::range_value_t<R>, request> &&
+  template <std::ranges::random_access_range Block, class Fill, class Done>
+    requires std::ranges::sized_range<Block> &&
+             std::same_as<std::ranges::range_value_t<Block>, request> &&
              std::invocable<Fill&, u32, owner_id, u32, u32, u32> &&
              std::invocable<Done&, std::size_t, const result&>
-  void process(R&& block, Fill&& fill, Done&& done) noexcept {
-    const std::size_t n = std::ranges::size(block);
+  void process(Block&& block, Fill&& fill, Done&& done) noexcept {
+    const std::size_t block_size = std::ranges::size(block);
     const auto first = std::ranges::begin(block);
-    const auto apply = [&](std::size_t i) noexcept {
-      const request& req = first[static_cast<std::ptrdiff_t>(i)];
+    const auto apply = [&](std::size_t req_index) noexcept {
+      const request& req = first[static_cast<std::ptrdiff_t>(req_index)];
       switch (static_cast<request_type>(req.type)) {
         case request_type::add:
-          done(i, add(req.instrument, static_cast<side>(req.side), req.price, req.qty,
-                      req.owner, fill, static_cast<time_in_force>(req.tif)));
+          done(req_index,
+               add(req.instrument, static_cast<side>(req.side), req.price,
+                   req.qty, req.owner, fill,
+                   static_cast<time_in_force>(req.tif)));
           break;
         case request_type::cancel:
-          done(i, result{handle{}, 0, 0, false, !cancel(handle{req.handle})});
+          done(req_index,
+               result{handle{}, 0, 0, false, !cancel(handle{req.handle})});
           break;
         case request_type::amend:
-          done(i, amend(handle{req.handle}, req.price, req.qty, fill));
+          done(req_index, amend(handle{req.handle}, req.price, req.qty, fill));
           break;
         default:
           assert(false && "unknown request type");
@@ -481,17 +491,18 @@ class rt16_engine {
     // lookahead_table requests ahead: start loading the ticket-table entry
     // and the level entry. It uses _mm_prefetch, not __builtin_prefetch,
     // because the builtin compiled to nothing here.
-    const auto table_ahead = [&](std::size_t j) noexcept {
-      const request& req = first[static_cast<std::ptrdiff_t>(j)];
-      _mm_prefetch(tickets_.entry_address(tickets_.ticket_to_preload(req.handle)),
-                   _MM_HINT_T0);
+    const auto table_ahead = [&](std::size_t req_index) noexcept {
+      const request& req = first[static_cast<std::ptrdiff_t>(req_index)];
+      _mm_prefetch(
+          tickets_.entry_address(tickets_.ticket_to_preload(req.handle)),
+          _MM_HINT_T0);
       _mm_prefetch(reinterpret_cast<const char*>(&levels_[level_ahead(req)]),
                    _MM_HINT_T0);
     };
     // lookahead_node requests ahead: the ticket-table entry has arrived by
     // now, so read it to find the node, and start loading that node.
-    const auto node_ahead = [&](std::size_t j) noexcept {
-      const request& req = first[static_cast<std::ptrdiff_t>(j)];
+    const auto node_ahead = [&](std::size_t req_index) noexcept {
+      const request& req = first[static_cast<std::ptrdiff_t>(req_index)];
       const u32 packed =
           tickets_.location_unchecked(tickets_.ticket_to_preload(req.handle));
       // A dead ticket's entry holds a link, not a location, so this address
@@ -506,13 +517,14 @@ class rt16_engine {
       // lookahead_node requests ago, so it has arrived. A level with no
       // orders has no last node; node 0 stands in.
       const u32 tail = levels_[level_ahead(req)].tail;
-      const u32 t = tail != nil ? tail : 0U;
+      const u32 tail_node = tail != nil ? tail : 0U;
       _mm_prefetch(reinterpret_cast<const char*>(
                        reinterpret_cast<std::uintptr_t>(nodes_.data()) +
-                       (static_cast<std::size_t>(t) * sizeof(node_type))),
+                       (static_cast<std::size_t>(tail_node) *
+                        sizeof(node_type))),
                    _MM_HINT_T0);
       const char* row = reinterpret_cast<const char*>(id_rows_.data()) +
-                        (static_cast<std::size_t>(t) * slots_per_node *
+                        (static_cast<std::size_t>(tail_node) * slots_per_node *
                          sizeof(row_entry));
       _mm_prefetch(row, _MM_HINT_T0);
       if constexpr (sizeof(row_entry) * slots_per_node > 64) {
@@ -521,18 +533,18 @@ class rt16_engine {
     };
     // The main loop, then two shorter loops for the end of the block, where
     // looking ahead would run past it.
-    std::size_t i = 0;
-    for (; i + lookahead_table < n; ++i) {
-      table_ahead(i + lookahead_table);
-      node_ahead(i + lookahead_node);
-      apply(i);
+    std::size_t req_index = 0;
+    for (; req_index + lookahead_table < block_size; ++req_index) {
+      table_ahead(req_index + lookahead_table);
+      node_ahead(req_index + lookahead_node);
+      apply(req_index);
     }
-    for (; i + lookahead_node < n; ++i) {
-      node_ahead(i + lookahead_node);
-      apply(i);
+    for (; req_index + lookahead_node < block_size; ++req_index) {
+      node_ahead(req_index + lookahead_node);
+      apply(req_index);
     }
-    for (; i < n; ++i) {
-      apply(i);
+    for (; req_index < block_size; ++req_index) {
+      apply(req_index);
     }
   }
 
@@ -540,11 +552,11 @@ class rt16_engine {
   [[nodiscard]] u64 resting_lots() const noexcept { return total_lots_; }
   // Lots resting at one price level. add() asserts that the level will not
   // overflow 32 bits, so check this first to avoid tripping it.
-  [[nodiscard]] u64 level_total(u32 instrument, side s,
+  [[nodiscard]] u64 level_total(u32 instrument, side book_side,
                                 u32 price) const noexcept {
     assert(instrument < instrument_count_);
     assert(price < levels_per_book);
-    return own_level_total(instrument, s, price);
+    return own_level_total(instrument, book_side, price);
   }
   // How many nodes have ever been taken from the never-used part of the pool.
   [[nodiscard]] std::size_t node_high_water() const noexcept { return fresh_; }
@@ -597,8 +609,8 @@ class rt16_engine {
   //  - next, prev: the neighbouring nodes in this price level's list.
   //  - level: the level this node belongs to.
   //  - count: how many orders it holds.
-  //  - totals[i]: the running total up to and including slot i.
-  //  - tags[i]: the tag of the order in slot i.
+  //  - totals[slot]: the running total up to and including that slot.
+  //  - tags[slot]: the tag of the order in that slot.
   //  - free_tags: one bit per tag, set while no order holds that tag.
   //  - wide: 1 if this is a wide node, which keeps its one order's size as a
   //    single u32 across totals[0] and totals[1].
@@ -637,10 +649,10 @@ class rt16_engine {
     //
     // Without the count mask a stale 7 in an empty slot could be found first.
     [[gnu::always_inline]] u32 find_tag_slot(u32 tag) const noexcept {
-      const __m128i trow =
+      const __m128i tag_row =
           _mm_loadu_si128(reinterpret_cast<const __m128i*>(tags));
       const u32 hits = static_cast<u32>(_mm_movemask_epi8(_mm_cmpeq_epi8(
-                           trow, _mm_set1_epi8(static_cast<char>(tag))))) &
+                           tag_row, _mm_set1_epi8(static_cast<char>(tag))))) &
                        ((1U << count) - 1);
       // The caller looked up a live ticket, so its tag is here.
       assert(hits != 0);
@@ -696,11 +708,12 @@ class rt16_engine {
     //
     //   tags     2  0  7  5    ->    2  7  5  0
     [[gnu::always_inline]] void remove_tag_slot(u32 slot) noexcept {
-      const __m128i trow =
+      const __m128i tag_row =
           _mm_loadu_si128(reinterpret_cast<const __m128i*>(tags));
       _mm_storeu_si128(
           reinterpret_cast<__m128i*>(tags),
-          _mm_maskz_compress_epi8(static_cast<__mmask16>(~(1U << slot)), trow));
+          _mm_maskz_compress_epi8(static_cast<__mmask16>(~(1U << slot)),
+                                  tag_row));
     }
     // How many whole orders a trade of `qty` lots fills. Because the totals
     // run upwards, the orders it fills whole are exactly those whose total
@@ -718,16 +731,17 @@ class rt16_engine {
     [[gnu::always_inline]] u32 count_at_or_below(u32 qty) const noexcept {
       const __m256i row =
           _mm256_loadu_si256(reinterpret_cast<const __m256i*>(totals));
-      const __m256i q = _mm256_set1_epi16(static_cast<short>(qty));
+      const __m256i qty_row = _mm256_set1_epi16(static_cast<short>(qty));
       return static_cast<u32>(
-          std::popcount(static_cast<u32>(_mm256_cmple_epu16_mask(row, q)) &
-                        ((1U << count) - 1)));
+          std::popcount(
+              static_cast<u32>(_mm256_cmple_epu16_mask(row, qty_row)) &
+              ((1U << count) - 1)));
     }
     // After a trade of `qty` lots that stops part way through the node:
-    // removes the k slots that filled whole (count_at_or_below gave k) and
-    // takes qty off the totals that remain.
+    // removes the whole_slots slots that filled whole (count_at_or_below gave
+    // it) and takes qty off the totals that remain.
     //
-    // Example: orders of 5, 3, 10 and 2, a trade of 12, so k = 2.
+    // Example: orders of 5, 3, 10 and 2, a trade of 12, so whole_slots = 2.
     //
     //   slot           0   1   2   3
     //   totals         5   8  18  20
@@ -739,20 +753,22 @@ class rt16_engine {
     //
     // The 10 that filled in part keeps its place at the front with 6 left.
     // Step 1 stops at 0 (a saturating subtract) only to keep the junk tidy:
-    // the slots it clamps are the ones step 2 drops. When k is 0 there is
-    // nothing to drop, so only step 1 is stored.
-    [[gnu::always_inline]] void drop_first_k_slots(u32 k, u32 qty) noexcept {
+    // the slots it clamps are the ones step 2 drops. When whole_slots is 0
+    // there is nothing to drop, so only step 1 is stored.
+    [[gnu::always_inline]] void drop_first_k_slots(u32 whole_slots,
+                                                  u32 qty) noexcept {
       __m256i row = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(totals));
       row = _mm256_subs_epu16(row, _mm256_set1_epi16(static_cast<short>(qty)));
-      if (k != 0) {
+      if (whole_slots != 0) {
         const auto keep =
-            static_cast<__mmask16>(static_cast<u32>(all_tags_free) << k);
+            static_cast<__mmask16>(static_cast<u32>(all_tags_free)
+                                   << whole_slots);
         _mm256_storeu_si256(reinterpret_cast<__m256i*>(totals),
                             _mm256_maskz_compress_epi16(keep, row));
-        const __m128i trow =
+        const __m128i tag_row =
             _mm_loadu_si128(reinterpret_cast<const __m128i*>(tags));
         _mm_storeu_si128(reinterpret_cast<__m128i*>(tags),
-                         _mm_maskz_compress_epi8(keep, trow));
+                         _mm_maskz_compress_epi8(keep, tag_row));
       } else {
         _mm256_storeu_si256(reinterpret_cast<__m256i*>(totals), row);
       }
@@ -762,8 +778,8 @@ class rt16_engine {
     [[nodiscard]] u32 wide_qty() const noexcept {
       return std::bit_cast<u32>(std::array<u16, 2>{totals[0], totals[1]});
     }
-    void set_wide_qty(u32 q) noexcept {
-      const auto halves = std::bit_cast<std::array<u16, 2>>(q);
+    void set_wide_qty(u32 qty) noexcept {
+      const auto halves = std::bit_cast<std::array<u16, 2>>(qty);
       totals[0] = halves[0];
       totals[1] = halves[1];
     }
@@ -792,7 +808,7 @@ class rt16_engine {
   // What resting an order gives back: the new handle, and whether there was
   // room.
   struct rest_outcome {
-    handle h;
+    handle order_handle;
     bool ok;
   };
 
@@ -819,14 +835,14 @@ class rt16_engine {
     u32 cache = 0;
   };
 
-  [[nodiscard]] u32 own_level_index(u32 instrument, side s,
+  [[nodiscard]] u32 own_level_index(u32 instrument, side book_side,
                                     u32 price) const noexcept {
-    return layout::level_index(layout::book_index(instrument, s),
-                               layout::ladder_index(s, price));
+    return layout::level_index(layout::book_index(instrument, book_side),
+                               layout::ladder_index(book_side, price));
   }
-  [[nodiscard]] u32 own_level_total(u32 instrument, side s,
+  [[nodiscard]] u32 own_level_total(u32 instrument, side book_side,
                                     u32 price) const noexcept {
-    return levels_[own_level_index(instrument, s, price)].total;
+    return levels_[own_level_index(instrument, book_side, price)].total;
   }
 
   // Packing helpers. A location is (node number << 4) | tag. A tail cache is
@@ -881,8 +897,8 @@ class rt16_engine {
     if (tickets_.can_alloc()) {
       return false;
     }
-    const u32 n = levels_[level].head;
-    const node_type& node = nodes_[n];
+    const u32 node_idx = levels_[level].head;
+    const node_type& node = nodes_[node_idx];
     u32 first;
     u32 tag = 0;
     if (node.wide) [[unlikely]] {
@@ -891,7 +907,7 @@ class rt16_engine {
       first = node.totals[0];
       tag = node.tags[0];
     }
-    return qty > first && !tickets_.reusable(id_row(n)[tag].ticket);
+    return qty > first && !tickets_.reusable(id_row(node_idx)[tag].ticket);
   }
 
   // Is there a node to take, either a freed one or one never used?
@@ -962,10 +978,10 @@ class rt16_engine {
   // caller has checked that one exists.
   [[nodiscard]] u32 alloc_node() noexcept {
     if (free_head_ != nil) [[likely]] {
-      const u32 i = free_head_;
-      free_head_ = nodes_[i].next;
+      const u32 node_idx = free_head_;
+      free_head_ = nodes_[node_idx].next;
       --free_count_;
-      return i;
+      return node_idx;
     }
     assert(fresh_ < node_capacity);
     return static_cast<u32>(fresh_++);
@@ -1063,8 +1079,8 @@ class rt16_engine {
       level.cache = pack_tail_cache(last_total + qty, free_tags);
       return {make_handle(node_idx, tag, ticket, gen), true};
     }
-    const u32 m = alloc_node();
-    node_type& node = nodes_[m];
+    const u32 new_node_idx = alloc_node();
+    node_type& node = nodes_[new_node_idx];
     node.level = level_index;
     node.next = nil;
     node.prev = node_idx;
@@ -1083,16 +1099,16 @@ class rt16_engine {
       node.free_tags = all_tags_free_except_0;
     }
     if (node_idx != nil) {
-      nodes_[node_idx].next = m;
+      nodes_[node_idx].next = new_node_idx;
     } else {
-      level.head = m;
+      level.head = new_node_idx;
       occ_.set(level_index);
     }
-    level.tail = m;
-    id_row(m)[0] = row_entry{ticket, owner};
+    level.tail = new_node_idx;
+    id_row(new_node_idx)[0] = row_entry{ticket, owner};
     level.cache =
         node.wide ? 0U : pack_tail_cache(qty, all_tags_free_except_0);
-    return {make_handle(m, 0, ticket, gen), true};
+    return {make_handle(new_node_idx, 0, ticket, gen), true};
   }
 
   // Removes the order at (node_idx, tag) from its node and level. The caller
@@ -1164,7 +1180,7 @@ class rt16_engine {
     ++pend_cursor_;
   }
 
-  // Folds the sparse node n into a neighbour, then frees n.
+  // Folds this sparse node into a neighbour, then frees it.
   //
   // Where its orders go. Into the node before it if that has room, otherwise
   // into the node after it. Room means the orders fit in 16 slots and the
@@ -1175,74 +1191,77 @@ class rt16_engine {
   // id-row entry is copied and its ticket's recorded location is rewritten.
   // That is why every cancel and amend runs the tidy-up before looking up its
   // own order. Totals change too. Example: the node before has totals 5, 8
-  // and n has 2, 6. Joining the node before gives 5, 8, 10, 14: moved totals
-  // gain the 8. Now say n (2, 6) goes in front of a node after it with
-  // totals 4, 9. That gives 2, 6, 10, 15: moved totals keep their values, and
-  // the old ones gain n's last total (6).
+  // and this node has 2, 6. Joining the node before gives 5, 8, 10, 14: moved
+  // totals gain the 8. Now say this node (2, 6) goes in front of a node after
+  // it with totals 4, 9. That gives 2, 6, 10, 15: moved totals keep their
+  // values, and the old ones gain this node's last total (6).
   //
-  // The tail cache. Folding into the node before needs no update here: if n
-  // was the last node, freeing it refills the cache from the node before.
+  // The tail cache. Folding into the node before needs no update here: if this
+  // node was the last node, freeing it refills the cache from the node before.
   // Folding into the node after must refresh the cache when that node is the
   // last, because its last total changed.
-  void merge_node(u32 n, node_type& node, level_entry& level) noexcept {
-    // n is never wide here: a cancel removes a wide node whole, and the
+  void merge_node(u32 node_idx, node_type& node, level_entry& level) noexcept {
+    // This node is never wide here: a cancel removes a wide node whole, and the
     // tidy-up skips wide nodes.
     assert(!node.wide);
-    const u32 count_n = node.count;
-    const u32 last_n = node.last_total();
-    const u32 p = node.prev;
-    if (p != nil && !nodes_[p].wide) {
-      node_type& prev_node = nodes_[p];
-      const u32 count_p = prev_node.count;
-      const u32 last_p = prev_node.last_total();
-      if (count_p + count_n <= slots_per_node &&
-          last_p + last_n <= max_node_total) {
-        for (u32 i = 0; i < count_n; ++i) {
-          prev_node.totals[count_p + i] = static_cast<u16>(node.totals[i] + last_p);
-          const u32 t = static_cast<u32>(
+    const u32 count_moving = node.count;
+    const u32 last_moving = node.last_total();
+    const u32 prev_idx = node.prev;
+    if (prev_idx != nil && !nodes_[prev_idx].wide) {
+      node_type& prev_node = nodes_[prev_idx];
+      const u32 count_prev = prev_node.count;
+      const u32 last_prev = prev_node.last_total();
+      if (count_prev + count_moving <= slots_per_node &&
+          last_prev + last_moving <= max_node_total) {
+        for (u32 slot = 0; slot < count_moving; ++slot) {
+          prev_node.totals[count_prev + slot] =
+              static_cast<u16>(node.totals[slot] + last_prev);
+          const u32 new_tag = static_cast<u32>(
               std::countr_zero(static_cast<unsigned>(prev_node.free_tags)));
           prev_node.free_tags &= prev_node.free_tags - 1;
-          prev_node.tags[count_p + i] = static_cast<u8>(t);
-          const row_entry entry = id_row(n)[node.tags[i]];
-          id_row(p)[t] = entry;
-          tickets_.set_location(entry.ticket, pack_location(p, t));
+          prev_node.tags[count_prev + slot] = static_cast<u8>(new_tag);
+          const row_entry entry = id_row(node_idx)[node.tags[slot]];
+          id_row(prev_idx)[new_tag] = entry;
+          tickets_.set_location(entry.ticket,
+                                pack_location(prev_idx, new_tag));
         }
-        prev_node.count = static_cast<u8>(count_p + count_n);
-        drop_node(n, node, level);
+        prev_node.count = static_cast<u8>(count_prev + count_moving);
+        drop_node(node_idx, node, level);
         return;
       }
     }
-    const u32 x = node.next;
-    if (x != nil && !nodes_[x].wide) {
-      node_type& next_node = nodes_[x];
-      const u32 count_x = next_node.count;
-      const u32 last_x = next_node.last_total();
-      if (count_x + count_n <= slots_per_node &&
-          last_x + last_n <= max_node_total) {
-        for (u32 j = count_x; j-- > 0;) {
-          next_node.totals[j + count_n] =
-              static_cast<u16>(next_node.totals[j] + last_n);
+    const u32 next_idx = node.next;
+    if (next_idx != nil && !nodes_[next_idx].wide) {
+      node_type& next_node = nodes_[next_idx];
+      const u32 count_next = next_node.count;
+      const u32 last_next = next_node.last_total();
+      if (count_next + count_moving <= slots_per_node &&
+          last_next + last_moving <= max_node_total) {
+        for (u32 slot = count_next; slot-- > 0;) {
+          next_node.totals[slot + count_moving] =
+              static_cast<u16>(next_node.totals[slot] + last_moving);
         }
-        std::copy_backward(next_node.tags, next_node.tags + count_x,
-                           next_node.tags + count_x + count_n);
-        for (u32 i = 0; i < count_n; ++i) {
-          next_node.totals[i] = node.totals[i];
-          const u32 t = static_cast<u32>(
+        std::copy_backward(next_node.tags, next_node.tags + count_next,
+                           next_node.tags + count_next + count_moving);
+        for (u32 slot = 0; slot < count_moving; ++slot) {
+          next_node.totals[slot] = node.totals[slot];
+          const u32 new_tag = static_cast<u32>(
               std::countr_zero(static_cast<unsigned>(next_node.free_tags)));
           next_node.free_tags &= next_node.free_tags - 1;
-          next_node.tags[i] = static_cast<u8>(t);
-          const row_entry entry = id_row(n)[node.tags[i]];
-          id_row(x)[t] = entry;
-          tickets_.set_location(entry.ticket, pack_location(x, t));
+          next_node.tags[slot] = static_cast<u8>(new_tag);
+          const row_entry entry = id_row(node_idx)[node.tags[slot]];
+          id_row(next_idx)[new_tag] = entry;
+          tickets_.set_location(entry.ticket,
+                                pack_location(next_idx, new_tag));
         }
-        next_node.count = static_cast<u8>(count_x + count_n);
-        // The orders went in at the front of x, so x's last total changed. If
-        // x is the last node, its cached copy is stale.
-        if (level.tail == x) {
+        next_node.count = static_cast<u8>(count_next + count_moving);
+        // The orders went in at the front of the next node, so its last total
+        // changed. If it is the last node, its cached copy is stale.
+        if (level.tail == next_idx) {
           level.cache = pack_tail_cache(next_node.last_total(),
                                         next_node.free_tags);
         }
-        drop_node(n, node, level);
+        drop_node(node_idx, node, level);
       }
     }
   }
@@ -1263,33 +1282,33 @@ class rt16_engine {
     const u32 book_base = layout::book_base(book);
     u32 remaining = qty;
     while (remaining != 0) {
-      const u32 g = occ_.best_level(book);
-      if (g == nil || (g - book_base) > limit_ladder) {
+      const u32 best_level = occ_.best_level(book);
+      if (best_level == nil || (best_level - book_base) > limit_ladder) {
         break;
       }
-      const u32 price = layout::ladder_index(book_side, g - book_base);
-      level_entry& level = levels_[g];
-      const u32 n = level.head;
-      node_type& node = nodes_[n];
+      const u32 price = layout::ladder_index(book_side, best_level - book_base);
+      level_entry& level = levels_[best_level];
+      const u32 node_idx = level.head;
+      node_type& node = nodes_[node_idx];
       if (node.wide) [[unlikely]] {
         // A wide node holds one order, so trade against it directly.
-        const auto ids = id_row(n);
-        const u32 wq = node.wide_qty();
-        const u32 taken = remaining < wq ? remaining : wq;
-        fill(ids[0].ticket, ids[0].owner, taken, price, wq - taken);
+        const auto ids = id_row(node_idx);
+        const u32 order_qty = node.wide_qty();
+        const u32 taken = remaining < order_qty ? remaining : order_qty;
+        fill(ids[0].ticket, ids[0].owner, taken, price, order_qty - taken);
         level.total -= taken;
         total_lots_ -= taken;
         remaining -= taken;
-        if (taken == wq) {
+        if (taken == order_qty) {
           release_filled(ids[0]);
-          drop_node(n, node, level);
+          drop_node(node_idx, node, level);
         } else {
-          node.set_wide_qty(
-              wq - taken);  // stays wide even though what is left fits 16 bits
+          // Stays wide even though what is left fits 16 bits.
+          node.set_wide_qty(order_qty - taken);
         }
         continue;
       }
-      const auto ids = id_row(n);
+      const auto ids = id_row(node_idx);
       const u32 count = node.count;
       assert(count >= 1 && count <= slots_per_node);
       const u32 total = node.last_total();
@@ -1297,41 +1316,44 @@ class rt16_engine {
       // order, then free the node.
       if (remaining >= total) {
         u32 prev = 0;
-        for (u32 i = 0; i < count; ++i) {
-          const u32 e = node.totals[i];
-          fill(ids[node.tags[i]].ticket, ids[node.tags[i]].owner, e - prev, price, 0);
-          release_filled(ids[node.tags[i]]);
-          prev = e;
+        for (u32 slot = 0; slot < count; ++slot) {
+          const u32 running_total = node.totals[slot];
+          fill(ids[node.tags[slot]].ticket, ids[node.tags[slot]].owner,
+               running_total - prev, price, 0);
+          release_filled(ids[node.tags[slot]]);
+          prev = running_total;
         }
         remaining -= total;
         level.total -= total;
         total_lots_ -= total;
-        drop_node(n, node, level);
+        drop_node(node_idx, node, level);
       } else {
-        // The trade stops inside this node: k orders fill whole, then one
-        // order fills in part.
-        const u32 k = node.count_at_or_below(remaining);
+        // The trade stops inside this node: whole_slots orders fill whole,
+        // then one order fills in part.
+        const u32 whole_slots = node.count_at_or_below(remaining);
         u32 prev = 0;
-        for (u32 i = 0; i < k; ++i) {
-          const u32 e = node.totals[i];
-          fill(ids[node.tags[i]].ticket, ids[node.tags[i]].owner, e - prev, price, 0);
-          release_filled(ids[node.tags[i]]);
+        for (u32 slot = 0; slot < whole_slots; ++slot) {
+          const u32 running_total = node.totals[slot];
+          fill(ids[node.tags[slot]].ticket, ids[node.tags[slot]].owner,
+               running_total - prev, price, 0);
+          release_filled(ids[node.tags[slot]]);
           node.free_tags =
-              static_cast<u16>(node.free_tags | (1U << node.tags[i]));
-          prev = e;
+              static_cast<u16>(node.free_tags | (1U << node.tags[slot]));
+          prev = running_total;
         }
-        const u32 rem = remaining - prev;
-        if (rem != 0) {
-          const u32 leaves = (node.totals[k] - prev) - rem;
-          fill(ids[node.tags[k]].ticket, ids[node.tags[k]].owner, rem, price, leaves);
+        const u32 partial_qty = remaining - prev;
+        if (partial_qty != 0) {
+          const u32 leaves = (node.totals[whole_slots] - prev) - partial_qty;
+          fill(ids[node.tags[whole_slots]].ticket,
+               ids[node.tags[whole_slots]].owner, partial_qty, price, leaves);
         }
-        node.drop_first_k_slots(k, remaining);
-        if (k != 0) {
-          node.count = static_cast<u8>(count - k);
+        node.drop_first_k_slots(whole_slots, remaining);
+        if (whole_slots != 0) {
+          node.count = static_cast<u8>(count - whole_slots);
         }
         // The trade changed the numbers copied into the level's cache, so
         // refresh it if this is the last node.
-        if (level.tail == n) {
+        if (level.tail == node_idx) {
           level.cache = pack_tail_cache(total - remaining, node.free_tags);
         }
         level.total -= remaining;
@@ -1351,19 +1373,21 @@ class rt16_engine {
   // the classic engine took about 6 ns longer (a call, and the result
   // returned through memory).
   template <class Fill>
-  [[gnu::always_inline]] result add_impl(u32 instrument, side s, u32 price, u32 qty, owner_id owner,
-                  Fill&& fill, time_in_force tif, handle reuse) noexcept {
+  [[gnu::always_inline]] result add_impl(u32 instrument, side book_side,
+                                         u32 price, u32 qty, owner_id owner,
+                                         Fill&& fill, time_in_force tif,
+                                         handle reuse) noexcept {
     assert(instrument < instrument_count_);
-    assert(s == side::buy || s == side::sell);
+    assert(book_side == side::buy || book_side == side::sell);
     assert(tif == time_in_force::rest ||
            tif == time_in_force::immediate_or_cancel);
     assert(price < levels_per_book);
     assert(qty >= 1);
     assert(tif == time_in_force::immediate_or_cancel ||
            qty <= std::numeric_limits<u32>::max() -
-                      own_level_total(instrument, s, price));
-    const u32 own_book = layout::book_index(instrument, s);
-    const side opp_side = opposite(s);
+                      own_level_total(instrument, book_side, price));
+    const u32 own_book = layout::book_index(instrument, book_side);
+    const side opp_side = opposite(book_side);
     const u32 opp_book = layout::book_index(instrument, opp_side);
     const u32 limit = layout::ladder_index(opp_side, price);
     // Does the order cross the book, so that it can trade at once? One look at
@@ -1398,14 +1422,14 @@ class rt16_engine {
     handle resting{};
     bool rejected = false;
     if (remaining != 0 && tif == time_in_force::rest) {
-      const u32 own_ladder = layout::ladder_index(s, price);
+      const u32 own_ladder = layout::ladder_index(book_side, price);
       const rest_outcome out = rest_order(
           layout::level_index(own_book, own_ladder), remaining, owner, reuse);
       // After a fill, resting the remainder cannot fail: the trade freed a
       // node, and a ticket was checked above (or the order's own is reused).
       assert(out.ok || filled == 0);
       if (out.ok) {
-        resting = out.h;
+        resting = out.order_handle;
       } else {
         rejected = true;
         // The amended order no longer rests, so its old handle must die.

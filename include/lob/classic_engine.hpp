@@ -56,20 +56,22 @@ namespace lob {
 
 // What a policy struct must provide, and the limits on its numbers. For
 // example lookahead_table must exceed lookahead_node.
-template <class C>
+template <class Policy>
 concept classic_policy =
     requires {
-      { C::levels_per_book } -> std::convertible_to<std::uint32_t>;
-      { C::lookahead_table } -> std::convertible_to<std::uint32_t>;
-      { C::lookahead_node } -> std::convertible_to<std::uint32_t>;
-      { C::node_capacity } -> std::convertible_to<std::size_t>;
-      { C::max_live_orders } -> std::convertible_to<std::size_t>;
-      { C::generation_bits } -> std::convertible_to<std::uint32_t>;
-    } && C::levels_per_book > 0 && C::lookahead_node > 0 &&
-    C::lookahead_table > C::lookahead_node && C::node_capacity > 0 &&
-    C::node_capacity <= (std::size_t{1} << 31) - 1 && C::max_live_orders > 0 &&
-    C::max_live_orders <= (std::size_t{1} << 31) - 1 &&
-    C::generation_bits >= 1 && C::generation_bits <= 32;
+      { Policy::levels_per_book } -> std::convertible_to<std::uint32_t>;
+      { Policy::lookahead_table } -> std::convertible_to<std::uint32_t>;
+      { Policy::lookahead_node } -> std::convertible_to<std::uint32_t>;
+      { Policy::node_capacity } -> std::convertible_to<std::size_t>;
+      { Policy::max_live_orders } -> std::convertible_to<std::size_t>;
+      { Policy::generation_bits } -> std::convertible_to<std::uint32_t>;
+    } && Policy::levels_per_book > 0 && Policy::lookahead_node > 0 &&
+    Policy::lookahead_table > Policy::lookahead_node &&
+    Policy::node_capacity > 0 &&
+    Policy::node_capacity <= (std::size_t{1} << 31) - 1 &&
+    Policy::max_live_orders > 0 &&
+    Policy::max_live_orders <= (std::size_t{1} << 31) - 1 &&
+    Policy::generation_bits >= 1 && Policy::generation_bits <= 32;
 
 // The engine's settings. They are fixed at compile time, because nobody
 // changes them at startup and constants let the compiler fold arithmetic.
@@ -170,26 +172,28 @@ class classic_engine {
   // immediate_or_cancel order needs no ticket and is still accepted.
   template <class Fill>
     requires std::invocable<Fill&, u32, owner_id, u32, u32, u32>
-  result add(u32 instrument, side s, u32 price, u32 qty, owner_id owner,
+  result add(u32 instrument, side book_side, u32 price, u32 qty, owner_id owner,
              Fill&& fill, time_in_force tif = time_in_force::rest) noexcept {
-    return add_impl(instrument, s, price, qty, owner, fill, tif, handle{});
+    return add_impl(instrument, book_side, price, qty, owner, fill, tif,
+                    handle{});
   }
 
-  // Cancels the live resting order `h`, a handle from add() or amend().
-  // Returns true if it cancelled the order. Returns false, having changed
-  // nothing, if `h` names no live order. Any 64-bit value may be passed.
-  bool cancel(handle h) noexcept {
-    if (!tickets_.is_live(h)) [[unlikely]] {
+  // Cancels the live resting order the handle names, a handle from add() or
+  // amend(). Returns true if it cancelled the order. Returns false, having
+  // changed nothing, if the handle names no live order. Any 64-bit value may
+  // be passed.
+  bool cancel(handle order_handle) noexcept {
+    if (!tickets_.is_live(order_handle)) [[unlikely]] {
       return false;
     }
-    const u32 ticket = ticket_table_type::ticket_of(h);
+    const u32 ticket = ticket_table_type::ticket_of(order_handle);
     unlink_order(tickets_.location(ticket));
     tickets_.release(ticket);
     return true;
   }
 
-  // Changes the price or size of the resting order `h`. Instrument and side
-  // come from the resting order.
+  // Changes the price or size of the resting order the handle names.
+  // Instrument and side come from the resting order.
   //
   // Keeping its place. Same price and a smaller size: the order is reduced in
   // place and keeps its place in the queue. Same price and same size changes
@@ -206,47 +210,50 @@ class classic_engine {
   // nothing.
   template <class Fill>
     requires std::invocable<Fill&, u32, owner_id, u32, u32, u32>
-  result amend(handle h, u32 new_price, u32 new_qty, Fill&& fill) noexcept {
+  result amend(handle order_handle, u32 new_price, u32 new_qty,
+               Fill&& fill) noexcept {
     assert(new_price < levels_per_book);
     assert(new_qty >= 1);
-    if (!tickets_.is_live(h)) [[unlikely]] {
+    if (!tickets_.is_live(order_handle)) [[unlikely]] {
       return result{handle{}, 0, 0, false, true};
     }
-    const u32 idx = tickets_.location(ticket_table_type::ticket_of(h));
-    order_type& o = orders_[idx];
-    const u32 book = layout::book_of(o.level);
+    const u32 idx =
+        tickets_.location(ticket_table_type::ticket_of(order_handle));
+    order_type& order = orders_[idx];
+    const u32 book = layout::book_of(order.level);
     const u32 instrument = layout::instrument_of(book);
-    const side s = layout::side_of(book);
-    const u32 ladder = layout::ladder_of(o.level);
-    const u32 current_price = layout::ladder_index(s, ladder);
+    const side book_side = layout::side_of(book);
+    const u32 ladder = layout::ladder_of(order.level);
+    const u32 current_price = layout::ladder_index(book_side, ladder);
 
-    const u32 current_qty = o.qty;
+    const u32 current_qty = order.qty;
     if (new_price == current_price) {
       if (new_qty == current_qty) {
-        return result{h, 0, new_qty};
+        return result{order_handle, 0, new_qty};
       }
       if (new_qty < current_qty) {
         const u32 diff = current_qty - new_qty;
-        levels_[o.level].total -= diff;
+        levels_[order.level].total -= diff;
         total_lots_ -= diff;
-        o.qty = new_qty;
-        return result{h, 0, new_qty};
+        order.qty = new_qty;
+        return result{order_handle, 0, new_qty};
       }
     }
-    const owner_id owner = o.owner;
+    const owner_id owner = order.owner;
     unlink_order(idx);
-    return add_impl(instrument, s, new_price, new_qty, owner, fill,
-                    time_in_force::rest, h);
+    return add_impl(instrument, book_side, new_price, new_qty, owner, fill,
+                    time_in_force::rest, order_handle);
   }
 
-  // Applies block[0..n) strictly in order, each request as add(), cancel() or
-  // amend() would handle it. `fill` is add()'s.
+  // Applies block[0..block_size) strictly in order, each request as add(),
+  // cancel() or amend() would handle it. `fill` is add()'s.
   //
-  // When results come out. done(i, result) runs right after request i and
-  // before request i+1 is touched, never at the end of the block, so the
-  // first request in a burst does not wait for the rest. A cancel reports a
-  // default handle and zero filled and remaining, with `stale` set if the
-  // handle named no live order. An amend's result is amend()'s.
+  // When results come out. done(req_index, result) runs right after request
+  // req_index and before request req_index+1 is touched, never at the end of
+  // the block, so the first request in a burst does not wait for the rest. A
+  // cancel reports a default handle and zero filled and remaining, with
+  // `stale` set if the handle named no live order. An amend's result is
+  // amend()'s.
   //
   // Look-ahead. While it works, it looks ahead in the block and asks the CPU
   // to start loading what later requests will need, so their data has arrived
@@ -261,26 +268,29 @@ class classic_engine {
   // whether the sender may touch that order is the gateway's job. A cancel's
   // or amend's instrument and side are hints for the look-ahead only, and may
   // hold any value.
-  template <std::ranges::random_access_range R, class Fill, class Done>
-    requires std::ranges::sized_range<R> &&
-             std::same_as<std::ranges::range_value_t<R>, request> &&
+  template <std::ranges::random_access_range Block, class Fill, class Done>
+    requires std::ranges::sized_range<Block> &&
+             std::same_as<std::ranges::range_value_t<Block>, request> &&
              std::invocable<Fill&, u32, owner_id, u32, u32, u32> &&
              std::invocable<Done&, std::size_t, const result&>
-  void process(R&& block, Fill&& fill, Done&& done) noexcept {
-    const std::size_t n = std::ranges::size(block);
+  void process(Block&& block, Fill&& fill, Done&& done) noexcept {
+    const std::size_t block_size = std::ranges::size(block);
     const auto first = std::ranges::begin(block);
-    const auto apply = [&](std::size_t i) noexcept {
-      const request& r = first[static_cast<std::ptrdiff_t>(i)];
-      switch (static_cast<request_type>(r.type)) {
+    const auto apply = [&](std::size_t req_index) noexcept {
+      const request& req = first[static_cast<std::ptrdiff_t>(req_index)];
+      switch (static_cast<request_type>(req.type)) {
         case request_type::add:
-          done(i, add(r.instrument, static_cast<side>(r.side), r.price, r.qty,
-                      r.owner, fill, static_cast<time_in_force>(r.tif)));
+          done(req_index,
+               add(req.instrument, static_cast<side>(req.side), req.price,
+                   req.qty, req.owner, fill,
+                   static_cast<time_in_force>(req.tif)));
           break;
         case request_type::cancel:
-          done(i, result{handle{}, 0, 0, false, !cancel(handle{r.handle})});
+          done(req_index,
+               result{handle{}, 0, 0, false, !cancel(handle{req.handle})});
           break;
         case request_type::amend:
-          done(i, amend(handle{r.handle}, r.price, r.qty, fill));
+          done(req_index, amend(handle{req.handle}, req.price, req.qty, fill));
           break;
         default:
           assert(false && "unknown request type");
@@ -299,29 +309,30 @@ class classic_engine {
     //
     // The level a request would rest at. A cancel's unused instrument, price
     // and side still name a real level.
-    const auto level_ahead = [&](const request& r) noexcept {
-      const u32 price = r.price < levels_per_book ? r.price : 0U;
+    const auto level_ahead = [&](const request& req) noexcept {
+      const u32 price = req.price < levels_per_book ? req.price : 0U;
       const u32 instrument =
-          r.instrument < instrument_count_ ? r.instrument : 0U;
-      return own_level_index(instrument, static_cast<side>(r.side & 1U),
+          req.instrument < instrument_count_ ? req.instrument : 0U;
+      return own_level_index(instrument, static_cast<side>(req.side & 1U),
                              price);
     };
     // lookahead_table requests ahead: start loading the ticket-table entry
     // and the level entry. It uses _mm_prefetch, not __builtin_prefetch,
     // because the builtin compiled to nothing here.
-    const auto table_ahead = [&](std::size_t j) noexcept {
-      const request& r = first[static_cast<std::ptrdiff_t>(j)];
-      _mm_prefetch(tickets_.entry_address(tickets_.ticket_to_preload(r.handle)),
-                   _MM_HINT_T0);
-      _mm_prefetch(reinterpret_cast<const char*>(&levels_[level_ahead(r)]),
+    const auto table_ahead = [&](std::size_t req_index) noexcept {
+      const request& req = first[static_cast<std::ptrdiff_t>(req_index)];
+      _mm_prefetch(
+          tickets_.entry_address(tickets_.ticket_to_preload(req.handle)),
+          _MM_HINT_T0);
+      _mm_prefetch(reinterpret_cast<const char*>(&levels_[level_ahead(req)]),
                    _MM_HINT_T0);
     };
     // lookahead_node requests ahead: the ticket-table entry has arrived by
     // now, so read it to find the order, and start loading that order.
-    const auto node_ahead = [&](std::size_t j) noexcept {
-      const request& r = first[static_cast<std::ptrdiff_t>(j)];
+    const auto node_ahead = [&](std::size_t req_index) noexcept {
+      const request& req = first[static_cast<std::ptrdiff_t>(req_index)];
       const u32 idx =
-          tickets_.location_unchecked(tickets_.ticket_to_preload(r.handle));
+          tickets_.location_unchecked(tickets_.ticket_to_preload(req.handle));
       // A dead ticket's entry holds a link, not a location, so this address
       // may lie outside the pool. It is built as a plain number and never
       // dereferenced.
@@ -332,27 +343,28 @@ class classic_engine {
       // By price: the level entry was requested lookahead_table -
       // lookahead_node requests ago, so it has arrived. A level with no
       // orders has no last order; order 0 stands in.
-      const u32 tail = levels_[level_ahead(r)].tail;
-      const u32 t = tail != nil ? tail : 0U;
+      const u32 tail = levels_[level_ahead(req)].tail;
+      const u32 tail_order = tail != nil ? tail : 0U;
       _mm_prefetch(reinterpret_cast<const char*>(
                        reinterpret_cast<std::uintptr_t>(orders_.data()) +
-                       (static_cast<std::size_t>(t) * sizeof(order_type))),
+                       (static_cast<std::size_t>(tail_order) *
+                        sizeof(order_type))),
                    _MM_HINT_T0);
     };
     // The main loop, then two shorter loops for the end of the block, where
     // looking ahead would run past it.
-    std::size_t i = 0;
-    for (; i + lookahead_table < n; ++i) {
-      table_ahead(i + lookahead_table);
-      node_ahead(i + lookahead_node);
-      apply(i);
+    std::size_t req_index = 0;
+    for (; req_index + lookahead_table < block_size; ++req_index) {
+      table_ahead(req_index + lookahead_table);
+      node_ahead(req_index + lookahead_node);
+      apply(req_index);
     }
-    for (; i + lookahead_node < n; ++i) {
-      node_ahead(i + lookahead_node);
-      apply(i);
+    for (; req_index + lookahead_node < block_size; ++req_index) {
+      node_ahead(req_index + lookahead_node);
+      apply(req_index);
     }
-    for (; i < n; ++i) {
-      apply(i);
+    for (; req_index < block_size; ++req_index) {
+      apply(req_index);
     }
   }
 
@@ -360,11 +372,11 @@ class classic_engine {
   [[nodiscard]] u64 resting_lots() const noexcept { return total_lots_; }
   // Lots resting at one price level. add() asserts that the level will not
   // overflow 32 bits, so check this first to avoid tripping it.
-  [[nodiscard]] u64 level_total(u32 instrument, side s,
+  [[nodiscard]] u64 level_total(u32 instrument, side book_side,
                                 u32 price) const noexcept {
     assert(instrument < instrument_count_);
     assert(price < levels_per_book);
-    return own_level_total(instrument, s, price);
+    return own_level_total(instrument, book_side, price);
   }
   // How many orders have ever been taken from the never-used part of the
   // pool.
@@ -405,14 +417,14 @@ class classic_engine {
     u32 head = nil, tail = nil, total = 0;
   };
 
-  [[nodiscard]] u32 own_level_index(u32 instrument, side s,
+  [[nodiscard]] u32 own_level_index(u32 instrument, side book_side,
                                     u32 price) const noexcept {
-    return layout::level_index(layout::book_index(instrument, s),
-                               layout::ladder_index(s, price));
+    return layout::level_index(layout::book_index(instrument, book_side),
+                               layout::ladder_index(book_side, price));
   }
-  [[nodiscard]] u32 own_level_total(u32 instrument, side s,
+  [[nodiscard]] u32 own_level_total(u32 instrument, side book_side,
                                     u32 price) const noexcept {
-    return levels_[own_level_index(instrument, s, price)].total;
+    return levels_[own_level_index(instrument, book_side, price)].total;
   }
 
   // Decides whether an add that is going to trade must be refused for lack of
@@ -434,8 +446,8 @@ class classic_engine {
     if (tickets_.can_alloc()) {
       return false;
     }
-    const order_type& o = orders_[levels_[level].head];
-    return qty > o.qty && !tickets_.reusable(o.ticket);
+    const order_type& head = orders_[levels_[level].head];
+    return qty > head.qty && !tickets_.reusable(head.ticket);
   }
 
   // Is there an order to take, either a freed one or one never used?
@@ -447,10 +459,10 @@ class classic_engine {
   // caller has checked that one exists.
   [[nodiscard]] u32 alloc_order() noexcept {
     if (free_head_ != nil) [[likely]] {
-      const u32 i = free_head_;
-      free_head_ = orders_[i].next;
+      const u32 idx = free_head_;
+      free_head_ = orders_[idx].next;
       --free_count_;
-      return i;
+      return idx;
     }
     assert(fresh_ < node_capacity);
     return static_cast<u32>(fresh_++);
@@ -465,22 +477,22 @@ class classic_engine {
   // it. Also clears the level's occupancy bit if the level is now empty. The
   // caller decides what happens to the order's ticket.
   void unlink_order(u32 idx) noexcept {
-    const order_type& o = orders_[idx];
-    level_entry& level = levels_[o.level];
-    level.total -= o.qty;
-    total_lots_ -= o.qty;
-    if (o.prev != nil) {
-      orders_[o.prev].next = o.next;
+    const order_type& order = orders_[idx];
+    level_entry& level = levels_[order.level];
+    level.total -= order.qty;
+    total_lots_ -= order.qty;
+    if (order.prev != nil) {
+      orders_[order.prev].next = order.next;
     } else {
-      level.head = o.next;
+      level.head = order.next;
     }
-    if (o.next != nil) {
-      orders_[o.next].prev = o.prev;
+    if (order.next != nil) {
+      orders_[order.next].prev = order.prev;
     } else {
-      level.tail = o.prev;
+      level.tail = order.prev;
     }
     if (level.head == nil) {
-      occ_.clear(o.level);
+      occ_.clear(order.level);
     }
     free_order(idx);
   }
@@ -494,7 +506,7 @@ class classic_engine {
   //
   // The input must pass the checks add() asserts.
   struct rest_outcome {
-    handle h;
+    handle order_handle;
     bool ok;
   };
   [[nodiscard]] rest_outcome rest_order(u32 level_index, u32 qty,
@@ -516,13 +528,13 @@ class classic_engine {
     total_lots_ += qty;
     const u32 idx = alloc_order();
     const u32 tail = level.tail;
-    order_type& o = orders_[idx];
-    o.next = nil;
-    o.prev = tail;
-    o.qty = qty;
-    o.level = level_index;
-    o.ticket = ticket;
-    o.owner = owner;
+    order_type& order = orders_[idx];
+    order.next = nil;
+    order.prev = tail;
+    order.qty = qty;
+    order.level = level_index;
+    order.ticket = ticket;
+    order.owner = owner;
     if (tail != nil) {
       orders_[tail].next = idx;
     } else {
@@ -550,36 +562,36 @@ class classic_engine {
     const u32 book_base = layout::book_base(book);
     u32 remaining = qty;
     while (remaining != 0) {
-      const u32 g = occ_.best_level(book);
-      if (g == nil || (g - book_base) > limit_ladder) {
+      const u32 best_level = occ_.best_level(book);
+      if (best_level == nil || (best_level - book_base) > limit_ladder) {
         break;
       }
-      const u32 price = layout::ladder_index(book_side, g - book_base);
-      level_entry& level = levels_[g];
-      u32 n = level.head;
+      const u32 price = layout::ladder_index(book_side, best_level - book_base);
+      level_entry& level = levels_[best_level];
+      u32 order_idx = level.head;
       do {
-        order_type& o = orders_[n];
-        const u32 q = o.qty;
-        const u32 taken = remaining < q ? remaining : q;
-        fill(o.ticket, o.owner, taken, price, q - taken);
+        order_type& order = orders_[order_idx];
+        const u32 order_qty = order.qty;
+        const u32 taken = remaining < order_qty ? remaining : order_qty;
+        fill(order.ticket, order.owner, taken, price, order_qty - taken);
         level.total -= taken;
         total_lots_ -= taken;
         remaining -= taken;
-        if (taken != q) {
-          o.qty = q - taken;
+        if (taken != order_qty) {
+          order.qty = order_qty - taken;
           break;
         }
-        tickets_.release(o.ticket);
-        const u32 next = o.next;
-        free_order(n);
-        n = next;
-      } while (remaining != 0 && n != nil);
-      level.head = n;
-      if (n != nil) {
-        orders_[n].prev = nil;
+        tickets_.release(order.ticket);
+        const u32 next = order.next;
+        free_order(order_idx);
+        order_idx = next;
+      } while (remaining != 0 && order_idx != nil);
+      level.head = order_idx;
+      if (order_idx != nil) {
+        orders_[order_idx].prev = nil;
       } else {
         level.tail = nil;
-        occ_.clear(g);
+        occ_.clear(best_level);
       }
     }
     return qty - remaining;
@@ -594,19 +606,21 @@ class classic_engine {
   // the classic engine took about 6 ns longer (a call, and the result
   // returned through memory).
   template <class Fill>
-  [[gnu::always_inline]] result add_impl(u32 instrument, side s, u32 price, u32 qty, owner_id owner,
-                  Fill&& fill, time_in_force tif, handle reuse) noexcept {
+  [[gnu::always_inline]] result add_impl(u32 instrument, side book_side,
+                                         u32 price, u32 qty, owner_id owner,
+                                         Fill&& fill, time_in_force tif,
+                                         handle reuse) noexcept {
     assert(instrument < instrument_count_);
-    assert(s == side::buy || s == side::sell);
+    assert(book_side == side::buy || book_side == side::sell);
     assert(tif == time_in_force::rest ||
            tif == time_in_force::immediate_or_cancel);
     assert(price < levels_per_book);
     assert(qty >= 1);
     assert(tif == time_in_force::immediate_or_cancel ||
            qty <= std::numeric_limits<u32>::max() -
-                      own_level_total(instrument, s, price));
-    const u32 own_book = layout::book_index(instrument, s);
-    const side opp_side = opposite(s);
+                      own_level_total(instrument, book_side, price));
+    const u32 own_book = layout::book_index(instrument, book_side);
+    const side opp_side = opposite(book_side);
     const u32 opp_book = layout::book_index(instrument, opp_side);
     const u32 limit = layout::ladder_index(opp_side, price);
     // Does the order cross the book, so that it can trade at once? One look at
@@ -641,14 +655,14 @@ class classic_engine {
     handle resting{};
     bool rejected = false;
     if (remaining != 0 && tif == time_in_force::rest) {
-      const u32 own_ladder = layout::ladder_index(s, price);
+      const u32 own_ladder = layout::ladder_index(book_side, price);
       const rest_outcome out = rest_order(
           layout::level_index(own_book, own_ladder), remaining, owner, reuse);
       // After a fill, resting the remainder cannot fail: the trade freed an
       // order, and a ticket was checked above (or the order's own is reused).
       assert(out.ok || filled == 0);
       if (out.ok) {
-        resting = out.h;
+        resting = out.order_handle;
       } else {
         rejected = true;
         // The amended order no longer rests, so its old handle must die.

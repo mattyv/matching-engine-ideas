@@ -46,15 +46,16 @@ struct book_layout {
   // Why. Matching and the "does this order cross the book" test become one
   // piece of code with one comparison, and the lowest set bit of the
   // occupancy bitmap is always the best level.
-  [[nodiscard]] static constexpr u32 ladder_index(side s, u32 x) noexcept {
-    return s == side::sell ? x : levels_per_book - 1 - x;
+  [[nodiscard]] static constexpr u32 ladder_index(side book_side,
+                                                  u32 price) noexcept {
+    return book_side == side::sell ? price : levels_per_book - 1 - price;
   }
 
   // Books are laid out instrument 0 buy, instrument 0 sell, instrument 1 buy,
   // instrument 1 sell, ... so book = instrument * 2 + side (buy 0, sell 1).
   [[nodiscard]] static constexpr u32 book_index(u32 instrument,
-                                                side s) noexcept {
-    return (instrument * 2) + static_cast<u32>(s);
+                                                side book_side) noexcept {
+    return (instrument * 2) + static_cast<u32>(book_side);
   }
   [[nodiscard]] static constexpr u32 instrument_of(u32 book) noexcept {
     return book / 2;
@@ -115,10 +116,10 @@ class occupancy {
   // measured.
   [[nodiscard, gnu::always_inline]] u32 best_level(u32 book) const noexcept {
     const u32 base = book * words_per_book;
-    for (u32 w = 0; w < words_per_book; ++w) {
-      const u64 word = words_[base + w];
+    for (u32 word_index = 0; word_index < words_per_book; ++word_index) {
+      const u64 word = words_[base + word_index];
       if (word != 0) {
-        return (book * LevelsPerBook) + (w * bits_per_word) +
+        return (book * LevelsPerBook) + (word_index * bits_per_word) +
                static_cast<u32>(std::countr_zero(word));
       }
     }

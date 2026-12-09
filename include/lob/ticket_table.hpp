@@ -31,12 +31,12 @@ namespace lob {
 class handle {
  public:
   constexpr handle() noexcept = default;
-  explicit constexpr handle(std::uint64_t v) noexcept : value_(v) {}
+  explicit constexpr handle(std::uint64_t raw) noexcept : value_(raw) {}
   [[nodiscard]] constexpr std::uint64_t value() const noexcept {
     return value_;
   }
   [[nodiscard]] friend constexpr bool operator==(
-      const handle& a, const handle& b) noexcept = default;
+      const handle& lhs, const handle& rhs) noexcept = default;
 
  private:
   std::uint64_t value_ = 0;
@@ -80,11 +80,11 @@ class ticket_table {
   explicit ticket_table(std::pmr::memory_resource& memory)
       : loc_(MaxLiveOrders, &memory) {}
 
-  [[nodiscard]] static u32 ticket_of(handle h) noexcept {
-    return static_cast<u32>(h.value());
+  [[nodiscard]] static u32 ticket_of(handle order_handle) noexcept {
+    return static_cast<u32>(order_handle.value());
   }
-  [[nodiscard]] static u32 gen_of(handle h) noexcept {
-    return static_cast<u32>(h.value() >> 32);
+  [[nodiscard]] static u32 gen_of(handle order_handle) noexcept {
+    return static_cast<u32>(order_handle.value() >> 32);
   }
   [[nodiscard]] static handle make(u32 ticket, u32 gen) noexcept {
     return handle{(static_cast<u64>(gen) << 32) | ticket};
@@ -110,25 +110,25 @@ class ticket_table {
   // handle.
   [[nodiscard]] bool alloc(u32& ticket, u32& gen) noexcept {
     while (ticket_free_head_ != list_end) [[likely]] {
-      const u32 t = ticket_free_head_;
+      const u32 free_ticket = ticket_free_head_;
       // Read the two fields separately. A freed entry was just written with
       // a 4-byte store, and the CPU cannot pass that store's data to a single
       // 8-byte read, which would stall.
-      const ticket_entry& e = loc_[t];
-      const u32 link = e.location;
-      const u32 last_gen = e.gen;
+      const ticket_entry& entry = loc_[free_ticket];
+      const u32 link = entry.location;
+      const u32 last_gen = entry.gen;
       ticket_free_head_ = link & link_mask;
       if (last_gen < gen_max) [[likely]] {
-        loc_[t].gen = last_gen + 1;
-        ticket = t;
+        loc_[free_ticket].gen = last_gen + 1;
+        ticket = free_ticket;
         gen = last_gen + 1;
         return true;
       }
     }
     if (fresh_tickets_ < MaxLiveOrders) {
-      const u32 t = static_cast<u32>(fresh_tickets_++);
-      loc_[t].gen = 1;
-      ticket = t;
+      const u32 fresh_ticket = static_cast<u32>(fresh_tickets_++);
+      loc_[fresh_ticket].gen = 1;
+      ticket = fresh_ticket;
       gen = 1;
       return true;
     }
@@ -147,10 +147,10 @@ class ticket_table {
   // refusal must come before any fill.
   [[nodiscard]] bool can_alloc() noexcept {
     while (ticket_free_head_ != list_end) [[likely]] {
-      const ticket_entry& e = loc_[ticket_free_head_];
+      const ticket_entry& entry = loc_[ticket_free_head_];
       // Two separate 4-byte reads, as in alloc().
-      const u32 link = e.location;
-      const u32 last_gen = e.gen;
+      const u32 link = entry.location;
+      const u32 last_gen = entry.gen;
       if (last_gen < gen_max) [[likely]] {
         return true;
       }
@@ -171,18 +171,19 @@ class ticket_table {
     ticket_free_head_ = ticket;
   }
 
-  // Says whether h names a live order. Safe for any 64-bit value a client can
-  // send. True only if the ticket has been handed out, is not now free, and
-  // carries the same generation as h.
-  [[nodiscard]] bool is_live(handle h) const noexcept {
-    const u32 t = ticket_of(h);
-    if (static_cast<std::size_t>(t) >= fresh_tickets_) [[unlikely]] {
+  // Says whether the handle names a live order. Safe for any 64-bit value a
+  // client can send. True only if the ticket has been handed out, is not now
+  // free, and carries the same generation as the handle.
+  [[nodiscard]] bool is_live(handle order_handle) const noexcept {
+    const u32 ticket = ticket_of(order_handle);
+    if (static_cast<std::size_t>(ticket) >= fresh_tickets_) [[unlikely]] {
       return false;
     }
-    const ticket_entry& e = loc_[t];  // two 4-byte reads, as in alloc()
-    const u32 location = e.location;
-    const u32 gen = e.gen;
-    return (location & free_bit) == 0 && gen == gen_of(h);
+    // Two 4-byte reads, as in alloc().
+    const ticket_entry& entry = loc_[ticket];
+    const u32 location = entry.location;
+    const u32 gen = entry.gen;
+    return (location & free_bit) == 0 && gen == gen_of(order_handle);
   }
 
   // Where a live ticket's order sits, as the engine last stored it.
@@ -214,9 +215,9 @@ class ticket_table {
   // The cure. A ticket that was never handed out is replaced by ticket 0,
   // whose entry always exists. Loading the wrong entry costs a wasted load;
   // when the request is applied its handle is checked properly and refused.
-  [[nodiscard]] u32 ticket_to_preload(u64 h) const noexcept {
-    const u32 t = static_cast<u32>(h);
-    return static_cast<std::size_t>(t) < fresh_tickets_ ? t : 0U;
+  [[nodiscard]] u32 ticket_to_preload(u64 raw_handle) const noexcept {
+    const u32 ticket = static_cast<u32>(raw_handle);
+    return static_cast<std::size_t>(ticket) < fresh_tickets_ ? ticket : 0U;
   }
   // The address of a ticket's entry, for the CPU to start loading.
   [[nodiscard]] const char* entry_address(u32 ticket) const noexcept {

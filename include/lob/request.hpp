@@ -29,24 +29,25 @@ class huge_page_memory_resource final : public std::pmr::memory_resource {
   void* do_allocate(std::size_t bytes,
                     [[maybe_unused]] std::size_t align) override {
 #ifdef __linux__
-    std::size_t sz = (bytes + huge_page_size - 1) & ~(huge_page_size - 1);
-    void* p = mmap(nullptr, sz, PROT_READ | PROT_WRITE,
+    std::size_t mapped_bytes =
+        (bytes + huge_page_size - 1) & ~(huge_page_size - 1);
+    void* memory = mmap(nullptr, mapped_bytes, PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (p == MAP_FAILED) [[unlikely]] {
+    if (memory == MAP_FAILED) [[unlikely]] {
       throw std::bad_alloc();
     }
-    madvise(p, sz, MADV_HUGEPAGE);
-    return p;
+    madvise(memory, mapped_bytes, MADV_HUGEPAGE);
+    return memory;
 #else
     return std::pmr::new_delete_resource()->allocate(bytes, align);
 #endif
   }
-  void do_deallocate(void* p, std::size_t bytes,
+  void do_deallocate(void* memory, std::size_t bytes,
                      [[maybe_unused]] std::size_t align) override {
 #ifdef __linux__
-    munmap(p, (bytes + huge_page_size - 1) & ~(huge_page_size - 1));
+    munmap(memory, (bytes + huge_page_size - 1) & ~(huge_page_size - 1));
 #else
-    std::pmr::new_delete_resource()->deallocate(p, bytes, align);
+    std::pmr::new_delete_resource()->deallocate(memory, bytes, align);
 #endif
   }
   [[nodiscard]] bool do_is_equal(
@@ -68,8 +69,8 @@ enum class request_type : std::uint8_t { add, cancel, amend };
 
 // The numbers stored in request::side and request::tif.
 enum class side : std::uint8_t { buy, sell };
-[[nodiscard]] constexpr side opposite(side s) noexcept {
-  return s == side::buy ? side::sell : side::buy;
+[[nodiscard]] constexpr side opposite(side order_side) noexcept {
+  return order_side == side::buy ? side::sell : side::buy;
 }
 // rest: any part not traded stays in the book. immediate_or_cancel: any part
 // not traded is dropped.
@@ -113,61 +114,64 @@ class strided_requests : public std::ranges::view_interface<strided_requests> {
     using value_type = request;
     using difference_type = std::ptrdiff_t;
     iterator() = default;
-    iterator(const std::byte* p, std::size_t stride) noexcept
-        : p_(p), stride_(static_cast<difference_type>(stride)) {}
+    iterator(const std::byte* address, std::size_t stride) noexcept
+        : address_(address), stride_(static_cast<difference_type>(stride)) {}
     [[nodiscard]] const request& operator*() const noexcept {
-      return *std::start_lifetime_as<request>(p_);
+      return *std::start_lifetime_as<request>(address_);
     }
     [[nodiscard]] const request* operator->() const noexcept {
-      return std::start_lifetime_as<request>(p_);
+      return std::start_lifetime_as<request>(address_);
     }
-    [[nodiscard]] const request& operator[](difference_type n) const noexcept {
-      return *(*this + n);
+    [[nodiscard]] const request& operator[](
+        difference_type steps) const noexcept {
+      return *(*this + steps);
     }
     iterator& operator++() noexcept { return *this += 1; }
     iterator operator++(int) noexcept {
-      iterator t = *this;
+      iterator before = *this;
       ++*this;
-      return t;
+      return before;
     }
     iterator& operator--() noexcept { return *this -= 1; }
     iterator operator--(int) noexcept {
-      iterator t = *this;
+      iterator before = *this;
       --*this;
-      return t;
+      return before;
     }
-    iterator& operator+=(difference_type n) noexcept {
-      p_ += n * stride_;
+    iterator& operator+=(difference_type steps) noexcept {
+      address_ += steps * stride_;
       return *this;
     }
-    iterator& operator-=(difference_type n) noexcept { return *this += -n; }
-    [[nodiscard]] friend iterator operator+(iterator i,
-                                            difference_type n) noexcept {
-      return i += n;
+    iterator& operator-=(difference_type steps) noexcept {
+      return *this += -steps;
     }
-    [[nodiscard]] friend iterator operator+(difference_type n,
-                                            iterator i) noexcept {
-      return i += n;
+    [[nodiscard]] friend iterator operator+(iterator it,
+                                            difference_type steps) noexcept {
+      return it += steps;
     }
-    [[nodiscard]] friend iterator operator-(iterator i,
-                                            difference_type n) noexcept {
-      return i -= n;
+    [[nodiscard]] friend iterator operator+(difference_type steps,
+                                            iterator it) noexcept {
+      return it += steps;
     }
-    [[nodiscard]] friend difference_type operator-(const iterator& a,
-                                                   const iterator& b) noexcept {
-      return (a.p_ - b.p_) / a.stride_;
+    [[nodiscard]] friend iterator operator-(iterator it,
+                                            difference_type steps) noexcept {
+      return it -= steps;
     }
-    [[nodiscard]] friend bool operator==(const iterator& a,
-                                         const iterator& b) noexcept {
-      return a.p_ == b.p_;
+    [[nodiscard]] friend difference_type operator-(
+        const iterator& lhs, const iterator& rhs) noexcept {
+      return (lhs.address_ - rhs.address_) / lhs.stride_;
     }
-    [[nodiscard]] friend auto operator<=>(const iterator& a,
-                                          const iterator& b) noexcept {
-      return a.p_ <=> b.p_;
+    [[nodiscard]] friend bool operator==(const iterator& lhs,
+                                         const iterator& rhs) noexcept {
+      return lhs.address_ == rhs.address_;
+    }
+    [[nodiscard]] friend auto operator<=>(const iterator& lhs,
+                                          const iterator& rhs) noexcept {
+      return lhs.address_ <=> rhs.address_;
     }
 
    private:
-    const std::byte* p_ = nullptr;
+    const std::byte* address_ = nullptr;
     difference_type stride_ = 1;
   };
 
