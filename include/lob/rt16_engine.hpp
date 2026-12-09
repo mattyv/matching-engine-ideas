@@ -133,7 +133,7 @@ struct rt16_default_policy {
   // levels_per_book - 1.
   static constexpr std::uint32_t levels_per_book = 128;
   // How many cancels pass between a node asking to be tidied up and the
-  // tidy-up running (see run_due_merge()). A power of two, at least 1, so
+  // tidy-up running (see merge_waiting_node()). A power of two, at least 1, so
   // that the waiting list's position is a cheap mask.
   static constexpr std::uint32_t merge_delay = 8;
   // How far ahead of the request being applied process() looks, counted in
@@ -256,7 +256,7 @@ class rt16_engine {
       return false;
     }
     // Tidy up first: it can move orders, so look this one up only afterwards.
-    run_due_merge();
+    merge_waiting_node();
     const u32 ticket = ticket_table_type::ticket_of(h);
     const auto [node_idx, tag] = resolve(ticket);
     cancel_located(node_idx, tag);
@@ -289,7 +289,7 @@ class rt16_engine {
       return result{handle{}, 0, 0, false, true};
     }
     // Tidy up first: it can move orders, so look this one up only afterwards.
-    run_due_merge();
+    merge_waiting_node();
     const auto [node_idx, tag] = resolve(ticket_table_type::ticket_of(h));
     node_type& node = nodes_[node_idx];
     const u32 book = layout::book_of(node.level);
@@ -509,9 +509,9 @@ class rt16_engine {
   using ticket_table_type =
       detail::ticket_table<max_live_orders, generation_bits>;
   // A cancel that leaves a node exactly half, a quarter or an eighth full
-  // asks for a tidy-up of that node (see run_due_merge()). These are equality
-  // tests, so a node asks once each time it shrinks past one of those, not on
-  // every cancel below them.
+  // asks for a tidy-up of that node (see merge_waiting_node()). These are
+  // equality tests, so a node asks once each time it shrinks past one of
+  // those, not on every cancel below them.
   static constexpr u32 merge_trigger_half =
       static_cast<u32>(slots_per_node) / 2;
   static constexpr u32 merge_trigger_quarter =
@@ -805,7 +805,7 @@ class rt16_engine {
   // When there is nothing to do. By the time its turn comes, the node may
   // have emptied completely, filled up again, or become a single large
   // order. Then it is left as it is.
-  void run_due_merge() noexcept {
+  void merge_waiting_node() noexcept {
     const u32 slot = pend_cursor_ & (ring_size - 1);
     const u32 due = pend_[slot];
     pend_[slot] = nil;
