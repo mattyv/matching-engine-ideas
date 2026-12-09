@@ -311,7 +311,7 @@ class classic_engine {
     // because the builtin compiled to nothing here.
     const auto table_ahead = [&](std::size_t j) noexcept {
       const request& r = first[static_cast<std::ptrdiff_t>(j)];
-      _mm_prefetch(tickets_.entry_address(tickets_.ticket_ahead(r.handle)),
+      _mm_prefetch(tickets_.entry_address(tickets_.ticket_to_preload(r.handle)),
                    _MM_HINT_T0);
       _mm_prefetch(reinterpret_cast<const char*>(&levels_[level_ahead(r)]),
                    _MM_HINT_T0);
@@ -321,7 +321,7 @@ class classic_engine {
     const auto node_ahead = [&](std::size_t j) noexcept {
       const request& r = first[static_cast<std::ptrdiff_t>(j)];
       const u32 idx =
-          tickets_.raw_location(tickets_.ticket_ahead(r.handle));
+          tickets_.location_unchecked(tickets_.ticket_to_preload(r.handle));
       // A dead ticket's entry holds a link, not a location, so this address
       // may lie outside the pool. It is built as a plain number and never
       // dereferenced.

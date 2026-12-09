@@ -105,9 +105,9 @@ inline constexpr std::size_t rt16_max_tickets =
 
 }  // namespace detail
 
-// What a policy struct must provide, and the limits on its numbers. For
-// example merge_delay must be a power of two, and lookahead_table must exceed
-// lookahead_node.
+// What a policy struct must provide, and the limits on its numbers. Each
+// setting is explained on rt16_default_policy below. A policy that breaks a
+// limit fails to compile, with the clause that failed in the message.
 template <class C>
 concept rt16_policy =
     requires {
@@ -119,39 +119,98 @@ concept rt16_policy =
       { C::max_live_orders } -> std::convertible_to<std::size_t>;
       { C::generation_bits } -> std::convertible_to<std::uint32_t>;
     } && C::levels_per_book > 0 &&
+    // The waiting list for tidy-ups is indexed with a mask, not a modulo.
     C::merge_delay >= 1 &&
     std::has_single_bit(static_cast<std::uint32_t>(C::merge_delay)) &&
+    // A ticket entry is read lookahead_node requests early, so it must have
+    // been asked for earlier still.
     C::lookahead_node > 0 && C::lookahead_table > C::lookahead_node &&
+    // A location packs (node << 4) | tag into 31 bits.
     C::node_capacity > 0 && C::node_capacity <= detail::rt16_max_nodes &&
+    // Tickets are 31 bits, with one value kept to end the free list.
     C::max_live_orders > 0 && C::max_live_orders <= detail::rt16_max_tickets &&
+    // The generation is the top half of a 64-bit handle.
     C::generation_bits >= 1 && C::generation_bits <= 32;
 
 // The engine's settings. They are fixed at compile time, because nobody
 // changes them at startup and constants let the compiler fold arithmetic.
+// To change one, derive from this struct, override the setting, and pass
+// the result as the engine's template argument:
+//
+//   struct my_policy : lob::rt16_default_policy {
+//     static constexpr std::uint32_t levels_per_book = 1024;
+//   };
+//   lob::rt16_engine<my_policy> engine(500);
 struct rt16_default_policy {
-  // Price levels in each book. A price is a whole number from 0 up to
-  // levels_per_book - 1.
+  // Price levels in each book. A price is a whole number of ticks from 0 up
+  // to levels_per_book - 1; mapping a real price to ticks is the caller's job.
+  //
+  // Raising it widens the range of prices a book can hold. Cost: 16 bytes
+  // per level for each side of each instrument (500 instruments at 128
+  // levels is 2 MB), and a longer scan of the occupancy bitmap when a level
+  // empties and the engine looks for the next best price.
+  //
+  // A price outside the range is a caller bug, caught by an assert only.
   static constexpr std::uint32_t levels_per_book = 128;
-  // How many cancels pass between a node asking to be tidied up and the
-  // tidy-up running (see merge_waiting_node()). A power of two, at least 1, so
-  // that the waiting list's position is a cheap mask.
+
+  // How many cancels and amends pass between a node asking to be tidied up
+  // and the tidy-up running (see merge_waiting_node()).
+  //
+  // Why wait at all. The tidy-up reads the node beside the half-empty one,
+  // which is probably not in cache. The cancel that found the gap asks the
+  // CPU to start loading it and moves on; merge_delay requests later the
+  // line has arrived and the tidy-up does not stall. Measured: deferring cut
+  // the cancel mean from about 30 to 24 ns and its p99 from 381 to about
+  // 220 (archive/docs/findings.md).
+  //
+  // Lower (1) tidies almost at once and stalls on the load. Higher keeps
+  // half-empty nodes around longer, so matches read more lines, and the
+  // waiting list is this many u32s. 8 is a sensible guess, not tuned.
   static constexpr std::uint32_t merge_delay = 8;
-  // How far ahead of the request being applied process() looks, counted in
-  // requests. It asks the CPU to load a request's table entry
-  // lookahead_table requests early. It reads that entry lookahead_node
-  // requests early, to find the node to load. The entry must have arrived by
-  // then, so lookahead_table must be larger than lookahead_node.
+
+  // How far ahead of the request being applied process() starts loading
+  // memory, counted in requests. There are two stages, because the second
+  // load's address comes out of the first:
+  //
+  //   lookahead_table (8): load the request's ticket entry (cancel, amend)
+  //                        and its price level (add).
+  //   lookahead_node  (4): those have arrived; read them to find the order's
+  //                        node, the level's last node and its id row, and
+  //                        load those.
+  //
+  // Example: applying request 10 also starts stage 1 for request 18 and
+  // stage 2 for request 14.
+  //
+  // Too small and a load has not arrived when its request is applied. Too
+  // large and the line may be pushed out of cache again first, and more of
+  // each block's tail (its last lookahead_table requests) gets less or no
+  // look-ahead. Only process() uses these; add(), cancel() and amend()
+  // called one at a time get none. 8 and 4 are not tuned.
   static constexpr std::uint32_t lookahead_table = 8;
   static constexpr std::uint32_t lookahead_node = 4;
-  // The size of the pools: node_capacity is the number of 64-byte nodes, and
-  // max_live_orders is the most orders resting at once (the number of
-  // tickets). Tune both to the venue. Nodes average 5 to 9 live orders, not
-  // 16.
+
+  // The number of 64-byte nodes in the shared pool. Each node also has a
+  // 128-byte id row, so memory is 192 bytes per node (2^20 nodes is
+  // 192 MB). Nodes hold 5 to 9 live orders on average, not 16, because
+  // cancels leave gaps; size for that. When the pool is empty an add that
+  // needs a new node gets result::rejected, with nothing changed.
   static constexpr std::size_t node_capacity = std::size_t{1} << 20;
+
+  // The most orders resting at once across all books: the number of
+  // tickets. Memory is 8 bytes per ticket (2^22 is 32 MB). When every
+  // ticket is in use an add that would rest gets result::rejected, with
+  // nothing changed.
   static constexpr std::size_t max_live_orders = std::size_t{1} << 22;
-  // How many bits of a ticket's generation count. A ticket that has used
-  // every generation is retired for good, not wrapped round. A test config
-  // uses 3 to see it happen.
+
+  // How many bits of a ticket's generation count. Each time a ticket is
+  // handed out again its generation goes up by one, so an old handle no
+  // longer matches and a late cancel cannot hit someone else's order.
+  //
+  // When a ticket has used every generation it is retired for good rather
+  // than wrapped round, because wrapping would let a very old handle match
+  // again. At 32 bits a ticket retires after about 4 billion uses. Fewer
+  // bits only make retirement come sooner; the tests use 1 and 3 to make it
+  // happen.
   static constexpr std::uint32_t generation_bits = 32;
 };
 static_assert(rt16_policy<rt16_default_policy>);
@@ -301,14 +360,14 @@ class rt16_engine {
     // A wide node holds exactly one order, and its tag is 0.
     const bool wide = node.wide;
     assert(!wide || tag == 0);
-    u32 r = 0;
+    u32 slot = 0;
     u32 current_qty;
     if (wide) [[unlikely]] {
       current_qty = node.wide_qty();
     } else {
       assert(node.count >= 1 && node.count <= slots_per_node);
-      r = node.find_tag_slot(tag);
-      current_qty = node.slot_qty(r);
+      slot = node.find_tag_slot(tag);
+      current_qty = node.slot_qty(slot);
     }
     if (new_price == current_price) {
       if (new_qty == current_qty) {
@@ -323,7 +382,7 @@ class rt16_engine {
           node.set_wide_qty(new_qty);
           return result{h, 0, new_qty};
         }
-        node.reduce_totals_slot(r, diff);
+        node.reduce_totals_slot(slot, diff);
         // Update the tail cache without a branch, as a cancel does. Here the
         // node keeps all its orders, so the special case for a node that has
         // just emptied does not arise.
@@ -372,17 +431,17 @@ class rt16_engine {
     const std::size_t n = std::ranges::size(block);
     const auto first = std::ranges::begin(block);
     const auto apply = [&](std::size_t i) noexcept {
-      const request& r = first[static_cast<std::ptrdiff_t>(i)];
-      switch (static_cast<request_type>(r.type)) {
+      const request& req = first[static_cast<std::ptrdiff_t>(i)];
+      switch (static_cast<request_type>(req.type)) {
         case request_type::add:
-          done(i, add(r.instrument, static_cast<side>(r.side), r.price, r.qty,
-                      r.owner, fill, static_cast<time_in_force>(r.tif)));
+          done(i, add(req.instrument, static_cast<side>(req.side), req.price, req.qty,
+                      req.owner, fill, static_cast<time_in_force>(req.tif)));
           break;
         case request_type::cancel:
-          done(i, result{handle{}, 0, 0, false, !cancel(handle{r.handle})});
+          done(i, result{handle{}, 0, 0, false, !cancel(handle{req.handle})});
           break;
         case request_type::amend:
-          done(i, amend(handle{r.handle}, r.price, r.qty, fill));
+          done(i, amend(handle{req.handle}, req.price, req.qty, fill));
           break;
         default:
           assert(false && "unknown request type");
@@ -401,29 +460,29 @@ class rt16_engine {
     //
     // The level a request would rest at. A cancel's unused instrument, price
     // and side still name a real level.
-    const auto level_ahead = [&](const request& r) noexcept {
-      const u32 price = r.price < levels_per_book ? r.price : 0U;
+    const auto level_ahead = [&](const request& req) noexcept {
+      const u32 price = req.price < levels_per_book ? req.price : 0U;
       const u32 instrument =
-          r.instrument < instrument_count_ ? r.instrument : 0U;
-      return own_level_index(instrument, static_cast<side>(r.side & 1U),
+          req.instrument < instrument_count_ ? req.instrument : 0U;
+      return own_level_index(instrument, static_cast<side>(req.side & 1U),
                              price);
     };
     // lookahead_table requests ahead: start loading the ticket-table entry
     // and the level entry. It uses _mm_prefetch, not __builtin_prefetch,
     // because the builtin compiled to nothing here.
     const auto table_ahead = [&](std::size_t j) noexcept {
-      const request& r = first[static_cast<std::ptrdiff_t>(j)];
-      _mm_prefetch(tickets_.entry_address(tickets_.ticket_ahead(r.handle)),
+      const request& req = first[static_cast<std::ptrdiff_t>(j)];
+      _mm_prefetch(tickets_.entry_address(tickets_.ticket_to_preload(req.handle)),
                    _MM_HINT_T0);
-      _mm_prefetch(reinterpret_cast<const char*>(&levels_[level_ahead(r)]),
+      _mm_prefetch(reinterpret_cast<const char*>(&levels_[level_ahead(req)]),
                    _MM_HINT_T0);
     };
     // lookahead_node requests ahead: the ticket-table entry has arrived by
     // now, so read it to find the node, and start loading that node.
     const auto node_ahead = [&](std::size_t j) noexcept {
-      const request& r = first[static_cast<std::ptrdiff_t>(j)];
+      const request& req = first[static_cast<std::ptrdiff_t>(j)];
       const u32 packed =
-          tickets_.raw_location(tickets_.ticket_ahead(r.handle));
+          tickets_.location_unchecked(tickets_.ticket_to_preload(req.handle));
       // A dead ticket's entry holds a link, not a location, so this address
       // may lie outside the pool. It is built as a plain number and never
       // dereferenced.
@@ -435,7 +494,7 @@ class rt16_engine {
       // By price: the level entry was requested lookahead_table -
       // lookahead_node requests ago, so it has arrived. A level with no
       // orders has no last node; node 0 stands in.
-      const u32 tail = levels_[level_ahead(r)].tail;
+      const u32 tail = levels_[level_ahead(req)].tail;
       const u32 t = tail != nil ? tail : 0U;
       _mm_prefetch(reinterpret_cast<const char*>(
                        reinterpret_cast<std::uintptr_t>(nodes_.data()) +
@@ -527,12 +586,12 @@ class rt16_engine {
   //  - next, prev: the neighbouring nodes in this price level's list.
   //  - level: the level this node belongs to.
   //  - count: how many orders it holds.
-  //  - cum[i]: the running total up to and including slot i.
+  //  - totals[i]: the running total up to and including slot i.
   //  - tags[i]: the tag of the order in slot i.
   //  - free_tags: one bit per tag, set while no order holds that tag.
   //  - wide: 1 if this is a wide node, which keeps its one order's size as a
-  //    single u32 across cum[0] and cum[1].
-  // Example: orders of 5, 3 and 10 give count 3 and cum 5, 8, 18.
+  //    single u32 across totals[0] and totals[1].
+  // Example: orders of 5, 3 and 10 give count 3 and totals 5, 8, 18.
   //
   // The member functions that touch a row are a few instructions each, used
   // inside add, cancel and match. They are forced inline so that none can
@@ -541,20 +600,31 @@ class rt16_engine {
     u32 next, prev, level;
     u16 free_tags;
     u8 count, wide;
-    u16 cum[slots_per_node];
+    u16 totals[slots_per_node];
     u8 tags[slots_per_node];
 
     // The running total of the last order, which is the size of the whole
     // node.
-    [[nodiscard]] u32 last_total() const noexcept { return cum[count - 1]; }
-    // The size of the order in slot r: its running total less the one before.
-    [[nodiscard]] u32 slot_qty(u32 r) const noexcept {
-      return static_cast<u32>(cum[r]) -
-             ((r != 0U) ? static_cast<u32>(cum[r - 1]) : 0U);
+    [[nodiscard]] u32 last_total() const noexcept { return totals[count - 1]; }
+    // The size of the order in a slot: its running total less the one before.
+    [[nodiscard]] u32 slot_qty(u32 slot) const noexcept {
+      return static_cast<u32>(totals[slot]) -
+             ((slot != 0U) ? static_cast<u32>(totals[slot - 1]) : 0U);
     }
-    // Finds the slot (0 up to count - 1) that holds `tag`, with one byte
-    // compare across the tag row. An order is known by its tag, not its slot,
-    // so every cancel and amend looks the slot up here.
+    // Finds the slot (0 up to count - 1) that holds `tag`. An order is known
+    // by its tag, not its slot, so every cancel and amend looks the slot up
+    // here.
+    //
+    // How: compare all 16 tags with `tag` at once, one bit per slot that
+    // matches, and take the lowest. Example, looking for tag 7 with count 4:
+    //
+    //   slot     0  1  2  3 | 4  5 ...
+    //   tags     2  0  7  5 | 7  .      slots 4 on are empty but can still
+    //   == 7?    0  0  1  0 | 1  0      hold an old tag, like this 7
+    //   & count  0  0  1  0 | 0  0      so keep only the first `count` bits
+    //   answer   slot 2
+    //
+    // Without the count mask a stale 7 in an empty slot could be found first.
     [[gnu::always_inline]] u32 find_tag_slot(u32 tag) const noexcept {
       const __m128i trow =
           _mm_loadu_si128(reinterpret_cast<const __m128i*>(tags));
@@ -565,75 +635,126 @@ class rt16_engine {
       assert(hits != 0);
       return static_cast<u32>(std::countr_zero(hits));
     }
-    // Takes slot r's order out of the running totals: subtracts its size
-    // (qty) from every later entry, then closes the gap. One masked subtract
-    // and one compress; no loop.
-    [[gnu::always_inline]] void remove_totals_slot(u32 r, u32 qty) noexcept {
-      __m256i row = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(cum));
+    // Takes the order in `slot` out of the running totals: every later total
+    // drops by its size, then the row closes the gap. Two instructions, no
+    // loop over the orders.
+    //
+    // Example: orders of 5, 3, 10 and 2; cancel the 3 in slot 1 (qty 3).
+    //
+    //   slot           0   1   2   3
+    //   totals         5   8  18  20
+    //   step 1: subtract 3 from slots after 1 (mask 0011...)
+    //                  5   8  15  17
+    //   step 2: compress, keeping every slot but 1 (mask 1011...)
+    //                  5  15  17   0
+    //
+    // Step 2 packs the kept entries to the front in order and fills the end
+    // with zeros. The tag row needs the same compress (remove_tag_slot).
+    // Entries past count are junk and never read; step 1 may wrap them.
+    [[gnu::always_inline]] void remove_totals_slot(u32 slot, u32 qty) noexcept {
+      __m256i row = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(totals));
       row = _mm256_mask_sub_epi16(
           row,
-          static_cast<__mmask16>(static_cast<u32>(all_tags_free) << (r + 1)),
+          static_cast<__mmask16>(static_cast<u32>(all_tags_free) << (slot + 1)),
           row, _mm256_set1_epi16(static_cast<short>(qty)));
       _mm256_storeu_si256(
-          reinterpret_cast<__m256i*>(cum),
-          _mm256_maskz_compress_epi16(static_cast<__mmask16>(~(1U << r)), row));
+          reinterpret_cast<__m256i*>(totals),
+          _mm256_maskz_compress_epi16(static_cast<__mmask16>(~(1U << slot)), row));
     }
-    // Makes the order in slot r smaller by `diff`: subtracts it from that
+    // Makes the order in `slot` smaller by `diff`: subtracts it from that
     // slot's total and every later total. No gap to close. This is amend()'s
-    // in-place size reduction.
-    [[gnu::always_inline]] void reduce_totals_slot(u32 r, u32 diff) noexcept {
-      __m256i row = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(cum));
+    // in-place size reduction, which keeps the order's place in the queue.
+    //
+    // Example: orders of 5, 3, 10 and 2; the 10 in slot 2 becomes 6 (diff 4).
+    //
+    //   slot           0   1   2   3
+    //   totals         5   8  18  20
+    //   subtract 4 from slot 2 on (mask 0011...)
+    //                  5   8  14  16     sizes now 5, 3, 6, 2
+    [[gnu::always_inline]] void reduce_totals_slot(u32 slot, u32 diff) noexcept {
+      __m256i row = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(totals));
       row = _mm256_mask_sub_epi16(
-          row, static_cast<__mmask16>(static_cast<u32>(all_tags_free) << r),
+          row, static_cast<__mmask16>(static_cast<u32>(all_tags_free) << slot),
           row, _mm256_set1_epi16(static_cast<short>(diff)));
-      _mm256_storeu_si256(reinterpret_cast<__m256i*>(cum), row);
+      _mm256_storeu_si256(reinterpret_cast<__m256i*>(totals), row);
     }
-    // Closes the gap that removing slot r leaves in the tag row.
-    [[gnu::always_inline]] void remove_tag_slot(u32 r) noexcept {
+    // Closes the gap that removing `slot` leaves in the tag row, the same
+    // compress as step 2 of remove_totals_slot but on 16 bytes.
+    //
+    // Example: remove slot 1.
+    //
+    //   tags     2  0  7  5    ->    2  7  5  0
+    [[gnu::always_inline]] void remove_tag_slot(u32 slot) noexcept {
       const __m128i trow =
           _mm_loadu_si128(reinterpret_cast<const __m128i*>(tags));
       _mm_storeu_si128(
           reinterpret_cast<__m128i*>(tags),
-          _mm_maskz_compress_epi8(static_cast<__mmask16>(~(1U << r)), trow));
+          _mm_maskz_compress_epi8(static_cast<__mmask16>(~(1U << slot)), trow));
     }
-    // How many whole orders a trade of `qty` lots fills: one compare of the
-    // whole row of totals against qty.
+    // How many whole orders a trade of `qty` lots fills. Because the totals
+    // run upwards, the orders it fills whole are exactly those whose total
+    // is at or below qty, so one compare of the row answers it.
+    //
+    // Example: orders of 5, 3, 10 and 2, and a trade of 12.
+    //
+    //   slot           0   1   2   3 | 4 ...
+    //   totals         5   8  18  20 | 0      junk past count
+    //   <= 12?         1   1   0   0 | 1
+    //   & count        1   1   0   0 | 0
+    //   count bits     2  -> the 5 and the 3 fill whole; the 10 fills 4 of 10
+    //
+    // Without the count mask the junk 0 past the end would be counted.
     [[gnu::always_inline]] u32 count_at_or_below(u32 qty) const noexcept {
       const __m256i row =
-          _mm256_loadu_si256(reinterpret_cast<const __m256i*>(cum));
+          _mm256_loadu_si256(reinterpret_cast<const __m256i*>(totals));
       const __m256i q = _mm256_set1_epi16(static_cast<short>(qty));
       return static_cast<u32>(
           std::popcount(static_cast<u32>(_mm256_cmple_epu16_mask(row, q)) &
                         ((1U << count) - 1)));
     }
-    // After a trade that stops part way through the node: removes the k slots
-    // that filled whole, and subtracts the traded quantity `qty` from the
-    // totals that remain.
+    // After a trade of `qty` lots that stops part way through the node:
+    // removes the k slots that filled whole (count_at_or_below gave k) and
+    // takes qty off the totals that remain.
+    //
+    // Example: orders of 5, 3, 10 and 2, a trade of 12, so k = 2.
+    //
+    //   slot           0   1   2   3
+    //   totals         5   8  18  20
+    //   step 1: subtract 12 from every slot, stopping at 0
+    //                  0   0   6   8
+    //   step 2: compress, dropping the first 2 slots (mask 0011...)
+    //                  6   8   0   0     sizes now 6 and 2
+    //   tags     2  0  7  5   ->   7  5  0  0   (same compress)
+    //
+    // The 10 that filled in part keeps its place at the front with 6 left.
+    // Step 1 stops at 0 (a saturating subtract) only to keep the junk tidy:
+    // the slots it clamps are the ones step 2 drops. When k is 0 there is
+    // nothing to drop, so only step 1 is stored.
     [[gnu::always_inline]] void drop_first_k_slots(u32 k, u32 qty) noexcept {
-      __m256i row = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(cum));
+      __m256i row = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(totals));
       row = _mm256_subs_epu16(row, _mm256_set1_epi16(static_cast<short>(qty)));
       if (k != 0) {
         const auto keep =
             static_cast<__mmask16>(static_cast<u32>(all_tags_free) << k);
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(cum),
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(totals),
                             _mm256_maskz_compress_epi16(keep, row));
         const __m128i trow =
             _mm_loadu_si128(reinterpret_cast<const __m128i*>(tags));
         _mm_storeu_si128(reinterpret_cast<__m128i*>(tags),
                          _mm_maskz_compress_epi8(keep, trow));
       } else {
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(cum), row);
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(totals), row);
       }
     }
-    // A wide node holds one order, whose size is one u32 stored across cum[0]
-    // and cum[1].
+    // A wide node holds one order, whose size is one u32 stored across totals[0]
+    // and totals[1].
     [[nodiscard]] u32 wide_qty() const noexcept {
-      return std::bit_cast<u32>(std::array<u16, 2>{cum[0], cum[1]});
+      return std::bit_cast<u32>(std::array<u16, 2>{totals[0], totals[1]});
     }
     void set_wide_qty(u32 q) noexcept {
       const auto halves = std::bit_cast<std::array<u16, 2>>(q);
-      cum[0] = halves[0];
-      cum[1] = halves[1];
+      totals[0] = halves[0];
+      totals[1] = halves[1];
     }
   };
   static_assert(sizeof(node_type) == cache_line_bytes,
@@ -756,7 +877,7 @@ class rt16_engine {
     if (node.wide) [[unlikely]] {
       first = node.wide_qty();
     } else {
-      first = node.cum[0];
+      first = node.totals[0];
       tag = node.tags[0];
     }
     return qty > first && !tickets_.reusable(id_row(n)[tag].ticket);
@@ -923,7 +1044,7 @@ class rt16_engine {
       node_type& node = nodes_[node_idx];
       const u32 tag = static_cast<u32>(std::countr_zero(free_tags));
       free_tags &= free_tags - 1;
-      node.cum[count] = static_cast<u16>(last_total + qty);
+      node.totals[count] = static_cast<u16>(last_total + qty);
       node.tags[count] = static_cast<u8>(tag);
       node.count = static_cast<u8>(count + 1);
       node.free_tags = static_cast<u16>(free_tags);
@@ -945,7 +1066,7 @@ class rt16_engine {
       node.set_wide_qty(qty);
     } else {
       node.wide = 0;
-      node.cum[0] = static_cast<u16>(qty);
+      node.totals[0] = static_cast<u16>(qty);
       node.tags[0] = 0;
       node.count = 1;
       node.free_tags = all_tags_free_except_0;
@@ -980,10 +1101,10 @@ class rt16_engine {
     }
     const u32 count = node.count;
     assert(count >= 1 && count <= slots_per_node);
-    const u32 r = node.find_tag_slot(tag);
-    const u32 qty = node.slot_qty(r);
-    node.remove_totals_slot(r, qty);
-    node.remove_tag_slot(r);
+    const u32 slot = node.find_tag_slot(tag);
+    const u32 qty = node.slot_qty(slot);
+    node.remove_totals_slot(slot, qty);
+    node.remove_tag_slot(slot);
     node.count = static_cast<u8>(count - 1);
     node.free_tags = static_cast<u16>(node.free_tags | (1U << tag));
     level.total -= qty;
@@ -1066,7 +1187,7 @@ class rt16_engine {
       if (count_p + count_n <= slots_per_node &&
           last_p + last_n <= max_node_total) {
         for (u32 i = 0; i < count_n; ++i) {
-          prev_node.cum[count_p + i] = static_cast<u16>(node.cum[i] + last_p);
+          prev_node.totals[count_p + i] = static_cast<u16>(node.totals[i] + last_p);
           const u32 t = static_cast<u32>(
               std::countr_zero(static_cast<unsigned>(prev_node.free_tags)));
           prev_node.free_tags &= prev_node.free_tags - 1;
@@ -1088,13 +1209,13 @@ class rt16_engine {
       if (count_x + count_n <= slots_per_node &&
           last_x + last_n <= max_node_total) {
         for (u32 j = count_x; j-- > 0;) {
-          next_node.cum[j + count_n] =
-              static_cast<u16>(next_node.cum[j] + last_n);
+          next_node.totals[j + count_n] =
+              static_cast<u16>(next_node.totals[j] + last_n);
         }
         std::copy_backward(next_node.tags, next_node.tags + count_x,
                            next_node.tags + count_x + count_n);
         for (u32 i = 0; i < count_n; ++i) {
-          next_node.cum[i] = node.cum[i];
+          next_node.totals[i] = node.totals[i];
           const u32 t = static_cast<u32>(
               std::countr_zero(static_cast<unsigned>(next_node.free_tags)));
           next_node.free_tags &= next_node.free_tags - 1;
@@ -1166,7 +1287,7 @@ class rt16_engine {
       if (remaining >= total) {
         u32 prev = 0;
         for (u32 i = 0; i < count; ++i) {
-          const u32 e = node.cum[i];
+          const u32 e = node.totals[i];
           fill(ids[node.tags[i]].ticket, ids[node.tags[i]].owner, e - prev, price, 0);
           release_filled(ids[node.tags[i]]);
           prev = e;
@@ -1181,7 +1302,7 @@ class rt16_engine {
         const u32 k = node.count_at_or_below(remaining);
         u32 prev = 0;
         for (u32 i = 0; i < k; ++i) {
-          const u32 e = node.cum[i];
+          const u32 e = node.totals[i];
           fill(ids[node.tags[i]].ticket, ids[node.tags[i]].owner, e - prev, price, 0);
           release_filled(ids[node.tags[i]]);
           node.free_tags =
@@ -1190,7 +1311,7 @@ class rt16_engine {
         }
         const u32 rem = remaining - prev;
         if (rem != 0) {
-          const u32 leaves = (node.cum[k] - prev) - rem;
+          const u32 leaves = (node.totals[k] - prev) - rem;
           fill(ids[node.tags[k]].ticket, ids[node.tags[k]].owner, rem, price, leaves);
         }
         node.drop_first_k_slots(k, remaining);

@@ -197,23 +197,39 @@ class ticket_table {
     loc_[static_cast<std::size_t>(ticket)].location = location;
   }
 
-  // The next three serve process()'s look-ahead, which asks the CPU to start
-  // loading data a few requests early.
+  // Look-ahead helpers. While the engine works through a block of requests,
+  // it looks at a cancel or amend a few places further on and asks the CPU
+  // to start loading that order's ticket entry and node, so they are in
+  // cache by the time the request is reached. These three functions find
+  // what to load. They only pick addresses to load early; nothing they
+  // return is ever trusted or acted on.
+
+  // Which ticket entry to load for a handle that has not been checked yet.
   //
-  // A cancel or amend may carry any handle value. This forces its ticket into
-  // range (ticket 0 stands in), so the address below stays inside the table.
-  [[nodiscard]] u32 ticket_ahead(u64 h) const noexcept {
+  // The problem. A handle is whatever the client sent. Its low half names a
+  // ticket, but it may be any number, say 3,000,000,000 when the table holds
+  // about 4 million entries. Loading that entry would read past the end of
+  // the table.
+  //
+  // The cure. A ticket that was never handed out is replaced by ticket 0,
+  // whose entry always exists. Loading the wrong entry costs a wasted load;
+  // when the request is applied its handle is checked properly and refused.
+  [[nodiscard]] u32 ticket_to_preload(u64 h) const noexcept {
     const u32 t = static_cast<u32>(h);
     return static_cast<std::size_t>(t) < fresh_tickets_ ? t : 0U;
   }
-  // The memory address of a ticket's entry.
+  // The address of a ticket's entry, for the CPU to start loading.
   [[nodiscard]] const char* entry_address(u32 ticket) const noexcept {
     return reinterpret_cast<const char*>(&loc_[ticket]);
   }
-  // The stored location word of a ticket, read without checking that the
-  // ticket is live. A free ticket's word is a link to the next free ticket,
-  // not a location, so treat the answer as a guess.
-  [[nodiscard]] u32 raw_location(u32 ticket) const noexcept {
+  // Where a ticket's order sits, read without checking that the order still
+  // exists, so the engine can start loading that node too.
+  //
+  // Why it may be wrong. If the order has gone, the entry no longer holds a
+  // place in the book; it holds the number of the next free ticket. The
+  // engine then loads some unrelated node, which wastes one load and does no
+  // harm.
+  [[nodiscard]] u32 location_unchecked(u32 ticket) const noexcept {
     return loc_[ticket].location;
   }
 
