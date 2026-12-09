@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests include/lob/rt16_engine.hpp:
-#   1. FuzzTest fuzzing mode (Clang, ASan+UBSan, asserts on) -- all 7 FUZZ_TESTs in
+#   1. FuzzTest fuzzing mode (Clang, ASan+UBSan, asserts on) -- all 9 FUZZ_TESTs in
 #      tests/rt16_engine_fuzz.cpp, each for $1 seconds, plus bench/rt16_engine_check.cpp under the
 #      same sanitizers.
 #   2. A release build with asserts off (-DNDEBUG, -Werror) of the header-only TU and the check
@@ -58,12 +58,12 @@ fi
 FUZZ_BIN="$BUILD/fuzz/rt16_engine_fuzz_test"
 if [ -x "$FUZZ_BIN" ]; then
   NPROC=$(nproc)  # nproc honours the taskset mask: 16 compact CPUs
-  # --fuzz_for=Ts runs every FUZZ_TEST in the binary (all 7 configs) for T seconds each, in
+  # --fuzz_for=Ts runs every FUZZ_TEST in the binary (all 9 configs) for T seconds each, in
   # fuzzing mode; NPROC parallel copies spread that across cores (no explicit per-process seed
   # flag is documented, so this relies on FuzzTest seeding each process differently by default).
   if seq 1 "$NPROC" | xargs -P "$NPROC" -I{} sh -c \
       "$FUZZ_BIN --fuzz_for=${SECONDS_PER_TEST}s > $OUT/fuzz_{}.txt 2> $OUT/fuzz_{}.err"; then
-    pass "step 1 fuzz ($NPROC parallel processes x ${SECONDS_PER_TEST}s per test x 7 configs)"
+    pass "step 1 fuzz ($NPROC parallel processes x ${SECONDS_PER_TEST}s per test x 9 configs)"
   else
     fail "step 1 fuzz (see $OUT/fuzz_*.err)"
   fi
@@ -111,16 +111,21 @@ if cmake -S . -B "$BUILD/cov" -G Ninja -DCMAKE_BUILD_TYPE=Debug \
     # llvm-cov's source-based coverage already merges every template instantiation back onto one
     # count per source line (the problem gcov's per-instantiation listings used to cause here), so
     # there is no separate dedupe pass to keep.
-    llvm-cov-$LLVM_VER show "$COV_BIN" -instr-profile="$OUT/fuzz.profdata" include/lob/rt16_engine.hpp \
-        > "$OUT/rt16_engine.hpp.cov.txt" 2> "$OUT/llvm_cov.log"
-    if [ -s "$OUT/rt16_engine.hpp.cov.txt" ]; then
-      awk -F'|' '{ gsub(/^[ \t]+|[ \t]+$/, "", $2); if ($2 == "0") print }' \
-          "$OUT/rt16_engine.hpp.cov.txt" > "$OUT/uncovered.txt"
-      COUNT=$(wc -l < "$OUT/uncovered.txt" | tr -d ' ')
-      pass "step 3 coverage (evidence only): $COUNT never-executed line(s) in rt16_engine.hpp, see $OUT/uncovered.txt"
-    else
-      echo "NOTE: step 3 coverage: no usable rt16_engine.hpp.cov.txt produced (see $OUT/llvm_cov.log)"
-    fi
+    # One report per header: rt16_engine.hpp keeps the original file names; the headers it
+    # includes (ticket table, occupancy bitmap) get <name>.cov.txt and uncovered_<name>.txt.
+    for HDR in rt16_engine ticket_table book_layout; do
+      llvm-cov-$LLVM_VER show "$COV_BIN" -instr-profile="$OUT/fuzz.profdata" "include/lob/$HDR.hpp" \
+          > "$OUT/$HDR.hpp.cov.txt" 2> "$OUT/llvm_cov_$HDR.log"
+      if [ "$HDR" = rt16_engine ]; then UNC="$OUT/uncovered.txt"; else UNC="$OUT/uncovered_$HDR.txt"; fi
+      if [ -s "$OUT/$HDR.hpp.cov.txt" ]; then
+        awk -F'|' '{ gsub(/^[ \t]+|[ \t]+$/, "", $2); if ($2 == "0") print }' \
+            "$OUT/$HDR.hpp.cov.txt" > "$UNC"
+        COUNT=$(wc -l < "$UNC" | tr -d ' ')
+        pass "step 3 coverage (evidence only): $COUNT never-executed line(s) in $HDR.hpp, see $UNC"
+      else
+        echo "NOTE: step 3 coverage: no usable $HDR.hpp.cov.txt produced (see $OUT/llvm_cov_$HDR.log)"
+      fi
+    done
   else
     fail "step 3 run (see $OUT/fuzz_cov.txt, $OUT/fuzz_cov.err)"
   fi

@@ -1,0 +1,247 @@
+// lob/ticket_table.hpp -- what a client holds to name its order (`handle`),
+// what an add or amend reports back (`result`), and the table that tells a
+// live order from a dead one (`ticket_table`). Both rt16_engine and
+// classic_engine use it. Needs C++20 or later.
+#pragma once
+
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <memory_resource>
+#include <vector>
+
+namespace lob {
+
+// The exchange order id. add() gives one back; the client sends it later to
+// cancel or amend that order.
+//
+// What is in it. Two numbers in one 64-bit value: the generation in the top
+// 32 bits and the ticket in the bottom 32. A ticket is a number the engine
+// gives each resting order and takes back when the order is gone. The
+// generation counts how many times that ticket has been handed out.
+//
+// Why a generation. Tickets are reused. Say ticket 7 goes to order A, whose
+// handle is generation 1, ticket 7. A is cancelled and ticket 7 goes to a new
+// order B, with generation 2. A late cancel that still carries A's handle
+// says generation 1, finds generation 2, and is refused. Without the
+// generation it would cancel B.
+//
+// Generations start at 1, so a default handle (0) never names a live order.
+class handle {
+ public:
+  constexpr handle() noexcept = default;
+  explicit constexpr handle(std::uint64_t v) noexcept : value_(v) {}
+  [[nodiscard]] constexpr std::uint64_t value() const noexcept {
+    return value_;
+  }
+  [[nodiscard]] friend constexpr bool operator==(
+      const handle& a, const handle& b) noexcept = default;
+
+ private:
+  std::uint64_t value_ = 0;
+};
+
+// What the engine reports for one add, amend or request in a block.
+struct result {
+  // The handle of the part that now rests in the book. It is the default
+  // handle when nothing rests: an immediate_or_cancel order, an order filled
+  // in full, or a rejected order.
+  handle resting;
+  // Lots traded by this call.
+  std::uint32_t filled = 0;
+  // Lots of the order not traded by this call.
+  std::uint32_t remaining = 0;
+  // The order should have rested but there was no room: no free node (no free
+  // order, in classic_engine) or no free ticket. No fills were made and
+  // nothing changed, except that an amended order's old handle is dead (see
+  // amend()). The engine checks before it trades anything. A full ticket
+  // table alone does not refuse an order that can trade, because the trade
+  // frees tickets.
+  bool rejected = false;
+  // Cancel or amend only: the handle did not name a live order. Nothing
+  // changed.
+  bool stale = false;
+};
+
+namespace detail {
+
+// Hands out tickets, remembers where each live order sits, and answers "does
+// this handle name a live order?". Each ticket has one entry holding the
+// order's location (stored by the engine; this table does not read its
+// meaning) and the ticket's latest generation.
+template <std::size_t MaxLiveOrders, std::uint32_t GenerationBits>
+class ticket_table {
+ private:
+  using u32 = std::uint32_t;
+  using u64 = std::uint64_t;
+
+ public:
+  explicit ticket_table(std::pmr::memory_resource& memory)
+      : loc_(MaxLiveOrders, &memory) {}
+
+  [[nodiscard]] static u32 ticket_of(handle h) noexcept {
+    return static_cast<u32>(h.value());
+  }
+  [[nodiscard]] static u32 gen_of(handle h) noexcept {
+    return static_cast<u32>(h.value() >> 32);
+  }
+  [[nodiscard]] static handle make(u32 ticket, u32 gen) noexcept {
+    return handle{(static_cast<u64>(gen) << 32) | ticket};
+  }
+
+  // Hands out a ticket for a new order and reports its generation. Returns
+  // false, having changed nothing live, if no ticket is available.
+  //
+  // Which ticket. The one freed most recently, because its entry is the one
+  // most likely still in the CPU cache. If none was freed, a ticket never
+  // used before (generation 1).
+  //
+  // Where the free list lives. Free tickets are chained through the table
+  // itself: a free entry holds the next free ticket where a live entry holds
+  // its order's location. The chain costs no memory beyond the table.
+  //
+  // When the generation is raised. Here, as the ticket is handed out, and not
+  // when it is freed. That keeps freeing a single write with no read, which
+  // matters because it happens once for every order filled in a sweep.
+  //
+  // Retiring. A ticket that has used every generation is left off the list
+  // for good, not wrapped round, so no future order can ever match an old
+  // handle.
+  [[nodiscard]] bool alloc(u32& ticket, u32& gen) noexcept {
+    while (ticket_free_head_ != list_end) [[likely]] {
+      const u32 t = ticket_free_head_;
+      // Read the two fields separately. A freed entry was just written with
+      // a 4-byte store, and the CPU cannot pass that store's data to a single
+      // 8-byte read, which would stall.
+      const ticket_entry& e = loc_[t];
+      const u32 link = e.location;
+      const u32 last_gen = e.gen;
+      ticket_free_head_ = link & link_mask;
+      if (last_gen < gen_max) [[likely]] {
+        loc_[t].gen = last_gen + 1;
+        ticket = t;
+        gen = last_gen + 1;
+        return true;
+      }
+    }
+    if (fresh_tickets_ < MaxLiveOrders) {
+      const u32 t = static_cast<u32>(fresh_tickets_++);
+      loc_[t].gen = 1;
+      ticket = t;
+      gen = 1;
+      return true;
+    }
+    return false;
+  }
+  // True while a ticket that was never used remains. alloc() cannot fail
+  // then, so the engine uses this as a cheap first test before can_alloc().
+  [[nodiscard]] bool has_fresh() const noexcept {
+    return fresh_tickets_ < MaxLiveOrders;
+  }
+  // Says whether alloc() would succeed now, without taking a ticket. False
+  // means no ticket can be handed out, including when every ticket is in use.
+  // It drops used-up tickets from the front of the free list exactly as
+  // alloc() would. That is not live state, so alloc() afterwards sees the same
+  // table. The engine asks this before a marketable order trades, because a
+  // refusal must come before any fill.
+  [[nodiscard]] bool can_alloc() noexcept {
+    while (ticket_free_head_ != list_end) [[likely]] {
+      const ticket_entry& e = loc_[ticket_free_head_];
+      // Two separate 4-byte reads, as in alloc().
+      const u32 link = e.location;
+      const u32 last_gen = e.gen;
+      if (last_gen < gen_max) [[likely]] {
+        return true;
+      }
+      ticket_free_head_ = link & link_mask;
+    }
+    return fresh_tickets_ < MaxLiveOrders;
+  }
+  // Says whether this ticket could be handed out again once freed: true
+  // unless it has used every generation. The engine asks this of the first
+  // order a sweep will fill, because the sweep frees that order's ticket.
+  [[nodiscard]] bool reusable(u32 ticket) const noexcept {
+    return loc_[ticket].gen < gen_max;
+  }
+  // Takes a ticket back. One 4-byte write and no read of the entry, because
+  // this runs once for every order a sweep fills.
+  void release(u32 ticket) noexcept {
+    loc_[ticket].location = free_bit | ticket_free_head_;
+    ticket_free_head_ = ticket;
+  }
+
+  // Says whether h names a live order. Safe for any 64-bit value a client can
+  // send. True only if the ticket has been handed out, is not now free, and
+  // carries the same generation as h.
+  [[nodiscard]] bool is_live(handle h) const noexcept {
+    const u32 t = ticket_of(h);
+    if (static_cast<std::size_t>(t) >= fresh_tickets_) [[unlikely]] {
+      return false;
+    }
+    const ticket_entry& e = loc_[t];  // two 4-byte reads, as in alloc()
+    const u32 location = e.location;
+    const u32 gen = e.gen;
+    return (location & free_bit) == 0 && gen == gen_of(h);
+  }
+
+  // Where a live ticket's order sits, as the engine last stored it.
+  [[nodiscard]] u32 location(u32 ticket) const noexcept {
+    const u32 packed = loc_[static_cast<std::size_t>(ticket)].location;
+    assert((packed & free_bit) == 0);
+    return packed;
+  }
+  // Records where the ticket's order now sits. Leaves the generation alone:
+  // that was set when the ticket was handed out.
+  void set_location(u32 ticket, u32 location) noexcept {
+    loc_[static_cast<std::size_t>(ticket)].location = location;
+  }
+
+  // The next three serve process()'s look-ahead, which asks the CPU to start
+  // loading data a few requests early.
+  //
+  // A cancel or amend may carry any handle value. This forces its ticket into
+  // range (ticket 0 stands in), so the address below stays inside the table.
+  [[nodiscard]] u32 ticket_ahead(u64 h) const noexcept {
+    const u32 t = static_cast<u32>(h);
+    return static_cast<std::size_t>(t) < fresh_tickets_ ? t : 0U;
+  }
+  // The memory address of a ticket's entry.
+  [[nodiscard]] const char* entry_address(u32 ticket) const noexcept {
+    return reinterpret_cast<const char*>(&loc_[ticket]);
+  }
+  // The stored location word of a ticket, read without checking that the
+  // ticket is live. A free ticket's word is a link to the next free ticket,
+  // not a location, so treat the answer as a guess.
+  [[nodiscard]] u32 raw_location(u32 ticket) const noexcept {
+    return loc_[ticket].location;
+  }
+
+  [[nodiscard]] std::size_t bytes() const noexcept {
+    return loc_.size() * sizeof(ticket_entry);
+  }
+
+ private:
+  // One entry per ticket. A live ticket's location has its top bit clear. A
+  // free ticket's has the top bit set, and the rest names the next free
+  // ticket (all ones below the top bit ends the list). gen is the ticket's
+  // latest generation. It survives freeing, so the next hand-out can add one.
+  struct ticket_entry {
+    u32 location;
+    u32 gen;
+  };
+  static constexpr u32 free_bit = u32{1} << 31;
+  static constexpr u32 link_mask = free_bit - 1;
+  static constexpr u32 list_end = link_mask;
+  static constexpr u32 gen_max =
+      GenerationBits >= 32 ? std::numeric_limits<u32>::max()
+                           : (u32{1} << GenerationBits) - 1;
+
+  std::pmr::vector<ticket_entry> loc_;
+  u32 ticket_free_head_ = list_end;  // the most recently freed ticket
+  std::size_t fresh_tickets_ = 0;  // tickets ever issued: entries 0 up to here
+};
+
+}  // namespace detail
+
+}  // namespace lob

@@ -909,10 +909,10 @@ struct RT16HdrT {
   }
   u64 lots() const { return b.resting_lots(); }
   u32 high_water() const { return (u32)b.node_high_water(); }
-  // memory_bytes() counts the whole ID table (sized to max_live_orders, not to
+  // high_water_bytes() counts the whole ID table (sized to max_live_orders, not to
   // this run), so subtract that fixed size to keep the column comparable.
   double mb() const {
-    return (double)(b.memory_bytes() - Book::max_live_orders * 8) / 1e6;
+    return (double)(b.high_water_bytes() - Book::max_live_orders * 8) / 1e6;
   }
 };
 
@@ -983,9 +983,9 @@ struct ClassicBlkT {
   }
   u64 lots() const { return b.resting_lots(); }
   u32 high_water() const { return (u32)b.node_high_water(); }
-  // memory_bytes() counts the whole ticket table; subtract it as rt16hdr does.
+  // high_water_bytes() counts the whole ticket table; subtract it as rt16hdr does.
   double mb() const {
-    return (double)(b.memory_bytes() - Book::max_live_orders * 8) / 1e6;
+    return (double)(b.high_water_bytes() - Book::max_live_orders * 8) / 1e6;
   }
   std::vector<lob::request> reqs;  // reqs[k] is timed message timedFrom + k
   void prepare(const Workload& w, const u64* h, const u32* hb) {

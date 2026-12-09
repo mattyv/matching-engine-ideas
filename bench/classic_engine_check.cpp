@@ -22,6 +22,9 @@
 // pool-limited configs give classic a small node_capacity, the ticket-limited
 // ones a small max_live_orders.
 //
+// A reject is atomic (no fills, nothing changed): every result is checked,
+// and atomic_reject() builds the one case where only a ticket is missing.
+//
 // g++-16 -O2 -march=native -std=c++26 -DNDEBUG -Iinclude
 //     bench/classic_engine_check.cpp
 // g++-16 -O1 -g -fsanitize=address,undefined -D_GLIBCXX_ASSERTIONS
@@ -85,14 +88,11 @@ struct EngineOf;
 
 // Policies are built from the config's compile-time knobs.
 template <u32 LPB, std::size_t LIVE, std::size_t CLASSIC_POOL,
-          std::size_t CLASSIC_TICKETS, u32 GenBits, u32 LaT, u32 LaN, bool Tail,
-          bool Merge, u32 Delay>
+          std::size_t CLASSIC_TICKETS, u32 GenBits, u32 LaT, u32 LaN, u32 Delay>
 struct Pol {
   struct rt : lob::rt16_default_policy {
     static constexpr u32 generation_bits = GenBits;
     static constexpr u32 levels_per_book = LPB;
-    static constexpr bool tail_cache = Tail;
-    static constexpr bool merge = Merge;
     static constexpr u32 merge_delay = Delay;
     static constexpr u32 lookahead_table = LaT;
     static constexpr u32 lookahead_node = LaN;
@@ -315,6 +315,10 @@ struct Runner {
   void note_result(const lob::request& r, const Res& g,
                    const std::vector<Fill>& fs) {
     const auto t = static_cast<lob::request_type>(r.type);
+    // A reject is atomic: it never follows a fill.
+    EXPECT(!g.rejected || g.filled == 0, "rejected with %u filled", g.filled);
+    EXPECT(!g.rejected || fs.empty(), "rejected with %zu fill calls",
+           fs.size());
     if (g.stale) {  // refused: nothing changed, no fills, nothing to learn
       EXPECT(fs.empty() && g.filled == 0 && g.remaining == 0 &&
                  g.handle == 0 && !g.rejected,
@@ -397,6 +401,8 @@ struct Runner {
       EXPECT(fr == fc, "op %zu type %u: fill sequences differ (rt %zu, cl %zu)",
              k, r.type, fr.size(), fc.size());
       n_fills += fr.size();
+      EXPECT(!b.rejected || (b.filled == 0 && fc.empty()),
+             "classic rejected after a fill");
       note_result(r, a, fr);
       if ((k & 255) == 255) check_totals("direct");
     }
@@ -460,6 +466,8 @@ struct Runner {
         EXPECT(ra[i].second == rb[i].second,
                "block req %zu type %u: result mismatch", i, blk[i].type);
         EXPECT(ra[i].second == gres[i], "rt16 process vs rt16 call-by-call");
+        EXPECT(!rb[i].second.rejected || rb[i].second.filled == 0,
+               "classic rejected after a fill");
       }
       EXPECT(fa == fb, "block fill sequences differ (rt %zu, cl %zu)",
              fa.size(), fb.size());
@@ -528,45 +536,187 @@ bool run_config(const Config& cfg, u64 seed, size_t ops, bool blocks) {
   }
 }
 
-//          LPB LIVE  CPOOL CTICK  gen LaT LaN Tail  Merge Delay
-using P1 = Pol<16, 64, 64, 4096, 32, 8, 4, true, true, 8>;
-using P2 = Pol<64, 300, 300, 300, 32, 6, 2, false, false, 0>;
-using P3 = Pol<128, 1500, 1500, 5000, 32, 8, 4, true, true, 0>;
-// pool-limited classic: pool 40, tickets plenty; rt16 live == 40
-using P4 = Pol<200, 40, 40, 5000, 32, 12, 3, true, false, 0>;
+//          LPB LIVE  CPOOL CTICK  gen LaT LaN Delay
+using P1 = Pol<16, 64, 64, 4096, 32, 8, 4, 8>;
+using P2 = Pol<64, 300, 300, 300, 32, 6, 2, 1>;
+using P3 = Pol<128, 1500, 1500, 5000, 32, 8, 4, 64>;
+// pool-limited classic: pool 40, tickets plenty; rt16 live == 40. rt16's
+// ticket table is full at the same moment; its marketable resting adds must
+// still be accepted, as classic's are (the match frees tickets).
+using P4 = Pol<200, 40, 40, 5000, 32, 12, 3, 1>;
 // ticket-limited classic: pool plenty, tickets 30
-using P5 = Pol<32, 30, 5000, 30, 32, 8, 4, true, true, 4>;
-using P6 = Pol<48, 3, 3, 3, 32, 5, 4, true, true, 8>;  // tiny
-using P7 = Pol<256, 100000, 100000, 100000, 32, 8, 4, true, true, 8>;
+using P5 = Pol<32, 30, 5000, 30, 32, 8, 4, 4>;
+using P6 = Pol<48, 3, 3, 3, 32, 5, 4, 8>;  // tiny
+using P7 = Pol<256, 100000, 100000, 100000, 32, 8, 4, 8>;
 // 3-bit generations: tickets wrap, retire, and the table runs dry
-using P8 = Pol<32, 2000, 5000, 2000, 3, 8, 4, true, true, 4>;
-using P9 = Pol<64, 40, 40, 40, 1, 6, 2, true, false, 0>;  // 1 bit: fast exhaustion
+using P8 = Pol<32, 2000, 5000, 2000, 3, 8, 4, 4>;
+using P9 = Pol<64, 40, 40, 40, 1, 6, 2, 2>;  // 1 bit: fast exhaustion
 
 }  // namespace
 
-// memory_bytes() from the layout: fresh orders x 32 bytes + ticket table x 8.
+// high_water_bytes() from the layout: fresh orders x 32 bytes + ticket table x 8.
 struct Small : lob::classic_default_policy {
   static constexpr std::size_t node_capacity = 4;
   static constexpr std::size_t max_live_orders = 5;
 };
-bool memory_bytes_exact() {
+bool high_water_bytes_exact() {
   lob::classic_engine<Small> e(1);
   auto nf = [](u32, u32, u32, u32, u32) {};
   using E = lob::classic_engine<Small>;
-  bool ok = e.memory_bytes() == 5u * 8u;
+  bool ok = e.high_water_bytes() == 5u * 8u;
   const auto a = e.add(0, E::side::sell, 1, 1, 1, nf).resting;
   e.add(0, E::side::sell, 2, 1, 2, nf);
   e.add(0, E::side::sell, 3, 1, 3, nf);
-  ok &= e.memory_bytes() == 3u * 32u + 5u * 8u;
+  ok &= e.high_water_bytes() == 3u * 32u + 5u * 8u;
   e.cancel(a);
-  ok &= e.memory_bytes() == 3u * 32u + 5u * 8u;  // high-water mark
-  std::printf("%-26s %s\n", "classic memory_bytes", ok ? "OK" : "FAILED");
+  ok &= e.high_water_bytes() == 3u * 32u + 5u * 8u;  // high-water mark
+  std::printf("%-26s %s\n", "classic high_water_bytes", ok ? "OK" : "FAILED");
+  return ok;
+}
+
+// A block of stale cancels and amends whose instrument, side and price hints
+// are garbage must complete with every result stale and the book unchanged.
+// The look-ahead reads those hints, so a sanitizer build catches an unclamped
+// one.
+template <class E>
+bool garbage_hints_stale(const char* name) {
+  E e(2);
+  auto nf = [](u32, u32, u32, u32, u32) {};
+  e.add(0, E::side::buy, 10, 5, 1, nf);
+  e.add(0, E::side::sell, 50, 7, 2, nf);
+  e.add(1, E::side::buy, 20, 3, 3, nf);
+  const u64 lots = e.resting_lots();
+  const u64 l0 = e.level_total(0, E::side::buy, 10);
+  const u32 inst[] = {2, 3, 1000000, 0xFFFFFFFFu};
+  std::vector<lob::request> blk(24);
+  for (std::size_t i = 0; i < blk.size(); ++i) {
+    lob::request& r = blk[i];
+    r = lob::request{};
+    r.type = (i % 3 == 2) ? 2 : 1;  // cancel, cancel, amend
+    r.handle = (i % 2 == 0) ? 0 : (u64{0xDEAD} << 32) | 0xFFFFFFF0u;
+    r.instrument = inst[i % 4];
+    r.side = static_cast<std::uint8_t>(200 + i);
+    r.price = (i % 2 == 0) ? 0xFFFFFFFFu : 1000000u;
+    r.qty = 1;
+  }
+  // Amends must name an in-range price; their hints are the handle alone.
+  for (auto& r : blk) {
+    if (r.type == 2) r.price = 1;
+  }
+  std::size_t stale = 0;
+  e.process(blk, nf, [&](std::size_t, const typename E::result& x) {
+    stale += x.stale ? 1U : 0U;
+  });
+  const bool ok = stale == blk.size() && e.resting_lots() == lots &&
+                  e.level_total(0, E::side::buy, 10) == l0;
+  std::printf("%-26s %s\n", name, ok ? "OK" : "FAILED");
+  return ok;
+}
+
+// A marketable resting order with no usable ticket is refused before it
+// matches: no fills, nothing changed. With 1-bit generations every ticket
+// serves one order, so after two cancels the free list holds only retired
+// tickets and no fresh one is left. The match would have freed tickets, but
+// they are retired too, so a reject after the match would have followed fills.
+struct AtomicRt : lob::rt16_default_policy {
+  static constexpr std::size_t node_capacity = 16;
+  static constexpr std::size_t max_live_orders = 4;
+  static constexpr std::uint32_t generation_bits = 1;
+};
+struct AtomicCl : lob::classic_default_policy {
+  static constexpr std::size_t node_capacity = 16;
+  static constexpr std::size_t max_live_orders = 4;
+  static constexpr std::uint32_t generation_bits = 1;
+};
+template <class E>
+bool atomic_reject(const char* name) {
+  E e(1);
+  u32 fills = 0;
+  auto count = [&](u32, u32, u32, u32, u32) { ++fills; };
+  auto nf = [](u32, u32, u32, u32, u32) {};
+  const auto a = e.add(0, E::side::sell, 50, 3, 1, nf).resting;
+  const auto b = e.add(0, E::side::sell, 51, 2, 2, nf).resting;
+  const auto c = e.add(0, E::side::sell, 52, 1, 3, nf).resting;
+  const auto d = e.add(0, E::side::sell, 53, 1, 4, nf).resting;
+  bool ok = e.cancel(c) && e.cancel(d);
+  // Fresh tickets are used up and both free ones are retired.
+  const auto full = e.add(0, E::side::sell, 54, 1, 5, nf);
+  ok &= full.rejected && full.filled == 0;
+  const u64 lots = e.resting_lots();
+  const u64 l50 = e.level_total(0, E::side::sell, 50);
+  const u64 l51 = e.level_total(0, E::side::sell, 51);
+  const auto r = e.add(0, E::side::buy, 60, 100, 6, count);
+  ok &= r.rejected && r.filled == 0 && r.remaining == 100 &&
+        r.resting == typename E::handle{} && !r.stale && fills == 0;
+  ok &= e.resting_lots() == lots && lots == 5;
+  ok &= e.level_total(0, E::side::sell, 50) == l50 && l50 == 3;
+  ok &= e.level_total(0, E::side::sell, 51) == l51 && l51 == 2;
+  ok &= e.level_total(0, E::side::buy, 60) == 0;
+  // Same state, but the order is exactly the first order's 3 lots. It fills
+  // that order whole and has nothing left to rest, so it needs no ticket: it
+  // is not refused, and nothing is left resting at 60.
+  const auto exact = e.add(0, E::side::buy, 60, 3, 8, count);
+  ok &= !exact.rejected && exact.filled == 3 && exact.remaining == 0 &&
+        exact.resting == typename E::handle{} && !exact.stale && fills == 1;
+  ok &= e.level_total(0, E::side::sell, 50) == 0 &&
+        e.level_total(0, E::side::buy, 60) == 0 && e.resting_lots() == 2;
+  ok &= !e.cancel(a);  // a filled in full: stale
+  // The first order is now b (2 lots, retired ticket, still no usable
+  // ticket). One lot more than b is refused; one lot fewer fits inside it.
+  const auto over = e.add(0, E::side::buy, 60, 3, 9, count);
+  ok &= over.rejected && over.filled == 0 && over.remaining == 3 &&
+        fills == 1 && e.resting_lots() == 2;
+  const auto inside = e.add(0, E::side::buy, 60, 1, 10, count);
+  ok &= !inside.rejected && inside.filled == 1 && inside.remaining == 0 &&
+        inside.resting == typename E::handle{} && fills == 2;
+  ok &= e.level_total(0, E::side::sell, 51) == 1;
+  const auto ioc = e.add(0, E::side::buy, 60, 100, 7, count,
+                         E::time_in_force::immediate_or_cancel);
+  ok &= !ioc.rejected && ioc.filled == 1 && ioc.remaining == 99 &&
+        ioc.resting == typename E::handle{} && fills == 3;
+  ok &= e.resting_lots() == 0 && !e.cancel(b);  // b filled in full: stale
+  std::printf("%-26s %s\n", name, ok ? "OK" : "FAILED");
+  return ok;
+}
+
+// A full ticket table (every ticket live) does not refuse a marketable
+// resting order: its match releases tickets and the remainder takes one.
+struct FullRt : lob::rt16_default_policy {
+  static constexpr std::size_t node_capacity = 16;
+  static constexpr std::size_t max_live_orders = 3;
+};
+struct FullCl : lob::classic_default_policy {
+  static constexpr std::size_t node_capacity = 16;
+  static constexpr std::size_t max_live_orders = 3;
+};
+template <class E>
+bool full_table_accepts(const char* name) {
+  E e(1);
+  u32 fills = 0;
+  auto count = [&](u32, u32, u32, u32, u32) { ++fills; };
+  auto nf = [](u32, u32, u32, u32, u32) {};
+  e.add(0, E::side::sell, 50, 3, 1, nf);
+  e.add(0, E::side::sell, 51, 2, 2, nf);
+  e.add(0, E::side::sell, 52, 1, 3, nf);
+  const auto full = e.add(0, E::side::sell, 53, 1, 4, nf);
+  bool ok = full.rejected;  // all three tickets are live
+  const auto r = e.add(0, E::side::buy, 55, 7, 5, count);
+  ok &= !r.rejected && r.filled == 6 && r.remaining == 1 && fills == 3 &&
+        r.resting != typename E::handle{};
+  ok &= e.level_total(0, E::side::buy, 55) == 1 && e.cancel(r.resting);
+  std::printf("%-26s %s\n", name, ok ? "OK" : "FAILED");
   return ok;
 }
 
 int main() {
   bool ok = true;
-  ok &= memory_bytes_exact();
+  ok &= full_table_accepts<lob::classic_engine<FullCl>>("classic full table");
+  ok &= full_table_accepts<lob::rt16_engine<FullRt>>("rt16 full table");
+  ok &= atomic_reject<lob::classic_engine<AtomicCl>>("classic atomic reject");
+  ok &= atomic_reject<lob::rt16_engine<AtomicRt>>("rt16 atomic reject");
+  ok &= garbage_hints_stale<lob::classic_engine<>>("classic garbage hints");
+  ok &= garbage_hints_stale<lob::rt16_engine<>>("rt16 garbage hints");
+  ok &= high_water_bytes_exact();
   const u64 seeds[] = {1, 2, 3, 0xC0FFEE};
   const size_t N = 40000;
   for (u64 seed : seeds) {

@@ -31,7 +31,7 @@ E2E_CXXFLAGS := -O2 -march=native -std=c++26 -DNDEBUG -DLOB_NO_MAIN \
                 -Iinclude -Ibuild/aeron/include
 E2E_LIBS     := build/aeron/lib/libaeron_static.a -lpthread -ldl -lm -lrt
 
-HDRS         := include/lob/rt16_engine.hpp include/lob/classic_engine.hpp include/lob/request.hpp
+HDRS         := include/lob/rt16_engine.hpp include/lob/classic_engine.hpp include/lob/request.hpp include/lob/ticket_table.hpp include/lob/book_layout.hpp
 CXX_BENCH    ?= g++-16
 BENCH_FLAGS  := -O2 -march=native -std=c++26 -DNDEBUG -Iinclude
 

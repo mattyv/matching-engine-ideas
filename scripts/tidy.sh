@@ -11,7 +11,8 @@ GXX=${GXX:-g++-16}
 COMPILE_DB=${COMPILE_DB:-build/test_header/fuzz/compile_commands.json}
 command -v "$TIDY" >/dev/null || { echo "no $TIDY: sudo apt install clang-tidy-$LLVM_VER"; exit 2; }
 
-"$TIDY" include/lob/rt16_engine.hpp include/lob/classic_engine.hpp include/lob/request.hpp --quiet \
+"$TIDY" include/lob/rt16_engine.hpp include/lob/classic_engine.hpp include/lob/request.hpp \
+  include/lob/ticket_table.hpp include/lob/book_layout.hpp --quiet \
   --extra-arg=-Wno-pragma-once-outside-header "$@" -- -x c++ \
   --gcc-install-dir="$(dirname "$($GXX -print-libgcc-file-name)")" -std=c++26 -march=native -Iinclude
 

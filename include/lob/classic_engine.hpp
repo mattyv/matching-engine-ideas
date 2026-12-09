@@ -1,25 +1,38 @@
-// lob/classic_engine.hpp -- classic_engine: the baseline book with the SAME
-// public contract as rt16_engine, so the two do identical work.
+// lob/classic_engine.hpp -- classic_engine: the baseline order book. It is the
+// textbook layout (a ladder of price levels, and at each price a linked list
+// of orders) given exactly the same contract as rt16_engine, so that
+// comparing the two measures the layout and nothing else.
 //
-// A price level is a doubly linked list of 32-byte orders in one pool, one
-// ladder of levels per side. An order is {next, prev, qty, level, ticket,
-// owner}: a fill reads one line per order. Handles are (generation << 32 |
-// ticket), as in rt16_engine: loc_[ticket] is {the order's pool index,
-// generation} (8 bytes), and a cancel or amend with a handle that names no live
-// order is refused (stale). Free orders and free tickets are chained through
-// the pool and loc_; both pools hand out fresh entries first-come and recycle
-// LIFO, with the same generation bump and retirement as rt16_engine does its
-// tickets, so the two engines return identical handle values and results on
-// identical input, stale refusals included. An order that finds no free pool
-// entry or ticket is not rested (result::rejected); the fills stand and
-// nothing else changes.
+// How orders are stored. An order is one 32-byte record, {next, prev, qty,
+// level, ticket, owner}, in one pool, so a fill reads one cache line per
+// order. Each price level is a doubly linked list of these records. Each side
+// of each instrument has its own ladder of levels.
 //
-// What differs from rt16_engine by design: no node packing (one order, one
-// line), no tail cache or merging (a list append needs the level's tail order,
-// which process() prefetches), and the pool is counted in orders
-// (node_capacity) where rt16_engine counts 64-byte nodes. Occupancy bitmap,
-// crossing check, matching loop shape, amend/cancel semantics and process()
-// look-ahead follow rt16_engine. Single-writer. Checks are plain assert.
+// The same contract. Handles are (generation << 32 | ticket), as in
+// rt16_engine. The ticket table maps a ticket to where the order sits in the
+// pool, plus the ticket's generation (8 bytes). A cancel or amend with a
+// handle that names no live order is refused (stale). Free orders and free
+// tickets are chained through the pool and the ticket table. Both hand out
+// the most recently freed entry first, then never-used ones, and tickets get
+// the same generation raising and retirement as rt16_engine's. So the two
+// engines return identical handle values and results on identical input,
+// stale refusals included.
+//
+// Running out of room. An order that finds no free pool entry or ticket is
+// not rested. It gets result::rejected, with no fills and nothing changed. A
+// trade cannot be undone afterwards, so before a marketable order trades, the
+// engine checks that its remainder will find a ticket (see add()). It needs no
+// check for a pool entry: a remainder exists only if the trade freed one.
+//
+// What differs from rt16_engine, by design.
+//  - No node packing: one order, one cache line.
+//  - No tail cache and no tidy-up merging. Adding to a list needs the level's
+//    last order, which process() loads ahead of time.
+//  - The pool is counted in orders (node_capacity), where rt16_engine counts
+//    64-byte nodes.
+// The occupancy bitmap, the crossing check, the shape of the matching loop,
+// the amend and cancel rules, and process()'s look-ahead are the same as
+// rt16_engine's. One thread only. Checks are plain assert.
 #pragma once
 
 #include <immintrin.h>
@@ -35,10 +48,14 @@
 #include <type_traits>
 #include <vector>
 
+#include "lob/book_layout.hpp"
 #include "lob/request.hpp"
+#include "lob/ticket_table.hpp"
 
 namespace lob {
 
+// What a policy struct must provide, and the limits on its numbers. For
+// example lookahead_table must exceed lookahead_node.
 template <class C>
 concept classic_policy =
     requires {
@@ -54,18 +71,32 @@ concept classic_policy =
     C::max_live_orders <= (std::size_t{1} << 31) - 1 &&
     C::generation_bits >= 1 && C::generation_bits <= 32;
 
+// The engine's settings. They are fixed at compile time, because nobody
+// changes them at startup and constants let the compiler fold arithmetic.
 struct classic_default_policy {
+  // Price levels in each book. A price is a whole number from 0 up to
+  // levels_per_book - 1.
   static constexpr std::uint32_t levels_per_book = 128;
-  // process() look-ahead, in requests: table entry, then order (nearer).
+  // How far ahead of the request being applied process() looks, counted in
+  // requests. It asks the CPU to load a request's table entry
+  // lookahead_table requests early. It reads that entry lookahead_node
+  // requests early, to find the order to load. The entry must have arrived by
+  // then, so lookahead_table must be larger than lookahead_node.
   static constexpr std::uint32_t lookahead_table = 8;
   static constexpr std::uint32_t lookahead_node = 4;
-  // Orders in the pool (32 bytes each) and tickets (8 bytes each).
+  // The size of the pools: node_capacity is the number of orders in the pool
+  // (32 bytes each), and max_live_orders is the number of tickets (8 bytes
+  // each).
   static constexpr std::size_t node_capacity = std::size_t{1} << 22;
   static constexpr std::size_t max_live_orders = std::size_t{1} << 22;
+  // How many bits of a ticket's generation count. A ticket that has used
+  // every generation is retired for good, not wrapped round.
   static constexpr std::uint32_t generation_bits = 32;
 };
 static_assert(classic_policy<classic_default_policy>);
 
+// The baseline order book. The file's header comment says how orders are
+// stored. Its public functions mean the same as rt16_engine's.
 template <classic_policy Policy = classic_default_policy>
 class classic_engine {
  private:
@@ -82,61 +113,61 @@ class classic_engine {
   static constexpr std::size_t node_capacity = Policy::node_capacity;
   static constexpr std::size_t max_live_orders = Policy::max_live_orders;
   static constexpr u32 generation_bits = Policy::generation_bits;
-  enum class side : u8 { buy, sell };
-  enum class time_in_force : u8 { rest, immediate_or_cancel };
+  using side = lob::side;
+  using time_in_force = lob::time_in_force;
 
-  // The exchange order id: u64(generation) << 32 | ticket. Generations start
-  // at 1, so a default handle (0) never names a live order.
-  class handle {
-   public:
-    constexpr handle() noexcept = default;
-    explicit constexpr handle(u64 v) noexcept : value_(v) {}
-    [[nodiscard]] constexpr u64 value() const noexcept { return value_; }
-    [[nodiscard]] friend constexpr bool operator==(
-        const handle& a, const handle& b) noexcept = default;
+  using handle = lob::handle;
+  using result = lob::result;
 
-   private:
-    u64 value_ = 0;
-  };
-
-  // `resting` names the rested remainder, or is default when nothing rests:
-  // immediate_or_cancel, a full fill, or a reject.
-  struct result {
-    handle resting;
-    u32 filled;
-    u32 remaining;
-    // The remainder should have rested but no order or ticket was free. The
-    // fills stand; nothing else changed.
-    bool rejected = false;
-    // cancel/amend: the handle did not name a live order. Nothing changed.
-    bool stale = false;
-  };
-
+  // instrument_count: how many instruments to serve, each with a buy book and
+  // a sell book. The pool sizes come from the policy. `memory` supplies the
+  // pools; the default asks for huge pages.
   explicit classic_engine(
       u32 instrument_count,
       std::pmr::memory_resource& memory = huge_page_resource())
       : orders_(node_capacity, &memory),
-        loc_(max_live_orders, &memory),
+        tickets_(memory),
+        occ_(instrument_count * 2),
         instrument_count_(instrument_count) {
     assert(instrument_count > 0);
+    assert(instrument_count <=
+           std::numeric_limits<u32>::max() / 2 / levels_per_book);
     const u32 book_count = instrument_count * 2;
     levels_.assign(static_cast<std::size_t>(book_count) * levels_per_book,
                    level_entry{});
-    occ_.assign(static_cast<std::size_t>(book_count) * words_per_book, 0);
   }
 
+  // Not copyable or movable: the engine's counters and free lists point into
+  // its own pools, so a copy or move would leave them pointing at the wrong
+  // memory.
   classic_engine(const classic_engine&) = delete;
   classic_engine& operator=(const classic_engine&) = delete;
-  classic_engine(classic_engine&&) = default;
-  classic_engine& operator=(classic_engine&&) = default;
+  classic_engine(classic_engine&&) = delete;
+  classic_engine& operator=(classic_engine&&) = delete;
   ~classic_engine() = default;
 
-  // Trades against the opposite side as far as `price` allows, price-time
-  // priority, then rests the remainder unless tif is immediate_or_cancel.
-  // Calls fill(ticket, owner, quantity, resting_price, leaves) per resting
-  // order traded; the ticket is the low half of that order's handle. leaves ==
-  // 0 means that order is gone and its handle is dead. fill must not call back
-  // into the engine; if it throws, std::terminate runs.
+  // Adds an order. It trades against the opposite side as far as `price`
+  // allows, best price first and oldest first at each price. Then it rests
+  // whatever is left at `price`, unless tif is immediate_or_cancel, in which
+  // case the rest is dropped.
+  //
+  // The fill callback. fill(ticket, owner, quantity, resting_price, leaves)
+  // is called once for each resting order traded. `ticket` is the low half of
+  // that order's handle, as in rt16_engine, so both engines report fills the
+  // same way. `leaves` is what remains of that order: 0 means it is gone and
+  // its handle is dead. fill must not call back into the engine, and if it
+  // throws, std::terminate runs.
+  //
+  // When there is no room. A full pool or ticket table gives
+  // result::rejected, not an assert, with no fills and nothing changed. A
+  // trade cannot be undone, so an order that is going to trade and then rest
+  // is checked for a ticket before it trades. A full ticket table alone does
+  // not refuse it, because its own trade frees tickets (an order no larger than
+  // the first resting order it meets fills completely and needs none). It is
+  // refused only when no ticket can be handed out now and the first order it
+  // would fill holds a ticket that has used every generation. That is
+  // cautious on purpose: a later fill might have freed a usable ticket. An
+  // immediate_or_cancel order needs no ticket and is still accepted.
   template <class Fill>
     requires std::invocable<Fill&, u32, owner_id, u32, u32, u32>
   result add(u32 instrument, side s, u32 price, u32 qty, owner_id owner,
@@ -145,39 +176,49 @@ class classic_engine {
   }
 
   // Cancels the live resting order `h`, a handle from add() or amend().
-  // Returns false, having changed nothing, if `h` does not name a live order:
-  // any 64-bit value is allowed.
+  // Returns true if it cancelled the order. Returns false, having changed
+  // nothing, if `h` names no live order. Any 64-bit value may be passed.
   bool cancel(handle h) noexcept {
-    if (!is_live(h)) [[unlikely]] {
+    if (!tickets_.is_live(h)) [[unlikely]] {
       return false;
     }
-    const u32 ticket = ticket_of(h);
-    unlink_order(resolve(ticket));
-    release_ticket(ticket);
+    const u32 ticket = ticket_table_type::ticket_of(h);
+    unlink_order(tickets_.location(ticket));
+    tickets_.release(ticket);
     return true;
   }
 
-  // Same price and a lower quantity: reduce in place, keeping queue position.
-  // Otherwise cancel and re-add at the back of the new queue; the re-add may
-  // trade. The handle stays the same while the order rests; if the re-add
-  // fills in full or is rejected the handle is stale afterwards. Instrument
-  // and side come from the resting order. A handle that names no live order
-  // gives result::stale and changes nothing.
+  // Changes the price or size of the resting order `h`. Instrument and side
+  // come from the resting order.
+  //
+  // Keeping its place. Same price and a smaller size: the order is reduced in
+  // place and keeps its place in the queue. Same price and same size changes
+  // nothing. Any other change loses the place: the order is cancelled and
+  // added again at the back of the queue at the new price, and that re-add
+  // may trade.
+  //
+  // The handle. It stays the same while the order rests. If the re-add fills
+  // in full, or is rejected, the handle is dead afterwards. A rejected re-add
+  // made no fills. It can only be a re-add that crossed nothing, because after
+  // a fill the amend's own ticket and a freed order guarantee the rest.
+  //
+  // A handle that names no live order gives result::stale and changes
+  // nothing.
   template <class Fill>
     requires std::invocable<Fill&, u32, owner_id, u32, u32, u32>
   result amend(handle h, u32 new_price, u32 new_qty, Fill&& fill) noexcept {
     assert(new_price < levels_per_book);
     assert(new_qty >= 1);
-    if (!is_live(h)) [[unlikely]] {
+    if (!tickets_.is_live(h)) [[unlikely]] {
       return result{handle{}, 0, 0, false, true};
     }
-    const u32 idx = resolve(ticket_of(h));
+    const u32 idx = tickets_.location(ticket_table_type::ticket_of(h));
     order_type& o = orders_[idx];
-    const u32 book = o.level / levels_per_book;
-    const u32 instrument = book / 2;
-    const side s = static_cast<side>(book & 1U);
-    const u32 ladder = o.level - (book * levels_per_book);
-    const u32 current_price = ladder_index(s, ladder);
+    const u32 book = layout::book_of(o.level);
+    const u32 instrument = layout::instrument_of(book);
+    const side s = layout::side_of(book);
+    const u32 ladder = layout::ladder_of(o.level);
+    const u32 current_price = layout::ladder_index(s, ladder);
 
     const u32 current_qty = o.qty;
     if (new_price == current_price) {
@@ -198,25 +239,31 @@ class classic_engine {
                     time_in_force::rest, h);
   }
 
-  // Applies block[0..n) in order, each as the single-call add(), cancel() or
-  // amend() would; fill is add()'s. done(i, result) runs right after request i
-  // and before request i+1 is touched; a cancel reports a default handle and
-  // zero filled and remaining, and `stale` if the handle named no live order
-  // (an amend's result is amend()'s). Trusts its input: types, sides,
-  // instruments, prices and quantities are checked by assert only; handles
-  // are not trusted, and any 64-bit value is defined. Meanwhile it looks ahead
-  // along two paths for every request, whatever its type, so there is no
-  // branch on the type: the handle path (loc_ entry lookahead_table ahead,
-  // then its order lookahead_node ahead: where a cancel or amend finds its
-  // order) and the price path (the level for instrument, side and price
-  // lookahead_table ahead, then that level's tail order lookahead_node ahead:
-  // where an add, or an amend's re-add, links in). A path a request does not
-  // use touches a line that is already hot or is simply wasted; a cancel's or
-  // amend's instrument and side are only hints for the price path. The
-  // look-ahead indexes loc_ with the handle's ticket half, clamped to 0 when it
-  // was never issued.
+  // Applies block[0..n) strictly in order, each request as add(), cancel() or
+  // amend() would handle it. `fill` is add()'s.
+  //
+  // When results come out. done(i, result) runs right after request i and
+  // before request i+1 is touched, never at the end of the block, so the
+  // first request in a burst does not wait for the rest. A cancel reports a
+  // default handle and zero filled and remaining, with `stale` set if the
+  // handle named no live order. An amend's result is amend()'s.
+  //
+  // Look-ahead. While it works, it looks ahead in the block and asks the CPU
+  // to start loading what later requests will need, so their data has arrived
+  // when their turn comes. Policy::lookahead_table and lookahead_node set how
+  // far.
+  //
+  // What is trusted. The block is trusted, checked by assert only (off with
+  // NDEBUG): the type; for an add, the side, tif, instrument, price and
+  // quantity; for an amend, the price and quantity. With asserts off, a
+  // request of unknown type is skipped and done is not called for it. Handles
+  // are not trusted: any 64-bit value is safe. Safe is not authorised:
+  // whether the sender may touch that order is the gateway's job. A cancel's
+  // or amend's instrument and side are hints for the look-ahead only, and may
+  // hold any value.
   template <std::ranges::random_access_range R, class Fill, class Done>
-    requires std::same_as<std::ranges::range_value_t<R>, request> &&
+    requires std::ranges::sized_range<R> &&
+             std::same_as<std::ranges::range_value_t<R>, request> &&
              std::invocable<Fill&, u32, owner_id, u32, u32, u32> &&
              std::invocable<Done&, std::size_t, const result&>
   void process(R&& block, Fill&& fill, Done&& done) noexcept {
@@ -230,48 +277,70 @@ class classic_engine {
                       r.owner, fill, static_cast<time_in_force>(r.tif)));
           break;
         case request_type::cancel:
-          // Braced-init order: cancel() runs before done() sees the result.
           done(i, result{handle{}, 0, 0, false, !cancel(handle{r.handle})});
           break;
         case request_type::amend:
           done(i, amend(handle{r.handle}, r.price, r.qty, fill));
           break;
+        default:
+          assert(false && "unknown request type");
+          break;
       }
     };
-    // The level a request would rest at, clamped into range so a cancel's
-    // unused price and side still name a real level.
+    // Look-ahead follows both routes a request can take to its data, for
+    // every request whatever its type, so it needs no branch on the type. The
+    // route a request does not use costs a load of something already in
+    // cache, or one wasted load.
+    //  - By handle (cancel, amend): the ticket-table entry, then the order.
+    //  - By price (add, or an amend's re-add): the level's entry, then its
+    //    last order.
+    // Every index is forced into range, so a hint or handle holding any value
+    // stays safe.
+    //
+    // The level a request would rest at. A cancel's unused instrument, price
+    // and side still name a real level.
     const auto level_ahead = [&](const request& r) noexcept {
       const u32 price = r.price < levels_per_book ? r.price : 0U;
-      return own_level_index(r.instrument, static_cast<side>(r.side & 1U),
+      const u32 instrument =
+          r.instrument < instrument_count_ ? r.instrument : 0U;
+      return own_level_index(instrument, static_cast<side>(r.side & 1U),
                              price);
     };
-    // In range for any handle value, so every load below is too.
-    const auto ticket_ahead = [&](u64 h) noexcept {
-      const u32 t = static_cast<u32>(h);
-      return static_cast<std::size_t>(t) < fresh_tickets_ ? t : 0U;
-    };
+    // lookahead_table requests ahead: start loading the ticket-table entry
+    // and the level entry. It uses _mm_prefetch, not __builtin_prefetch,
+    // because the builtin compiled to nothing here.
     const auto table_ahead = [&](std::size_t j) noexcept {
       const request& r = first[static_cast<std::ptrdiff_t>(j)];
-      _mm_prefetch(reinterpret_cast<const char*>(&loc_[ticket_ahead(r.handle)]),
+      _mm_prefetch(tickets_.entry_address(tickets_.ticket_ahead(r.handle)),
                    _MM_HINT_T0);
       _mm_prefetch(reinterpret_cast<const char*>(&levels_[level_ahead(r)]),
                    _MM_HINT_T0);
     };
+    // lookahead_node requests ahead: the ticket-table entry has arrived by
+    // now, so read it to find the order, and start loading that order.
     const auto node_ahead = [&](std::size_t j) noexcept {
       const request& r = first[static_cast<std::ptrdiff_t>(j)];
-      const u32 idx = loc_[ticket_ahead(r.handle)].location;
-      // A dead ticket's entry is a free-list link; the prefetch is harmless.
-      _mm_prefetch(reinterpret_cast<const char*>(orders_.data()) +
-                       (static_cast<std::size_t>(idx) * sizeof(order_type)),
+      const u32 idx =
+          tickets_.raw_location(tickets_.ticket_ahead(r.handle));
+      // A dead ticket's entry holds a link, not a location, so this address
+      // may lie outside the pool. It is built as a plain number and never
+      // dereferenced.
+      _mm_prefetch(reinterpret_cast<const char*>(
+                       reinterpret_cast<std::uintptr_t>(orders_.data()) +
+                       (static_cast<std::size_t>(idx) * sizeof(order_type))),
                    _MM_HINT_T0);
-      // Price path: the level line arrived lookahead_table - lookahead_node
-      // requests ago. An empty level has no tail; order 0 stands in.
+      // By price: the level entry was requested lookahead_table -
+      // lookahead_node requests ago, so it has arrived. A level with no
+      // orders has no last order; order 0 stands in.
       const u32 tail = levels_[level_ahead(r)].tail;
       const u32 t = tail != nil ? tail : 0U;
-      _mm_prefetch(reinterpret_cast<const char*>(orders_.data()) +
-                       (static_cast<std::size_t>(t) * sizeof(order_type)),
+      _mm_prefetch(reinterpret_cast<const char*>(
+                       reinterpret_cast<std::uintptr_t>(orders_.data()) +
+                       (static_cast<std::size_t>(t) * sizeof(order_type))),
                    _MM_HINT_T0);
     };
+    // The main loop, then two shorter loops for the end of the block, where
+    // looking ahead would run past it.
     std::size_t i = 0;
     for (; i + lookahead_table < n; ++i) {
       table_ahead(i + lookahead_table);
@@ -287,134 +356,95 @@ class classic_engine {
     }
   }
 
+  // Lots resting across all books.
   [[nodiscard]] u64 resting_lots() const noexcept { return total_lots_; }
-  // Resting total at one price level. add() asserts the level will not
-  // overflow u32; check this first to avoid tripping it.
+  // Lots resting at one price level. add() asserts that the level will not
+  // overflow 32 bits, so check this first to avoid tripping it.
   [[nodiscard]] u64 level_total(u32 instrument, side s,
                                 u32 price) const noexcept {
     assert(instrument < instrument_count_);
     assert(price < levels_per_book);
     return own_level_total(instrument, s, price);
   }
-  // Orders ever taken fresh from the pool (the pool's high-water mark).
+  // How many orders have ever been taken from the never-used part of the
+  // pool.
   [[nodiscard]] std::size_t node_high_water() const noexcept { return fresh_; }
-  // Orders add() could still take: never touched, plus the free list.
+  // Orders an add could still take: never used, plus freed ones.
   [[nodiscard]] std::size_t free_nodes() const noexcept {
     return (node_capacity - fresh_) + free_count_;
   }
-  [[nodiscard]] std::size_t memory_bytes() const noexcept {
-    return (fresh_ * sizeof(order_type)) + (loc_.size() * sizeof(ticket_entry));
+  // Bytes of orders ever used, plus the whole ticket table. It counts what
+  // was used, not what is in use now, because the pools are allocated and
+  // zeroed up front. It leaves out the level table and the occupancy bitmap.
+  [[nodiscard]] std::size_t high_water_bytes() const noexcept {
+    return (fresh_ * sizeof(order_type)) + tickets_.bytes();
   }
 
  private:
-  static constexpr u32 bits_per_word = std::numeric_limits<u64>::digits;
-  // occ_'s per-book word count, a compile-time bound for best_level()'s loop.
-  static constexpr u32 words_per_book =
-      (levels_per_book + bits_per_word - 1) / bits_per_word;
+  using layout = detail::book_layout<levels_per_book>;
+  using ticket_table_type =
+      detail::ticket_table<max_live_orders, generation_bits>;
   static constexpr u32 nil = std::numeric_limits<u32>::max();
 
-  // One 32-byte line per order. With a u32 owner there are 8 spare bytes.
+  // One order: 32 bytes, aligned to 32, so it never straddles a cache line
+  // and a fill reads one line. `level` is the level it rests in; next and prev
+  // link it to its neighbours there. With a u32 owner, 8 bytes are spare.
   struct alignas(32) order_type {
     u32 next, prev, qty, level;
     u32 ticket;
     owner_id owner;
   };
 
-  // As rt16_engine's: a live ticket's location is the order's pool index (top
-  // bit clear); a free ticket's is free_bit | the next free ticket.
-  struct ticket_entry {
-    u32 location;
-    u32 gen;
-  };
-  static constexpr u32 free_bit = u32{1} << 31;
-  static constexpr u32 link_mask = free_bit - 1;
-  static constexpr u32 list_end = link_mask;
-  static constexpr u32 gen_max =
-      generation_bits >= 32 ? std::numeric_limits<u32>::max()
-                            : (u32{1} << generation_bits) - 1;
   static_assert(sizeof(order_type) == 32 && alignof(order_type) == 32,
                 "classic_engine: order must be exactly 32 bytes");
 
-  // 16 bytes (as rt16_engine's level entry), so a level never straddles a line.
+  // One price level: its first and last order, and the lots resting there.
+  // 16 bytes aligned to 16 (as rt16_engine's level entry), so a level never
+  // straddles a cache line.
   struct alignas(16) level_entry {
     u32 head = nil, tail = nil, total = 0;
   };
 
-  // Price to ladder index and back. Sell: ladder == price. Buy: ladder ==
-  // levels_per_book - 1 - price. The mapping is its own inverse.
-  [[nodiscard]] static constexpr u32 ladder_index(side s, u32 x) noexcept {
-    return s == side::sell ? x : levels_per_book - 1 - x;
-  }
-  [[nodiscard]] static constexpr side opposite(side s) noexcept {
-    return s == side::buy ? side::sell : side::buy;
-  }
   [[nodiscard]] u32 own_level_index(u32 instrument, side s,
                                     u32 price) const noexcept {
-    return (((instrument * 2) + static_cast<u32>(s)) * levels_per_book) +
-           ladder_index(s, price);
+    return layout::level_index(layout::book_index(instrument, s),
+                               layout::ladder_index(s, price));
   }
   [[nodiscard]] u32 own_level_total(u32 instrument, side s,
                                     u32 price) const noexcept {
     return levels_[own_level_index(instrument, s, price)].total;
   }
 
+  // Decides whether an add that is going to trade must be refused for lack of
+  // a ticket. It is asked only when no ticket can be handed out now. `level`
+  // is the best level on the opposite side, the one the add trades with
+  // first. Returns true to refuse.
+  //
+  // How it decides. The trade starts with the first resting order at that
+  // level. If the add is no larger than that order, it fills inside it or
+  // exactly fills it, and rests nothing, so it needs no ticket (a 100-lot add
+  // against a 100-lot order is done in one fill). If it is larger, that order
+  // fills whole and its ticket is freed, and the remainder can take it, unless
+  // that ticket has used every generation. Only then is the add refused.
+  //
+  // This is cautious on purpose: a later order in the sweep might free a
+  // usable ticket, or the sweep might leave no remainder at all.
+  [[nodiscard, gnu::noinline]] bool refuse_for_ticket(
+      u32 level, u32 qty) noexcept {
+    if (tickets_.can_alloc()) {
+      return false;
+    }
+    const order_type& o = orders_[levels_[level].head];
+    return qty > o.qty && !tickets_.reusable(o.ticket);
+  }
+
+  // Is there an order to take, either a freed one or one never used?
   [[nodiscard]] bool can_add_order() const noexcept {
     return free_head_ != nil || fresh_ < node_capacity;
   }
 
-  [[nodiscard]] static u32 ticket_of(handle h) noexcept {
-    return static_cast<u32>(h.value());
-  }
-  [[nodiscard]] static u32 gen_of(handle h) noexcept {
-    return static_cast<u32>(h.value() >> 32);
-  }
-
-  // Free tickets are chained through loc_: a free ticket's entry holds the
-  // next free one, a live ticket's holds its order's pool index. Takes the
-  // newest free ticket (LIFO) and bumps its generation; one whose generation
-  // would pass gen_max is retired (off the list for good) and the next tried.
-  // Then a never-used ticket, generation 1. False if there is none.
-  [[nodiscard]] bool alloc_ticket(u32& ticket, u32& gen) noexcept {
-    while (ticket_free_head_ != list_end) [[likely]] {
-      const u32 t = ticket_free_head_;
-      // Two 4-byte loads, not one 8-byte copy: release_ticket() just stored
-      // 4 bytes here, and an 8-byte load cannot store-forward from that.
-      const ticket_entry& e = loc_[t];
-      const u32 link = e.location;
-      const u32 last_gen = e.gen;
-      ticket_free_head_ = link & link_mask;
-      if (last_gen < gen_max) [[likely]] {
-        loc_[t].gen = last_gen + 1;
-        ticket = t;
-        gen = last_gen + 1;
-        return true;
-      }
-    }
-    if (fresh_tickets_ < max_live_orders) {
-      const u32 t = static_cast<u32>(fresh_tickets_++);
-      loc_[t].gen = 1;
-      ticket = t;
-      gen = 1;
-      return true;
-    }
-    return false;
-  }
-  // A blind store: the generation is left alone.
-  void release_ticket(u32 ticket) noexcept {
-    loc_[ticket].location = free_bit | ticket_free_head_;
-    ticket_free_head_ = ticket;
-  }
-  // Does h name a live order? Issued, not on the free list, same generation.
-  [[nodiscard]] bool is_live(handle h) const noexcept {
-    const u32 t = ticket_of(h);
-    if (static_cast<std::size_t>(t) >= fresh_tickets_) [[unlikely]] {
-      return false;
-    }
-    const ticket_entry& e = loc_[t];  // fields read as 4 bytes each
-    const u32 location = e.location;
-    const u32 gen = e.gen;
-    return (location & free_bit) == 0 && gen == gen_of(h);
-  }
+  // Takes an order: the most recently freed one, else one never used. The
+  // caller has checked that one exists.
   [[nodiscard]] u32 alloc_order() noexcept {
     if (free_head_ != nil) [[likely]] {
       const u32 i = free_head_;
@@ -431,38 +461,9 @@ class classic_engine {
     ++free_count_;
   }
 
-  [[nodiscard]] u32 resolve(u32 ticket) const noexcept {
-    const u32 idx = loc_[static_cast<std::size_t>(ticket)].location;
-    assert((idx & free_bit) == 0);
-    return idx;
-  }
-
-  void set_occ(u32 level_index) noexcept {
-    const u32 book = level_index / levels_per_book;
-    const u32 local = level_index % levels_per_book;
-    occ_[(static_cast<std::size_t>(book) * words_per_book) +
-         (local / bits_per_word)] |= u64{1} << (local % bits_per_word);
-  }
-  void clear_occ(u32 level_index) noexcept {
-    const u32 book = level_index / levels_per_book;
-    const u32 local = level_index % levels_per_book;
-    occ_[(static_cast<std::size_t>(book) * words_per_book) +
-         (local / bits_per_word)] &= ~(u64{1} << (local % bits_per_word));
-  }
-  [[nodiscard, gnu::always_inline]] u32 best_level(u32 book) const noexcept {
-    const u32 base = book * words_per_book;
-    for (u32 w = 0; w < words_per_book; ++w) {
-      const u64 word = occ_[base + w];
-      if (word != 0) {
-        return (book * levels_per_book) + (w * bits_per_word) +
-               static_cast<u32>(std::countr_zero(word));
-      }
-    }
-    return nil;
-  }
-
-  // Removes the live order at `idx` from its level and frees it. The caller
-  // decides what happens to the ticket.
+  // Takes the live order at pool position `idx` out of its level and frees
+  // it. Also clears the level's occupancy bit if the level is now empty. The
+  // caller decides what happens to the order's ticket.
   void unlink_order(u32 idx) noexcept {
     const order_type& o = orders_[idx];
     level_entry& level = levels_[o.level];
@@ -479,29 +480,34 @@ class classic_engine {
       level.tail = o.prev;
     }
     if (level.head == nil) {
-      clear_occ(o.level);
+      occ_.clear(o.level);
     }
     free_order(idx);
   }
 
-  // Rests `qty` at `level_index` (book * levels_per_book + ladder), or
-  // returns ok == false having changed nothing live. `reuse` is the handle to
-  // keep (amend) or default for a new ticket.
+  // Rests `qty` lots at the back of the level `level_index` (its book number *
+  // levels_per_book + its ladder position). Returns ok == false, having
+  // changed nothing live, if there is no room.
+  //
+  // `reuse` is the handle to keep when an amend re-adds an order (its ticket
+  // and generation stay), or the default handle to get a new ticket.
+  //
+  // The input must pass the checks add() asserts.
   struct rest_outcome {
     handle h;
     bool ok;
   };
   [[nodiscard]] rest_outcome rest_order(u32 level_index, u32 qty,
                                         owner_id owner, handle reuse) noexcept {
-    // Check capacity before changing anything, so a reject leaves no trace.
-    // (Allocating a ticket may retire exhausted ones; that is not live state.)
+    // Check for room before changing anything, so a refusal leaves no trace.
+    // (Handing out a ticket may retire used-up ones; that is not live state.)
     if (!can_add_order()) [[unlikely]] {
       return {handle{}, false};
     }
-    u32 ticket = ticket_of(reuse);
-    u32 gen = gen_of(reuse);
+    u32 ticket = ticket_table_type::ticket_of(reuse);
+    u32 gen = ticket_table_type::gen_of(reuse);
     if (reuse == handle{}) {
-      if (!alloc_ticket(ticket, gen)) [[unlikely]] {
+      if (!tickets_.alloc(ticket, gen)) [[unlikely]] {
         return {handle{}, false};
       }
     }
@@ -521,16 +527,18 @@ class classic_engine {
       orders_[tail].next = idx;
     } else {
       level.head = idx;
-      set_occ(level_index);
+      occ_.set(level_index);
     }
     level.tail = idx;
-    loc_[ticket].location = idx;
-    return {handle{(static_cast<u64>(gen) << 32) | ticket}, true};
+    tickets_.set_location(ticket, idx);
+    return {ticket_table_type::make(ticket, gen), true};
   }
 
-  // Fills up to qty lots from `book`, price-time priority, stopping past
-  // `limit_ladder`, and releases the ticket of each order filled in full.
-  // Returns the quantity filled.
+  // Trades up to `qty` lots against `book`, best price first and oldest
+  // first, and stops at the first level worse than `limit_ladder` (a ladder
+  // position, see book_layout). Calls fill for each resting order traded and
+  // frees the ticket of each order that filled whole. Returns the quantity
+  // traded.
   // clang-format off
   template <class Fill>
     requires std::invocable<Fill&, u32, owner_id, u32, u32, u32>
@@ -538,15 +546,15 @@ class classic_engine {
   u32 match(u32 book, u32 qty, u32 limit_ladder, Fill&& fill) noexcept {
     // clang-format on
     assert(book < instrument_count_ * 2);
-    const side book_side = static_cast<side>(book & 1U);
-    const u32 book_base = book * levels_per_book;
+    const side book_side = layout::side_of(book);
+    const u32 book_base = layout::book_base(book);
     u32 remaining = qty;
     while (remaining != 0) {
-      const u32 g = best_level(book);
+      const u32 g = occ_.best_level(book);
       if (g == nil || (g - book_base) > limit_ladder) {
         break;
       }
-      const u32 price = ladder_index(book_side, g - book_base);
+      const u32 price = layout::ladder_index(book_side, g - book_base);
       level_entry& level = levels_[g];
       u32 n = level.head;
       do {
@@ -561,7 +569,7 @@ class classic_engine {
           o.qty = q - taken;
           break;
         }
-        release_ticket(o.ticket);
+        tickets_.release(o.ticket);
         const u32 next = o.next;
         free_order(n);
         n = next;
@@ -571,68 +579,99 @@ class classic_engine {
         orders_[n].prev = nil;
       } else {
         level.tail = nil;
-        clear_occ(g);
+        occ_.clear(g);
       }
     }
     return qty - remaining;
   }
 
-  // add() and amend()'s re-add. `reuse` is amend's handle, or default. If the
-  // order ends up not resting, a reused ticket is released here (so the old
-  // handle is stale).
+  // The work of add() and of amend()'s re-add. `reuse` is the amended order's
+  // handle, or the default handle for a plain add. If a reused order ends up
+  // not resting, its ticket is freed here, so the old handle is dead.
+  //
+  // Forced inline. GCC inlines this into add() and amend() or not depending
+  // on small changes elsewhere in the function. When it did not, every add in
+  // the classic engine took about 6 ns longer (a call, and the result
+  // returned through memory).
   template <class Fill>
-  result add_impl(u32 instrument, side s, u32 price, u32 qty, owner_id owner,
+  [[gnu::always_inline]] result add_impl(u32 instrument, side s, u32 price, u32 qty, owner_id owner,
                   Fill&& fill, time_in_force tif, handle reuse) noexcept {
     assert(instrument < instrument_count_);
+    assert(s == side::buy || s == side::sell);
+    assert(tif == time_in_force::rest ||
+           tif == time_in_force::immediate_or_cancel);
     assert(price < levels_per_book);
     assert(qty >= 1);
     assert(tif == time_in_force::immediate_or_cancel ||
            qty <= std::numeric_limits<u32>::max() -
                       own_level_total(instrument, s, price));
-    const u32 own_book = (instrument * 2) + static_cast<u32>(s);
+    const u32 own_book = layout::book_index(instrument, s);
     const side opp_side = opposite(s);
-    const u32 opp_book = (instrument * 2) + static_cast<u32>(opp_side);
-    const u32 limit = ladder_index(opp_side, price);
-    // One occupancy-bitmap read skips match() when nothing opposite is at or
-    // better than the limit.
-    const u32 best_opp = best_level(opp_book);
+    const u32 opp_book = layout::book_index(instrument, opp_side);
+    const u32 limit = layout::ladder_index(opp_side, price);
+    // Does the order cross the book, so that it can trade at once? One look at
+    // the occupancy bitmap answers it, and an order that does not cross never
+    // enters the matching code. The best opposite level, less its book's first
+    // level, is a ladder position, where 0 is the best price. `limit` is this
+    // order's price on the same ladder, so any level at or below it trades,
+    // whichever side this order is on. Example with 128 levels: a sell at 50
+    // against bids (ladder position = 127 - price) has limit 77. A bid at 52
+    // is position 75 and trades. A bid at 49 is position 78 and does not.
+    const u32 best_opp = occ_.best_level(opp_book);
     u32 filled = 0;
-    if (best_opp != nil && (best_opp - (opp_book * levels_per_book)) <= limit) {
+    if (best_opp != nil && (best_opp - layout::book_base(opp_book)) <= limit) {
+      // A refusal must come before the first fill, because a trade cannot be
+      // undone. A trade that leaves a remainder has freed an order, so only a
+      // ticket can be missing. A new resting order is refused for that only
+      // if no ticket can be handed out now (a full table is not enough: the
+      // trade frees tickets) and the first order to be filled, whose ticket
+      // the trade frees first, cannot supply one either.
+      // While a never-used ticket remains there is nothing to check, and that
+      // test is one compare. The full check is kept out of line so that it
+      // adds no code to this function: inlined here, it made every add in
+      // the classic engine about 6 ns slower.
+      if (tif == time_in_force::rest && reuse == handle{} &&
+          !tickets_.has_fresh() && refuse_for_ticket(best_opp, qty))
+          [[unlikely]] {
+        return result{handle{}, 0, qty, true};
+      }
       filled = match(opp_book, qty, limit, fill);
     }
     const u32 remaining = qty - filled;
     handle resting{};
     bool rejected = false;
     if (remaining != 0 && tif == time_in_force::rest) {
-      const u32 own_ladder = ladder_index(s, price);
-      const rest_outcome out =
-          rest_order((own_book * levels_per_book) + own_ladder, remaining,
-                     owner, reuse);
+      const u32 own_ladder = layout::ladder_index(s, price);
+      const rest_outcome out = rest_order(
+          layout::level_index(own_book, own_ladder), remaining, owner, reuse);
+      // After a fill, resting the remainder cannot fail: the trade freed an
+      // order, and a ticket was checked above (or the order's own is reused).
+      assert(out.ok || filled == 0);
       if (out.ok) {
         resting = out.h;
       } else {
         rejected = true;
+        // The amended order no longer rests, so its old handle must die.
         if (reuse != handle{}) {
-          release_ticket(ticket_of(reuse));
+          tickets_.release(ticket_table_type::ticket_of(reuse));
         }
       }
     } else if (reuse != handle{}) {
-      release_ticket(ticket_of(reuse));
+      // Filled in full, or immediate_or_cancel: the old handle must die.
+      tickets_.release(ticket_table_type::ticket_of(reuse));
     }
     return result{resting, filled, remaining, rejected};
   }
 
-  std::pmr::vector<order_type> orders_;
-  std::pmr::vector<ticket_entry> loc_;  // ticket -> order index + generation
-  std::vector<level_entry> levels_;
-  std::vector<u64> occ_;
-  u32 free_head_ = nil;
-  std::size_t free_count_ = 0;  // orders chained from free_head_
-  std::size_t fresh_ = 0;
-  u32 ticket_free_head_ = list_end;
-  std::size_t fresh_tickets_ = 0;
+  std::pmr::vector<order_type> orders_;  // the pool of orders
+  ticket_table_type tickets_;  // ticket -> order's pool position + generation
+  std::vector<level_entry> levels_;  // every level of every book
+  detail::occupancy<levels_per_book> occ_;
+  u32 free_head_ = nil;  // the most recently freed order (chained by next)
+  std::size_t free_count_ = 0;  // how many orders are on that chain
+  std::size_t fresh_ = 0;  // orders taken from the never-used part so far
   u32 instrument_count_;
-  u64 total_lots_ = 0;
+  u64 total_lots_ = 0;  // lots resting across all books
 };
 
 }  // namespace lob

@@ -1,5 +1,7 @@
 # Mull mutation-testing config, read by mull-runner from the cwd (see
-# scripts/mutate_header.sh). Restricts mutants to the header under test, not the
-# fuzz test harness or anything FetchContent pulled in.
+# scripts/mutate_header.sh). Restricts mutants to the headers under test, not
+# the fuzz test harness or anything FetchContent pulled in.
 includePaths:
   - "include/lob/rt16_engine\\.hpp$"
+  - "include/lob/ticket_table\\.hpp$"
+  - "include/lob/book_layout\\.hpp$"

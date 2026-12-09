@@ -20,9 +20,9 @@
 // generated workload through lob::rt16_engine<> (default config == "rt16td":
 // tail cache + ticket table + deferred merging) twice -- once plainly, once
 // driving it through process() in blocks of mixed sizes, which must not change
-// the result -- and through four other configs: three that each flip one knob off (or, for
-// merge_delay, to immediate merging) -- tail_cache=false, merge=false and
-// merge_delay=0 -- and one, WideBook,
+// the result -- and through four other configs: three that vary a tuning
+// value -- merge_delay=1, merge_delay=64 and the shortest look-ahead -- and
+// one, WideBook,
 // with levels_per_book = 200 (not a multiple of 64, and more than the two
 // occupancy words 128 needs), proving the header's occupancy bitmap
 // genuinely works for any levels_per_book rather than only the default's
@@ -61,18 +61,19 @@ struct Default : lob::rt16_default_policy {
   static constexpr std::size_t node_capacity = kCheckNodeCapacity;
   static constexpr std::size_t max_live_orders = kCheckMaxLiveOrders;
 };
-struct NoTailCache : lob::rt16_default_policy {
-  static constexpr bool tail_cache = false;
+struct MergeDelay1 : lob::rt16_default_policy {
+  static constexpr std::uint32_t merge_delay = 1;
   static constexpr std::size_t node_capacity = kCheckNodeCapacity;
   static constexpr std::size_t max_live_orders = kCheckMaxLiveOrders;
 };
-struct MergeOff : lob::rt16_default_policy {
-  static constexpr bool merge = false;
+struct MergeDelay64 : lob::rt16_default_policy {
+  static constexpr std::uint32_t merge_delay = 64;
   static constexpr std::size_t node_capacity = kCheckNodeCapacity;
   static constexpr std::size_t max_live_orders = kCheckMaxLiveOrders;
 };
-struct ImmediateMerge : lob::rt16_default_policy {
-  static constexpr std::uint32_t merge_delay = 0;
+struct TinyLookahead : lob::rt16_default_policy {
+  static constexpr std::uint32_t lookahead_table = 2;
+  static constexpr std::uint32_t lookahead_node = 1;
   static constexpr std::size_t node_capacity = kCheckNodeCapacity;
   static constexpr std::size_t max_live_orders = kCheckMaxLiveOrders;
 };
@@ -232,9 +233,9 @@ int main() {
         return ok;
       };
       allOk &= both(Default{}, "default (rt16td)");
-      allOk &= both(NoTailCache{}, "tail_cache=false");
-      allOk &= both(MergeOff{}, "merge=false");
-      allOk &= both(ImmediateMerge{}, "merge_delay=0");
+      allOk &= both(MergeDelay1{}, "merge_delay=1");
+      allOk &= both(MergeDelay64{}, "merge_delay=64");
+      allOk &= both(TinyLookahead{}, "lookahead 2/1");
       allOk &= both(WideBook{}, "levels_per_book=200");
     }
   }

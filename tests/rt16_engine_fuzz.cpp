@@ -6,18 +6,18 @@
 // observable behaviour (fill sequences including leaves, filled/remaining,
 // rejection, resting lots). Header + stdlib + FuzzTest/GoogleTest only.
 //
-// ponytail: no structural invariant walker over the book's nodes -- the
+// There is no structural invariant walker over the book's nodes: the
 // end-of-input drain (cancel everything, then an immediate_or_cancel probe at
 // the most aggressive price on each side) is what surfaces latent
 // corruption.
-// ponytail: one fixed op mix (adds four times as likely as each other op) in
-// place of the old per-input mix. Uniform kinds never built a queue long
+// One fixed op mix (adds four times as likely as each other op) stands in
+// for the old per-input mix. Uniform kinds never built a queue long
 // enough to merge: coverage showed merge_node unexecuted.
 //
 // Build & run: see CMakeLists.txt and scripts/test_header.sh. In short:
 //   cmake -S . -B build -G Ninja -DFUZZTEST_FUZZING_MODE=on
 //   cmake --build build --target rt16_engine_fuzz_test
-//   build/rt16_engine_fuzz_test --fuzz_for=30s   # all 7 FUZZ_TESTs below
+//   build/rt16_engine_fuzz_test --fuzz_for=30s   # all 9 FUZZ_TESTs below
 //   build/rt16_engine_fuzz_test                  # unit-test mode: brief, no
 //                                                 # sanitizer/coverage instr.
 #include <algorithm>
@@ -52,15 +52,37 @@ struct cfg_default : lob::rt16_default_policy {
   static constexpr std::size_t node_capacity = 8;
   static constexpr std::size_t max_live_orders = 96;
 };
-struct cfg_no_tail_cache : lob::rt16_default_policy {
-  static constexpr bool tail_cache = false;
+// A merge runs on the very next cancel or amend after it is scheduled.
+struct cfg_merge_delay1 : lob::rt16_default_policy {
+  static constexpr std::uint32_t merge_delay = 1;
   static constexpr std::size_t node_capacity = 32;
   static constexpr std::size_t max_live_orders = 512;
 };
-struct cfg_no_merge : lob::rt16_default_policy {
-  static constexpr bool merge = false;
+// A long ring: merges wait 64 cancels, so many are pending at once and most
+// find their node changed (or dropped) by the time they are due.
+struct cfg_merge_delay64 : lob::rt16_default_policy {
+  static constexpr std::uint32_t merge_delay = 64;
   static constexpr std::size_t node_capacity = 128;
   static constexpr std::size_t max_live_orders = 512;
+};
+// 1-bit generations and a tiny ticket table: every ticket serves one order and
+// is then retired, so a sweep whose first order has a retired ticket (the
+// marketable-add reject) is common.
+struct cfg_gen1 : lob::rt16_default_policy {
+  static constexpr std::size_t node_capacity = 4;
+  static constexpr std::size_t max_live_orders = 12;
+  static constexpr std::uint32_t generation_bits = 1;
+};
+// A small ticket table with 2-bit generations (a ticket is handed out 3
+// times) and a node pool much larger than the table. Tickets run out while
+// freed ones can still be reused, so a marketable add meets both states: no
+// ticket usable at all, and every ticket issued once but a reusable one on the
+// free list. cfg_gen1 never reaches the second state (nothing is reusable) and
+// the larger configs never run out of fresh tickets.
+struct cfg_gen2_small : lob::rt16_default_policy {
+  static constexpr std::size_t node_capacity = 32;
+  static constexpr std::size_t max_live_orders = 12;
+  static constexpr std::uint32_t generation_bits = 2;
 };
 // 3-bit generations: a ticket is handed out 7 times and then retired, so a
 // long run wraps every ticket, retires them one by one, and finally runs the
@@ -70,10 +92,13 @@ struct cfg_gen3 : lob::rt16_default_policy {
   static constexpr std::size_t max_live_orders = 256;
   static constexpr std::uint32_t generation_bits = 3;
 };
-struct cfg_merge_delay0 : lob::rt16_default_policy {
-  static constexpr std::uint32_t merge_delay = 0;
-  static constexpr std::size_t node_capacity = 32;
-  static constexpr std::size_t max_live_orders = 512;
+// Shortest look-ahead the policy allows: process() prefetches one request
+// ahead for the node and two for the table entry.
+struct cfg_tiny_lookahead : lob::rt16_default_policy {
+  static constexpr std::uint32_t lookahead_table = 2;
+  static constexpr std::uint32_t lookahead_node = 1;
+  static constexpr std::size_t node_capacity = 16;
+  static constexpr std::size_t max_live_orders = 128;
 };
 struct cfg_small_levels : lob::rt16_default_policy {
   static constexpr std::uint32_t levels_per_book = 3;
@@ -394,6 +419,29 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
     }
   };
 
+  // The first resting order an add of this side at this price would fill (the
+  // front of the best crossing opposite level), or null if it trades with
+  // nothing.
+  const auto model_first = [&](std::uint32_t instrument, std::uint8_t side,
+                               std::uint32_t price) -> const model_order* {
+    if (side == k_buy) {
+      for (std::uint32_t pp = 0; pp <= price && pp < levels; ++pp) {
+        const auto& dq = model[instrument][k_sell][pp];
+        if (!dq.empty()) {
+          return &dq.front();
+        }
+      }
+    } else {
+      for (std::uint32_t pp = levels; pp-- > price;) {
+        const auto& dq = model[instrument][k_buy][pp];
+        if (!dq.empty()) {
+          return &dq.front();
+        }
+      }
+    }
+    return nullptr;
+  };
+
   // Reference add(): crosses the opposite side first (buy consumes sell
   // prices 0..price ascending; sell consumes buy prices levels-1..price
   // descending -- the best opposite price first either way), then rests any
@@ -544,7 +592,7 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
   // Everything a refused request must leave alone.
   const auto snapshot = [&]() {
     std::vector<std::uint64_t> s{book.resting_lots(), book.free_nodes(),
-                                 book.node_high_water(), book.memory_bytes()};
+                                 book.node_high_water(), book.high_water_bytes()};
     for (std::uint32_t i = 0; i < instrument_count; ++i) {
       for (const std::uint8_t sd : {k_buy, k_sell}) {
         for (std::uint32_t p = 0; p < levels; ++p) {
@@ -553,6 +601,29 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
       }
     }
     return s;
+  };
+
+  // The instrument a cancel or amend carries as its look-ahead hint. The
+  // engine never trusts it, so it may be anything: `valid` (what a careful
+  // client sends) one time in six; otherwise just past the end (exactly the
+  // instrument count, then count + 1), or a huge value. With 3 instruments,
+  // 3 is the first value out of range, and a clamp that lets it through
+  // would read a level that does not exist.
+  const auto hint_instrument = [&](std::uint32_t salt, std::uint32_t valid) {
+    switch (salt % 6U) {
+      case 1:
+        return static_cast<std::uint32_t>(instrument_count);
+      case 2:
+        return static_cast<std::uint32_t>(instrument_count) + 1U;
+      case 3:
+        return 0xFFFFFFFFU;
+      case 4:
+        return 0x80000000U;
+      case 5:
+        return static_cast<std::uint32_t>(instrument_count) + salt;
+      default:
+        return valid;
+    }
   };
 
   // What the model says request i of a block must do.
@@ -639,13 +710,14 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
         const std::uint64_t h = forge_handle(*st);
         e.kind = st->amend ? request_kind::amend : request_kind::cancel;
         e.stale = true;
-        // Instrument, side and price are look-ahead hints and caller
-        // preconditions: valid. Only the handle is forged.
+        // Instrument, side and price are look-ahead hints, never trusted
+        // (the instrument is often out of range). The handle is forged.
         reqs.push_back(
             {.handle = h,
              .owner = 0,
              .reserved0 = 0,
-             .instrument = st->ref_sel % instrument_count,
+             .instrument = hint_instrument(st->ref_sel >> 5U,
+                                           st->ref_sel % instrument_count),
              .price = st->amend ? cluster_price(st->price_sel)
                                 : static_cast<std::uint32_t>(st->price_sel),
              .qty = st->amend ? 1U + (st->qty_sel % k_qty_up_jitter) : 0U,
@@ -676,7 +748,7 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
               {.handle = entry.h,
                .owner = 0,
                .reserved0 = 0,
-               .instrument = entry.instrument,
+               .instrument = hint_instrument(entry.id, entry.instrument),
                // A cancel's price and side are unused; give them junk (mostly
                // out of range) so process()'s look-ahead clamp is exercised.
                .price = entry.id * 2654435761U,
@@ -756,7 +828,8 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
               {.handle = entry.h,
                .owner = 0,
                .reserved0 = 0,
-               .instrument = (entry.instrument + 1U) % instrument_count,
+               .instrument = hint_instrument(
+                   entry.id >> 2U, (entry.instrument + 1U) % instrument_count),
                .price = new_price,
                .qty = new_qty,
                .type = static_cast<std::uint8_t>(lob::request_type::amend),
@@ -829,6 +902,22 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
             qty <= k_u32_max - book.level_total(
                                    inst, static_cast<side_t>(side_u8), price)) {
           std::vector<fill_t> actual_fills;
+          const model_order* first = model_first(inst, side_u8, price);
+          const bool crosses = first != nullptr;
+          const bool no_ticket = t_capacity() == 0;
+          // The rule: a resting order that trades is refused iff no ticket is
+          // usable now, it is larger than the first order it meets (an equal
+          // order fills it exactly and rests nothing), and that first
+          // order's ticket is at its last generation (a full table alone is
+          // not enough).
+          const bool must_reject =
+              !ioc && crosses && no_ticket && qty > first->qty &&
+              t_gen[static_cast<std::uint32_t>(first->h)] >= k_gen_max;
+          // A reject changes nothing, whatever the engine did on the way.
+          std::vector<std::uint64_t> before;
+          if (no_ticket || book.free_nodes() == 0) {
+            before = snapshot();
+          }
           const auto res = book.add(
               inst, static_cast<side_t>(side_u8), price, qty, id32,
               [&](std::uint32_t rticket, std::uint32_t rowner,
@@ -843,26 +932,40 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
               << " add() rejected an immediate_or_cancel order, which never "
                  "rests";
           ASSERT_FALSE(res.stale) << "op " << r << " add() reported stale";
-          auto [ref_fills, ref_filled, ref_remaining, ref_resting, ref_h] =
-              ref_add(inst, side_u8, price, qty, id32, ioc || res.rejected, 0);
-          // A reject must be justified: no ticket the model can hand out, or
-          // the node pool never had a fresh node left. Catches an engine that
-          // rejects while it has room.
-          if (res.rejected) {
-            ASSERT_TRUE(t_capacity() == 0 || book.free_nodes() == 0)
-                << "op " << r << " add() rejected with room left";
+          if (crosses) {
+            ASSERT_EQ(res.rejected, must_reject)
+                << "op " << r << " add() marketable order: reject rule";
           }
-          ASSERT_EQ(res.filled, ref_filled) << "op " << r << " add() filled";
-          ASSERT_EQ(res.remaining, ref_remaining)
-              << "op " << r << " add() remaining";
-          ASSERT_EQ(actual_fills, ref_fills)
-              << "op " << r << " add() fill sequence";
-          ASSERT_EQ(res.resting.value(), ref_h)
-              << "op " << r << " add() handle (ticket and generation)";
-          if (ref_resting) {
-            live.push_back({id32, inst, side_u8, price, ref_h});
-          } else {
+          if (res.rejected) {
+            // Atomic: no fills, the whole quantity left, nothing changed. The
+            // model is not touched (ref_add would trade).
+            ASSERT_EQ(res.filled, 0U) << "op " << r << " rejected add filled";
+            ASSERT_EQ(res.remaining, qty) << "op " << r << " rejected add";
+            ASSERT_EQ(res.resting, handle_t{});
+            ASSERT_TRUE(actual_fills.empty())
+                << "op " << r << " rejected add called fill";
+            ASSERT_EQ(snapshot(), before)
+                << "op " << r << " a rejected add changed the engine";
+            // A passive order is rejected only for want of a ticket or node
+            // (a marketable one is covered by the rule above).
+            ASSERT_TRUE(crosses || no_ticket || book.free_nodes() == 0)
+                << "op " << r << " add() rejected with room left";
             free_ids.push_back(id32);
+          } else {
+            auto [ref_fills, ref_filled, ref_remaining, ref_resting, ref_h] =
+                ref_add(inst, side_u8, price, qty, id32, ioc, 0);
+            ASSERT_EQ(res.filled, ref_filled) << "op " << r << " add() filled";
+            ASSERT_EQ(res.remaining, ref_remaining)
+                << "op " << r << " add() remaining";
+            ASSERT_EQ(actual_fills, ref_fills)
+                << "op " << r << " add() fill sequence";
+            ASSERT_EQ(res.resting.value(), ref_h)
+                << "op " << r << " add() handle (ticket and generation)";
+            if (ref_resting) {
+              live.push_back({id32, inst, side_u8, price, ref_h});
+            } else {
+              free_ids.push_back(id32);
+            }
           }
         } else {
           free_ids.push_back(id32);
@@ -947,6 +1050,10 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
             });
         ASSERT_FALSE(res.stale)
             << "op " << r << " amend() of a live handle was refused";
+        // A reject never follows a fill: after one, the amend's own ticket
+        // and a node the match freed guarantee the rest.
+        ASSERT_TRUE(!res.rejected || (res.filled == 0 && actual_fills.empty()))
+            << "op " << r << " amend() rejected after a fill";
         std::vector<fill_t> ref_fills;
         std::uint32_t ref_filled = 0;
         std::uint32_t ref_remaining = new_qty;
@@ -1053,7 +1160,7 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
 
 // NOLINTNEXTLINE(cppcoreguidelines-macro-usage): wires run_ops<Policy> (the
 // template helper) to its own free function and FUZZ_TEST, once per config;
-// the alternative is seven near-identical copy-pasted blocks.
+// the alternative is nine near-identical copy-pasted blocks.
 #define RT16_ENGINE_FUZZ_TEST(ConfigType, Name)                     \
   void Name(std::uint32_t instrument_count_sel, bool reverse_drain, \
             const std::vector<op>& ops) {                           \
@@ -1064,10 +1171,12 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
                    fuzztest::Arbitrary<bool>(), ops_domain())
 
 RT16_ENGINE_FUZZ_TEST(cfg_default, run_default);
-RT16_ENGINE_FUZZ_TEST(cfg_no_tail_cache, run_no_tail_cache);
-RT16_ENGINE_FUZZ_TEST(cfg_no_merge, run_no_merge);
+RT16_ENGINE_FUZZ_TEST(cfg_merge_delay1, run_merge_delay1);
+RT16_ENGINE_FUZZ_TEST(cfg_merge_delay64, run_merge_delay64);
 RT16_ENGINE_FUZZ_TEST(cfg_gen3, run_gen3);
-RT16_ENGINE_FUZZ_TEST(cfg_merge_delay0, run_merge_delay0);
+RT16_ENGINE_FUZZ_TEST(cfg_gen1, run_gen1);
+RT16_ENGINE_FUZZ_TEST(cfg_gen2_small, run_gen2_small);
+RT16_ENGINE_FUZZ_TEST(cfg_tiny_lookahead, run_tiny_lookahead);
 RT16_ENGINE_FUZZ_TEST(cfg_small_levels, run_small_levels);
 RT16_ENGINE_FUZZ_TEST(cfg_big_levels, run_big_levels);
 
@@ -1091,11 +1200,30 @@ TEST(RT16EngineFuzz, QueueThenCancelsMergesNodes) {
   }
   for (const bool reverse_drain : {false, true}) {
     run_default(0, reverse_drain, ops);
-    run_no_tail_cache(0, reverse_drain, ops);
+    run_merge_delay1(0, reverse_drain, ops);
+    run_merge_delay64(0, reverse_drain, ops);
     run_gen3(0, reverse_drain, ops);
-    run_merge_delay0(0, reverse_drain, ops);
+    run_gen2_small(0, reverse_drain, ops);
+    run_tiny_lookahead(0, reverse_drain, ops);
     run_small_levels(0, reverse_drain, ops);
     run_big_levels(0, reverse_drain, ops);
+  }
+}
+
+// Fills every ticket of cfg_gen1 (each at its last generation), then sweeps
+// the queue with a marketable resting buy: the model's rule says refuse, and
+// the same buy as a smaller order that fits inside the first order is not.
+TEST(RT16EngineFuzz, Gen1MarketableSweepWithRetiredTicketsRefused) {
+  std::vector<op> ops(12, add_op{.instrument_sel = 0,
+                                 .side_sel = 1,
+                                 .price_sel = 0,
+                                 .qty = 2,
+                                 .ioc = false});
+  ops.emplace_back(add_op{0, 0, 0, 100, false});  // refused: no ticket
+  ops.emplace_back(add_op{0, 0, 0, 1, false});    // inside the first order
+  ops.emplace_back(add_op{0, 0, 0, 100, true});   // IOC: fills
+  for (const bool reverse_drain : {false, true}) {
+    run_gen1(0, reverse_drain, ops);
   }
 }
 
@@ -1104,19 +1232,16 @@ TEST(RT16EngineFuzz, QueueThenCancelsMergesNodes) {
 // (and recovery once something frees up) is exact and repeatable rather than
 // left to chance.
 struct cfg_one_node : lob::rt16_default_policy {
-  static constexpr bool merge = false;
   static constexpr std::size_t node_capacity = 1;
   static constexpr std::size_t max_live_orders = 64;
 };
 // max_live_orders == 3 is exact: the ticket-release check below only bites
 // when the three adds spend every ticket.
 struct cfg_two_nodes : lob::rt16_default_policy {
-  static constexpr bool merge = false;
   static constexpr std::size_t node_capacity = 2;
   static constexpr std::size_t max_live_orders = 3;
 };
 struct cfg_one_ticket : lob::rt16_default_policy {
-  static constexpr bool merge = false;
   static constexpr std::size_t node_capacity = 64;
   static constexpr std::size_t max_live_orders = 1;
 };
@@ -1171,6 +1296,237 @@ TEST(RT16EngineFuzz, RejectsWhenTicketPoolIsFull) {
       << "and its generation bumped";
   book.cancel(res3.resting);
   ASSERT_EQ(book.resting_lots(), std::uint64_t{0});
+}
+
+// With 1-bit generations a ticket serves one order. After two cancels the
+// free list holds only retired tickets and no fresh one is left, so a
+// marketable resting order has no usable ticket. It must be refused before it
+// matches (the tickets its match frees are retired too); the same order as
+// immediate_or_cancel fills.
+struct cfg_one_bit_gen : lob::rt16_default_policy {
+  static constexpr std::size_t node_capacity = 16;
+  static constexpr std::size_t max_live_orders = 4;
+  static constexpr std::uint32_t generation_bits = 1;
+};
+
+TEST(RT16EngineFuzz, MarketableRestingOrderWithNoTicketRejectedBeforeMatching) {
+  using engine_t = lob::rt16_engine<cfg_one_bit_gen>;
+  engine_t book(1);
+  const auto noop_fill = [](std::uint32_t, std::uint32_t, std::uint32_t,
+                            std::uint32_t, std::uint32_t) {};
+  const auto a = book.add(0, engine_t::side::sell, 50, 3, 1, noop_fill).resting;
+  const auto b = book.add(0, engine_t::side::sell, 51, 2, 2, noop_fill).resting;
+  const auto c = book.add(0, engine_t::side::sell, 52, 1, 3, noop_fill).resting;
+  const auto d = book.add(0, engine_t::side::sell, 53, 1, 4, noop_fill).resting;
+  ASSERT_TRUE(book.cancel(c));
+  ASSERT_TRUE(book.cancel(d));
+  std::uint32_t fills = 0;
+  const auto count = [&](std::uint32_t, std::uint32_t, std::uint32_t,
+                         std::uint32_t, std::uint32_t) { ++fills; };
+  const auto res = book.add(0, engine_t::side::buy, 60, 100, 5, count);
+  EXPECT_TRUE(res.rejected);
+  EXPECT_EQ(res.filled, 0U);
+  EXPECT_EQ(res.remaining, 100U);
+  EXPECT_EQ(res.resting, engine_t::handle{});
+  EXPECT_EQ(fills, 0U);
+  EXPECT_EQ(book.resting_lots(), std::uint64_t{5});
+  EXPECT_EQ(book.level_total(0, engine_t::side::sell, 50), 3U);
+  EXPECT_EQ(book.level_total(0, engine_t::side::sell, 51), 2U);
+  EXPECT_EQ(book.level_total(0, engine_t::side::buy, 60), 0U);
+  // An order of exactly the first order's 3 lots fills it whole and has
+  // nothing left to rest, so it needs no ticket: it is not refused, and
+  // nothing is left resting at 60.
+  const auto exact = book.add(0, engine_t::side::buy, 60, 3, 6, count);
+  EXPECT_FALSE(exact.rejected);
+  EXPECT_FALSE(exact.stale);
+  EXPECT_EQ(exact.filled, 3U);
+  EXPECT_EQ(exact.remaining, 0U);
+  EXPECT_EQ(exact.resting, engine_t::handle{});
+  EXPECT_EQ(fills, 1U);
+  EXPECT_EQ(book.level_total(0, engine_t::side::sell, 50), 0U);
+  EXPECT_EQ(book.level_total(0, engine_t::side::buy, 60), 0U);
+  EXPECT_EQ(book.resting_lots(), std::uint64_t{2});
+  EXPECT_FALSE(book.cancel(a)) << "a was filled in full";
+  const auto ioc = book.add(0, engine_t::side::buy, 60, 100, 5, count,
+                            engine_t::time_in_force::immediate_or_cancel);
+  EXPECT_FALSE(ioc.rejected);
+  EXPECT_EQ(ioc.filled, 2U) << "b survived the reject and the exact fill";
+  EXPECT_EQ(fills, 2U);
+  EXPECT_FALSE(book.cancel(b)) << "b was filled in full";
+}
+
+// The same refusal when the first order a marketable add meets is wide (above
+// 65,535 lots, held outside the 16-bit running totals). With no usable ticket,
+// an add larger than it is refused with nothing changed, one smaller fits
+// inside it, and one of exactly its size fills it and rests nothing. Example:
+// against a 100,000-lot head, 200,000 is refused, 99,999 fills (1 lot left),
+// 2 is refused (more than the 1 left) and 1 fills it.
+TEST(RT16EngineFuzz, MarketableAddAgainstWideHeadWithNoTicket) {
+  using engine_t = lob::rt16_engine<cfg_one_bit_gen>;
+  engine_t book(1);
+  const auto noop_fill = [](std::uint32_t, std::uint32_t, std::uint32_t,
+                            std::uint32_t, std::uint32_t) {};
+  const auto a =
+      book.add(0, engine_t::side::sell, 50, 100000, 1, noop_fill).resting;
+  const auto b = book.add(0, engine_t::side::sell, 51, 2, 2, noop_fill).resting;
+  const auto c = book.add(0, engine_t::side::sell, 52, 1, 3, noop_fill).resting;
+  const auto d = book.add(0, engine_t::side::sell, 53, 1, 4, noop_fill).resting;
+  ASSERT_TRUE(book.cancel(c));
+  ASSERT_TRUE(book.cancel(d));
+  std::uint32_t fills = 0;
+  const auto count = [&](std::uint32_t, std::uint32_t, std::uint32_t,
+                         std::uint32_t, std::uint32_t) { ++fills; };
+  const auto refused_untouched = [&](std::uint32_t qty, std::uint32_t id,
+                                     std::uint32_t head_lots) {
+    const auto res = book.add(0, engine_t::side::buy, 60, qty, id, count);
+    EXPECT_TRUE(res.rejected);
+    EXPECT_EQ(res.filled, 0U);
+    EXPECT_EQ(res.remaining, qty);
+    EXPECT_EQ(res.resting, engine_t::handle{});
+    EXPECT_EQ(fills, 0U);
+    EXPECT_EQ(book.resting_lots(), std::uint64_t{head_lots} + 2U);
+    EXPECT_EQ(book.level_total(0, engine_t::side::sell, 50), head_lots);
+    EXPECT_EQ(book.level_total(0, engine_t::side::sell, 51), 2U);
+    EXPECT_EQ(book.level_total(0, engine_t::side::buy, 60), 0U);
+  };
+  refused_untouched(200000, 5, 100000);
+  const auto inside = book.add(0, engine_t::side::buy, 60, 99999, 6, count);
+  EXPECT_FALSE(inside.rejected);
+  EXPECT_EQ(inside.filled, 99999U);
+  EXPECT_EQ(inside.remaining, 0U);
+  EXPECT_EQ(inside.resting, engine_t::handle{});
+  EXPECT_EQ(fills, 1U);
+  EXPECT_EQ(book.level_total(0, engine_t::side::sell, 50), 1U);
+  fills = 0;
+  refused_untouched(2, 7, 1);
+  const auto exact = book.add(0, engine_t::side::buy, 60, 1, 8, count);
+  EXPECT_FALSE(exact.rejected);
+  EXPECT_EQ(exact.filled, 1U);
+  EXPECT_EQ(exact.remaining, 0U);
+  EXPECT_EQ(exact.resting, engine_t::handle{});
+  EXPECT_EQ(fills, 1U);
+  EXPECT_EQ(book.level_total(0, engine_t::side::sell, 50), 0U);
+  EXPECT_FALSE(book.cancel(a)) << "a was filled in full";
+  EXPECT_TRUE(book.cancel(b)) << "b survived every refusal";
+}
+
+// Every ticket has been handed out, but a cancel left a reusable one on the
+// free list (2-bit generations: each ticket serves 3 orders). A marketable
+// resting add must be accepted without looking at the first order it meets,
+// even though that order holds a ticket on its last generation: the remainder
+// takes the ticket on the free list.
+struct cfg_reusable_ticket : lob::rt16_default_policy {
+  static constexpr std::size_t node_capacity = 16;
+  static constexpr std::size_t max_live_orders = 3;
+  static constexpr std::uint32_t generation_bits = 2;
+};
+
+TEST(RT16EngineFuzz, MarketableAddWithReusableTicketOnFreeListAccepted) {
+  using engine_t = lob::rt16_engine<cfg_reusable_ticket>;
+  engine_t book(1);
+  const auto noop_fill = [](std::uint32_t, std::uint32_t, std::uint32_t,
+                            std::uint32_t, std::uint32_t) {};
+  // Ticket 0 serves two short-lived orders, so the order that rests at 50
+  // holds its last generation (3): once it is freed, ticket 0 is retired.
+  const auto x = book.add(0, engine_t::side::sell, 60, 1, 9, noop_fill).resting;
+  ASSERT_TRUE(book.cancel(x));
+  const auto y = book.add(0, engine_t::side::sell, 60, 1, 9, noop_fill).resting;
+  ASSERT_TRUE(book.cancel(y));
+  const auto a = book.add(0, engine_t::side::sell, 50, 3, 1, noop_fill).resting;
+  ASSERT_EQ(ticket_of(a), 0U);
+  ASSERT_EQ(gen_of(a), 3U);
+  const auto b = book.add(0, engine_t::side::sell, 51, 2, 2, noop_fill).resting;
+  const auto c = book.add(0, engine_t::side::sell, 52, 1, 3, noop_fill).resting;
+  ASSERT_TRUE(book.add(0, engine_t::side::sell, 53, 1, 4, noop_fill).rejected)
+      << "all three tickets are live";
+  ASSERT_TRUE(book.cancel(c));
+  std::uint32_t fills = 0;
+  const auto count = [&](std::uint32_t, std::uint32_t, std::uint32_t,
+                         std::uint32_t, std::uint32_t) { ++fills; };
+  const auto res = book.add(0, engine_t::side::buy, 55, 7, 5, count);
+  EXPECT_FALSE(res.rejected);
+  EXPECT_EQ(res.filled, 5U);
+  EXPECT_EQ(res.remaining, 2U);
+  EXPECT_NE(res.resting, engine_t::handle{});
+  EXPECT_EQ(fills, 2U);
+  EXPECT_FALSE(book.cancel(a)) << "a was filled in full";
+  EXPECT_FALSE(book.cancel(b)) << "b was filled in full";
+  EXPECT_EQ(book.level_total(0, engine_t::side::buy, 55), 2U);
+  EXPECT_TRUE(book.cancel(res.resting));
+}
+
+// The same state through the fuzz model with cfg_gen2_small: every ticket
+// issued once, then two cancels leave reusable tickets on the free list, and
+// a marketable add arrives (the model's rule says accept).
+TEST(RT16EngineFuzz, Gen2SmallMarketableAddWithReusableTickets) {
+  std::vector<op> ops(12, add_op{.instrument_sel = 0,
+                                 .side_sel = 1,
+                                 .price_sel = 0,
+                                 .qty = 2,
+                                 .ioc = false});
+  ops.emplace_back(cancel_op{k_pick_spread | 3U});
+  ops.emplace_back(cancel_op{k_pick_spread | 10U});
+  ops.emplace_back(add_op{0, 0, 0, 100, false});  // sweeps and rests
+  ops.emplace_back(add_op{0, 1, 0, 5, false});
+  ops.emplace_back(add_op{0, 0, 0, 1, false});
+  for (const bool reverse_drain : {false, true}) {
+    run_gen2_small(0, reverse_drain, ops);
+  }
+}
+
+// The level's last node is traded into part way, and then another order
+// joins the level. The new order must rest behind the lots that are left, not
+// behind what the node held before the trade. Example: one level holds 10,
+// 20 and 30. A buy of 15 fills the 10 and takes 5 of the 20, leaving 15 and
+// 30 (45 lots). A new 7 then rests behind them and the level holds 52. A
+// sweep must report 15, 30 and 7. If the level's note of its last total were
+// wrong (say 75 instead of 45), the new order would be reported with the wrong
+// size (37 lots instead of 7).
+TEST(RT16EngineFuzz, AddAfterPartialFillOfTailNodeRestsBehindWhatIsLeft) {
+  using engine_t = lob::rt16_engine<cfg_default>;
+  engine_t book(1);
+  const auto noop_fill = [](std::uint32_t, std::uint32_t, std::uint32_t,
+                            std::uint32_t, std::uint32_t) {};
+  const auto h10 = book.add(0, engine_t::side::sell, 50, 10, 1, noop_fill);
+  const auto h20 = book.add(0, engine_t::side::sell, 50, 20, 2, noop_fill);
+  const auto h30 = book.add(0, engine_t::side::sell, 50, 30, 3, noop_fill);
+  ASSERT_FALSE(h10.rejected || h20.rejected || h30.rejected);
+  struct fill_rec {
+    std::uint32_t owner, qty, leaves;
+  };
+  std::vector<fill_rec> got;
+  const auto record = [&](std::uint32_t, std::uint32_t owner,
+                          std::uint32_t qty, std::uint32_t, std::uint32_t leaves) {
+    got.push_back({owner, qty, leaves});
+  };
+  const auto part = book.add(0, engine_t::side::buy, 50, 15, 9, record,
+                             engine_t::time_in_force::immediate_or_cancel);
+  ASSERT_EQ(part.filled, 15U);
+  ASSERT_EQ(got.size(), 2U);
+  EXPECT_EQ(got[0].owner, 1U);
+  EXPECT_EQ(got[0].qty, 10U);
+  EXPECT_EQ(got[0].leaves, 0U);
+  EXPECT_EQ(got[1].owner, 2U);
+  EXPECT_EQ(got[1].qty, 5U);
+  EXPECT_EQ(got[1].leaves, 15U);
+  EXPECT_EQ(book.level_total(0, engine_t::side::sell, 50), 45U);
+  const auto added = book.add(0, engine_t::side::sell, 50, 7, 4, noop_fill);
+  ASSERT_FALSE(added.rejected);
+  EXPECT_EQ(book.level_total(0, engine_t::side::sell, 50), 52U);
+  EXPECT_EQ(book.resting_lots(), std::uint64_t{52});
+  got.clear();
+  const auto sweep = book.add(0, engine_t::side::buy, 50, 1000, 10, record,
+                              engine_t::time_in_force::immediate_or_cancel);
+  EXPECT_EQ(sweep.filled, 52U);
+  ASSERT_EQ(got.size(), 3U);
+  EXPECT_EQ(got[0].owner, 2U);
+  EXPECT_EQ(got[0].qty, 15U);
+  EXPECT_EQ(got[1].owner, 3U);
+  EXPECT_EQ(got[1].qty, 30U);
+  EXPECT_EQ(got[2].owner, 4U);
+  EXPECT_EQ(got[2].qty, 7U);
+  EXPECT_EQ(got[2].leaves, 0U);
+  EXPECT_EQ(book.resting_lots(), std::uint64_t{0});
 }
 
 // free_nodes() on a cold pool, after both nodes are touched, and after one
@@ -1290,10 +1646,11 @@ TEST(RT16EngineFuzz, ProcessBlockSizes) {
     ops.emplace_back(cancels);
     run_default(0, false, ops);
     run_default(1, true, ops);
-    run_no_tail_cache(0, false, ops);
-    run_no_merge(0, true, ops);
+    run_merge_delay1(0, false, ops);
+    run_merge_delay64(0, true, ops);
     run_gen3(0, false, ops);
-    run_merge_delay0(0, true, ops);
+    run_gen1(0, true, ops);
+    run_tiny_lookahead(0, true, ops);
     run_small_levels(0, false, ops);
     run_big_levels(0, true, ops);
   }
@@ -1648,13 +2005,6 @@ TEST(RT16EngineFuzz, MergeFiresExactlyAtDelay) {
   }
 }
 
-// Immediate merging (no ring) for directed boundary tests.
-struct cfg_merge_immediate : lob::rt16_default_policy {
-  static constexpr std::uint32_t merge_delay = 0;
-  static constexpr std::size_t node_capacity = 32;
-  static constexpr std::size_t max_live_orders = 256;
-};
-
 // Adds `count` orders at `price`: the first count-1 are qty 1 (cancelled by
 // the caller to reach a trigger count), the last is qty `last_qty`, so the
 // node's post-cancel total is exactly (count - 1) + last_qty.
@@ -1680,11 +2030,25 @@ static std::vector<typename Book::handle> fill_node(Book& book,
   return h;
 }
 
+// With cfg_merge_delay1 a merge scheduled by one cancel runs at the start of
+// the next cancel or amend. A same-price, same-quantity amend of a live order
+// changes nothing and does not advance the ring, so it runs the due merge and
+// no more. `h` must name a live order of quantity `qty` at `price`.
+template <class Book>
+static void run_due_merge(Book& book, typename Book::handle h,
+                          std::uint32_t price, std::uint32_t qty) {
+  const auto noop_fill = [](std::uint32_t, std::uint32_t, std::uint32_t,
+                            std::uint32_t, std::uint32_t) {};
+  const auto res = book.amend(h, price, qty, noop_fill);
+  EXPECT_FALSE(res.rejected);
+  EXPECT_FALSE(res.stale);
+}
+
 // T7: merge_node()'s count and total boundaries, into prev (838, 839 x3)
 // and into next (861, 862, 863 x3), including a refusal when the sums
 // exceed either cap and a prev that is full so the merge goes to next.
 TEST(RT16EngineFuzz, MergeBoundaries) {
-  using engine_t = lob::rt16_engine<cfg_merge_immediate>;
+  using engine_t = lob::rt16_engine<cfg_merge_delay1>;
   constexpr std::uint32_t k_price = 10;
 
   // Merge into prev at the exact boundary: counts 8 + 8 == 16, totals
@@ -1701,6 +2065,7 @@ TEST(RT16EngineFuzz, MergeBoundaries) {
     for (std::uint32_t i = 0; i < 8; ++i) {
       book.cancel(b[i]);
     }
+    run_due_merge(book, a[8], k_price, 1);
     EXPECT_EQ(book.free_nodes(), free_before + 1)
         << "node B (8 orders, total 60000) should merge into node A (8 "
            "orders, total 5535): 16 <= 16 and 65535 <= 65535";
@@ -1725,6 +2090,7 @@ TEST(RT16EngineFuzz, MergeBoundaries) {
     for (std::uint32_t i = 0; i < 8; ++i) {
       book.cancel(b[i]);
     }
+    run_due_merge(book, a[8], k_price, 1);
     EXPECT_EQ(book.free_nodes(), free_before)
         << "60000 + 10000 > 65535; node B must stay separate";
     for (std::uint32_t i = 8; i < 16; ++i) {
@@ -1747,6 +2113,7 @@ TEST(RT16EngineFuzz, MergeBoundaries) {
     for (std::uint32_t i = 0; i < 8; ++i) {
       book.cancel(trig[i]);
     }
+    run_due_merge(book, full[0], k_price, 1);
     EXPECT_EQ(book.free_nodes(), free_before + 1)
         << "node 'full' (16) cannot take the merge; 'trig' (8, total 5535) "
            "should merge into 'nxt' (8, total 60000) instead";
@@ -1767,7 +2134,7 @@ TEST(RT16EngineFuzz, MergeBoundaries) {
 // is itself the tail (rt16_engine.hpp:884, 885); otherwise a later add uses
 // a stale cache and corrupts the merged node's tags.
 TEST(RT16EngineFuzz, MergeIntoTailNextRefreshesCache) {
-  using engine_t = lob::rt16_engine<cfg_merge_immediate>;
+  using engine_t = lob::rt16_engine<cfg_merge_delay1>;
   constexpr std::uint32_t k_price = 10;
   engine_t book(1);
   auto trig = fill_node(book, k_price, 16, 1, 0);   // triggers at count 8
@@ -1777,6 +2144,7 @@ TEST(RT16EngineFuzz, MergeIntoTailNextRefreshesCache) {
   for (std::uint32_t i = 0; i < 8; ++i) {
     book.cancel(trig[i]);
   }
+  run_due_merge(book, tail[0], k_price, 1);
   EXPECT_EQ(book.free_nodes(), free_before + 1)
       << "trig (8 remaining) should merge into tail (4), which is the "
          "level's tail node";
@@ -1878,7 +2246,7 @@ TEST(RT16EngineFuzz, TailCacheAndMergeKeepNodeCounts) {
   // A merge into next must respect the total cap: node A (8 orders, total
   // 10000 after cancels) must not merge into node B (one order of 60000).
   {
-    using engine_t = lob::rt16_engine<cfg_merge_immediate>;
+    using engine_t = lob::rt16_engine<cfg_merge_delay1>;
     engine_t book(1);
     constexpr std::uint32_t k_full = 16;
     constexpr std::uint32_t k_cancelled = 8;
@@ -1890,6 +2258,7 @@ TEST(RT16EngineFuzz, TailCacheAndMergeKeepNodeCounts) {
     for (std::uint32_t i = 0; i < k_cancelled; ++i) {
       book.cancel(a[i]);
     }
+    run_due_merge(book, a[8], k_price, 1);
     EXPECT_EQ(book.free_nodes(), free_before)
         << "10000 + 60000 exceeds a node's 65535 cap: no merge";
     for (std::uint32_t i = k_cancelled; i < k_full; ++i) {
@@ -1909,7 +2278,6 @@ namespace {
 struct cfg_gen_default : cfg_default {};  // node_capacity 8, 96 tickets, 32 bits
 // Three tickets, three generations each (1 bit would be 1): wrap and retire.
 struct cfg_gen3_tiny : lob::rt16_default_policy {
-  static constexpr bool merge = false;
   static constexpr std::size_t node_capacity = 4;
   static constexpr std::size_t max_live_orders = 3;
   static constexpr std::uint32_t generation_bits = 3;
@@ -2396,18 +2764,18 @@ TEST(RT16EngineGenerations, BlockLookAheadWithTicketPoolFullyIssued) {
   EXPECT_TRUE(book.cancel(c));
 }
 
-// memory_bytes() for a known state, from the layout: fresh nodes x (64-byte
+// high_water_bytes() for a known state, from the layout: fresh nodes x (64-byte
 // node + 16 row entries x 8 bytes) plus the whole ticket table at 8 bytes.
 TEST(RT16EngineGenerations, MemoryBytesIsExact) {
   using E = lob::rt16_engine<cfg_two_nodes>;  // 2 nodes, 3 tickets
   E book(1);
-  EXPECT_EQ(book.memory_bytes(), 0U + 3U * 8U);
+  EXPECT_EQ(book.high_water_bytes(), 0U + 3U * 8U);
   const auto a = book.add(0, E::side::sell, 0, 1, 1, k_no_fills).resting;
-  EXPECT_EQ(book.memory_bytes(), 1U * (64U + 16U * 8U) + 3U * 8U);
+  EXPECT_EQ(book.high_water_bytes(), 1U * (64U + 16U * 8U) + 3U * 8U);
   const auto c = book.add(0, E::side::sell, 1, 1, 3, k_no_fills).resting;
-  EXPECT_EQ(book.memory_bytes(), 2U * (64U + 16U * 8U) + 3U * 8U);
+  EXPECT_EQ(book.high_water_bytes(), 2U * (64U + 16U * 8U) + 3U * 8U);
   EXPECT_TRUE(book.cancel(a));  // high-water mark, not live nodes
-  EXPECT_EQ(book.memory_bytes(), 2U * 192U + 24U);
+  EXPECT_EQ(book.high_water_bytes(), 2U * 192U + 24U);
   EXPECT_TRUE(book.cancel(c));
 }
 
@@ -2518,6 +2886,86 @@ TEST(RT16EngineGenerations, RetiredTicketIsSkippedByTheFreeList) {
   EXPECT_FALSE(book.cancel(a));
   EXPECT_FALSE(book.cancel(b));
   EXPECT_TRUE(book.cancel(c));
+}
+
+// A cancel or amend names its order by handle. Its instrument is only a hint
+// for loading memory early, and a client may send anything there. With 2
+// instruments, 2 is the first value out of range. Every hint below is out of
+// range (2, 3, a huge one) and the block is longer than the look-ahead, so
+// each request is looked ahead at. All must complete as if the hint were
+// right.
+struct cfg_hint_block : lob::rt16_default_policy {
+  static constexpr std::size_t node_capacity = 32;
+  static constexpr std::size_t max_live_orders = 64;
+};
+TEST(RT16EngineGenerations, BlockHintsOutOfRangeInstrument) {
+  using E = lob::rt16_engine<cfg_hint_block>;
+  E book(2);
+  constexpr std::uint32_t k_orders = 12;
+  E::handle h[k_orders];
+  for (std::uint32_t i = 0; i < k_orders; ++i) {
+    h[i] = book.add(i % 2, E::side::sell, 10 + i, 5, i + 1, k_no_fills).resting;
+  }
+  constexpr std::uint32_t k_hints[] = {2U, 3U, 0xFFFFFFFFU, 0x80000000U, 1000U,
+                                       2U};
+  lob::request reqs[k_orders] = {};
+  for (std::uint32_t i = 0; i < k_orders; ++i) {
+    const bool amend = (i % 2) != 0;
+    reqs[i].type = static_cast<std::uint8_t>(amend ? lob::request_type::amend
+                                                   : lob::request_type::cancel);
+    reqs[i].handle = h[i].value();
+    reqs[i].instrument = k_hints[i % std::size(k_hints)];
+    reqs[i].side = static_cast<std::uint8_t>(i);
+    if (amend) {
+      reqs[i].price = 10 + i;
+      reqs[i].qty = 2;
+    }
+  }
+  std::size_t done = 0;
+  book.process(std::span<const lob::request>(reqs), k_no_fills,
+               [&](std::size_t i, const E::result& r) {
+                 EXPECT_EQ(i, done++);
+                 EXPECT_FALSE(r.stale) << "request " << i;
+                 EXPECT_FALSE(r.rejected) << "request " << i;
+               });
+  EXPECT_EQ(done, std::size_t{k_orders});
+  EXPECT_EQ(book.resting_lots(), std::uint64_t{6 * 2});
+  for (std::uint32_t i = 0; i < k_orders; ++i) {
+    EXPECT_EQ(book.level_total(i % 2, E::side::sell, 10 + i),
+              (i % 2) != 0 ? 2U : 0U);
+  }
+}
+
+// A cancel's price is also only a hint. The one value most likely to slip
+// past the range check is exactly one above the top price. On the last book
+// (here instrument 1, sell side) that names the entry just past the end of
+// the level table, so a check written as "at most" instead of "below" would
+// read outside it. Every cancel below carries that price; the block is
+// longer than the look-ahead, so each is looked ahead at.
+TEST(RT16EngineGenerations, BlockHintsPriceOneAboveTopOnLastBook) {
+  using E = lob::rt16_engine<cfg_hint_block>;
+  E book(2);
+  constexpr std::uint32_t k_orders = 12;
+  E::handle h[k_orders];
+  for (std::uint32_t i = 0; i < k_orders; ++i) {
+    h[i] = book.add(1, E::side::sell, 10 + i, 5, i + 1, k_no_fills).resting;
+  }
+  lob::request reqs[k_orders] = {};
+  for (std::uint32_t i = 0; i < k_orders; ++i) {
+    reqs[i].type = static_cast<std::uint8_t>(lob::request_type::cancel);
+    reqs[i].handle = h[i].value();
+    reqs[i].instrument = 1;
+    reqs[i].side = static_cast<std::uint8_t>(E::side::sell);
+    reqs[i].price = E::levels_per_book;
+  }
+  std::size_t done = 0;
+  book.process(std::span<const lob::request>(reqs), k_no_fills,
+               [&](std::size_t i, const E::result& r) {
+                 EXPECT_EQ(i, done++);
+                 EXPECT_FALSE(r.stale) << "request " << i;
+               });
+  EXPECT_EQ(done, std::size_t{k_orders});
+  EXPECT_EQ(book.resting_lots(), std::uint64_t{0});
 }
 
 // Policy limits are compile-time: the concept refuses what the encodings
