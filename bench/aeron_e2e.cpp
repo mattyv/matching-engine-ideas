@@ -20,15 +20,29 @@
 // stride 64. Block polls stop before a padding frame unless it is first; a
 // padding frame appears only at a term end, which a run does not reach.
 //
+// Memory locking: after setup and before timing, both the matcher and the
+// producer call mlockall(MCL_CURRENT | MCL_FUTURE), so every page they use is
+// backed by RAM and cannot be swapped out. It must come after the engine is
+// built, not at process start: with MCL_FUTURE in force, mmap populates a new
+// mapping at once, before the pool allocator's madvise(MADV_HUGEPAGE) runs,
+// and the pool ends up on 4 KB pages (measured: AnonHugePages 4096 kB without
+// it, 0 kB with it). If the call fails (the memlock limit, `ulimit -l`, is 8 MB
+// here), the process prints one warning and carries on unlocked. The outcome
+// is in each result line (mlockall m/p, and the matcher's AnonHugePages) and
+// in the last two CSV columns.
+//
 // TSC: invariant and synchronised across cores on this CPU (assumed, not
 // measured here); the producer's tick and the matcher's tick are comparable.
 #include <aeron/aeronc.h>
 #include <sched.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
+#include <cstring>
 #include <memory>
 #include <span>
 
@@ -54,6 +68,9 @@ struct Shared {
   u64 backPressure, adminAction, notConnected;
   u64 matcherFaults, producerFaults;
   u64 processed;
+  // errno of mlockall in each process; 0 = locked. Set before ready/timing.
+  int mlockMatcher, mlockProducer;
+  u64 matcherHugeKb;  // AnonHugePages of the matcher after setup
 };
 struct Params {
   std::string dir = "/dev/shm/aeron-e2e";
@@ -99,6 +116,39 @@ static void populate_logs(bool write) {
     if (madvise((void*)a, b - a, write ? MADV_POPULATE_WRITE : MADV_POPULATE_READ))
       perror("madvise populate");
   }
+}
+
+// Locks all current and future pages of this process into RAM. Returns 0 or the
+// errno. A failure is not fatal: the run proceeds, and the warning says how to
+// make it work. Call it only after the large mappings have been made (see the
+// top comment), and never inside the timed loop.
+static int lock_all_memory(const char* who) {
+  if (mlockall(MCL_CURRENT | MCL_FUTURE) == 0) return 0;
+  const int err = errno;
+  fprintf(stderr,
+          "warning: %s: mlockall failed (%s); continuing with unlocked memory. "
+          "Raise the memlock limit (memlock in /etc/security/limits.conf, "
+          "`ulimit -l` now) or give the binary CAP_IPC_LOCK.\n",
+          who, strerror(err));
+  return err;
+}
+static const char* lock_status(int err, char* buf, size_t size) {
+  if (err == 0)
+    snprintf(buf, size, "ok");
+  else
+    snprintf(buf, size, "failed (%s)", err == ENOMEM ? "ENOMEM"
+                                       : err == EPERM ? "EPERM"
+                                                      : strerror(err));
+  return buf;
+}
+// AnonHugePages of this process, in kB: how much of it is on huge pages.
+static u64 anon_huge_kb() {
+  std::ifstream smaps("/proc/self/smaps_rollup");
+  std::string line;
+  while (std::getline(smaps, line))
+    if (line.rfind("AnonHugePages:", 0) == 0)
+      return strtoull(line.c_str() + 14, nullptr, 10);
+  return 0;
 }
 
 static aeron_t* start_client(const Params& P, int ccore, int ownCore) {
@@ -198,6 +248,10 @@ static void matcher_main(const Workload& w, Variant& v, Shared* sh, u64* ticks,
   // across fork for shared mappings, so map them now (no fault in the timed loop).
   madvise(ticks, (nTimed * 8 + 4095) & ~4095ul, MADV_POPULATE_WRITE);
   madvise(types, (nTimed + 4095) & ~4095ul, MADV_POPULATE_WRITE);
+  // Last step of setup: the pools are built on huge pages and touched, the
+  // log buffers and result arrays are mapped. Lock now (see the top comment).
+  sh->mlockMatcher = lock_all_memory("matcher");
+  sh->matcherHugeKb = anon_huge_kb();
   MatchState<B> st{&b, ticks, types, sh, 0, P.verify};
   sh->matcherReady.store(1, std::memory_order_release);
   const u64 f0 = minflt();
@@ -237,6 +291,7 @@ static void producer_main(const Pay* pay, size_t nTimed, double nsPerTick,
   }
   CK(rc);
   populate_logs(true);
+  sh->mlockProducer = lock_all_memory("producer");
   while (!sh->matcherReady.load(std::memory_order_acquire)) {
     if (sh->failed.load(std::memory_order_relaxed)) _exit(3);
   }
@@ -315,7 +370,8 @@ struct Res {
   PctFull all, add, cxl, mat, amd;
   double addP50 = 0, cxlP50 = 0, matP50 = 0;
   u64 maxBlock = 0, bp = 0, admin = 0, pads = 0, bad = 0, blocks = 0;
-  u64 mf = 0, pf = 0;
+  u64 mf = 0, pf = 0, matcherHugeKb = 0;
+  int mlockMatcher = 0, mlockProducer = 0;
   bool fail = false;
 };
 
@@ -413,7 +469,7 @@ int main(int argc, char** argv) {
           "cancel_p999,cancel_max,match_p50,match_p99,match_p999,match_max,"
           "max_block,backpressure,admin_action,pad_blocks,bad_frames,"
           "matcher_minflt,producer_minflt,amend_p50,amend_p99,amend_p999,"
-          "amend_max\n");
+          "amend_max,mlockall_matcher,mlockall_producer\n");
   const char* mixName[4] = {"1-lots", "small", "large", "mixed"};
   int stream = 1000 + (int)(getpid() % 20000) * 10;
   for (u32 nb : books)
@@ -517,12 +573,18 @@ int main(int argc, char** argv) {
             R.bad = sh->badFrames;
             R.mf = sh->matcherFaults;
             R.pf = sh->producerFaults;
+            R.matcherHugeKb = sh->matcherHugeKb;
+            R.mlockMatcher = sh->mlockMatcher;
+            R.mlockProducer = sh->mlockProducer;
+            char matcherLock[48], producerLock[48];
+            lock_status(R.mlockMatcher, matcherLock, sizeof matcherLock);
+            lock_status(R.mlockProducer, producerLock, sizeof producerLock);
             printf("  %-13s aeron rate %10.0f burst %5u n %8zu %s | mean %6.1f "
                    "p50 %6.1f p90 %7.1f p99 %8.1f p999 %9.1f p9999 %10.1f max "
                    "%10.1f | add p50 %6.1f p99 %8.1f p999 %9.1f | cxl p50 %6.1f "
                    "p99 %8.1f p999 %9.1f | match p50 %6.1f p99 %8.1f p999 %9.1f "
                    "| maxblk %llu backpressure %llu admin %llu pad %llu bad "
-                   "%llu minflt m %llu p %llu\n",
+                   "%llu minflt m %llu p %llu | mlockall m %s p %s | matcher AnonHugePages %llu kB\n",
                    e.v.name, rate, burst, R.n, R.ok ? "OK" : "MISMATCH",
                    R.all.mean, R.all.p50, R.all.p90, R.all.p99, R.all.p999,
                    R.all.p9999, R.all.mx, R.add.p50, R.add.p99, R.add.p999,
@@ -530,7 +592,8 @@ int main(int argc, char** argv) {
                    R.mat.p999, (unsigned long long)R.maxBlock,
                    (unsigned long long)R.bp, (unsigned long long)R.admin,
                    (unsigned long long)R.pads, (unsigned long long)R.bad,
-                   (unsigned long long)R.mf, (unsigned long long)R.pf);
+                   (unsigned long long)R.mf, (unsigned long long)R.pf, matcherLock,
+                   producerLock, (unsigned long long)R.matcherHugeKb);
             if (!amdL.empty())
               printf("  %-13s   amend p50 %6.1f p99 %8.1f p999 %9.1f max %10.1f\n",
                      "", R.amd.p50, R.amd.p99, R.amd.p999, R.amd.mx);
@@ -538,7 +601,7 @@ int main(int argc, char** argv) {
                     "%u,%s,%s,aeron,%.0f,%u,%d,%zu,%.2f,%.2f,%.2f,%.2f,%.2f,"
                     "%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,"
                     "%.2f,%.2f,%.2f,%llu,%llu,%llu,%llu,%llu,%llu,%llu,"
-                    "%.2f,%.2f,%.2f,%.2f\n",
+                    "%.2f,%.2f,%.2f,%.2f,%s,%s\n",
                     nb, mixName[mixi], e.v.name, rate, burst, (int)R.ok, R.n,
                     R.all.mean, R.all.p50, R.all.p90, R.all.p99, R.all.p999,
                     R.all.p9999, R.all.mx, R.add.p50, R.add.p99, R.add.p999,
@@ -548,7 +611,7 @@ int main(int argc, char** argv) {
                     (unsigned long long)R.admin, (unsigned long long)R.pads,
                     (unsigned long long)R.bad, (unsigned long long)R.mf,
                     (unsigned long long)R.pf, R.amd.p50, R.amd.p99, R.amd.p999,
-                    R.amd.mx);
+                    R.amd.mx, matcherLock, producerLock);
           }
     }
   fclose(csv);
