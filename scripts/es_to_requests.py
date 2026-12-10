@@ -32,6 +32,34 @@ C afterwards that is only bookkeeping.
         (same price, smaller size: keeps its place) or, if it reaches 0, a
         `cancel`. That keeps the book aligned with the venue's.
 
+Rules that came from checking the output against the venue's own fills (each
+one removed a few percent of false mismatches; all are counted in meta.json):
+
+  Same-instant cancels. A real cancel (the order still had size left) stamped
+        with the same ts_event as a trade or crossing add just before it is
+        written BEFORE that trade or add. Example: a sell order whose owner
+        also sends the aggressing buy is cancelled by the venue (self-match
+        prevention) in the same instant, but the feed prints the C after the
+        trade; replayed in feed order the engine would trade with it. A cancel
+        of an order that only came into being inside that instant is written
+        after it instead.
+  Iceberg reload. An M on an order that its fills already used up is the next
+        slice of a reserve (iceberg) order. A new slice joins the back of the
+        queue, so it is written as a new rest add, not an amend.
+  Hidden quantity. An F bigger than the size we hold for the order means hidden
+        reserve traded too. The engine has no hidden size, so only the shown
+        part is replayed (the aggressor is sized to match) and the rest is
+        counted as `hidden_lots_not_replayed`.
+  Aggressor that was already resting. Sometimes the T's order id is an order we
+        hold (a modify that crossed the book; its own F record is among the
+        fills). The old entry is cancelled, the sweep is replayed as a new
+        aggressor add, and any size left over rests at the worst trade price.
+  Echo amends. Right after filling part of an order the venue sends an M that
+        restates its price and the size left. Same instant, same price, same
+        size as we hold: nothing changed, so it is dropped
+        (`modifies_echo_dropped`). A modify that really changes something is
+        kept.
+
 Worked example. Venue: T(sell aggressor, id 9, price 100, size 3) with F(id 5,
 1), F(id 6, 1), F(id 7, 1), then later A(id 9, price 100, size 2). Output: one
 add, sell, price 100, qty 5, rest, owner = replay index of id 9; and in the
@@ -62,6 +90,9 @@ Files
         unknown), so the engine cannot reproduce it and the check skips it.
         Requests with no entry here are expected to trade nothing.
 .meta.json  counts and the book at the end of the day (`end_levels`).
+.ids    only with --ids: one u64 per replay index, the venue's order id for it.
+        A debugging aid (look an order up in the raw feed); the harness does not
+        read it.
 """
 import argparse
 import json
@@ -190,6 +221,8 @@ def main():
         "cancels_unknown_order": 0,
         "cancels_of_dropped_order": 0,
         "modifies": 0,
+        "modifies_echo_dropped": 0,
+        "modifies_unchanged_kept": 0,  # same price and size as held, but not at a fill's instant: kept
         "modifies_unknown_order": 0,
         "modifies_of_dropped_order": 0,
         "modifies_moved_out_of_band": 0,
@@ -221,8 +254,8 @@ def main():
     }
 
     # Live state per venue order id: [replay_index (-1 if dropped), side (0/1),
-    # price_index, remaining_qty]. A fully filled order stays here with
-    # remaining 0 until its bookkeeping cancel arrives.
+    # price_index, remaining_qty, time of its latest fill]. A fully filled order
+    # stays here with remaining 0 until its bookkeeping cancel arrives.
     orders = {}
     state_next = {"index": 0, "live": 0, "max_live": 0}
     group = None  # the open aggressor or implied trade being collected from T/F records
@@ -242,9 +275,9 @@ def main():
         if state_next["live"] > state_next["max_live"]:
             state_next["max_live"] = state_next["live"]
 
-    # Finished aggressors that share one venue timestamp wait here, together with
-    # the cancels stamped with that same instant, until the instant is over (see
-    # the C handler and flush_block).
+    # Aggressors (and adds) that share one venue timestamp wait here until that
+    # instant is over, so that cancels stamped with the same instant can be
+    # written ahead of them (the "same-instant cancels" rule in the docstring).
     block = None
 
     def park(entry):
@@ -311,7 +344,7 @@ def main():
         index_order_id.append(current["order_id"])
         state_next["index"] += 1
         if resting:
-            orders[current["order_id"]] = [index, side_code, limit_price, remainder_size]
+            orders[current["order_id"]] = [index, side_code, limit_price, remainder_size, 0]
             live_up()
         park({**current, "add": (side_code, tif, limit_price, quantity, index), "filled": filled})
 
@@ -396,7 +429,7 @@ def main():
                 price_index = price_units // TICK_UNITS - base_ticks
                 if price_index < 0 or price_index >= levels:
                     counters["adds_dropped_by_ladder"] += 1
-                    orders[order_id] = [-1, side_code, price_index, size]
+                    orders[order_id] = [-1, side_code, price_index, size, 0]
                     continue
                 counters["adds"] += 1
                 counters["snapshot_adds"] += snapshot
@@ -412,7 +445,7 @@ def main():
                           "add": (side_code, 0, price_index, size, state_next["index"])})
                 else:
                     emit(TYPE_ADD, side_code, 0, price_index, size, state_next["index"], timestamp, snapshot)
-                orders[order_id] = [state_next["index"], side_code, price_index, size]
+                orders[order_id] = [state_next["index"], side_code, price_index, size, 0]
                 index_order_id.append(order_id)
                 state_next["index"] += 1
                 live_up()
@@ -446,12 +479,20 @@ def main():
                 if state is None:
                     counters["modifies_unknown_order"] += 1
                     continue
-                counters["modifies"] += 1
                 price_units = chunk_prices[offset]
                 size = chunk_sizes[offset]
                 if price_units % TICK_UNITS:
                     counters["price_not_on_tick_grid"] += 1
                 price_index = price_units // TICK_UNITS - base_ticks
+                if state[0] >= 0 and state[3] > 0 and price_index == state[2] and size == state[3] and state[4] == timestamp:
+                    # The venue restates an order's size right after filling
+                    # part of it (same instant, same price, size equal to what
+                    # is left). Nothing changed, so there is nothing to replay.
+                    counters["modifies_echo_dropped"] += 1
+                    continue
+                counters["modifies"] += 1
+                if state[0] >= 0 and price_index == state[2] and size == state[3]:
+                    counters["modifies_unchanged_kept"] += 1
                 in_band = 0 <= price_index < levels
                 if state[0] < 0:
                     counters["modifies_of_dropped_order"] += 1
@@ -542,6 +583,7 @@ def main():
                         counters["implied_fills_unknown_or_dropped"] += 1
                         continue
                     left = state[3] - size
+                    state[4] = timestamp
                     if left <= 0:
                         emit(TYPE_CANCEL, state[1], 0, 0, 0, state[0], timestamp, snapshot)
                         counters["implied_resting_orders_removed"] += 1
@@ -572,6 +614,7 @@ def main():
                     counters["fills_exceed_remaining"] += 1
                     counters["hidden_lots_not_replayed"] += size - state[3]
                     size = state[3]
+                state[4] = timestamp
                 if size > 0:
                     group["fills"].append((state[0], size))
                     state[3] -= size

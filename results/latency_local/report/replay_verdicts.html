@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Real ES replay: verdicts</title><style>
+dl.terms{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;margin:0}
+dl.terms dt{font-weight:600}
+dl.terms dd{margin:0}
+@media (max-width:600px){dl.terms{grid-template-columns:1fr}dl.terms dd{margin-bottom:8px}}
+:root { --ink:#1f2933; --muted:#616e7c; --rule:#d9dee5; --paper:#ffffff; --wash:#f5f7fa;
+        --rt16:#1f6fd0; --classic:#e8800c; --noop:#6b7280; }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--wash); color:var(--ink);
+       font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif; line-height:1.45; }
+main { max-width:1280px; margin:0 auto; padding:24px 20px 64px; }
+h1 { font-size:26px; margin:0 0 4px; }
+h2 { font-size:20px; margin:40px 0 8px; padding-top:16px; border-top:1px solid var(--rule); }
+h3 { font-size:16px; margin:24px 0 4px; }
+.meta { display:flex; flex-wrap:wrap; gap:8px 24px; color:var(--muted); font-size:14px; margin:8px 0 16px; }
+.meta b { color:var(--ink); font-weight:600; }
+.card { background:var(--paper); border:1px solid var(--rule); border-radius:8px; padding:12px; margin:12px 0; }
+.caption { color:var(--muted); font-size:13px; margin:4px 4px 0; }
+table { border-collapse:collapse; width:100%; font-size:13px; }
+th, td { text-align:right; padding:4px 8px; border-bottom:1px solid var(--rule); }
+th:first-child, td:first-child, td.left, th.left { text-align:left; }
+th { color:var(--muted); font-weight:600; position:sticky; top:0; background:var(--paper); }
+td.holds { color:#0b6b3a; font-weight:600; }
+td.overlap { color:#8a5a00; }
+.swatch { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px; }
+.highlight p, .bottom-line p { max-width: 70ch; margin: 6px 4px; font-size: 14px; }
+.card { overflow-x: auto; }
+.note { background:#fff8e6; border:1px solid #f0d58a; border-radius:6px; padding:8px 12px; font-size:13px; }
+nav a { margin-right:14px; font-size:14px; color:var(--rt16); text-decoration:none; }
+nav.topnav { display:flex; flex-wrap:wrap; gap:6px 4px; padding:8px 0 10px; border-bottom:1px solid var(--rule); margin-bottom:8px; }
+nav.topnav a { margin-right:10px; }
+nav.topnav a.current { color:var(--ink); font-weight:700; }
+.toc { font-size:14px; margin:8px 0 4px; }
+.toc a { margin-right:12px; color:var(--rt16); text-decoration:none; white-space:nowrap; }
+.scroll { overflow-x:auto; }
+a.details { display:inline-block; margin:6px 4px 2px; font-size:14px; color:var(--rt16); text-decoration:none; font-weight:600; }
+.bottom-line p { max-width:80ch; }
+td.small { color:#6b7280; }
+h2.first { border-top:0; margin-top:16px; }
+@media (max-width:600px){ main{padding:12px 16px 48px} h1{font-size:22px} th,td{padding:4px 5px} }
+</style><script src="plotly.min.js"></script></head>
+<body><main>
+<nav class="topnav"><a href='index.html'>Front page</a><a href='replay.html'>Replay charts</a><a class='current' href='replay_verdicts.html'>Replay verdicts</a><a href='synthetic_inprocess.html'>Synthetic: in-process</a><a href='synthetic_aeron.html'>Synthetic: Aeron</a><a href='counters.html'>Counters</a><a href='terms.html'>Terms and method</a></nav>
+<h1>Real ES replay: verdicts</h1>
+<div class="meta"><span>commit <b>75dde4c (dirty)</b></span><span>date <b>2026-12-10 11:50:35</b></span><span><span><span class='swatch' style='background:#1f6fd0'></span>rt16</span> &nbsp; <span><span class='swatch' style='background:#e8800c'></span>classic</span> &nbsp; <span><span class='swatch' style='background:#6b7280'></span>noop floor</span> &nbsp; </span></div>
+<div class='toc'>On this page: <a href='#rules'>Rules and oracle</a><a href='#busy15'>Busy 15 min, 5 Nov</a><a href='#busy1h'>Busy hour, 24 Nov</a><a href='#quiet1h'>Quiet hour, 24 Nov</a></div>
+<h2 id='rules' class="first">Rules and oracle</h2><div class='card'><p class='caption'>rt16 against classic on each metric: median over passes. &quot;holds&quot; only if rt16 is lower in every pass, or higher in every pass (paired by pass); otherwise &quot;overlap&quot;. Percentile differences under one clock tick (10 ns) count as ties. Fewer than 3 passes: &quot;too few passes&quot;. A group with under 50 samples is &quot;small sample&quot; and never &quot;holds&quot;. Runs where the engine was late for more than half of its schedule are &quot;saturated&quot;. Metrics: p50, p99 and p99.9 of all messages; mean and p99 per sweep size; p99 of the messages behind a big sweep by both definitions; back-to-back rate. Speed 10 and 1 measure latency with queueing from the real arrival pattern; back to back measures service time.</p></div><div class='card'><ul><li><b>busy 15 min, 5 Nov</b>: mismatch rate 0.665% of 1,252,543 aggressors (tolerance 1.0%, within it); rt16 and classic fill streams agree</li><li><b>busy hour, 24 Nov</b>: mismatch rate 0.353% of 745,726 aggressors (tolerance 1.0%, within it); rt16 and classic fill streams agree</li><li><b>quiet hour, 24 Nov</b>: mismatch rate 0.353% of 745,726 aggressors (tolerance 1.0%, within it); rt16 and classic fill streams agree</li></ul></div><h2 id='busy15'>Busy 15 min, 5 Nov</h2><p class='caption'>5 Nov 2026 15:50-16:05 UTC, sell-off day, busiest 15 minutes</p><div class='card'><div class='scroll'><table><thead><tr><th class='left'>speed</th><th class='left'>metric</th><th>samples</th><th>classic</th><th>rt16</th><th>rt16 vs classic</th><th>passes</th><th class='left'>verdict</th></tr></thead><tbody>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>all messages p50</td><td>1,829,015</td><td>37.0 ns</td><td>38.0 ns</td><td>+2.7%</td><td>5</td><td class='left overlap'>tie</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>all messages p99</td><td>1,829,015</td><td>404.7 ns</td><td>303.3 ns</td><td>-25.1%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>all messages p99.9</td><td>1,829,015</td><td>3.84 us</td><td>3.76 us</td><td>-2.0%</td><td>5</td><td class='left overlap'>overlap</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 1 mean</td><td>54,065</td><td>90.7 ns</td><td>86.8 ns</td><td>-4.3%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 1 p99</td><td>54,065</td><td>477.9 ns</td><td>289.0 ns</td><td>-39.5%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 2-3 mean</td><td>22,333</td><td>98.3 ns</td><td>93.6 ns</td><td>-4.8%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 2-3 p99</td><td>22,333</td><td>380.2 ns</td><td>247.4 ns</td><td>-34.9%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 4-7 mean</td><td>8,812</td><td>135.7 ns</td><td>105.5 ns</td><td>-22.2%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 4-7 p99</td><td>8,812</td><td>722.8 ns</td><td>326.1 ns</td><td>-54.9%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 8-15 mean</td><td>1,941</td><td>231.6 ns</td><td>130.9 ns</td><td>-43.5%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 8-15 p99</td><td>1,941</td><td>1.69 us</td><td>566.5 ns</td><td>-66.5%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 16-31 mean</td><td>307</td><td>373.2 ns</td><td>193.5 ns</td><td>-48.2%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 16-31 p99</td><td>307</td><td>2.11 us</td><td>645.1 ns</td><td>-69.5%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 32-63 mean</td><td>107</td><td>812.6 ns</td><td>372.4 ns</td><td>-54.2%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 32-63 p99</td><td>107</td><td>4.33 us</td><td>1.43 us</td><td>-67.1%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 64+ mean</td><td>28</td><td>3.65 us</td><td>1.02 us</td><td>-71.9%</td><td>5</td><td class='left small'>small sample</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 64+ p99</td><td>28</td><td>15.10 us</td><td>3.31 us</td><td>-78.1%</td><td>5</td><td class='left small'>small sample</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>behind sweep (time) p99</td><td>167</td><td>14.09 us</td><td>2.45 us</td><td>-82.6%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>behind sweep (next 64) p99</td><td>26,479</td><td>454.8 ns</td><td>422.2 ns</td><td>-7.2%</td><td>5</td><td class='left overlap'>overlap</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>all messages p50</td><td>1,829,015</td><td>36.0 ns</td><td>38.0 ns</td><td>+5.6%</td><td>5</td><td class='left overlap'>tie</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>all messages p99</td><td>1,829,015</td><td>385.1 ns</td><td>294.4 ns</td><td>-23.6%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>all messages p99.9</td><td>1,829,015</td><td>3.80 us</td><td>4.15 us</td><td>+9.4%</td><td>5</td><td class='left overlap'>overlap</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 1 mean</td><td>54,065</td><td>91.7 ns</td><td>86.4 ns</td><td>-5.8%</td><td>5</td><td class='left overlap'>overlap</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 1 p99</td><td>54,065</td><td>440.8 ns</td><td>287.0 ns</td><td>-34.9%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 2-3 mean</td><td>22,333</td><td>95.5 ns</td><td>88.8 ns</td><td>-6.9%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 2-3 p99</td><td>22,333</td><td>334.6 ns</td><td>203.4 ns</td><td>-39.2%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 4-7 mean</td><td>8,812</td><td>123.3 ns</td><td>100.0 ns</td><td>-18.9%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 4-7 p99</td><td>8,812</td><td>589.6 ns</td><td>277.0 ns</td><td>-53.0%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 8-15 mean</td><td>1,941</td><td>189.7 ns</td><td>123.3 ns</td><td>-35.0%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 8-15 p99</td><td>1,941</td><td>1.49 us</td><td>428.8 ns</td><td>-71.2%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 16-31 mean</td><td>307</td><td>309.2 ns</td><td>183.1 ns</td><td>-40.8%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 16-31 p99</td><td>307</td><td>1.82 us</td><td>570.5 ns</td><td>-68.7%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 32-63 mean</td><td>107</td><td>650.3 ns</td><td>301.2 ns</td><td>-53.7%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 32-63 p99</td><td>107</td><td>3.68 us</td><td>922.6 ns</td><td>-74.9%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 64+ mean</td><td>28</td><td>2.60 us</td><td>828.8 ns</td><td>-68.2%</td><td>5</td><td class='left small'>small sample</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 64+ p99</td><td>28</td><td>13.96 us</td><td>3.17 us</td><td>-77.3%</td><td>5</td><td class='left small'>small sample</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>behind sweep (time) p99</td><td>493</td><td>5.67 us</td><td>1.78 us</td><td>-68.6%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>behind sweep (next 64) p99</td><td>26,479</td><td>966.7 ns</td><td>805.4 ns</td><td>-16.7%</td><td>5</td><td class='left overlap'>overlap</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>all messages p50</td><td>1,829,015</td><td>20.0 ns</td><td>30.0 ns</td><td>+50.0%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>all messages p99</td><td>1,829,015</td><td>50.0 ns</td><td>109.9 ns</td><td>+119.8%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>all messages p99.9</td><td>1,829,015</td><td>100.0 ns</td><td>199.7 ns</td><td>+99.7%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 1 mean</td><td>54,065</td><td>40.1 ns</td><td>49.5 ns</td><td>+23.5%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 1 p99</td><td>54,065</td><td>60.1 ns</td><td>130.2 ns</td><td>+116.7%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 2-3 mean</td><td>22,333</td><td>49.2 ns</td><td>54.5 ns</td><td>+10.7%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 2-3 p99</td><td>22,333</td><td>70.1 ns</td><td>140.2 ns</td><td>+100.0%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 4-7 mean</td><td>8,812</td><td>58.8 ns</td><td>60.5 ns</td><td>+2.8%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 4-7 p99</td><td>8,812</td><td>90.2 ns</td><td>140.2 ns</td><td>+55.6%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 8-15 mean</td><td>1,941</td><td>76.0 ns</td><td>77.2 ns</td><td>+1.5%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 8-15 p99</td><td>1,941</td><td>130.2 ns</td><td>160.3 ns</td><td>+23.1%</td><td>5</td><td class='left overlap'>overlap</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 16-31 mean</td><td>307</td><td>132.4 ns</td><td>128.0 ns</td><td>-3.3%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 16-31 p99</td><td>307</td><td>220.4 ns</td><td>190.3 ns</td><td>-13.6%</td><td>5</td><td class='left overlap'>overlap</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 32-63 mean</td><td>107</td><td>227.1 ns</td><td>201.2 ns</td><td>-11.4%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 32-63 p99</td><td>107</td><td>340.6 ns</td><td>280.5 ns</td><td>-17.6%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 64+ mean</td><td>28</td><td>565.3 ns</td><td>428.3 ns</td><td>-24.2%</td><td>5</td><td class='left small'>small sample</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 64+ p99</td><td>28</td><td>1.36 us</td><td>1.07 us</td><td>-21.3%</td><td>5</td><td class='left small'>small sample</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>behind sweep (next 64) p99</td><td>26,479</td><td>40.1 ns</td><td>100.2 ns</td><td>+150.0%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>back-to-back rate</td><td>-</td><td>50.4M/s</td><td>35.2M/s</td><td>-30.1%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+</tbody></table></div></div><h2 id='busy1h'>Busy hour, 24 Nov</h2><p class='caption'>24 Nov 2026 14:30-15:30 UTC, typical day, busiest hour</p><div class='card'><div class='scroll'><table><thead><tr><th class='left'>speed</th><th class='left'>metric</th><th>samples</th><th>classic</th><th>rt16</th><th>rt16 vs classic</th><th>passes</th><th class='left'>verdict</th></tr></thead><tbody>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>all messages p50</td><td>5,113,772</td><td>37.0 ns</td><td>39.0 ns</td><td>+5.4%</td><td>5</td><td class='left overlap'>tie</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>all messages p99</td><td>5,113,772</td><td>338.4 ns</td><td>294.4 ns</td><td>-13.0%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>all messages p99.9</td><td>5,113,772</td><td>2.96 us</td><td>2.63 us</td><td>-11.3%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 1 mean</td><td>129,767</td><td>90.2 ns</td><td>86.6 ns</td><td>-4.0%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 1 p99</td><td>129,767</td><td>562.0 ns</td><td>318.6 ns</td><td>-43.3%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 2-3 mean</td><td>41,447</td><td>104.5 ns</td><td>94.6 ns</td><td>-9.5%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 2-3 p99</td><td>41,447</td><td>539.5 ns</td><td>293.5 ns</td><td>-45.6%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 4-7 mean</td><td>10,730</td><td>136.8 ns</td><td>107.7 ns</td><td>-21.3%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 4-7 p99</td><td>10,730</td><td>863.5 ns</td><td>372.2 ns</td><td>-56.9%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 8-15 mean</td><td>2,483</td><td>209.6 ns</td><td>125.7 ns</td><td>-40.0%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 8-15 p99</td><td>2,483</td><td>1.31 us</td><td>482.9 ns</td><td>-63.3%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 16-31 mean</td><td>366</td><td>468.1 ns</td><td>198.8 ns</td><td>-57.5%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 16-31 p99</td><td>366</td><td>2.59 us</td><td>681.2 ns</td><td>-73.7%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 32-63 mean</td><td>115</td><td>798.2 ns</td><td>304.2 ns</td><td>-61.9%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 32-63 p99</td><td>115</td><td>4.30 us</td><td>1.17 us</td><td>-72.8%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 64+ mean</td><td>38</td><td>3.79 us</td><td>898.7 ns</td><td>-76.3%</td><td>5</td><td class='left small'>small sample</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 64+ p99</td><td>38</td><td>15.72 us</td><td>3.24 us</td><td>-79.4%</td><td>5</td><td class='left small'>small sample</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>behind sweep (time) p99</td><td>75</td><td>19.17 us</td><td>5.06 us</td><td>-73.6%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>behind sweep (next 64) p99</td><td>31,722</td><td>523.9 ns</td><td>474.4 ns</td><td>-9.5%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>all messages p50</td><td>5,113,772</td><td>37.0 ns</td><td>38.0 ns</td><td>+2.7%</td><td>5</td><td class='left overlap'>tie</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>all messages p99</td><td>5,113,772</td><td>306.3 ns</td><td>282.9 ns</td><td>-7.7%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>all messages p99.9</td><td>5,113,772</td><td>3.47 us</td><td>3.37 us</td><td>-2.9%</td><td>5</td><td class='left overlap'>overlap</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 1 mean</td><td>129,767</td><td>83.9 ns</td><td>84.2 ns</td><td>+0.3%</td><td>5</td><td class='left overlap'>overlap</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 1 p99</td><td>129,767</td><td>442.3 ns</td><td>284.5 ns</td><td>-35.7%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 2-3 mean</td><td>41,447</td><td>96.6 ns</td><td>90.4 ns</td><td>-6.4%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 2-3 p99</td><td>41,447</td><td>422.2 ns</td><td>251.9 ns</td><td>-40.3%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 4-7 mean</td><td>10,730</td><td>124.1 ns</td><td>106.3 ns</td><td>-14.3%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 4-7 p99</td><td>10,730</td><td>727.8 ns</td><td>296.5 ns</td><td>-59.3%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 8-15 mean</td><td>2,483</td><td>181.6 ns</td><td>123.5 ns</td><td>-32.0%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 8-15 p99</td><td>2,483</td><td>1.17 us</td><td>391.2 ns</td><td>-66.7%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 16-31 mean</td><td>366</td><td>327.7 ns</td><td>217.1 ns</td><td>-33.8%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 16-31 p99</td><td>366</td><td>2.13 us</td><td>601.1 ns</td><td>-71.8%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 32-63 mean</td><td>115</td><td>601.9 ns</td><td>277.0 ns</td><td>-54.0%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 32-63 p99</td><td>115</td><td>3.76 us</td><td>725.8 ns</td><td>-80.7%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 64+ mean</td><td>38</td><td>2.55 us</td><td>797.1 ns</td><td>-68.7%</td><td>5</td><td class='left small'>small sample</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 64+ p99</td><td>38</td><td>11.14 us</td><td>2.76 us</td><td>-75.2%</td><td>5</td><td class='left small'>small sample</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>behind sweep (time) p99</td><td>251</td><td>10.06 us</td><td>3.62 us</td><td>-64.0%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>behind sweep (next 64) p99</td><td>31,722</td><td>929.1 ns</td><td>1.10 us</td><td>+18.1%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>all messages p50</td><td>5,113,772</td><td>20.0 ns</td><td>30.0 ns</td><td>+50.0%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>all messages p99</td><td>5,113,772</td><td>50.0 ns</td><td>90.0 ns</td><td>+80.0%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>all messages p99.9</td><td>5,113,772</td><td>80.0 ns</td><td>199.7 ns</td><td>+149.6%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 1 mean</td><td>129,767</td><td>39.9 ns</td><td>49.1 ns</td><td>+23.0%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 1 p99</td><td>129,767</td><td>60.1 ns</td><td>130.2 ns</td><td>+116.7%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 2-3 mean</td><td>41,447</td><td>49.8 ns</td><td>54.9 ns</td><td>+10.1%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 2-3 p99</td><td>41,447</td><td>70.1 ns</td><td>140.2 ns</td><td>+100.0%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 4-7 mean</td><td>10,730</td><td>62.5 ns</td><td>64.3 ns</td><td>+3.0%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 4-7 p99</td><td>10,730</td><td>99.7 ns</td><td>140.2 ns</td><td>+40.7%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 8-15 mean</td><td>2,483</td><td>81.7 ns</td><td>79.2 ns</td><td>-3.1%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 8-15 p99</td><td>2,483</td><td>140.2 ns</td><td>150.3 ns</td><td>+7.1%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 16-31 mean</td><td>366</td><td>144.9 ns</td><td>139.4 ns</td><td>-3.8%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 16-31 p99</td><td>366</td><td>280.5 ns</td><td>220.4 ns</td><td>-21.4%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 32-63 mean</td><td>115</td><td>235.3 ns</td><td>205.3 ns</td><td>-12.7%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 32-63 p99</td><td>115</td><td>410.7 ns</td><td>300.5 ns</td><td>-26.8%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 64+ mean</td><td>38</td><td>573.1 ns</td><td>380.4 ns</td><td>-33.6%</td><td>5</td><td class='left small'>small sample</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 64+ p99</td><td>38</td><td>1.39 us</td><td>741.3 ns</td><td>-46.8%</td><td>5</td><td class='left small'>small sample</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>behind sweep (next 64) p99</td><td>31,722</td><td>40.1 ns</td><td>100.2 ns</td><td>+150.0%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>back-to-back rate</td><td>-</td><td>50.5M/s</td><td>35.1M/s</td><td>-30.5%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+</tbody></table></div></div><h2 id='quiet1h'>Quiet hour, 24 Nov</h2><p class='caption'>24 Nov 2026 04:00-05:00 UTC, quiet overnight hour</p><div class='card'><div class='scroll'><table><thead><tr><th class='left'>speed</th><th class='left'>metric</th><th>samples</th><th>classic</th><th>rt16</th><th>rt16 vs classic</th><th>passes</th><th class='left'>verdict</th></tr></thead><tbody>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>all messages p50</td><td>197,382</td><td>38.0 ns</td><td>39.0 ns</td><td>+2.6%</td><td>5</td><td class='left overlap'>tie</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>all messages p99</td><td>197,382</td><td>291.4 ns</td><td>280.1 ns</td><td>-3.9%</td><td>5</td><td class='left overlap'>overlap</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>all messages p99.9</td><td>197,382</td><td>2.87 us</td><td>2.76 us</td><td>-3.9%</td><td>5</td><td class='left overlap'>overlap</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 1 mean</td><td>2,354</td><td>86.0 ns</td><td>91.1 ns</td><td>+5.8%</td><td>5</td><td class='left overlap'>overlap</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 1 p99</td><td>2,354</td><td>390.2 ns</td><td>332.6 ns</td><td>-14.8%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 2-3 mean</td><td>666</td><td>98.1 ns</td><td>106.6 ns</td><td>+8.6%</td><td>5</td><td class='left overlap'>overlap</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 2-3 p99</td><td>666</td><td>503.9 ns</td><td>227.4 ns</td><td>-54.9%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 4-7 mean</td><td>127</td><td>133.5 ns</td><td>108.2 ns</td><td>-18.9%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 4-7 p99</td><td>127</td><td>412.7 ns</td><td>260.5 ns</td><td>-36.9%</td><td>5</td><td class='left overlap'>overlap</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 8-15 mean</td><td>27</td><td>297.8 ns</td><td>139.9 ns</td><td>-53.0%</td><td>5</td><td class='left small'>small sample</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 8-15 p99</td><td>27</td><td>1.09 us</td><td>283.5 ns</td><td>-73.9%</td><td>5</td><td class='left small'>small sample</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 16-31 mean</td><td>8</td><td>292.4 ns</td><td>167.4 ns</td><td>-42.7%</td><td>5</td><td class='left small'>small sample</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>sweep 16-31 p99</td><td>8</td><td>365.7 ns</td><td>197.9 ns</td><td>-45.9%</td><td>5</td><td class='left small'>small sample</td></tr>
+<tr><td class='left'>speed 1 (real time)</td><td class='left'>behind sweep (next 64) p99</td><td>494</td><td>143.3 ns</td><td>79.1 ns</td><td>-44.8%</td><td>5</td><td class='left overlap'>overlap</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>all messages p50</td><td>197,382</td><td>37.0 ns</td><td>39.0 ns</td><td>+5.4%</td><td>5</td><td class='left overlap'>tie</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>all messages p99</td><td>197,382</td><td>261.2 ns</td><td>236.5 ns</td><td>-9.5%</td><td>5</td><td class='left overlap'>overlap</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>all messages p99.9</td><td>197,382</td><td>2.87 us</td><td>2.63 us</td><td>-8.6%</td><td>5</td><td class='left overlap'>overlap</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 1 mean</td><td>2,354</td><td>91.8 ns</td><td>86.9 ns</td><td>-5.3%</td><td>5</td><td class='left overlap'>overlap</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 1 p99</td><td>2,354</td><td>349.1 ns</td><td>237.4 ns</td><td>-32.0%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 2-3 mean</td><td>666</td><td>89.7 ns</td><td>85.5 ns</td><td>-4.7%</td><td>5</td><td class='left overlap'>overlap</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 2-3 p99</td><td>666</td><td>382.2 ns</td><td>209.4 ns</td><td>-45.2%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 4-7 mean</td><td>127</td><td>119.6 ns</td><td>101.9 ns</td><td>-14.8%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 4-7 p99</td><td>127</td><td>348.6 ns</td><td>191.8 ns</td><td>-45.0%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 8-15 mean</td><td>27</td><td>272.2 ns</td><td>130.9 ns</td><td>-51.9%</td><td>5</td><td class='left small'>small sample</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 8-15 p99</td><td>27</td><td>1.20 us</td><td>283.5 ns</td><td>-76.4%</td><td>5</td><td class='left small'>small sample</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 16-31 mean</td><td>8</td><td>259.3 ns</td><td>175.0 ns</td><td>-32.5%</td><td>5</td><td class='left small'>small sample</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>sweep 16-31 p99</td><td>8</td><td>230.9 ns</td><td>209.4 ns</td><td>-9.3%</td><td>5</td><td class='left small'>small sample</td></tr>
+<tr><td class='left'>speed 10</td><td class='left'>behind sweep (next 64) p99</td><td>494</td><td>76.1 ns</td><td>87.2 ns</td><td>+14.5%</td><td>5</td><td class='left overlap'>overlap</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>all messages p50</td><td>197,382</td><td>20.0 ns</td><td>30.0 ns</td><td>+50.0%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>all messages p99</td><td>197,382</td><td>50.0 ns</td><td>70.0 ns</td><td>+40.0%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>all messages p99.9</td><td>197,382</td><td>80.0 ns</td><td>170.3 ns</td><td>+112.9%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 1 mean</td><td>2,354</td><td>42.3 ns</td><td>50.9 ns</td><td>+20.2%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 1 p99</td><td>2,354</td><td>70.1 ns</td><td>100.2 ns</td><td>+42.8%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 2-3 mean</td><td>666</td><td>52.3 ns</td><td>57.3 ns</td><td>+9.4%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 2-3 p99</td><td>666</td><td>80.1 ns</td><td>130.2 ns</td><td>+62.5%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 4-7 mean</td><td>127</td><td>70.3 ns</td><td>72.1 ns</td><td>+2.6%</td><td>5</td><td class='left overlap'>overlap</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 4-7 p99</td><td>127</td><td>100.2 ns</td><td>110.2 ns</td><td>+10.0%</td><td>5</td><td class='left overlap'>overlap</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 8-15 mean</td><td>27</td><td>93.1 ns</td><td>93.5 ns</td><td>+0.4%</td><td>5</td><td class='left small'>small sample</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 8-15 p99</td><td>27</td><td>120.2 ns</td><td>130.2 ns</td><td>+8.3%</td><td>5</td><td class='left small'>small sample</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 16-31 mean</td><td>8</td><td>139.0 ns</td><td>131.5 ns</td><td>-5.4%</td><td>5</td><td class='left small'>small sample</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>sweep 16-31 p99</td><td>8</td><td>160.3 ns</td><td>170.3 ns</td><td>+6.3%</td><td>5</td><td class='left small'>small sample</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>behind sweep (next 64) p99</td><td>494</td><td>40.1 ns</td><td>60.1 ns</td><td>+50.0%</td><td>5</td><td class='left holds'>rt16 higher in every pass: holds</td></tr>
+<tr><td class='left'>back to back</td><td class='left'>back-to-back rate</td><td>-</td><td>51.6M/s</td><td>35.8M/s</td><td>-30.7%</td><td>5</td><td class='left holds'>rt16 lower in every pass: holds</td></tr>
+</tbody></table></div></div>
+</main></body></html>

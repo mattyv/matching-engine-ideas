@@ -1,10 +1,24 @@
 #!/usr/bin/env python3
 """Report on a latency run set (see scripts/latency_runset.sh).
 
-    .venv/bin/python scripts/report.py RESULTS_DIR
+    .venv/bin/python scripts/report.py RESULTS_DIR [--replay REPLAY_DIR]
 
-Reads RESULTS_DIR (run.log, A_*, B_*, C_*, D_* files) and writes
-RESULTS_DIR/report/: index.html (self-contained), png/, svg/, summary.md.
+Reads RESULTS_DIR (run.log, A_*, B_*, C_*, D_* files) and, with --replay, the
+real-market-data replay runs in REPLAY_DIR (P<pass>_<window>_<speed>_<variant>
+files from scripts/replay_runset.sh). Writes RESULTS_DIR/report/:
+
+* index.html: the short front page (bottom line, highlights, verdict summary);
+* detail pages that each stand alone and link back: replay.html,
+  replay_verdicts.html, synthetic_inprocess.html, synthetic_aeron.html,
+  counters.html, terms.html, refused.html (only when something was refused);
+* plotly.min.js, written once and loaded by every page, so the folder works
+  offline and each page stays small;
+* png/, svg/ (every chart), summary.md (mirrors the front page) and details.md
+  (the full verdict tables, terms and chart list as text).
+
+The replay is the primary evidence: it is real CME E-mini S&P 500 futures (ES) flow. The synthetic sets
+(A in-process, B in-process load sweep, C Aeron) use an assumed size mix and are
+labelled so everywhere.
 
 How the numbers are made, in one place:
 
@@ -66,6 +80,37 @@ MIN_PASSES = {"A": 3, "B": 3, "C": 5}
 # have not seen the workload generator. "Sweep" in particular means something
 # specific here: one match trading through several resting orders.
 TERMS = [
+    ("Replay", "Real CME ES order flow (front month, Databento market-by-order data, see Source) fed to each "
+     "engine message by message at the venue's own timestamps, one ES book per engine, hot in cache (the case "
+     "least favourable to rt16). Latency is completion time minus the message's scheduled arrival, so waiting "
+     "in a queue counts. A match is an add that crosses the book."),
+    ("Source", "CME E-mini S&P 500 futures (ES): the standard-size S&P 500 index future, $50 times the index, "
+     "tick 0.25 points ($12.50), one of the most traded futures in the world (Micro E-mini, MES, is a tenth "
+     "the size and not used here). Front month by volume (Databento continuous symbol ES.v.0, in November the "
+     "December 2026 contract). Market-by-order feed from Databento (dataset GLBX.MDP3, "
+     "schema mbo). Days: 5 Nov 2026 (a sell-off day) and 24 Nov 2026 (a typical day). scripts/es_to_requests.py "
+     "turns it into engine requests and changes the feed in these ways: a cancel stamped in the same instant as "
+     "a trade or crossing add just before it is moved ahead of that trade (self-match prevention shows up "
+     "after the trade in the feed); an iceberg reload (a modify of an order already used up) becomes a new "
+     "resting add; an order's hidden quantity is clamped to the size shown (the engine has no hidden size); a "
+     "modify that restates what we already hold (an echo amend) is dropped; orders outside a 4096-tick price "
+     "band are dropped."),
+    ("Window", "The slice of the day that is timed. Everything before it is replayed untimed to build the book."),
+    ("speed / max_gap", "Replay speed divides the gaps between the venue's timestamps: speed 1 is real time, "
+     "speed 10 is ten times as dense, so queues form. max_gap first caps any single gap (for example 1 ms) so "
+     "quiet stretches do not stall the run; the cap is applied before the speed divisor. Speed max (back to "
+     "back) ignores timestamps and measures service time and throughput: nothing queues there."),
+    ("Oracle", "The venue's own fills for every aggressor, from the feed. After a run the harness compares each "
+     "aggressor's engine fills with the venue's (count, resting order, quantity). Up to 1% of aggressors may "
+     "differ, because the converter cannot reproduce every detail; aggressors that hit an order the converter "
+     "dropped (tainted) are not compared. The report also checks that rt16 and classic produce an identical "
+     "whole-day fill stream: where they agree with each other, a mismatch with the venue comes from the data "
+     "or the converter, not from one engine."),
+    ("Behind a big sweep", "Non-match messages that follow a match which swept 16 or more orders, counted two "
+     "ways. By time: the message arrives within 10 us after the sweep. Next 64: it is among the 64 messages "
+     "after the sweep. They are compared with all other non-match messages. The question is whether a long "
+     "sweep delays the messages queued behind it. The time version needs timestamps, so it does not exist at "
+     "speed max."),
     ("Workload", "One-sided: sells rest on the book; buys arrive as IOC orders that only trade. "
      "Cancels and amends (amends are 20% of steps) hit resting sells."),
     ("Match", "One incoming IOC buy. It trades against resting sells, best price first and oldest first "
@@ -86,6 +131,13 @@ TERMS = [
      "not the engine. Such points are greyed and never get a verdict."),
     ("noop / noopblk", "The harness with no book: the floor that the machine, the harness and Aeron "
      "cost on their own."),
+    ("Floor-subtracted", "An engine's latency percentile minus the floor's (noopblk, above) at the same percentile "
+     "in the same pass, so it roughly shows what the book adds. Example (busy hour, speed 10): classic p50 about "
+     "37 ns, floor p50 about 19 ns, so the book adds about 18 ns. Shown p50 to p99.5 only: beyond about p99.5 the "
+     "floor itself is machine noise. A point is 'within floor noise' when the per-pass differences do not all have "
+     "the same sign, or one is within 10 ns of zero. At speed 1 and 10 the difference includes queueing behind "
+     "earlier messages, not only the book's own work. Approximate: percentiles do not subtract exactly (the p99 of "
+     "a sum is not the sum of the p99s), so it indicates book cost, not an exact figure."),
 ]
 
 CLAMP_REFUSE_FRACTION = 0.001
@@ -146,6 +198,17 @@ td.overlap { color:#8a5a00; }
 .card { overflow-x: auto; }
 .note { background:#fff8e6; border:1px solid #f0d58a; border-radius:6px; padding:8px 12px; font-size:13px; }
 nav a { margin-right:14px; font-size:14px; color:var(--rt16); text-decoration:none; }
+nav.topnav { display:flex; flex-wrap:wrap; gap:6px 4px; padding:8px 0 10px; border-bottom:1px solid var(--rule); margin-bottom:8px; }
+nav.topnav a { margin-right:10px; }
+nav.topnav a.current { color:var(--ink); font-weight:700; }
+.toc { font-size:14px; margin:8px 0 4px; }
+.toc a { margin-right:12px; color:var(--rt16); text-decoration:none; white-space:nowrap; }
+.scroll { overflow-x:auto; }
+a.details { display:inline-block; margin:6px 4px 2px; font-size:14px; color:var(--rt16); text-decoration:none; font-weight:600; }
+.bottom-line p { max-width:80ch; }
+td.small { color:#6b7280; }
+h2.first { border-top:0; margin-top:16px; }
+@media (max-width:600px){ main{padding:12px 16px 48px} h1{font-size:22px} th,td{padding:4px 5px} }
 """
 
 
@@ -189,6 +252,13 @@ def spread(values):
     if not values:
         return None
     return (min(values), statistics.median(values), max(values))
+
+
+def newest_hist_path(csv_path):
+    """FILE.hist.csv or FILE.hist.csv.gz, whichever exists; the newer one if both do (a re-run after gzipping)."""
+    plain = csv_path + ".hist.csv"
+    candidates = [path for path in (plain, plain + ".gz") if os.path.exists(path)]
+    return max(candidates, key=os.path.getmtime) if candidates else plain
 
 
 def read_csv_rows(path):
@@ -356,9 +426,7 @@ class RunSet:
                 self.worst_negative = max(self.worst_negative, to_float(row.get("worst_negative_ticks"), 0.0))
             ok_keys.add(key)
             self.rows[(set_name,) + key][seed] = row
-        hist_path = csv_path + ".hist.csv"
-        if not os.path.exists(hist_path) and os.path.exists(hist_path + ".gz"):
-            hist_path += ".gz"
+        hist_path = newest_hist_path(csv_path)
         if os.path.exists(hist_path):
             self.read_hist_file(hist_path, set_name, seed, ok_keys, csv_path)
         bins_path = csv_path + ".bins.csv"
@@ -422,8 +490,11 @@ def spectrum_over_seeds(seed_hists):
     return grid, bands, max_spread, sample_count
 
 
-def add_spectrum_traces(figure, row, col, seed_hists, variant, show_legend, name_suffix=""):
-    """One variant's median line, min-max band and max marker on one panel."""
+def add_spectrum_traces(figure, row, col, seed_hists, variant, show_legend, name_suffix="", dashed=False):
+    """One variant's median line, min-max band and max marker on one panel.
+
+    dashed draws the median line dashed: the replay charts use it for the noop
+    floor so it reads as a reference rather than a third engine."""
     if not seed_hists:
         return
     colour = VARIANT_COLOUR[variant]
@@ -455,7 +526,8 @@ def add_spectrum_traces(figure, row, col, seed_hists, variant, show_legend, name
         figure.add_trace(go.Scatter(x=xs, y=lows, mode="lines", line=dict(width=0, shape=shape),
                                     fill="tonexty", fillcolor=colour + "26", hoverinfo="skip",
                                     showlegend=False, legendgroup=variant), row=row, col=col)
-        figure.add_trace(go.Scatter(x=xs, y=mids, mode="lines", line=dict(width=2, color=colour, shape=shape),
+        figure.add_trace(go.Scatter(x=xs, y=mids, mode="lines",
+                                    line=dict(width=2, color=colour, shape=shape, dash="dash" if dashed else "solid"),
                                     name=label, legendgroup=variant,
                                     showlegend=show_legend and first_trace,
                                     hovertemplate=label + " %{y:,.0f} ns at 1 in %{x:,.0f}<extra></extra>"),
@@ -1085,7 +1157,8 @@ def highlight_cost(runset, verdicts):
                      "sets p50 in every other chart here, so the engine that is slower per message trails at the "
                      "median whatever it does in the tail.")
     caption = caption_for("Set A throughput pass, no timer in the loop.", seed_total)
-    return dict(name="highlight_cost", title="Cost per message", figure=figure, sentences=sentences, caption=caption)
+    return dict(name="highlight_cost", title="Cost per message", figure=figure, sentences=sentences, caption=caption,
+                page="inprocess")
 
 
 def match_cost_by_sweep(runset, mix):
@@ -1156,7 +1229,7 @@ def highlight_sweep(runset, verdicts):
                           "count-weighted over order size and book depth.", max(len(runset.bins.get((mix, "rt16blk"), {}))
                                                                               for mix, _, _ in panels))
     return dict(name="highlight_sweep", title="Match cost by sweep length", figure=figure, sentences=sentences,
-                caption=caption)
+                caption=caption, page="inprocess")
 
 
 def highlight_aeron_spectrum(runset, verdicts, mix, counterpoint):
@@ -1205,7 +1278,7 @@ def highlight_aeron_spectrum(runset, verdicts, mix, counterpoint):
     caption = caption_for(f"Set C (Aeron), {human_rate(rate)}, burst {burst}; line = median, band = min to max over passes.",
                           seed_total)
     return dict(name=f"highlight_aeron_{mix}", title=f"Aeron percentile spectrum, {MIX_LABEL.get(mix, mix)}",
-                figure=figure, sentences=sentences, caption=caption)
+                figure=figure, sentences=sentences, caption=caption, page="aeron")
 
 
 def highlight_far_tail(runset, verdicts):
@@ -1258,7 +1331,8 @@ def highlight_far_tail(runset, verdicts):
                      "a slow max cannot be blamed on, or fixed in, the order book.")
     caption = caption_for(f"{SET_LABEL[set_name]}, {panel_title(set_name, rate, burst)}, {MIX_LABEL.get(mix, mix)}; floor = "
                           f"{floor_variant}.", max(len(item) for item in hists.values()))
-    return dict(name="highlight_far_tail", title="The far tail", figure=figure, sentences=sentences, caption=caption)
+    return dict(name="highlight_far_tail", title="The far tail", figure=figure, sentences=sentences, caption=caption,
+                page="aeron" if set_name == "C" else "inprocess")
 
 
 def bottom_line(runset, verdicts):
@@ -1286,18 +1360,1191 @@ def bottom_line(runset, verdicts):
     return " ".join(parts)
 
 
-def build_highlights(runset, verdicts):
-    items = [highlight_cost(runset, verdicts), highlight_sweep(runset, verdicts),
-             highlight_aeron_spectrum(runset, verdicts, "mixed", False),
-             highlight_aeron_spectrum(runset, verdicts, "large", True), highlight_far_tail(runset, verdicts)]
-    items = [item for item in items if item]
-    for number, item in enumerate(items, start=1):
-        item["title"] = f"{number}. {item['title']}"
-    return items, bottom_line(runset, verdicts)
+# ----------------------------------------------------------------- replay set
+# The replay runs (scripts/replay_runset.sh) are files named
+# P<pass>_<window>_<speed>_<variant>, for example P2_busy15_s10_rt16blk.csv with
+# its .bins.csv, .hist.csv(.gz) and .txt beside it. One file is one engine
+# replaying one window at one speed in one pass.
+REPLAY_CAVEAT = "One ES book, hot in cache (the case least favourable to rt16)."
+WINDOW_ORDER = ["busy15", "busy1h", "busy15b", "quiet1h"]
+WINDOW_SHORT = {"busy15": "busy 15 min, 5 Nov", "busy15b": "busy 15 min, 24 Nov",
+                "busy1h": "busy hour, 24 Nov", "quiet1h": "quiet hour, 24 Nov"}
+WINDOW_LONG = {
+    "busy15": "5 Nov 2026 15:50-16:05 UTC, sell-off day, busiest 15 minutes",
+    "busy15b": "24 Nov 2026 14:30-14:45 UTC, typical day, busiest 15 minutes",
+    "busy1h": "24 Nov 2026 14:30-15:30 UTC, typical day, busiest hour",
+    "quiet1h": "24 Nov 2026 04:00-05:00 UTC, quiet overnight hour",
+}
+SPEED_ORDER = ["s1", "s10", "smax"]
+SPEED_LABEL = {"s1": "speed 1 (real time)", "s10": "speed 10", "smax": "back to back"}
+REPLAY_VARIANTS = ("classicblk", "rt16blk", "noopblk")
+SWEEP_BINS = ["swept_1", "swept_2-3", "swept_4-7", "swept_8-15", "swept_16-31", "swept_32-63", "swept_64+"]
+SMALL_SAMPLE = 50  # a bin with fewer samples than this never gets a verdict
+REPLAY_MIN_PASSES = 3
+# The busiest single millisecond of the ES data held about 2.7 thousand
+# messages, about 2.7 million messages a second. This figure was supplied with
+# the replay work; this report does not recompute it from the raw feed.
+ES_PEAK_RATE = 2.7e6
+
+ORACLE_PATTERN = re.compile(
+    r"oracle: (\w+) \(mismatch rate ([\d.]+)%, tolerance ([\d.]+)%\) \| aggressors checked (\d+), "
+    r"tainted \(not compared\) (\d+), mismatched (\d+)")
+DAY_STREAM_PATTERN = re.compile(r"whole-day fill stream: (\d+) fills, hash (\w+)")
+WINDOW_LINE_PATTERN = re.compile(r"window (\S+) UTC: requests \d+\.\.\d+ = (\d+) timed")
+SPEED_LINE_PATTERN = re.compile(
+    r"speed (\w+), max_gap (\S+): venue span ([\d.]+) s -> wall-clock duration of the timed window ([\d.]+) s")
 
 
-def build_report(results_dir):
+def terms_for(replay):
+    """TERMS with the Window entry listing the windows actually in this replay set (from WINDOW_LONG)."""
+    if not replay:
+        return TERMS
+    listing = "; ".join(f"{window} = {window_long_text(window)}" for window in replay.windows())
+    return [(term, meaning + (f" Here: {listing}." if term == "Window" else "")) for term, meaning in TERMS]
+
+
+def window_short(window):
+    return WINDOW_SHORT.get(window, window)
+
+
+def sweep_label(group):
+    return group.replace("swept_", "")
+
+
+def human_messages_per_second(rate):
+    return f"{rate / 1e6:.1f}M/s"
+
+
+def compact_count(count):
+    if count >= 1e6:
+        return f"{count / 1e6:.1f}M"
+    if count >= 1e4:
+        return f"{count / 1e3:.0f}k"
+    if count >= 1e3:
+        return f"{count / 1e3:.1f}k"
+    return f"{count:.0f}"
+
+
+class ReplaySet:
+    """Everything read from one replay results directory."""
+
+    def __init__(self, replay_dir):
+        self.replay_dir = replay_dir
+        self.run_log = {}
+        self.refused = []  # (file, reason)
+        # Each of these is keyed by (window, speed, variant) and then by pass number.
+        self.rows = defaultdict(dict)   # the run's csv row
+        self.hists = defaultdict(dict)  # Histogram of every message
+        self.bins = defaultdict(dict)   # {group: bins row}
+        self.oracle = defaultdict(dict)      # (window, variant)[pass] = oracle facts
+        self.day_streams = defaultdict(dict)  # (window, variant)[pass] = (fill count, hash)
+        self.window_facts = {}  # window -> {"clock": "15:50:00..16:05:00", "timed": messages}
+        self.speed_facts = {}   # (window, speed) -> {"max_gap": text, "venue_span": s, "wall": s}
+        self.load()
+
+    def load(self):
+        info = {"commit": "?", "dirty": "?", "profile": "?", "date": "?"}
+        log_path = os.path.join(self.replay_dir, "run.log")
+        if os.path.exists(log_path):
+            for line in open(log_path):
+                line = line.strip()
+                match = re.match(r"commit (\S+)\s*(\S*)", line)
+                if match:
+                    info["commit"], info["dirty"] = match.group(1), match.group(2) or "?"
+                elif line.startswith("platform_profile "):
+                    info["profile"] = line.split(None, 1)[1]
+                elif line.startswith("date "):
+                    info["date"] = line.split(None, 1)[1]
+        self.run_log = info
+        pattern = re.compile(r"^P(\d+)_([A-Za-z0-9]+)_(s\d+|smax)_(\w+)\.csv$")
+        for name in sorted(os.listdir(self.replay_dir)):
+            match = pattern.match(name)
+            if match:
+                self.load_run(int(match.group(1)), match.group(2), match.group(3), match.group(4),
+                              os.path.join(self.replay_dir, name))
+
+    def load_run(self, pass_number, window, speed, variant, csv_path):
+        rows = read_csv_rows(csv_path)
+        name = os.path.basename(csv_path)
+        if not rows or rows[0].get("ok") != "1":
+            self.refused.append((name, "ok=0 (mismatch or failed run)"))
+            return
+        key = (window, speed, variant)
+        self.rows[key][pass_number] = rows[0]
+        hist_path = newest_hist_path(csv_path)
+        if os.path.exists(hist_path):
+            buckets = [(float(row["bucket_low_ns"]), float(row["bucket_high_ns"]), int(row["count"]))
+                       for row in read_csv_rows(hist_path) if row["type"] == "all"]
+            if buckets:
+                self.hists[key][pass_number] = Histogram(buckets)
+        bins_path = csv_path + ".bins.csv"
+        if os.path.exists(bins_path):
+            self.bins[key][pass_number] = {row["group"]: row for row in read_csv_rows(bins_path)}
+        text_path = re.sub(r"\.csv$", ".txt", csv_path)
+        if os.path.exists(text_path):
+            self.read_text_facts(text_path, key, pass_number)
+
+    def read_text_facts(self, text_path, key, pass_number):
+        window, speed, variant = key
+        with open(text_path, errors="replace") as handle:
+            text = handle.read()
+        oracle = ORACLE_PATTERN.search(text)
+        if oracle and variant in ENGINE_VARIANTS:
+            self.oracle[(window, variant)][pass_number] = {
+                "status": oracle.group(1), "rate": float(oracle.group(2)), "tolerance": float(oracle.group(3)),
+                "checked": int(oracle.group(4)), "tainted": int(oracle.group(5)), "mismatched": int(oracle.group(6))}
+        stream = DAY_STREAM_PATTERN.search(text)
+        if stream and variant in ENGINE_VARIANTS:
+            self.day_streams[(window, variant)][pass_number] = (int(stream.group(1)), stream.group(2))
+        facts = WINDOW_LINE_PATTERN.search(text)
+        if facts:
+            self.window_facts[window] = {"clock": facts.group(1), "timed": int(facts.group(2))}
+        pace = SPEED_LINE_PATTERN.search(text)
+        if pace:
+            self.speed_facts[(window, speed)] = {"max_gap": pace.group(2), "venue_span": float(pace.group(3)),
+                                                 "wall": float(pace.group(4))}
+
+    # -- queries
+    def windows(self):
+        seen = {key[0] for key in self.rows}
+        known = [window for window in WINDOW_ORDER if window in seen]
+        return known + sorted(seen - set(known))
+
+    def speeds(self, window):
+        seen = {key[1] for key in self.rows if key[0] == window}
+        return [speed for speed in SPEED_ORDER if speed in seen]
+
+    def passes(self, window, speed, variant):
+        return sorted(self.rows.get((window, speed, variant), {}))
+
+    def pass_total(self):
+        return max((len(per_pass) for per_pass in self.rows.values()), default=0)
+
+    def headline_window(self):
+        """The window with the most timed messages: the busiest evidence."""
+        windows = self.windows()
+        if not windows:
+            return None
+        return max(windows, key=lambda window: self.window_facts.get(window, {}).get("timed", 0))
+
+    def group_count(self, window, speed, group):
+        """Fewest samples any engine saw in this group in any pass (they should all match)."""
+        counts = [to_float(per_group[group]["n"], 0.0)
+                  for variant in ENGINE_VARIANTS for per_group in self.bins.get((window, speed, variant), {}).values()
+                  if group in per_group]
+        return min(counts) if counts else None
+
+    def bin_values(self, window, speed, variant, group, column):
+        """{pass: number} of one bins column for one group."""
+        return {pass_number: to_float(per_group[group][column])
+                for pass_number, per_group in self.bins.get((window, speed, variant), {}).items()
+                if group in per_group}
+
+    def hist_values(self, window, speed, variant, fraction):
+        return {pass_number: histogram.quantile(fraction)
+                for pass_number, histogram in self.hists.get((window, speed, variant), {}).items()}
+
+    def csv_values(self, window, speed, variant, column):
+        return {pass_number: to_float(row.get(column))
+                for pass_number, row in self.rows.get((window, speed, variant), {}).items()}
+
+
+def decide(rt16_values, classic_values, is_percentile, min_passes):
+    """The verdict rule for one metric, paired by pass: {pass: number} for each engine.
+
+    "holds" only if rt16 is below classic in every pass, or above it in every
+    pass. A percentile difference under one clock tick (10 ns) counts as a tie
+    in that pass. Fewer than min_passes passes: "too few passes". None if there
+    is nothing to compare."""
+    passes = [pass_number for pass_number in sorted(set(rt16_values) & set(classic_values))
+              if not math.isnan(rt16_values[pass_number]) and not math.isnan(classic_values[pass_number])]
+    if not passes:
+        return None
+    signs = []
+    for pass_number in passes:
+        difference = rt16_values[pass_number] - classic_values[pass_number]
+        tie = difference == 0 or (is_percentile and abs(difference) < TICK_NS)
+        signs.append(0 if tie else (-1 if difference < 0 else 1))
+    if len(passes) < min_passes:
+        verdict, direction = "too few passes", ""
+    elif all(sign == 0 for sign in signs):
+        verdict, direction = "tie", ""
+    elif all(sign < 0 for sign in signs):
+        verdict, direction = "holds", "rt16 lower"
+    elif all(sign > 0 for sign in signs):
+        verdict, direction = "holds", "rt16 higher"
+    else:
+        verdict, direction = "overlap", ""
+    rt16_median = statistics.median(rt16_values[pass_number] for pass_number in passes)
+    classic_median = statistics.median(classic_values[pass_number] for pass_number in passes)
+    return {"verdict": verdict, "direction": direction, "rt16": rt16_median, "classic": classic_median,
+            "passes": len(passes),
+            "delta_pct": (rt16_median / classic_median - 1.0) * 100.0 if classic_median else float("nan")}
+
+
+def replay_saturated(replay, window, speed):
+    """True if either engine was behind its own schedule for most of the run (queueing, not service time)."""
+    if speed == "smax":
+        return False
+    for variant in ENGINE_VARIANTS:
+        late = spread(list(replay.csv_values(window, speed, variant, "late_frac").values()))
+        if late and late[1] > LATE_FRACTION_LIMIT:
+            return True
+    return False
+
+
+def replay_verdict_rows(replay):
+    """One row per (window, speed, metric): rt16 against classic, paired by pass."""
+    result = []
+    for window in replay.windows():
+        for speed in replay.speeds(window):
+            saturated = replay_saturated(replay, window, speed)
+            # (label, group, is_percentile, unit, getter(variant) -> {pass: number})
+            metrics = []
+            for label, fraction in (("p50", 0.50), ("p99", 0.99), ("p99.9", 0.999)):
+                metrics.append((f"all messages {label}", "all", True, "ns",
+                                lambda variant, fraction=fraction: replay.hist_values(window, speed, variant, fraction)))
+            for group in SWEEP_BINS:
+                for column in ("mean", "p99"):
+                    metrics.append((f"sweep {sweep_label(group)} {column}", group, column != "mean", "ns",
+                                    lambda variant, group=group, column=column:
+                                    replay.bin_values(window, speed, variant, group, column)))
+            for label, group in (("behind sweep (time) p99", "behind_big_sweep_time"),
+                                 ("behind sweep (next 64) p99", "behind_big_sweep_next64")):
+                metrics.append((label, group, True, "ns",
+                                lambda variant, group=group: replay.bin_values(window, speed, variant, group, "p99")))
+            if speed == "smax":
+                metrics.append(("back-to-back rate", "rate", False, "msg/s",
+                                lambda variant: replay.csv_values(window, speed, variant, "msg_per_s")))
+            for label, group, is_percentile, unit, getter in metrics:
+                outcome = decide(getter("rt16blk"), getter("classicblk"), is_percentile, REPLAY_MIN_PASSES)
+                if outcome is None:
+                    continue
+                if group == "all":
+                    counts = [histogram.total for variant in ENGINE_VARIANTS
+                              for histogram in replay.hists.get((window, speed, variant), {}).values()]
+                    sample_count = min(counts) if counts else None
+                elif group == "rate":
+                    sample_count = None
+                else:
+                    sample_count = replay.group_count(window, speed, group)
+                if saturated:
+                    outcome["verdict"], outcome["direction"] = "saturated", ""
+                elif sample_count is not None and sample_count < SMALL_SAMPLE:
+                    outcome["verdict"], outcome["direction"] = "small sample", ""
+                outcome.update({"set": "R", "window": window, "speed": speed, "metric": label, "unit": unit,
+                                "n": sample_count})
+                result.append(outcome)
+    return result
+
+
+def find_replay_verdict(rows, window, speed, metric):
+    for row in rows:
+        if (row["window"], row["speed"], row["metric"]) == (window, speed, metric):
+            return row
+    return None
+
+
+def replay_value(row, number):
+    return human_messages_per_second(number) if row["unit"] == "msg/s" else human_ns(number)
+
+
+def replay_phrase(row):
+    """'rt16 2.9 us vs classic 12.8 us (-77%), lower in every pass' for one replay verdict row."""
+    if row["verdict"] == "holds":
+        ending = f"{row['direction'].replace('rt16 ', '')} in every pass"
+    elif row["verdict"] == "tie":
+        ending = "a tie (under 10 ns apart)"
+    elif row["verdict"] == "overlap":
+        ending = "the passes overlap, so no clear difference"
+    elif row["verdict"] == "small sample":
+        ending = f"only {row['n']:.0f} samples, too few to compare"
+    elif row["verdict"] == "saturated":
+        ending = "past saturation, so not a service-time comparison"
+    else:
+        ending = row["verdict"]
+    return (f"rt16 {replay_value(row, row['rt16'])} vs classic {replay_value(row, row['classic'])} "
+            f"({row['delta_pct']:+.0f}%), {ending}")
+
+
+def replay_verdict_text(row):
+    if row["verdict"] == "holds":
+        return f"{row['direction']} in every pass: holds"
+    return row["verdict"]
+
+
+def oracle_summary(replay):
+    """{window: facts} on how well the engines reproduced the venue's fills."""
+    result = {}
+    for window in replay.windows():
+        entries = [entry for variant in ENGINE_VARIANTS for entry in replay.oracle.get((window, variant), {}).values()]
+        if not entries:
+            continue
+        streams = {stream for variant in ENGINE_VARIANTS
+                   for stream in replay.day_streams.get((window, variant), {}).values()}
+        both_present = all(replay.day_streams.get((window, variant)) for variant in ENGINE_VARIANTS)
+        result[window] = {
+            "rate_low": min(entry["rate"] for entry in entries), "rate_high": max(entry["rate"] for entry in entries),
+            "tolerance": entries[0]["tolerance"], "checked": entries[0]["checked"], "tainted": entries[0]["tainted"],
+            "all_ok": all(entry["status"] == "OK" for entry in entries),
+            "agree": both_present and len(streams) == 1, "runs": len(entries)}
+    return result
+
+
+def oracle_phrase(facts):
+    rate = (f"{facts['rate_low']:.3f}%" if facts["rate_low"] == facts["rate_high"]
+            else f"{facts['rate_low']:.3f}-{facts['rate_high']:.3f}%")
+    return (f"mismatch rate {rate} of {facts['checked']:,} aggressors (tolerance {facts['tolerance']:.1f}%, "
+            f"{'within it' if facts['all_ok'] else 'OVER IT'}); rt16 and classic fill streams "
+            f"{'agree' if facts['agree'] else 'DO NOT AGREE'}")
+
+
+# ----------------------------------------------------------------- replay charts
+def replay_pass_note(replay):
+    return f"{replay.pass_total()} passes"
+
+
+def sweep_figure(replay, speed, windows, title, height, small=False):
+    """Mean and p99 latency of a match against how many orders it swept, rt16 against classic."""
+    columns = (("mean", "mean latency"), ("p99", "p99 latency"))
+    titles = []
+    for window in windows:
+        for _, name in columns:
+            titles.append(name if small else f"{window_short(window)}: {name}")
+    figure = make_subplots(rows=len(windows), cols=2, subplot_titles=titles,
+                           vertical_spacing=0.16 if len(windows) > 1 else 0.1, horizontal_spacing=0.10)
+    for row_index, window in enumerate(windows, start=1):
+        present = [group for group in SWEEP_BINS
+                   if all(replay.bin_values(window, speed, variant, group, "mean") for variant in ENGINE_VARIANTS)]
+        if not present:
+            continue
+        tick_text = []
+        for group in present:
+            count = replay.group_count(window, speed, group)
+            tick_text.append(f"{sweep_label(group)}<br>n={compact_count(count)}" if count is not None else sweep_label(group))
+        for column_index, (column, _) in enumerate(columns, start=1):
+            for variant in REPLAY_VARIANTS:
+                xs, ys, up, down, symbols = [], [], [], [], []
+                for group, text in zip(present, tick_text):
+                    values = spread(list(replay.bin_values(window, speed, variant, group, column).values()))
+                    if not values:
+                        continue
+                    count = replay.group_count(window, speed, group)
+                    xs.append(text)
+                    ys.append(max(values[1], 1.0))
+                    up.append(values[2] - values[1])
+                    down.append(values[1] - values[0])
+                    symbols.append("circle-open" if count is not None and count < SMALL_SAMPLE else "circle")
+                colour = VARIANT_COLOUR[variant]
+                is_floor = variant == FLOOR_VARIANT["B"]
+                figure.add_trace(go.Scatter(
+                    x=xs, y=ys, mode="lines+markers", name=VARIANT_LABEL[variant], legendgroup=variant,
+                    showlegend=row_index == 1 and column_index == 1,
+                    line=dict(color=colour, width=1 if is_floor else 2, dash="dot" if is_floor else "solid"),
+                    marker=dict(size=6 if is_floor else 9, color=colour, symbol=symbols, line=dict(width=2, color=colour)),
+                    error_y=dict(type="data", symmetric=False, array=up, arrayminus=down, color=colour,
+                                 thickness=1, width=3),
+                    hovertemplate=f"{VARIANT_LABEL[variant]} {column} %{{y:,.0f}} ns, swept %{{x}}<extra></extra>"),
+                    row=row_index, col=column_index)
+            figure.update_xaxes(categoryorder="array", categoryarray=tick_text, row=row_index, col=column_index,
+                                title_text="orders swept by one match" if row_index == len(windows) else None)
+    figure.update_yaxes(type="log", dtick=1, tickformat="~s", gridcolor="#e6e9ee")
+    figure.update_xaxes(gridcolor="#e6e9ee", tickfont=dict(size=10))
+    for row_index in range(1, len(windows) + 1):
+        figure.update_yaxes(title_text="latency (ns)", row=row_index, col=1)
+    if small:
+        small_layout(figure, title, height)
+    else:
+        base_layout(figure, title, height=height)
+    return figure
+
+
+def behind_figure(replay, speed, windows, title, height, small=False):
+    """p50 / p99 / p99.9 of messages behind a 16+ order sweep against all other non-match messages."""
+    definitions = (("time", "within 10 us after the sweep"), ("next64", "among the next 64 messages"))
+    titles = []
+    for window in windows:
+        for suffix, text in definitions:
+            count = replay.group_count(window, speed, f"behind_big_sweep_{suffix}")
+            sample = f", n={count:,.0f}" if count is not None else ""
+            titles.append(f"{text}{sample}" if small else f"{window_short(window)}: {text}{sample}")
+    figure = make_subplots(rows=len(windows), cols=2, subplot_titles=titles,
+                           vertical_spacing=0.16 if len(windows) > 1 else 0.1, horizontal_spacing=0.10)
+    percentiles = (("p50", "p50"), ("p99", "p99"), ("p99.9", "p999"))
+    for row_index, window in enumerate(windows, start=1):
+        for column_index, (suffix, _) in enumerate(definitions, start=1):
+            for variant in ENGINE_VARIANTS:
+                for group_name, group, pattern in (("behind a big sweep", f"behind_big_sweep_{suffix}", ""),
+                                                   ("other non-match messages", f"other_non_match_{suffix}", "/")):
+                    ys, up, down = [], [], []
+                    for _, column in percentiles:
+                        values = spread(list(replay.bin_values(window, speed, variant, group, column).values()))
+                        if not values:
+                            ys, up, down = [], [], []
+                            break
+                        ys.append(max(values[1], 1.0))
+                        up.append(values[2] - values[1])
+                        down.append(values[1] - values[0])
+                    if not ys:
+                        continue
+                    colour = VARIANT_COLOUR[variant]
+                    figure.add_trace(go.Bar(
+                        x=[name for name, _ in percentiles], y=ys, name=f"{VARIANT_LABEL[variant]}, {group_name}",
+                        marker=dict(color=colour if not pattern else colour + "88",
+                                    pattern=dict(shape=pattern, fgcolor=colour, bgcolor="white") if pattern else None),
+                        legendgroup=f"{variant}{group_name}", showlegend=row_index == 1 and column_index == 1,
+                        error_y=dict(type="data", symmetric=False, array=up, arrayminus=down, thickness=1.2),
+                        hovertemplate=f"{VARIANT_LABEL[variant]}, {group_name} %{{x}} %{{y:,.0f}} ns<extra></extra>"),
+                        row=row_index, col=column_index)
+    figure.update_layout(barmode="group")
+    figure.update_yaxes(type="log", dtick=1, tickformat="~s", gridcolor="#e6e9ee")
+    for row_index in range(1, len(windows) + 1):
+        figure.update_yaxes(title_text="latency (ns)", row=row_index, col=1)
+    if small:
+        small_layout(figure, title, height)
+        figure.update_layout(legend=dict(orientation="h", x=0.5, xanchor="center", y=-0.25, yanchor="top"))
+    else:
+        base_layout(figure, title, height=height)
+    return figure
+
+
+def style_one_spectrum_panel(figure, row, col, sample_count):
+    ticks = [(odds, text) for odds, text in PERCENTILE_TICKS if odds <= sample_count / 8]
+    figure.update_xaxes(type="log", tickmode="array", tickvals=[odds for odds, _ in ticks] + [sample_count],
+                        ticktext=[text for _, text in ticks] + ["max"],
+                        range=[math.log10(2) - 0.05, math.log10(sample_count) + 0.12],
+                        gridcolor="#e6e9ee", tickfont=dict(size=10), tickangle=0, row=row, col=col)
+    figure.update_yaxes(type="log", dtick=1, tickformat="~s", gridcolor="#e6e9ee", tickfont=dict(size=10),
+                        title_text="latency (ns)", row=row, col=col)
+
+
+def replay_spectrum_figure(replay, speed, windows, title, height, small=False):
+    """The percentile spectrum of every message, one panel per window, rt16 / classic / noop floor."""
+    titles = [f"{window_short(window)}" if not small else SPEED_LABEL[speed] for window in windows]
+    figure = make_subplots(rows=len(windows), cols=1, subplot_titles=titles,
+                           vertical_spacing=0.10 if len(windows) > 1 else 0.05)
+    for row_index, window in enumerate(windows, start=1):
+        sample_count = 2
+        for variant in ("classicblk", "rt16blk", "noopblk"):
+            seed_hists = replay.hists.get((window, speed, variant), {})
+            if not seed_hists:
+                continue
+            add_spectrum_traces(figure, row_index, 1, seed_hists, variant, show_legend=row_index == 1,
+                                dashed=variant == "noopblk")
+            sample_count = max(sample_count, min(item.total for item in seed_hists.values()))
+        style_one_spectrum_panel(figure, row_index, 1, sample_count)
+    if small:
+        small_layout(figure, title, height)
+    else:
+        base_layout(figure, title, height=height, width=900)
+    return figure
+
+
+# The floor-subtracted spectrum stops at p99.5 (1 in 200). The no-book floor is
+# flat (19 to 31 ns, the same in every pass) up to about p99, then it explodes:
+# beyond about p99.5 the floor itself is machine noise, and subtracting one
+# harness tail from another says nothing about the book.
+FLOOR_SUBTRACTED_MAX_ODDS = 200.0
+NOISE_COLOUR = "#9aa1ab"
+
+
+def floor_subtracted_odds_grid():
+    """Odds 1/(1-q) from 2 (p50) to 200 (p99.5), log-spaced, passing exactly through 10 (p90) and 100 (p99).
+
+    The chart and the front-page card both read p99, so p99 must be a grid
+    point and not the nearest one (odds 107 would be p99.07)."""
+    grid = []
+    for low, high, steps in ((2.0, 10.0, 12), (10.0, 100.0, 16), (100.0, FLOOR_SUBTRACTED_MAX_ODDS, 8)):
+        for index in range(steps):
+            grid.append(low * (high / low) ** (index / steps))
+    grid.append(FLOOR_SUBTRACTED_MAX_ODDS)
+    return grid
+
+
+def floor_subtracted_at(replay, window, speed, variant, fraction):
+    """What the book adds at one percentile: (low, middle, high, within_noise), or None.
+
+    For each pass that has both the engine and the noop floor (noopblk), take
+    the engine's latency at the percentile minus the floor's at the same
+    percentile in the SAME pass (pass 3 engine against pass 3 floor), so slow
+    machine moments cancel. Example: p50 is 37 ns for the engine and 19 ns for
+    the floor in pass 3, so pass 3 says the book adds 18 ns. low, middle and
+    high are the min, median and max of those per-pass differences.
+    within_noise follows the report's verdict rule: true when the differences
+    do not all have the same sign, or any is within one 10 ns tick of zero,
+    because then the passes cannot agree the book added (or saved) anything."""
+    engine_hists = replay.hists.get((window, speed, variant), {})
+    floor_hists = replay.hists.get((window, speed, "noopblk"), {})
+    shared_passes = sorted(set(engine_hists) & set(floor_hists))
+    if not shared_passes:
+        return None
+    differences = [engine_hists[pass_number].quantile(fraction) - floor_hists[pass_number].quantile(fraction)
+                   for pass_number in shared_passes]
+    same_sign = all(difference > 0 for difference in differences) or all(difference < 0 for difference in differences)
+    within_noise = not same_sign or any(abs(difference) < TICK_NS for difference in differences)
+    return min(differences), statistics.median(differences), max(differences), within_noise
+
+
+def floor_subtracted_series(replay, window, speed, variant):
+    """floor_subtracted_at over the whole grid: (odds_grid, [(low, middle, high, within_noise)]), or None."""
+    odds_grid = floor_subtracted_odds_grid()
+    series = [floor_subtracted_at(replay, window, speed, variant, 1.0 - 1.0 / odds) for odds in odds_grid]
+    if any(point is None for point in series):
+        return None
+    return odds_grid, series
+
+
+def replay_floor_subtracted_figure(replay, speed, windows, title, height, small=False):
+    """Per window, per engine: the latency the book adds over the no-book floor, p50 to p99.5.
+
+    Line = median over passes of (engine minus floor, same pass), band = min to
+    max over passes. Open circles, in the engine's own colour, mark the
+    percentiles where the passes do not agree on the sign of the difference (or
+    it is within one tick of zero): there the book's cost cannot be told from
+    the floor's wobble."""
+    titles = [f"{window_short(window)}" if not small else SPEED_LABEL[speed] for window in windows]
+    figure = make_subplots(rows=len(windows), cols=1, subplot_titles=titles,
+                           vertical_spacing=0.10 if len(windows) > 1 else 0.05)
+    for row_index, window in enumerate(windows, start=1):
+        for variant in ("rt16blk", "classicblk"):
+            result = floor_subtracted_series(replay, window, speed, variant)
+            if not result:
+                continue
+            odds_grid, series = result
+            colour = VARIANT_COLOUR[variant]
+            label = VARIANT_LABEL[variant]
+            figure.add_trace(go.Scatter(x=odds_grid, y=[item[2] for item in series], mode="lines",
+                                        line=dict(width=0), hoverinfo="skip", showlegend=False, legendgroup=variant),
+                             row=row_index, col=1)
+            figure.add_trace(go.Scatter(x=odds_grid, y=[item[0] for item in series], mode="lines",
+                                        line=dict(width=0), fill="tonexty", fillcolor=colour + "26",
+                                        hoverinfo="skip", showlegend=False, legendgroup=variant),
+                             row=row_index, col=1)
+            figure.add_trace(go.Scatter(
+                x=odds_grid, y=[item[1] for item in series], mode="lines", line=dict(width=2, color=colour),
+                name=label, legendgroup=variant, showlegend=row_index == 1,
+                customdata=["within floor noise" if item[3] else "" for item in series],
+                hovertemplate=label + " adds %{y:,.0f} ns at 1 in %{x:,.0f} %{customdata}<extra></extra>"),
+                row=row_index, col=1)
+            noisy = [(odds, item[1]) for odds, item in zip(odds_grid, series) if item[3]]
+            if noisy:
+                figure.add_trace(go.Scatter(
+                    x=[odds for odds, _ in noisy], y=[value for _, value in noisy], mode="markers",
+                    marker=dict(symbol="circle-open", size=9, color=colour, line=dict(width=1.8, color=colour)),
+                    showlegend=False, legendgroup=variant,
+                    hovertemplate=label + " %{y:,.0f} ns at 1 in %{x:,.0f}: within floor noise<extra></extra>"),
+                    row=row_index, col=1)
+        figure.add_hline(y=0, line=dict(color=NOISE_COLOUR, width=1, dash="dot"), row=row_index, col=1)
+        ticks = [(odds, text) for odds, text in PERCENTILE_TICKS if odds <= FLOOR_SUBTRACTED_MAX_ODDS]
+        figure.update_xaxes(type="log", tickmode="array", tickvals=[odds for odds, _ in ticks],
+                            ticktext=[text for _, text in ticks],
+                            range=[math.log10(2) - 0.03, math.log10(FLOOR_SUBTRACTED_MAX_ODDS) + 0.03],
+                            gridcolor="#e6e9ee", tickfont=dict(size=10), tickangle=0, row=row_index, col=1)
+        figure.update_yaxes(gridcolor="#e6e9ee", tickfont=dict(size=10), tickformat="~s", zeroline=False,
+                            title_text="book adds (ns)", row=row_index, col=1)
+    # One legend entry, last, explaining the open circles (their colour is the engine's).
+    figure.add_trace(go.Scatter(x=[None], y=[None], mode="markers", name="within floor noise (open circle)",
+                                marker=dict(symbol="circle-open", size=9, color=NOISE_COLOUR, line=dict(width=1.8)),
+                                showlegend=True), row=1, col=1)
+    if small:
+        small_layout(figure, title, height)
+    else:
+        base_layout(figure, title, height=height, width=900)
+    return figure
+
+
+def throughput_figure(replay, windows, title, height, small=False):
+    """Back-to-back messages per second per window, with the ES peak rate drawn across."""
+    figure = go.Figure()
+    for variant in ("classicblk", "rt16blk", "noopblk"):
+        xs, ys, up, down = [], [], [], []
+        for window in windows:
+            values = spread(list(replay.csv_values(window, "smax", variant, "msg_per_s").values()))
+            if values:
+                xs.append(window_short(window))
+                ys.append(values[1])
+                up.append(values[2] - values[1])
+                down.append(values[1] - values[0])
+        figure.add_trace(go.Scatter(
+            x=xs, y=ys, mode="markers", name=VARIANT_LABEL[variant],
+            marker=dict(size=13, color=VARIANT_COLOUR[variant]),
+            error_y=dict(type="data", symmetric=False, array=up, arrayminus=down, color=VARIANT_COLOUR[variant],
+                         thickness=2, width=6),
+            hovertemplate=f"{VARIANT_LABEL[variant]} %{{y:,.0f}} messages/s<extra></extra>"))
+    figure.add_hline(y=ES_PEAK_RATE, line=dict(color="#b42318", dash="dash", width=1.5),
+                     annotation_text="ES busiest millisecond, about 2.7M/s", annotation_position="top left",
+                     annotation_font=dict(size=11, color="#b42318"))
+    figure.update_yaxes(title_text="messages per second, back to back", rangemode="tozero", gridcolor="#e6e9ee",
+                        tickformat="~s")
+    figure.update_xaxes(range=[-0.5, len(windows) - 0.5])
+    if small:
+        small_layout(figure, title, height)
+    else:
+        base_layout(figure, title, height=height, width=1000)
+    return figure
+
+
+def headroom_table(replay):
+    """(html, markdown): each engine's back-to-back rate against the ES peak rate."""
+    head = ["window", "engine", "back-to-back rate (min / median / max)", "headroom over the ES peak"]
+    body = []
+    for window in replay.windows():
+        for variant in ENGINE_VARIANTS:
+            values = spread(list(replay.csv_values(window, "smax", variant, "msg_per_s").values()))
+            if values:
+                body.append([window_short(window), VARIANT_LABEL[variant],
+                             " / ".join(human_messages_per_second(number) for number in values),
+                             f"x{values[1] / ES_PEAK_RATE:.0f} (median)"])
+    html_rows = "".join("<tr>" + "".join(f"<td class='left'>{html.escape(cell)}</td>" for cell in row) + "</tr>"
+                        for row in body)
+    table_html = ("<div class='scroll'><table><thead><tr>" +
+                  "".join(f"<th class='left'>{html.escape(name)}</th>" for name in head) +
+                  f"</tr></thead><tbody>{html_rows}</tbody></table></div>")
+    markdown = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)] + ["| " + " | ".join(row) + " |" for row in body]
+    return table_html, "\n".join(markdown)
+
+
+def windows_table(replay, oracle):
+    head = ["window", "when", "timed messages", "venue time", "wall clock at speed 1", "wall clock at speed 10",
+            "oracle and engine agreement"]
+    body = []
+    for window in replay.windows():
+        facts = replay.window_facts.get(window, {})
+        pace_one = replay.speed_facts.get((window, "s1"))
+        pace_ten = replay.speed_facts.get((window, "s10"))
+        span = (pace_one or pace_ten or {}).get("venue_span")
+        body.append([window_short(window), WINDOW_LONG.get(window, window),
+                     f"{facts['timed']:,}" if facts else "?", f"{span:,.0f} s" if span else "?",
+                     f"{pace_one['wall']:.1f} s (gaps cut to {pace_one['max_gap']})" if pace_one else "-",
+                     f"{pace_ten['wall']:.1f} s (gaps cut to {pace_ten['max_gap']})" if pace_ten else "-",
+                     oracle_phrase(oracle[window]) if window in oracle else "?"])
+    html_rows = "".join("<tr>" + "".join(f"<td class='left'>{html.escape(cell)}</td>" for cell in row) + "</tr>"
+                        for row in body)
+    table_html = ("<div class='scroll'><table><thead><tr>" +
+                  "".join(f"<th class='left'>{html.escape(name)}</th>" for name in head) +
+                  f"</tr></thead><tbody>{html_rows}</tbody></table></div>")
+    markdown = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)] + ["| " + " | ".join(row) + " |" for row in body]
+    return table_html, "\n".join(markdown)
+
+
+def health_table(replay):
+    """Was the replay keeping up with its schedule? Late-start share and the longest queue, per engine."""
+    head = ["window", "speed", "engine", "started late", "longest queue (messages)"]
+    body = []
+    for window in replay.windows():
+        for speed in ("s1", "s10"):
+            for variant in REPLAY_VARIANTS:
+                late = spread(list(replay.csv_values(window, speed, variant, "late_frac").values()))
+                backlog = spread(list(replay.csv_values(window, speed, variant, "max_backlog").values()))
+                if late and backlog:
+                    body.append([window_short(window), SPEED_LABEL[speed], VARIANT_LABEL[variant],
+                                 f"{late[1]:.1%} (max {late[2]:.1%})", f"{backlog[1]:,.0f} (max {backlog[2]:,.0f})"])
+    html_rows = "".join("<tr>" + "".join(f"<td class='left'>{html.escape(cell)}</td>" for cell in row) + "</tr>"
+                        for row in body)
+    return ("<div class='scroll'><table><thead><tr>" + "".join(f"<th class='left'>{html.escape(name)}</th>" for name in head) +
+            f"</tr></thead><tbody>{html_rows}</tbody></table></div>")
+
+
+def replay_caption(replay, what):
+    return f"{what} {REPLAY_CAVEAT} {replay_pass_note(replay)}. Machine: {MACHINE}."
+
+
+SWEEP_CAPTION = ("Latency of a match against how many orders it swept (the venue's own sweep size; n = matches in that "
+                 "bin). Dot = median over passes, whisker = min to max over passes; hollow dots have under 50 samples. "
+                 "Dotted grey = the noop floor (the harness with no book).")
+BEHIND_CAPTION = ("p50, p99 and p99.9 of the non-match messages that follow a match which swept 16 or more orders "
+                  "(solid bars) against all other non-match messages (hatched bars). Left: arrived within 10 us after "
+                  "the sweep. Right: among the 64 messages after the sweep. Bar = median over passes, whisker = min to max.")
+
+
+FLOOR_SUBTRACTED_CAPTION = (
+    "What the book adds: each engine's latency at the percentile minus the noop floor's (noopblk, same harness, no "
+    "book) at the same percentile in the same pass; line = median over passes, band = min to max. p50 to p99.5 only: "
+    "beyond about p99.5 the floor itself is machine noise. Open circles = within floor noise: the passes do not all "
+    "agree on the sign of the difference, or it is within one 10 ns tick of zero. At speed 1 and 10 the difference "
+    "includes queueing behind earlier messages, not only the book's own work. Approximate: percentiles do not "
+    "subtract exactly (the p99 of a sum is not the sum of the p99s), so read this as an indication of book cost, not "
+    "an exact figure.")
+
+
+def replay_figures(replay, figures):
+    """Add every replay chart to figures; returns the verdict-independent ordering of anchors."""
+    windows = replay.windows()
+    speeds_present = {speed for window in windows for speed in replay.speeds(window)}
+    for speed in ("s10", "s1", "smax"):
+        if speed in speeds_present:
+            figure = sweep_figure(replay, speed, windows, f"Match latency by sweep size, {SPEED_LABEL[speed]}",
+                                  height=330 * len(windows) + 150)
+            figures.add("R sweeps", f"replay_sweep_{speed}", figure,
+                        replay_caption(replay, SWEEP_CAPTION + (
+                            " Back to back there is no queue: this is service time." if speed == "smax" else "")))
+    for speed in ("s10", "s1"):
+        if speed in speeds_present:
+            figure = behind_figure(replay, speed, windows, f"Behind a big sweep, {SPEED_LABEL[speed]}",
+                                   height=330 * len(windows) + 150)
+            figures.add("R behind", f"replay_behind_{speed}", figure, replay_caption(replay, BEHIND_CAPTION))
+    for speed in ("s10", "s1"):
+        if speed in speeds_present:
+            figure = replay_spectrum_figure(replay, speed, windows, f"Percentile spectrum, {SPEED_LABEL[speed]}",
+                                            height=330 * len(windows) + 130)
+            figures.add("R spectrum", f"replay_spectrum_{speed}", figure, replay_caption(
+                replay, "Latency (completion minus scheduled arrival) of every message at each percentile (x: 1/(1-q), "
+                        "log; y: ns, log). Line = median over passes, band = min to max, diamond = the maximum. Each "
+                        "percentile is read per pass, never pooled. Grey dashed = the noop floor."))
+            figure = replay_floor_subtracted_figure(replay, speed, windows,
+                                                    f"Floor-subtracted spectrum, {SPEED_LABEL[speed]}",
+                                                    height=300 * len(windows) + 130)
+            figures.add("R spectrum", f"replay_floorsub_{speed}", figure, replay_caption(
+                replay, FLOOR_SUBTRACTED_CAPTION))
+    if "smax" in speeds_present:
+        figure = throughput_figure(replay, windows, "Back-to-back throughput", height=470)
+        figures.add("R throughput", "replay_throughput", figure, replay_caption(
+            replay, "Messages per second with no timestamps and no timer in the loop, per window. Dot = median over "
+                    "passes, whisker = min to max. Red dashed line = the ES busiest millisecond (about 2.7M/s, a figure "
+                    "supplied with the replay work, not recomputed here)."))
+
+
+def replay_highlights(replay, rverdicts, oracle):
+    """The replay cards for the front page: the headline window at speed 10, plus the throughput."""
+    window = replay.headline_window()
+    if window is None:
+        return []
+    speed = "s10" if "s10" in replay.speeds(window) else replay.speeds(window)[0]
+    items = []
+    # 1. match cost by sweep size
+    figure = sweep_figure(replay, speed, [window], f"Match latency by sweep size, {window_short(window)}", 400, small=True)
+    sentences = []
+    shown = 0
+    for group in reversed(SWEEP_BINS):
+        for metric in (f"sweep {sweep_label(group)} p99", f"sweep {sweep_label(group)} mean"):
+            row = find_replay_verdict(rverdicts, window, speed, metric)
+            if row and row["verdict"] != "small sample" and shown < 4:
+                sentences.append(f"Sweeps of {sweep_label(group)} orders ({row['n']:,.0f} matches), "
+                                 f"{metric.split()[-1]}: {replay_phrase(row)}.")
+                shown += 1
+    small_bins = [sweep_label(group) for group in SWEEP_BINS
+                  if (replay.group_count(window, speed, group) or 0) < SMALL_SAMPLE
+                  and replay.group_count(window, speed, group) is not None]
+    if small_bins:
+        sentences.append(f"Sweeps of {', '.join(small_bins)} orders have under {SMALL_SAMPLE} samples here: drawn as "
+                         "hollow dots, no verdict.")
+    sentences.append("What it shows: real ES matches grouped by how many resting orders each one traded with, "
+                     f"{window_long_text(window)}, {SPEED_LABEL[speed]}. Why it matters: classic reads one order per "
+                     "order swept and rt16 one node per 16, so this is where the design should pay if long sweeps "
+                     "happen in real flow; the n under each size says how often they do.")
+    items.append(dict(name="highlight_replay_sweep", title="Match latency by sweep size (real ES flow)", figure=figure,
+                      sentences=sentences, anchor="sweeps",
+                      caption=replay_caption(replay, f"{window_long_text(window)}, {SPEED_LABEL[speed]}; mean and p99 per "
+                                                     f"sweep size; dot = median over passes, whisker = min to max.")))
+    # 2. the percentile spectrum
+    figure = replay_spectrum_figure(replay, speed, [window], f"Percentile spectrum, {window_short(window)}", 420, small=True)
+    sentences = []
+    for label in ("p50", "p99", "p99.9"):
+        row = find_replay_verdict(rverdicts, window, speed, f"all messages {label}")
+        if row:
+            sentences.append(f"{label}: {replay_phrase(row)}.")
+    sentences.append("What it shows: the latency of every message (adds, cancels, amends and matches) from its scheduled "
+                     "arrival to its completion, at each percentile. Why it matters: most real messages are adds and "
+                     "cancels, so this is the figure a client sees; the grey line is the harness with no book.")
+    items.append(dict(name="highlight_replay_spectrum", title="All messages: percentile spectrum (real ES flow)",
+                      figure=figure, sentences=sentences, anchor="spectrum",
+                      caption=replay_caption(replay, f"{window_long_text(window)}, {SPEED_LABEL[speed]}; line = median over "
+                                                     f"passes, band = min to max.")))
+    # 2b. the same spectrum with the floor subtracted
+    figure = replay_floor_subtracted_figure(replay, speed, [window],
+                                            f"Floor-subtracted spectrum, {window_short(window)}", 420, small=True)
+    sentences = []
+    for engine in ("rt16blk", "classicblk"):
+        at_p50 = floor_subtracted_at(replay, window, speed, engine, 0.5)
+        at_p99 = floor_subtracted_at(replay, window, speed, engine, 0.99)
+        if at_p50 and at_p99:
+            sentences.append(f"{VARIANT_LABEL[engine]} adds about {at_p50[1]:.0f} ns at p50 and {at_p99[1]:.0f} ns at p99 "
+                             f"(median over passes{'; p99 within floor noise' if at_p99[3] else ''}).")
+    sentences.append("What it shows: the spectrum above with the no-book floor subtracted percentile by percentile, "
+                     "so what is left is roughly what the book adds. Why it matters: the floor is shared by both "
+                     "engines, so this is the part rt16 and classic can actually change. Cut at p99.5 because beyond it "
+                     "the floor is itself machine noise; at paced speeds it includes queueing. Approximate: "
+                     "percentiles do not subtract exactly.")
+    items.append(dict(name="highlight_replay_floorsub", title="What the book adds: floor-subtracted spectrum (real ES flow)",
+                      figure=figure, sentences=sentences, anchor="spectrum",
+                      caption=replay_caption(replay, f"{window_long_text(window)}, {SPEED_LABEL[speed]}; line = median over "
+                                                     f"passes of engine minus floor in the same pass, band = min to max; "
+                                                     f"open circles = within floor noise; p50 to p99.5; approximate.")))
+    # 3. behind a big sweep
+    figure = behind_figure(replay, speed, [window], f"Behind a big sweep, {window_short(window)}", 420, small=True)
+    sentences = []
+    for metric in ("behind sweep (time) p99", "behind sweep (next 64) p99"):
+        row = find_replay_verdict(rverdicts, window, speed, metric)
+        if row:
+            sentences.append(f"{metric.replace('behind sweep', 'Behind a big sweep')}: {replay_phrase(row)}.")
+    sentences.append("What it shows: the messages queued just after a match that swept 16 or more orders (solid bars) "
+                     "against all other non-match messages (hatched). Why it matters: a long sweep holds the matcher "
+                     "for longer, and everything behind it waits; an engine whose sweeps are cheaper should show it here.")
+    items.append(dict(name="highlight_replay_behind", title="Behind a big sweep (real ES flow)", figure=figure,
+                      sentences=sentences, anchor="behind",
+                      caption=replay_caption(replay, f"{window_long_text(window)}, {SPEED_LABEL[speed]}; bar = median over "
+                                                     f"passes, whisker = min to max.")))
+    # 4. throughput and headroom
+    if "smax" in replay.speeds(window):
+        figure = throughput_figure(replay, replay.windows(), "Back-to-back throughput", 380, small=True)
+        sentences = []
+        for each_window in replay.windows():
+            row = find_replay_verdict(rverdicts, each_window, "smax", "back-to-back rate")
+            if row:
+                sentences.append(f"{window_short(each_window)[0].upper() + window_short(each_window)[1:]}: {replay_phrase(row)}; the median rates are "
+                                 f"x{row['rt16'] / ES_PEAK_RATE:.0f} (rt16) and x{row['classic'] / ES_PEAK_RATE:.0f} "
+                                 f"(classic) the ES peak of about 2.7M/s.")
+        sentences.append("What it shows: how many messages a second each engine can process with no timestamps, against "
+                         "the busiest millisecond ES produced (a figure supplied with the replay work, not recomputed "
+                         "here). Why it matters: both engines have far more headroom than the real feed needs, so the "
+                         "per-message difference is about latency, not capacity.")
+        items.append(dict(name="highlight_replay_throughput", title="Throughput and headroom (real ES flow)", figure=figure,
+                          sentences=sentences, anchor="throughput",
+                          caption=replay_caption(replay, "Back-to-back messages per second; dot = median over passes, "
+                                                         "whisker = min to max; red line = ES peak.")))
+    return items
+
+
+def window_long_text(window):
+    return WINDOW_LONG.get(window, window)
+
+
+def tally_sentence(label, rows, unit="windows"):
+    """'p50 (all messages): rt16 is clearly higher in 3 of 3 windows (+8% to +12%).' from verdict rows."""
+    usable = [row for row in rows if row["verdict"] in ("holds", "overlap", "tie")]
+    if not usable:
+        return None
+    lower = sum(1 for row in usable if row["verdict"] == "holds" and row["direction"] == "rt16 lower")
+    higher = sum(1 for row in usable if row["verdict"] == "holds" and row["direction"] == "rt16 higher")
+    ties = sum(1 for row in usable if row["verdict"] == "tie")
+    other = len(usable) - lower - higher - ties
+    pieces = []
+    if lower:
+        pieces.append(f"clearly lower in {lower}")
+    if higher:
+        pieces.append(f"clearly higher in {higher}")
+    if ties:
+        pieces.append(f"a tie (under 10 ns) in {ties}")
+    if other:
+        pieces.append(f"not separable in {other}")
+    deltas = [row["delta_pct"] for row in usable]
+    return (f"{label}: rt16 is {', '.join(pieces)} of {len(usable)} {unit} "
+            f"({min(deltas):+.0f}% to {max(deltas):+.0f}% against classic).")
+
+
+def classic_ahead_sentence(rverdicts):
+    """Two or three plain sentences on where classic is ahead of rt16, from the verdict rows only.
+
+    Example: "On paced real flow (speed 1 and 10), p50 is a tie in all 6 window-speed cases; classic is ahead in
+    every pass in 9 of 70 other comparisons and rt16 in 31. Back to back, classic is faster per message (3.1 to
+    3.3M msg/s against 2.8 to 3.0M), and its p99 and p99.9 are lower in 4 of 6 cases." Only rows with a verdict of
+    holds, tie or overlap are counted (small-sample and saturated rows are not), so the denominators are honest.
+    The synthetic-flow comparison has its own pages and is not restated here."""
+    decisive = [row for row in rverdicts if row["verdict"] in ("holds", "tie", "overlap")]
+
+    def classic_better(row):
+        # For a rate, higher is better; for every latency, lower is better.
+        return row["verdict"] == "holds" and row["direction"] == (
+            "rt16 lower" if row["unit"] == "msg/s" else "rt16 higher")
+
+    def rt16_better(row):
+        return row["verdict"] == "holds" and row["direction"] == (
+            "rt16 higher" if row["unit"] == "msg/s" else "rt16 lower")
+
+    def named_classic_wins(rows):
+        # A count alone hides what classic won, so up to three wins are named with their numbers,
+        # e.g. " (classic's: behind sweep (next 64) p99, busy hour, 24 Nov at speed 10, 929 against 1097 ns)".
+        wins = [row for row in rows if classic_better(row)]
+        if not wins or len(wins) > 3:
+            return ""
+        named = [f"{row['metric']}, {WINDOW_SHORT.get(row['window'], row['window'])} at {SPEED_LABEL[row['speed']]}, "
+                 f"{row['classic']:.0f} against {row['rt16']:.0f} {row['unit']}" for row in wins]
+        return " (classic's: " + "; ".join(named) + ")"
+
+    sentences = []
+    paced = [row for row in decisive if row["speed"] in ("s1", "s10")]
+    paced_p50 = [row for row in paced if row["metric"] == "all messages p50"]
+    paced_other = [row for row in paced if row["metric"] != "all messages p50"]
+    if paced_p50:
+        if all(row["verdict"] == "tie" for row in paced_p50):
+            p50_text = f"p50 is a tie in all {len(paced_p50)} window-speed cases"
+        else:
+            p50_text = (f"at p50 classic is ahead in every pass in {sum(map(classic_better, paced_p50))} and rt16 in "
+                        f"{sum(map(rt16_better, paced_p50))} of {len(paced_p50)} window-speed cases")
+        sentences.append(f"On paced real flow (speed 1 and 10), {p50_text}; across the {len(paced_other)} other decisive "
+                         f"comparisons classic is ahead in every pass in {sum(map(classic_better, paced_other))} and "
+                         f"rt16 in {sum(map(rt16_better, paced_other))}{named_classic_wins(paced_other)}.")
+    rate_rows = [row for row in decisive if row["metric"] == "back-to-back rate"]
+    if rate_rows:
+        tail_rows = [row for row in decisive if row["speed"] == "smax"
+                     and row["metric"] in ("all messages p99", "all messages p99.9")]
+        text = (f"Back to back, classic does {human_messages_per_second(min(row['classic'] for row in rate_rows))} to "
+                f"{human_messages_per_second(max(row['classic'] for row in rate_rows))} and rt16 "
+                f"{human_messages_per_second(min(row['rt16'] for row in rate_rows))} to "
+                f"{human_messages_per_second(max(row['rt16'] for row in rate_rows))}, with classic ahead in every pass in "
+                f"{sum(map(classic_better, rate_rows))} of {len(rate_rows)} windows")
+        if tail_rows:
+            text += (f", and its p99 and p99.9 are lower in every pass in {sum(map(classic_better, tail_rows))} of "
+                     f"{len(tail_rows)} cases")
+        sentences.append(text + ".")
+    sentences.append("Per-case detail is on the replay verdict page; the synthetic flow is on its own pages.")
+    return " ".join(sentences)
+
+
+def replay_bottom_line(replay, rverdicts, oracle):
+    """The bottom line, from the replay only, as a list of paragraphs."""
+    if not rverdicts:
+        return []
+    paragraphs = []
+    windows = replay.windows()
+    speed = "s10" if any("s10" in replay.speeds(window) for window in windows) else replay.speeds(windows[0])[0]
+    paragraphs.append(
+        f"Real CME E-mini S&P 500 futures (ES) flow, {len(windows)} windows, {replay_pass_note(replay)} each, rt16 against classic at "
+        f"{SPEED_LABEL[speed]}. {REPLAY_CAVEAT}")
+    at_speed = [row for row in rverdicts if row["speed"] == speed]
+    for label, metric in (("Typical message (p50)", "all messages p50"), ("p99, all messages", "all messages p99"),
+                          ("p99.9, all messages", "all messages p99.9")):
+        sentence = tally_sentence(label, [row for row in at_speed if row["metric"] == metric])
+        if sentence:
+            paragraphs.append(sentence)
+    for metric_end, label in (("p99", "Matches that swept 16 or more orders, p99"), ("mean", "Matches that swept 16 or more orders, mean")):
+        rows = [row for row in at_speed if row["metric"] in
+                {f"sweep {sweep_label(group)} {metric_end}" for group in ("swept_16-31", "swept_32-63", "swept_64+")}]
+        small = sum(1 for row in rows if row["verdict"] == "small sample")
+        sentence = tally_sentence(label, rows, "window-and-size cases")
+        if sentence:
+            paragraphs.append(sentence + (f" ({small} more had under {SMALL_SAMPLE} samples.)" if small else ""))
+    sentence = tally_sentence("Messages behind a big sweep, p99 (both definitions)",
+                              [row for row in at_speed if row["metric"].startswith("behind sweep")],
+                              "window-and-definition cases")
+    if sentence:
+        paragraphs.append(sentence)
+    rate_rows = [row for row in rverdicts if row["metric"] == "back-to-back rate"]
+    if rate_rows:
+        rt16_rates = [row["rt16"] for row in rate_rows]
+        classic_rates = [row["classic"] for row in rate_rows]
+        paragraphs.append(
+            f"Back to back, rt16 does {human_messages_per_second(min(rt16_rates))} to "
+            f"{human_messages_per_second(max(rt16_rates))} and classic {human_messages_per_second(min(classic_rates))} to "
+            f"{human_messages_per_second(max(classic_rates))}; the busiest ES millisecond is about 2.7M messages a second "
+            f"(a supplied figure, not recomputed here), so both have x{min(rt16_rates) / ES_PEAK_RATE:.0f} or more headroom.")
+    paragraphs.append(classic_ahead_sentence(rverdicts))
+    if oracle:
+        rates = [facts["rate_low"] for facts in oracle.values()] + [facts["rate_high"] for facts in oracle.values()]
+        everything_ok = all(facts["all_ok"] for facts in oracle.values())
+        agree = all(facts["agree"] for facts in oracle.values())
+        paragraphs.append(
+            f"Correctness: both engines reproduce the venue's fills to a mismatch rate of {min(rates):.2f}% to "
+            f"{max(rates):.2f}% of aggressors (tolerance {next(iter(oracle.values()))['tolerance']:.0f}%, "
+            f"{'all windows within it' if everything_ok else 'OVER IT in some window'}), and their whole-day fill streams "
+            f"{'are identical' if agree else 'DIFFER'}.")
+    return paragraphs
+
+
+# ----------------------------------------------------------------- the front-page verdict summary
+# One line per question a reader asks first. Each is answered per window from the
+# replay verdict rows (speed 10 unless said otherwise).
+SUMMARY_QUESTIONS = [
+    ("Typical message, p50", "s10", "all messages p50"),
+    ("p99, all messages", "s10", "all messages p99"),
+    ("p99.9, all messages", "s10", "all messages p99.9"),
+    ("A match that sweeps 1 order, mean", "s10", "sweep 1 mean"),
+    ("Sweeps of 8-15 orders, p99", "s10", "sweep 8-15 p99"),
+    ("Sweeps of 16-31 orders, p99", "s10", "sweep 16-31 p99"),
+    ("Sweeps of 32-63 orders, p99", "s10", "sweep 32-63 p99"),
+    ("Sweeps of 64+ orders, p99", "s10", "sweep 64+ p99"),
+    ("Behind a big sweep (within 10 us), p99", "s10", "behind sweep (time) p99"),
+    ("Behind a big sweep (next 64), p99", "s10", "behind sweep (next 64) p99"),
+    ("Back-to-back rate", "smax", "back-to-back rate"),
+]
+
+
+def summary_cell(row):
+    if row is None:
+        return "", "-"
+    css = "holds" if row["verdict"] == "holds" else ("small" if row["verdict"] == "small sample" else "overlap")
+    word = (row["direction"].replace("rt16 ", "") + ", holds") if row["verdict"] == "holds" else row["verdict"]
+    sample = f" (n={row['n']:,.0f})" if row["verdict"] == "small sample" else ""
+    return css, (f"rt16 {replay_value(row, row['rt16'])} vs classic {replay_value(row, row['classic'])} "
+                 f"({row['delta_pct']:+.0f}%), {word}{sample}")
+
+
+def replay_summary_table(replay, rverdicts, oracle):
+    """(html, markdown) of the compact verdict summary: questions down, windows across."""
+    windows = replay.windows()
+    head = ["Question"] + [window_short(window) for window in windows]
+    html_rows, markdown_rows = [], []
+    for label, speed, metric in SUMMARY_QUESTIONS:
+        found = [find_replay_verdict(rverdicts, window, speed, metric) for window in windows]
+        if not any(found):
+            continue
+        cells = [summary_cell(row) for row in found]
+        html_rows.append(f"<tr><td class='left'>{html.escape(label)}</td>" + "".join(
+            f"<td class='left {css}'>{html.escape(cell)}</td>" for css, cell in cells) + "</tr>")
+        markdown_rows.append(f"| {label} | " + " | ".join(cell for _, cell in cells) + " |")
+    if oracle:
+        cells = [oracle_phrase(oracle[window]) if window in oracle else "-" for window in windows]
+        html_rows.append("<tr><td class='left'>Oracle: engines against the venue's fills</td>" + "".join(
+            f"<td class='left'>{html.escape(cell)}</td>" for cell in cells) + "</tr>")
+        markdown_rows.append("| Oracle | " + " | ".join(cells) + " |")
+    table_html = ("<div class='scroll'><table><thead><tr>" +
+                  "".join(f"<th class='left'>{html.escape(name)}</th>" for name in head) +
+                  "</tr></thead><tbody>" + "".join(html_rows) + "</tbody></table></div>")
+    markdown = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)] + markdown_rows
+    return table_html, "\n".join(markdown)
+
+
+def replay_verdict_table_html(rows):
+    lines = ["<div class='scroll'><table><thead><tr><th class='left'>speed</th><th class='left'>metric</th><th>samples</th>"
+             "<th>classic</th><th>rt16</th><th>rt16 vs classic</th><th>passes</th><th class='left'>verdict</th>"
+             "</tr></thead><tbody>"]
+    for row in rows:
+        css = "holds" if row["verdict"] == "holds" else ("small" if row["verdict"] == "small sample" else "overlap")
+        samples = f"{row['n']:,.0f}" if row["n"] is not None else "-"
+        lines.append(
+            f"<tr><td class='left'>{SPEED_LABEL[row['speed']]}</td><td class='left'>{html.escape(row['metric'])}</td>"
+            f"<td>{samples}</td><td>{replay_value(row, row['classic'])}</td><td>{replay_value(row, row['rt16'])}</td>"
+            f"<td>{row['delta_pct']:+.1f}%</td><td>{row['passes']}</td>"
+            f"<td class='left {css}'>{replay_verdict_text(row)}</td></tr>")
+    lines.append("</tbody></table></div>")
+    return "\n".join(lines)
+
+
+def replay_verdict_table_markdown(rows):
+    lines = ["| speed | metric | samples | classic | rt16 | rt16 vs classic | passes | verdict |",
+             "|---|---|---|---|---|---|---|---|"]
+    for row in rows:
+        samples = f"{row['n']:,.0f}" if row["n"] is not None else "-"
+        lines.append(f"| {SPEED_LABEL[row['speed']]} | {row['metric']} | {samples} | {replay_value(row, row['classic'])} | "
+                     f"{replay_value(row, row['rt16'])} | {row['delta_pct']:+.1f}% | {row['passes']} | "
+                     f"{replay_verdict_text(row)} |")
+    return "\n".join(lines)
+
+
+REPLAY_VERDICT_RULES = (
+    "rt16 against classic on each metric: median over passes. \"holds\" only if rt16 is lower in every pass, or "
+    "higher in every pass (paired by pass); otherwise \"overlap\". Percentile differences under one clock tick (10 ns) "
+    "count as ties. Fewer than 3 passes: \"too few passes\". A group with under 50 samples is \"small sample\" and "
+    "never \"holds\". Runs where the engine was late for more than half of its schedule are \"saturated\". "
+    "Metrics: p50, p99 and p99.9 of all messages; mean and p99 per sweep size; p99 of the messages behind a big "
+    "sweep by both definitions; back-to-back rate. Speed 10 and 1 measure latency with queueing from the real "
+    "arrival pattern; back to back measures service time.")
+
+
+# ----------------------------------------------------------------- pages
+PAGE_FILES = [
+    ("index.html", "Front page"), ("replay.html", "Replay charts"), ("replay_verdicts.html", "Replay verdicts"),
+    ("synthetic_inprocess.html", "Synthetic: in-process"), ("synthetic_aeron.html", "Synthetic: Aeron"),
+    ("counters.html", "Counters"), ("terms.html", "Terms and method"), ("refused.html", "Refused rows"),
+]
+
+
+def slug(text):
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+def figure_card(figure, caption):
+    div = highlight_figure_for_page(figure).to_html(
+        full_html=False, include_plotlyjs=False, config={"displaylogo": False, "responsive": True})
+    return f"<div class='card'>{div}<div class='caption'>{html.escape(caption)}</div></div>"
+
+
+def highlight_card(item, detail_link=None):
+    div = highlight_figure_for_page(item["figure"]).to_html(
+        full_html=False, include_plotlyjs=False, config={"displaylogo": False, "responsive": True})
+    link = f"<a class='details' href='{detail_link}'>Details &rarr;</a>" if detail_link else ""
+    return (f"<div class='card highlight'><h3>{html.escape(item['title'])}</h3>{div}"
+            + "".join(f"<p>{html.escape(sentence)}</p>" for sentence in item["sentences"])
+            + f"<div class='caption'>{html.escape(item['caption'])}</div>{link}</div>")
+
+
+def render_page(title, filename, pages_present, sections, meta_html, lead_html=""):
+    """One page: nav bar, a small table of contents, then the sections [(anchor, heading, body_html)]."""
+    nav = "".join(
+        (f"<a class='current' href='{name}'>{html.escape(label)}</a>" if name == filename
+         else f"<a href='{name}'>{html.escape(label)}</a>") for name, label in PAGE_FILES if name in pages_present)
+    toc = ""
+    if len(sections) > 1:
+        toc = "<div class='toc'>On this page: " + "".join(
+            f"<a href='#{anchor}'>{html.escape(heading)}</a>" for anchor, heading, _ in sections) + "</div>"
+    body = "".join(
+        f"<h2 id='{anchor}'{' class=\"first\"' if index == 0 else ''}>{html.escape(heading)}</h2>{content}"
+        for index, (anchor, heading, content) in enumerate(sections))
+    return (f"<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+            f"<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+            f"<title>{html.escape(title)}</title><style>{PAGE_STYLE}</style>"
+            f"<script src=\"plotly.min.js\"></script></head>\n<body><main>\n"
+            f"<nav class=\"topnav\">{nav}</nav>\n<h1>{html.escape(title)}</h1>\n<div class=\"meta\">{meta_html}</div>\n"
+            f"{lead_html}{toc}\n{body}\n</main></body></html>")
+
+
+def broken_links(report_dir):
+    """Every relative href and src in the report's pages (and summary.md and details.md) that does not resolve."""
+    from html.parser import HTMLParser
+
+    class Collector(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.targets = []
+            self.anchors = set()
+
+        def handle_starttag(self, tag, attributes):
+            attributes = dict(attributes)
+            if attributes.get("id"):
+                self.anchors.add(attributes["id"])
+            for name in ("href", "src"):
+                if attributes.get(name):
+                    self.targets.append(attributes[name])
+
+    pages = {}
+    for name in sorted(os.listdir(report_dir)):
+        if name.endswith(".html"):
+            collector = Collector()
+            collector.feed(open(os.path.join(report_dir, name), errors="replace").read())
+            pages[name] = collector
+    problems = []
+
+    def check(source, target):
+        if re.match(r"^(https?:|mailto:|data:|javascript:)", target) or not target:
+            return
+        path, _, fragment = target.partition("#")
+        path = path or source
+        if not os.path.exists(os.path.join(report_dir, path)):
+            problems.append((source, target, "file missing"))
+        elif fragment and path.endswith(".html") and path in pages and fragment not in pages[path].anchors:
+            problems.append((source, target, "anchor missing"))
+
+    for name, collector in pages.items():
+        for target in collector.targets:
+            check(name, target)
+    for name in ("summary.md", "details.md"):
+        path = os.path.join(report_dir, name)
+        if os.path.exists(path):
+            for target in re.findall(r"\]\(([^)\s]+)\)", open(path).read()):
+                check(name, target)
+    return problems
+
+
+def synthetic_summary_lines(runset, verdicts):
+    """A few plain lines about the synthetic sets, for the front page."""
+    lines = []
+    for mix in runset.mixes("A"):
+        row = find_verdict(verdicts, "A", mix, 0, 0, "ns/msg")
+        if row:
+            lines.append(f"In-process cost per message, {MIX_LABEL.get(mix, mix)}: {verdict_phrase(row, unit_ns_per_message=True)}.")
+    for metric in ("p50", "p99", "p99.9"):
+        row = find_verdict(verdicts, "C", "mixed", 10_000_000, 1, metric)
+        if row:
+            lines.append(f"Aeron end to end, 10M messages/s, mixed-size mix, {metric}: {verdict_phrase(row)}.")
+    return lines
+
+
+def build_report(results_dir, replay_dir=None):
     runset = RunSet(results_dir)
+    replay = ReplaySet(replay_dir) if replay_dir else None
+    if replay and not replay.rows:
+        print(f"no replay runs found in {replay_dir}")
+        replay = None
     figures = Figures()
     chart_spectrum(runset, figures)
     chart_load(runset, figures)
@@ -1306,128 +2553,331 @@ def build_report(results_dir):
     chart_heatmap(runset, figures)
     chart_floor(runset, figures)
     verdicts = verdict_rows(runset)
-    highlights, bottom_text = build_highlights(runset, verdicts)
-    highlight_figures = Figures()
-    for item in highlights:
-        highlight_figures.add("Highlights", item["name"], item["figure"], item["caption"])
+    synthetic_cards = [item for item in (
+        highlight_cost(runset, verdicts), highlight_sweep(runset, verdicts),
+        highlight_aeron_spectrum(runset, verdicts, "mixed", False),
+        highlight_aeron_spectrum(runset, verdicts, "large", True), highlight_far_tail(runset, verdicts)) if item]
+    for number, item in enumerate(synthetic_cards, start=1):
+        item["title"] = f"{number}. {item['title']}"
+    synthetic_bottom = bottom_line(runset, verdicts)
     stats_html, stats_markdown = stats_table(runset)
+
+    replay_figs = Figures()
+    rverdicts, oracle, replay_cards, replay_bottom = [], {}, [], []
+    if replay:
+        rverdicts = replay_verdict_rows(replay)
+        oracle = oracle_summary(replay)
+        replay_figures(replay, replay_figs)
+        replay_cards = replay_highlights(replay, rverdicts, oracle)
+        replay_bottom = replay_bottom_line(replay, rverdicts, oracle)
 
     report_dir = os.path.join(results_dir, "report")
     os.makedirs(report_dir, exist_ok=True)
-    image_failures = write_images(figures, report_dir) + write_images(highlight_figures, report_dir)
+    # Plotly's script is written once; every page loads it by relative path.
+    from plotly.offline import get_plotlyjs
+    with open(os.path.join(report_dir, "plotly.min.js"), "w") as handle:
+        handle.write(get_plotlyjs())
+    highlight_figures = Figures()
+    for item in replay_cards + synthetic_cards:
+        highlight_figures.add("Highlights", item["name"], item["figure"], item["caption"])
+    image_failures = (write_images(figures, report_dir) + write_images(replay_figs, report_dir)
+                      + write_images(highlight_figures, report_dir))
 
     info = runset.run_log
-    meta = "".join(f"<span>{label} <b>{html.escape(str(value))}</b></span>" for label, value in (
-        ("commit", f"{info['commit']} ({info['dirty']})"), ("power profile", info["profile"]),
-        ("AC", info["ac"]), ("CPU", info["cpu"]), ("date", info["date"]),
-        ("books", ", ".join(sorted(runset.books_seen)) or "?")))
+    meta_parts = [("commit", f"{info['commit']} ({info['dirty']})"), ("power profile", info["profile"]),
+                  ("AC", info["ac"]), ("CPU", info["cpu"]), ("date", info["date"]),
+                  ("books", ", ".join(sorted(runset.books_seen)) or "?")]
+    meta = "".join(f"<span>{label} <b>{html.escape(str(value))}</b></span>" for label, value in meta_parts)
+    if replay:
+        replay_info = replay.run_log
+        meta += (f"<span>replay commit <b>{html.escape(replay_info['commit'])} ({html.escape(replay_info['dirty'])})</b></span>"
+                 f"<span>replay date <b>{html.escape(replay_info['date'])}</b></span>")
     legend = "".join(f"<span><span class='swatch' style='background:{VARIANT_COLOUR[variant]}'></span>"
-                     f"{VARIANT_LABEL[variant]}</span> &nbsp; " for variant in VARIANT_ORDER)
-    # Highlights come first in the page, so the plotly script is carried by the first of them.
-    include_js = True
-    highlight_html = []
-    for item in highlights:
-        div = highlight_figure_for_page(item["figure"]).to_html(
-            full_html=False, include_plotlyjs="inline" if include_js else False,
-            config={"displaylogo": False, "responsive": True})
-        include_js = False
-        highlight_html.append(
-            f"<div class='card highlight'><h3>{html.escape(item['title'])}</h3>{div}"
-            + "".join(f"<p>{html.escape(sentence)}</p>" for sentence in item["sentences"])
-            + f"<div class='caption'>{html.escape(item['caption'])}</div></div>")
-    if highlights:
-        highlight_html.append(f"<div class='card bottom-line'><h3>Bottom line</h3><p>{html.escape(bottom_text)}</p></div>")
-    sections = []
-    current = None
-    for section, name, figure, caption in figures.items:
-        if section != current:
-            sections.append(f"<h2 id='{re.sub(r'[^a-z0-9]+', '-', section.lower())}'>{html.escape(section)}</h2>")
-            current = section
-        div = figure.to_html(full_html=False, include_plotlyjs="inline" if include_js else False,
-                             config={"displaylogo": False, "responsive": True})
-        include_js = False
-        sections.append(f"<div class='card'>{div}<div class='caption'>{html.escape(caption)}</div></div>")
-    if stats_html:
-        sections.append("<h2 id='7-stats'>7. Engine counters</h2><div class='card'>"
-                        "<p class='note'>Separate untimed run (set D, stats=1, compact cores): the counters are "
-                        "not a latency measurement and nothing above uses this run.</p>" + stats_html +
-                        f"<div class='caption'>{html.escape(caption_for('Counters from a second pass over the workload: warm-up message by message, the timed part through process() in blocks.', 1))}</div></div>")
-    refused_html = ""
-    if runset.refused:
-        refused_html = ("<h2>Refused rows</h2><div class='card'><ul>" +
-                        "".join(f"<li>{html.escape(name)}: {html.escape(reason)}</li>" for name, reason in runset.refused) +
-                        "</ul></div>")
+                     f"{VARIANT_LABEL[variant]}</span> &nbsp; " for variant in ("rt16blk", "classicblk", "noopblk"))
+    detail_meta = (f"<span>commit <b>{html.escape(info['commit'])} ({html.escape(info['dirty'])})</b></span>"
+                   f"<span>date <b>{html.escape(info['date'])}</b></span><span>{legend}</span>")
+
+    extra_note = ""
+    if "SMOKE" in info.get("extra", ""):
+        extra_note = "<p class='note'>This is smoke-test data (small, untimed). The numbers are meaningless.</p>"
     failure_html = ""
     if image_failures:
         failure_html = ("<p class='note'>PNG/SVG export failed (" +
                         html.escape("; ".join(f"{name}: {reason}" for name, reason in image_failures)) + ").</p>")
+
+    refused_all = [(name, reason) for name, reason in runset.refused] + \
+                  [(f"replay {name}", reason) for name, reason in (replay.refused if replay else [])]
+    inprocess_sets = ("A", "B")
+    aeron_sets = ("C",)
+
+    def figure_set(name):
+        return name.split("_")[1] if name.split("_")[0] in ("spectrum", "load", "pertype", "floor") else "A"
+
+    def synthetic_sections(sets, page_key, verdict_set_names):
+        cards = [item for item in synthetic_cards if item["page"] == page_key]
+        sections = []
+        if cards:
+            sections.append(("highlights", "Highlights", "".join(highlight_card(item) for item in cards)))
+        current, content = None, []
+        wanted = [item for item in figures.items if figure_set(item[1]) in sets]
+        for section, name, figure, caption in wanted:
+            if section != current:
+                if current is not None:
+                    sections.append((slug(current), current, "".join(content)))
+                current, content = section, []
+            content.append(figure_card(figure, caption))
+        if current is not None:
+            sections.append((slug(current), current, "".join(content)))
+        rows = [row for row in verdicts if row["set"] in verdict_set_names]
+        if rows:
+            sections.append(("verdicts", "Verdicts", "<div class='card'><p class='caption'>rt16 against classic on each "
+                             "key metric: median over passes. \"holds\" only if rt16 is lower in every pass, or higher in "
+                             "every pass (paired by seed); otherwise \"overlap\". Percentile differences under one clock "
+                             "tick (10 ns) count as ties. Needs at least 3 passes (5 for Aeron), else \"too few passes\"; "
+                             f"panels past saturation are \"saturated\" and never \"holds\". Machine: {html.escape(MACHINE)}."
+                             f"</p><div class='scroll'>{verdict_table_html(rows)}</div></div>"))
+        return sections
+
+    pages = {}
+    inprocess_sections = synthetic_sections(inprocess_sets, "inprocess", inprocess_sets) if any(
+        name in runset.sets_present() for name in inprocess_sets) else []
+    aeron_sections = synthetic_sections(aeron_sets, "aeron", aeron_sets) if "C" in runset.sets_present() else []
     clamp_note = ""
     if runset.clamped_samples:
         clamp_note = ("<p class='note'>Aeron completion stamps that came out before their arrival tick were recorded as "
                       f"0 ticks: {runset.clamped_total:.0f} of {runset.clamped_samples:.0f} samples in the accepted rows "
                       f"(worst {runset.worst_negative:.0f} ticks early). An Aeron row with more than "
                       f"{CLAMP_REFUSE_FRACTION:.1%} clamped is refused.</p>")
-    extra_note = ""
-    if "SMOKE" in info.get("extra", ""):
-        extra_note = "<p class='note'>This is smoke-test data (small, untimed). The numbers are meaningless.</p>"
-    page = f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Latency run set report</title><style>{PAGE_STYLE}</style></head>
-<body><main>
-<h1>Latency run set: rt16 vs classic</h1>
-<div class="meta">{meta}</div>
-<div class="meta">{legend}</div>
-{"<h2 id='highlights'>Highlights</h2>" + "".join(highlight_html) if highlights else ""}
-<h2 id="terms">Terms</h2>
-<div class="card"><dl class="terms">{"".join(f"<dt>{html.escape(term)}</dt><dd>{html.escape(meaning)}</dd>" for term, meaning in TERMS)}</dl></div>
-{extra_note}{clamp_note}{failure_html}
-<nav>{"".join(f"<a href='#{re.sub(r'[^a-z0-9]+', '-', section.lower())}'>{html.escape(section)}</a>" for section in dict.fromkeys(item[0] for item in figures.items))}</nav>
-<h2 id="verdicts">Verdicts</h2>
-<div class="card">
-<p class="caption">rt16 against classic on each key metric: median over passes. "holds" only if rt16 is lower in every
-pass, or higher in every pass (paired by seed); otherwise "overlap". Percentile differences under one clock tick
-(10 ns) count as ties ("tie" if every pass is one). Needs at least 3 passes (5 for Aeron), else "too few passes";
-panels past saturation are labelled "saturated" and never "holds".
-Machine: {html.escape(MACHINE)}.</p>
-{verdict_table_html(verdicts)}</div>
-{"".join(sections)}
-{refused_html}
-</main></body></html>"""
-    with open(os.path.join(report_dir, "index.html"), "w") as handle:
-        handle.write(page)
+    synthetic_lead = ("<p class='note'>Synthetic workload: one-sided flow with assumed size mixes, not fitted to real "
+                      "data. The replay page has the real-data evidence.</p>")
+    present = set(["index.html", "terms.html"])
+    if replay:
+        present |= {"replay.html", "replay_verdicts.html"}
+    if inprocess_sections:
+        present.add("synthetic_inprocess.html")
+    if aeron_sections:
+        present.add("synthetic_aeron.html")
+    if stats_html:
+        present.add("counters.html")
+    if refused_all:
+        present.add("refused.html")
 
-    summary = [f"# Latency run set summary", "",
+    # -- replay pages
+    if replay:
+        windows_html, windows_markdown = windows_table(replay, oracle)
+        headroom_html, headroom_markdown = headroom_table(replay)
+        sections = [("windows", "Windows and oracle", "<div class='card'>" + windows_html +
+                     "<p class='caption'>The windows timed in this replay. Each is replayed by rt16, classic and the noop "
+                     f"floor, {replay_pass_note(replay)} each, at speed 1, speed 10 and back to back. The oracle compares every "
+                     "aggressor's fills with the venue's own (see Terms).</p></div>")]
+        for anchor, heading, section_name, intro in (
+                ("sweeps", "Match latency by sweep size", "R sweeps",
+                 "The headline chart: does a long sweep cost rt16 less than it costs classic? Speed 10 first (latency with "
+                 "queueing), then speed 1, then back to back (service time, no queue)."),
+                ("behind", "Behind a big sweep", "R behind",
+                 "Do the messages queued after a 16+ order sweep wait longer? Two definitions, both in the Terms."),
+                ("spectrum", "Percentile spectrum", "R spectrum",
+                 "Every message, at each percentile. The grey dashed line is the noop floor. Each raw chart is followed "
+                 "by the same data with the floor subtracted.")):
+            content = "".join(figure_card(figure, caption) for section, _, figure, caption in replay_figs.items
+                              if section == section_name)
+            if content:
+                sections.append((anchor, heading, f"<p class='caption'>{html.escape(intro)}</p>" + content))
+        throughput_cards = "".join(figure_card(figure, caption) for section, _, figure, caption in replay_figs.items
+                                   if section == "R throughput")
+        if throughput_cards:
+            sections.append(("throughput", "Throughput and headroom", throughput_cards +
+                             "<div class='card'>" + headroom_html +
+                             "<p class='caption'>The ES figure (about 2.7 thousand messages in the busiest millisecond, "
+                             "about 2.7M messages a second) was supplied with the replay work and is not recomputed "
+                             "here. Headroom is the engine's median back-to-back rate divided by it.</p></div>"))
+        sections.append(("health", "Did the replay keep up?", "<div class='card'>" + health_table(replay) +
+                         "<p class='caption'>Share of messages that started after their scheduled arrival, and the "
+                         "longest queue. A run that is late most of the time measures queueing; such runs get no "
+                         "verdict.</p></div>"))
+        pages["replay.html"] = render_page("Real ES replay: charts", "replay.html", present, sections, detail_meta,
+                                           f"<p class='caption'>{html.escape(REPLAY_CAVEAT)} {replay_pass_note(replay)}. "
+                                           f"Every chart takes percentiles per pass and then the min, median and max over "
+                                           f"passes; passes are never pooled.</p>")
+        sections = [("rules", "Rules and oracle", "<div class='card'><p class='caption'>" + html.escape(REPLAY_VERDICT_RULES) +
+                     "</p></div><div class='card'><ul>" + "".join(
+                         f"<li><b>{html.escape(window_short(window))}</b>: {html.escape(oracle_phrase(facts))}</li>"
+                         for window, facts in oracle.items()) + "</ul></div>")]
+        for window in replay.windows():
+            rows = [row for row in rverdicts if row["window"] == window]
+            sections.append((slug(window), window_short(window)[0].upper() + window_short(window)[1:],
+                             f"<p class='caption'>{html.escape(WINDOW_LONG.get(window, window))}</p>"
+                             f"<div class='card'>{replay_verdict_table_html(rows)}</div>"))
+        pages["replay_verdicts.html"] = render_page("Real ES replay: verdicts", "replay_verdicts.html", present, sections,
+                                                    detail_meta)
+    if inprocess_sections:
+        pages["synthetic_inprocess.html"] = render_page(
+            "Synthetic workload: in-process (sets A and B)", "synthetic_inprocess.html", present, inprocess_sections,
+            detail_meta, synthetic_lead)
+    if aeron_sections:
+        pages["synthetic_aeron.html"] = render_page(
+            "Synthetic workload: Aeron end to end (set C)", "synthetic_aeron.html", present, aeron_sections, detail_meta,
+            synthetic_lead + clamp_note)
+    if stats_html:
+        pages["counters.html"] = render_page("Engine counters (set D)", "counters.html", present, [(
+            "counters", "Engine counters", "<div class='card'><p class='note'>Separate untimed run (set D, stats=1, "
+            "compact cores): the counters are not a latency measurement and nothing else in this report uses this run."
+            f"</p><div class='scroll'>{stats_html}</div><div class='caption'>"
+            f"{html.escape(caption_for('Counters from a second pass over the workload: warm-up message by message, the timed part through process() in blocks.', 1))}"
+            "</div></div>")], detail_meta)
+    method = [
+        "Histograms: every latency picture comes from histograms (1 ns buckets below 100 ns, then 1% wide, the same "
+        "edges in every file). A percentile is read from ONE pass's histogram and the report takes the min, median "
+        "and max of it over the passes. Histograms are never pooled, because a pooled p99.9 hides the pass-to-pass "
+        "spread that says whether a difference is real.",
+        "Clock: the TSC ticks in about 10 ns steps on this CPU, so percentile differences under 10 ns are ties, and "
+        "means (not medians) are used for short operations.",
+        "Verdicts: \"holds\" only if the sign of rt16 minus classic is the same in every pass (paired by pass or "
+        "seed). At least 3 passes (5 for Aeron); saturated panels and groups under 50 samples never hold.",
+        "Refused rows: runs with ok=0, rows with the engine's counters on, and Aeron rows with over 0.1% of completion "
+        "stamps before their arrival tick are not used as latency and are listed on the Refused page.",
+        "Replay: latency = completion minus scheduled arrival (open loop), so a slow message delays the ones behind "
+        "it. Speed 1 and 10 are real arrival patterns (gaps capped by max_gap); back to back is service time.",
+    ]
+    caveats = [
+        REPLAY_CAVEAT + " A larger multi-book or cache-cold setting is not measured here.",
+        "The replay covers three windows on two days; other days or contracts may differ.",
+        "The ES peak rate (about 2.7M messages a second in the busiest millisecond) was supplied with the replay "
+        "work and is not recomputed by this report.",
+        "The converter does not reproduce every venue detail (see Source); the oracle bounds the effect at about 1% of "
+        "aggressors.",
+        "The synthetic workload is one-sided with assumed size mixes; which mix resembles real flow is not known.",
+        "Everything was measured on one machine and one CPU (core 2, Zen 5). Results from one CPU did not carry "
+        "over to another in earlier work.",
+    ]
+    pages["terms.html"] = render_page("Terms, method and caveats", "terms.html", present, [
+        ("terms", "Terms", "<div class='card'><dl class='terms'>" + "".join(
+            f"<dt>{html.escape(term)}</dt><dd>{html.escape(meaning)}</dd>" for term, meaning in terms_for(replay)) + "</dl></div>"),
+        ("method", "Method", "<div class='card'><ul>" + "".join(f"<li>{html.escape(item)}</li>" for item in method) +
+         "</ul></div>"),
+        ("caveats", "Caveats", "<div class='card'><ul>" + "".join(f"<li>{html.escape(item)}</li>" for item in caveats) +
+         "</ul></div>")], detail_meta)
+    if refused_all:
+        pages["refused.html"] = render_page("Refused rows", "refused.html", present, [(
+            "refused", "Refused rows", "<div class='card'><ul>" + "".join(
+                f"<li>{html.escape(name)}: {html.escape(reason)}</li>" for name, reason in refused_all) + "</ul></div>")],
+            detail_meta)
+
+    # -- front page
+    summary_html, summary_markdown = ("", "")
+    if replay:
+        summary_html, summary_markdown = replay_summary_table(replay, rverdicts, oracle)
+    front_sections = []
+    if replay_bottom:
+        lead, rest = replay_bottom[0], replay_bottom[1:]
+        bottom_html = (f"<div class='card bottom-line'><p><b>{html.escape(lead)}</b></p>" +
+                       "".join(f"<p>{html.escape(paragraph)}</p>" for paragraph in rest) + "</div>")
+    else:
+        bottom_html = f"<div class='card bottom-line'><p>{html.escape(synthetic_bottom)}</p></div>"
+    front_sections.append(("bottom-line", "Bottom line", bottom_html))
+    if replay:
+        cards = "".join(highlight_card(item, f"replay.html#{item['anchor']}") for item in replay_cards)
+        front_sections.append(("highlights", "Highlights: real CME ES flow", cards))
+        lines = synthetic_summary_lines(runset, verdicts)
+        links = []
+        if inprocess_sections:
+            links.append("<a class='details' href='synthetic_inprocess.html'>In-process details &rarr;</a>")
+        if aeron_sections:
+            links.append("<a class='details' href='synthetic_aeron.html'>Aeron details &rarr;</a>")
+        front_sections.append(("synthetic", "Synthetic workload (assumed size mixes)",
+                               "<div class='card highlight'>" + "".join(f"<p>{html.escape(line)}</p>" for line in lines) +
+                               f"<p>{html.escape(synthetic_bottom)}</p>" + "".join(links) + "</div>"))
+        front_sections.append(("verdict-summary", "Verdict summary", "<div class='card'><p class='caption'>Real ES flow, "
+                               "rt16 against classic, one question per row and one window per column. \"holds\" means the "
+                               "same direction in every pass. Speed 10 for latency, back to back for the rate. "
+                               "Every row of every window and speed is on the "
+                               "<a href='replay_verdicts.html'>replay verdicts page</a>.</p>" + summary_html + "</div>"))
+    else:
+        cards = "".join(highlight_card(item, f"synthetic_{item['page']}.html#highlights") for item in synthetic_cards)
+        front_sections.append(("highlights", "Highlights: synthetic workload (assumed size mixes)", cards))
+    front_lead = extra_note + failure_html
+    pages["index.html"] = render_page("Latency run set: rt16 vs classic", "index.html", present, front_sections,
+                                      meta + f"<span>{legend}</span>", front_lead)
+
+    for name, content in pages.items():
+        with open(os.path.join(report_dir, name), "w") as handle:
+            handle.write(content)
+
+    # -- markdown: summary.md mirrors the front page, details.md carries the rest as text
+    summary = ["# Latency run set summary", "",
                f"commit {info['commit']} ({info['dirty']}), profile {info['profile']}, AC {info['ac']}, "
                f"CPU {info['cpu']}, date {info['date']}", f"Machine: {MACHINE}.", ""]
     if "SMOKE" in info.get("extra", ""):
         summary += ["**Smoke-test data: small and untimed, the numbers are meaningless.**", ""]
-    if highlights:
-        summary += ["## Highlights", ""]
-        for item in highlights:
+    summary += ["Pages: " + ", ".join(f"[{label}]({name})" for name, label in PAGE_FILES if name in present and name != "index.html"),
+                "Full text of the verdict tables, terms and chart list: [details.md](details.md).", ""]
+    summary += ["## Bottom line", ""] + [paragraph + "\n" for paragraph in (replay_bottom or [synthetic_bottom])]
+    if replay:
+        summary += ["## Highlights: real CME ES flow", ""]
+        for item in replay_cards:
+            summary += [f"### {item['title']}", "", f"![{item['title']}](png/{item['name']}.png)", ""] + \
+                       [sentence + "\n" for sentence in item["sentences"]] + \
+                       [f"[Details](replay.html#{item['anchor']})", ""]
+        summary += ["## Synthetic workload (assumed size mixes)", ""] + \
+                   [line + "\n" for line in synthetic_summary_lines(runset, verdicts)] + [synthetic_bottom, ""]
+        summary += ["## Verdict summary", "", summary_markdown, "",
+                    "Every row: [replay verdicts](replay_verdicts.html).", ""]
+    else:
+        summary += ["## Highlights: synthetic workload (assumed size mixes)", ""]
+        for item in synthetic_cards:
             summary += [f"### {item['title']}", "", f"![{item['title']}](png/{item['name']}.png)", ""] + \
                        [sentence + "\n" for sentence in item["sentences"]]
-        summary += ["### Bottom line", "", bottom_text, ""]
-    summary += ["## Terms", ""] + [f"- **{term}**: {meaning}" for term, meaning in TERMS] + [""]
-    summary += ["## Verdicts", "",
-                'rt16 vs classic, median over passes; "holds" only if the sign of the difference is the same in every pass (ties under 10 ns for percentiles, at least 3 passes, 5 for Aeron, saturated panels excluded).',
-                "", verdict_table_markdown(verdicts), ""]
-    if stats_markdown:
-        summary += ["## Engine counters (separate untimed run, not a timing)", "", stats_markdown, ""]
-    summary += ["## Charts", ""] + [f"- [{name}](png/{name}.png) ({section})" for section, name, _, _ in figures.items] + [""]
-    if runset.refused:
-        summary += ["## Refused rows", ""] + [f"- {name}: {reason}" for name, reason in runset.refused] + [""]
     with open(os.path.join(report_dir, "summary.md"), "w") as handle:
         handle.write("\n".join(summary))
-    print(f"wrote {report_dir}: {len(figures.items)} charts, {len(verdicts)} verdict rows"
+
+    details = ["# Latency run set: details", "", "Front page text: [summary.md](summary.md).", ""]
+    if replay:
+        windows_html_unused, windows_markdown = windows_table(replay, oracle)
+        details += ["## Replay: windows", "", windows_markdown, "", "## Replay: headroom over the ES peak", "",
+                    headroom_markdown, "", "## Replay verdicts", "", REPLAY_VERDICT_RULES, ""]
+        for window in replay.windows():
+            details += [f"### {window_short(window)}", "",
+                        replay_verdict_table_markdown([row for row in rverdicts if row["window"] == window]), ""]
+    details += ["## Synthetic verdicts", "",
+                'rt16 vs classic, median over passes; "holds" only if the sign of the difference is the same in every pass '
+                "(ties under 10 ns for percentiles, at least 3 passes, 5 for Aeron, saturated panels excluded).", "",
+                verdict_table_markdown(verdicts), ""]
+    if stats_markdown:
+        details += ["## Engine counters (separate untimed run, not a timing)", "", stats_markdown, ""]
+    details += ["## Terms", ""] + [f"- **{term}**: {meaning}" for term, meaning in terms_for(replay)] + [""]
+    details += ["## Charts", ""] + [f"- [{name}](png/{name}.png) ({section})"
+                                    for section, name, _, _ in figures.items + replay_figs.items] + [""]
+    if refused_all:
+        details += ["## Refused rows", ""] + [f"- {name}: {reason}" for name, reason in refused_all] + [""]
+    with open(os.path.join(report_dir, "details.md"), "w") as handle:
+        handle.write("\n".join(details))
+
+    problems = broken_links(report_dir)
+    for source, target, reason in problems:
+        print(f"BROKEN LINK in {source}: {target} ({reason})")
+    sizes = ", ".join(f"{name} {os.path.getsize(os.path.join(report_dir, name)) / 1024:.0f} KB"
+                      for name in sorted(os.listdir(report_dir)) if name.endswith((".html", ".js", ".md")))
+    print(f"wrote {report_dir}: {len(figures.items) + len(replay_figs.items)} charts, {len(verdicts)} synthetic and "
+          f"{len(rverdicts)} replay verdict rows, {len(problems)} broken links"
           f"{', image export FAILED' if image_failures else ''}")
+    print(sizes)
     return 0
 
 
 def main(argv):
-    if len(argv) != 2:
+    arguments = argv[1:]
+    replay_dir = None
+    if "--replay" in arguments:
+        position = arguments.index("--replay")
+        if position + 1 >= len(arguments):
+            print(__doc__)
+            return 2
+        replay_dir = arguments[position + 1]
+        del arguments[position:position + 2]
+    if len(arguments) != 1:
         print(__doc__)
         return 2
-    return build_report(argv[1])
+    return build_report(arguments[0], replay_dir)
 
 
 if __name__ == "__main__":

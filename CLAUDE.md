@@ -49,7 +49,7 @@ Machine: ThinkPad P14s Gen 6 (Zen 5, AVX-512). Benchmark core 2; two-process tes
 
 ## Real market data (10 Dec 2026)
 
-CME ES front month, 24 Nov (typical) and 5 Nov (busy) 2026, Databento MBO:
+CME E-mini S&P 500 futures (ES: $50 × index, tick 0.25 = $12.50; not the Micro, MES), front month by volume (`ES.v.0`), 24 Nov (typical) and 5 Nov (busy) 2026, Databento MBO:
 - 92% of messages are adds, cancels and price-changing modifies; aggressors are 3%. Resting orders: 86-92% are 1 lot, max 1000 (u16 totals never an issue). 11-17 orders per level near the best price.
 - Orders swept per aggressor: 1 for 60-67%, mean 1.9-2.2, but a tail: 16+ orders 108-282/hour, 64+ 5-19/hour, max 85, clustered (up to 385 in one minute). Matt's goal is predictable latency, so this tail is rt16's case; the median favours classic.
 - Coinbase BTC-USD (one minute, Tardis free day): similar short sweeps; sizes in 1e-8 BTC do not fit u16 totals (95% wide) and prices span 813k ticks.

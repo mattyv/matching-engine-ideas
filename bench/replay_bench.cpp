@@ -3,7 +3,15 @@
 //
 //   build/replay_bench PREFIX [variants=rt16blk,classicblk,noopblk]
 //       [from=HH:MM:SS] [to=HH:MM:SS] [speed=F|max] [max_gap=DURATION]
-//       [csv=FILE] [hist=1] [blk=64]
+//       [csv=FILE] [hist=1] [blk=64] [tolerance=0.01] [keep=N] [show=N]
+//
+// Defaults: variants all three, from=00:00:00 to=24:00:00 (the whole day),
+// speed=max (back to back), no max_gap, blk=64, tolerance=0.01, keep=8, show=0.
+//   tolerance=F  how large a share of aggressors may disagree with the venue's
+//                fills before the run is called a MISMATCH (see Correctness).
+//   keep=N       print the first N one-line differences the oracle found.
+//   show=N       for the first N mismatched aggressors, also print the full
+//                fill lists (engine's and venue's) side by side.
 //
 // PREFIX names the files scripts/es_to_requests.py wrote: PREFIX.req (the
 // requests and the venue's timestamps), PREFIX.fills (the fills the venue
@@ -41,10 +49,18 @@
 //
 // Correctness. In that untimed pass, each aggressor's fills (resting replay
 // index and quantity, in order) are compared with the fills the venue
-// reported. Prints OK or MISMATCH with counts and the first differences.
-// Aggressors whose fills hit an order the converter does not hold (dropped by
-// the price ladder or unknown) are "tainted": counted and not compared. At the
-// end of the day the engine's level totals are compared with the converter's.
+// reported. Prints counts and the first differences. The venue's data holds
+// things the engines cannot reproduce (hidden iceberg quantity, priority rules
+// of the venue we do not model), so a small share of aggressors always differs.
+// The verdict is therefore: OK when no request was rejected, the timed pass
+// equals the untimed one, and (aggressors that differ + requests that traded
+// when the venue showed no trade) / aggressors checked is at most tolerance=
+// (default 1%); the rate is printed. Otherwise MISMATCH and exit code 1. With
+// two engine variants, both must also produce the identical whole-day fill
+// stream ("engines AGREE"). Aggressors whose fills hit an order the converter
+// does not hold (dropped by the price ladder or unknown) are "tainted":
+// counted and not compared. At the end of the day the engine's level totals are
+// compared with the converter's (counted, not part of the verdict).
 //
 // Needs AVX-512 and BMI2 (the engines use them).
 #define LOB_NO_MAIN
@@ -224,12 +240,15 @@ struct pass_result {
   u64 mismatched_in_window = 0;
   u64 level_total_differences = 0, levels_compared = 0;
   std::vector<std::string> first_differences;
-  bool ok = false;
+  bool ok = false;            // exact: nothing differed at all
+  double mismatch_rate = 0;   // (mismatched aggressors + unexpected trades) / checked
+  bool within_tolerance = false;
   double seconds = 0;
 };
 
 // show=N: print the full fill lists of the first N mismatched aggressors.
 size_t g_show_mismatches = 0;
+double g_tolerance = 0.01;  // tolerance=F: the oracle's allowed mismatch rate
 size_t g_keep_differences = 8;  // keep=N: how many one-line differences to print
 
 struct replay_input {
@@ -400,6 +419,10 @@ pass_result untimed_pass(const replay_input& input) {
     }
   outcome.ok = outcome.aggressors_mismatched == 0 && outcome.unexpected_fill_requests == 0 &&
                outcome.rejected == 0 && outcome.level_total_differences == 0;
+  outcome.mismatch_rate =
+      (double)(outcome.aggressors_mismatched + outcome.unexpected_fill_requests) /
+      (double)std::max<u64>(1, outcome.aggressors_checked);
+  outcome.within_tolerance = outcome.rejected == 0 && outcome.mismatch_rate <= g_tolerance;
   outcome.seconds = (now_ns() - started) / 1e9;
   return outcome;
 }
@@ -416,14 +439,13 @@ summary summarize(std::vector<u64>& ticks, double ns_per_tick) {
   return result;
 }
 
-constexpr int sweep_bin_count = 8;
-const char* const sweep_bin_names[sweep_bin_count] = {"0",    "1",     "2-3",   "4-7",
-                                                      "8-15", "16-31", "32-63", "64+"};
+constexpr int sweep_bin_count = 7;
+const char* const sweep_bin_names[sweep_bin_count] = {"1",     "2-3",   "4-7",  "8-15",
+                                                      "16-31", "32-63", "64+"};
+// A match always swept at least one order.
 int sweep_bin_of(u32 swept) {
-  if (swept == 0) return 0;
-  if (swept == 1) return 1;
-  int bin = 2;
-  for (u32 limit = 4; swept >= limit && bin < sweep_bin_count - 1; limit <<= 1) ++bin;
+  int bin = 0;
+  for (u32 limit = 2; swept >= limit && bin < sweep_bin_count - 1; limit <<= 1) ++bin;
   return bin;
 }
 
@@ -436,7 +458,9 @@ struct timed_result {
   u64 max_backlog = 0;
   summary all, add, cancel, amend, match;
   summary bins[sweep_bin_count];
-  summary behind_sweep, other_non_match;
+  // Non-match messages "behind a big sweep" (16+ orders), by two definitions:
+  // arrived within 10 us of replay time after it, or among the next 64 messages.
+  summary behind_time, other_time, behind_count, other_count;
   RunHist hist;
 };
 
@@ -464,6 +488,7 @@ int main(int argc, char** argv) {
     else if (auto value = value_of("max_gap")) gap_text = *value;
     else if (auto value = value_of("csv")) csv_name = *value;
     else if (auto value = value_of("hist")) want_hist = atoi(value->c_str()) != 0;
+    else if (auto value = value_of("tolerance")) g_tolerance = atof(value->c_str());
     else if (auto value = value_of("keep")) g_keep_differences = (size_t)atoi(value->c_str());
     else if (auto value = value_of("show")) g_show_mismatches = (size_t)atoi(value->c_str());
     else if (auto value = value_of("blk")) g_blk = (u32)atoi(value->c_str());
@@ -570,28 +595,45 @@ int main(int argc, char** argv) {
                         input.records[input.window_begin].ts_event) -
                input.records[input.window_begin].ts_event) / 1e9;
 
-  // Request kinds and the "behind a big sweep" flag, from venue time only (so
-  // every variant sees the same labels).
+  // Request kinds and the "behind a big sweep" flags. Both are worked out from
+  // the schedule and the venue's sweep sizes only, so every variant sees the
+  // same labels. A "big sweep" is a match that traded 16 or more orders.
+  //  - behind_time: a non-match message whose scheduled arrival is within 10 us
+  //    of replay time (arrival times after speed and max_gap) after the sweep's
+  //    own: it arrived while the sweep could still be being processed. Example:
+  //    at speed=10 a message 50 us of venue time later is 5 us of replay time
+  //    later, so it counts. Meaningless at speed=max (every arrival is 0), so
+  //    nothing is flagged there.
+  //  - behind_count: a non-match message among the 64 messages after the sweep,
+  //    whatever their times.
+  constexpr double behind_time_ns = 10'000.0;
+  constexpr size_t behind_count_messages = 64;
   enum : u8 { kind_add = 0, kind_cancel = 1, kind_amend = 2, kind_match = 3 };
   std::vector<u8> kind(window_size);
-  std::vector<u8> behind_big_sweep(window_size, 0);
+  std::vector<u8> behind_time(window_size, 0), behind_count(window_size, 0);
   {
-    u64 running = input.records[input.window_begin].ts_event;
-    u64 last_big_sweep = 0;
+    double last_big_sweep_arrival = 0;
     bool seen_big_sweep = false;
+    size_t messages_left_after_sweep = 0;
     for (size_t offset = 0; offset < window_size; ++offset) {
       const size_t position = input.window_begin + offset;
       const lob::request& request = input.records[position].request;
-      running = std::max(running, input.records[position].ts_event);
       const bool is_match = input.aggressor_at[position] != no_aggressor;
       kind[offset] = is_match ? kind_match
                               : request.type == (u8)lob::request_type::cancel ? kind_cancel
                               : request.type == (u8)lob::request_type::amend ? kind_amend
                                                                               : kind_add;
-      if (!is_match && seen_big_sweep && running - last_big_sweep <= 10'000) behind_big_sweep[offset] = 1;
+      if (!is_match) {
+        if (!speed_is_max && seen_big_sweep &&
+            arrival_ns[offset] - last_big_sweep_arrival <= behind_time_ns)
+          behind_time[offset] = 1;
+        if (messages_left_after_sweep > 0) behind_count[offset] = 1;
+      }
+      if (messages_left_after_sweep > 0) --messages_left_after_sweep;
       if (is_match && expected_swept[position] >= 16) {
         seen_big_sweep = true;
-        last_big_sweep = running;
+        last_big_sweep_arrival = arrival_ns[offset];
+        messages_left_after_sweep = behind_count_messages;
       }
     }
   }
@@ -679,11 +721,13 @@ int main(int argc, char** argv) {
     if constexpr (!is_noop) {
       pass = untimed_pass<Engine>(input);
       printf("  untimed pass over the whole day (%zu requests) in %.1f s\n", input.count, pass.seconds);
-      printf("  oracle: %s | aggressors checked %llu, tainted (not compared) %llu, mismatched %llu "
+      printf("  oracle: %s (mismatch rate %.3f%%, tolerance %.3f%%) | aggressors checked %llu, tainted (not compared) %llu, mismatched %llu "
              "(fill count differs %llu, resting order differs %llu, qty differs %llu; %llu inside "
              "the window) | non-aggressor requests that traded %llu | stale cancels %llu amends "
              "%llu, rejected %llu | end-of-day levels compared %llu, different %llu\n",
-             pass.ok ? "OK" : "MISMATCH", (unsigned long long)pass.aggressors_checked,
+             pass.within_tolerance ? (pass.ok ? "OK (exact)" : "OK") : "MISMATCH",
+             pass.mismatch_rate * 100.0, g_tolerance * 100.0,
+             (unsigned long long)pass.aggressors_checked,
              (unsigned long long)pass.aggressors_tainted,
              (unsigned long long)pass.aggressors_mismatched,
              (unsigned long long)pass.mismatch_count_differs,
@@ -699,8 +743,9 @@ int main(int argc, char** argv) {
       pass.handle_of.assign(meta.replay_indices, 0);
       pass.result_word.assign(input.count, 0);
       pass.ok = true;
+      pass.within_tolerance = true;
     }
-    if (!pass.ok) everything_ok = false;
+    if (!pass.within_tolerance) everything_ok = false;
     if constexpr (!is_noop) {
       printf("  whole-day fill stream: %llu fills, hash %016llx\n",
              (unsigned long long)pass.day_fill_count, (unsigned long long)pass.day_fill_hash);
@@ -716,6 +761,14 @@ int main(int argc, char** argv) {
       ++fill_count;
     };
     const auto ignore = [](size_t, const lob::result&) {};
+    // Everything the timed loop will touch is built before the warm-up, so
+    // that building it cannot push the warmed-up book out of the CPU's cache.
+    std::vector<lob::request> requests(window_size);
+    for (size_t offset = 0; offset < window_size; ++offset)
+      requests[offset] = is_noop ? input.records[input.window_begin + offset].request
+                                 : patched_request(input.records[input.window_begin + offset], pass.handle_of);
+    std::vector<u64> ticks(window_size, 0);
+    std::vector<u64> result_words(window_size, 0);
     {
       std::vector<lob::request> block;
       block.reserve(g_blk);
@@ -728,15 +781,11 @@ int main(int argc, char** argv) {
     }
     fill_hash = 0;
     fill_count = 0;
-    std::vector<lob::request> requests(window_size);
-    for (size_t offset = 0; offset < window_size; ++offset)
-      requests[offset] = is_noop ? input.records[input.window_begin + offset].request
-                                 : patched_request(input.records[input.window_begin + offset], pass.handle_of);
-    std::vector<u64> ticks(window_size, 0);
-    std::vector<u64> result_words(window_size, 0);
     const u64* arrivals = arrival_ticks.data();
     const size_t count = window_size;
-    u64 max_backlog = 0, late_count = 0, arrived = 0;
+    // At speed=max every request has already arrived, so say so up front rather
+    // than let the loop discover it by scanning the whole array once the clock runs.
+    u64 max_backlog = 0, late_count = 0, arrived = speed_is_max ? count : 0;
     printf("  timed window: %zu requests, %.3f s of wall clock to go\n", count, window_wall_seconds);
     fflush(stdout);
     _mm_lfence();
@@ -802,7 +851,7 @@ int main(int argc, char** argv) {
 
     std::vector<u64> all_ticks, add_ticks, cancel_ticks, amend_ticks, match_ticks;
     std::vector<u64> bin_ticks[sweep_bin_count];
-    std::vector<u64> behind_ticks, other_ticks;
+    std::vector<u64> behind_time_ticks, other_time_ticks, behind_count_ticks, other_count_ticks;
     all_ticks.reserve(count);
     for (size_t offset = 0; offset < count; ++offset) {
       const u64 value = ticks[offset];
@@ -816,7 +865,10 @@ int main(int argc, char** argv) {
           bin_ticks[sweep_bin_of(expected_swept[input.window_begin + offset])].push_back(value);
           break;
       }
-      if (kind[offset] != kind_match) (behind_big_sweep[offset] ? behind_ticks : other_ticks).push_back(value);
+      if (kind[offset] != kind_match) {
+        (behind_time[offset] ? behind_time_ticks : other_time_ticks).push_back(value);
+        (behind_count[offset] ? behind_count_ticks : other_count_ticks).push_back(value);
+      }
     }
     if (g_hist) {
       run.hist.type[0].add_ticks(all_ticks, ns_per_tick);
@@ -831,10 +883,12 @@ int main(int argc, char** argv) {
     run.amend = summarize(amend_ticks, ns_per_tick);
     run.match = summarize(match_ticks, ns_per_tick);
     for (int bin = 0; bin < sweep_bin_count; ++bin) run.bins[bin] = summarize(bin_ticks[bin], ns_per_tick);
-    run.behind_sweep = summarize(behind_ticks, ns_per_tick);
-    run.other_non_match = summarize(other_ticks, ns_per_tick);
+    run.behind_time = summarize(behind_time_ticks, ns_per_tick);
+    run.other_time = summarize(other_time_ticks, ns_per_tick);
+    run.behind_count = summarize(behind_count_ticks, ns_per_tick);
+    run.other_count = summarize(other_count_ticks, ns_per_tick);
 
-    const char* verdict = run.ok ? (pass.ok ? "OK" : "MISMATCH(oracle)") : "MISMATCH(timed!=untimed)";
+    const char* verdict = run.ok ? (pass.within_tolerance ? "OK" : "MISMATCH(oracle)") : "MISMATCH(timed!=untimed)";
     printf("  %s | %s | n %zu | loop %.3f s | %.2f M msg/s%s\n", name, verdict, count,
            run.wall_seconds, (double)count / run.wall_seconds / 1e6,
            speed_is_max ? "" : "  (of the schedule; see late)");
@@ -855,9 +909,15 @@ int main(int argc, char** argv) {
     printf("  matches by orders swept (venue's sweep size):\n");
     for (int bin = 0; bin < sweep_bin_count; ++bin)
       print_row(sweep_bin_names[bin], run.bins[bin]);
-    printf("  non-match messages within 10 us (venue time) after a sweep of 16+ orders:\n");
-    print_row("behind", run.behind_sweep);
-    print_row("others", run.other_non_match);
+    if (speed_is_max)
+      printf("  non-match messages behind a sweep of 16+ orders, by time: n/a at speed=max\n");
+    else
+      printf("  non-match messages arriving within 10 us of replay time after a sweep of 16+ orders:\n");
+    print_row("behind", run.behind_time);
+    print_row("others", run.other_time);
+    printf("  non-match messages among the 64 messages after a sweep of 16+ orders:\n");
+    print_row("behind64", run.behind_count);
+    print_row("others64", run.other_count);
     printf("  late %.2f%% | max backlog %llu messages\n", run.late_fraction * 100.0,
            (unsigned long long)run.max_backlog);
     fflush(stdout);
@@ -868,7 +928,7 @@ int main(int argc, char** argv) {
               "%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,"
               "%.4f,%llu,%.4f,%.0f\n",
               window_label.c_str(), name, speed_text.c_str(), max_gap_ns < 0 ? 0.0 : max_gap_ns,
-              window_wall_seconds, (int)(run.ok && pass.ok), count, run.all.stats.mean,
+              window_wall_seconds, (int)(run.ok && pass.within_tolerance), count, run.all.stats.mean,
               run.all.stats.p50, run.all.stats.p90, run.all.stats.p99, run.all.stats.p999,
               run.all.stats.p9999, run.all.stats.mx, run.add.stats.mean, run.add.stats.p50,
               run.add.stats.p99, run.add.stats.p999, run.add.stats.mx, run.cancel.stats.mean,
@@ -888,8 +948,10 @@ int main(int argc, char** argv) {
       };
       for (int bin = 0; bin < sweep_bin_count; ++bin)
         bins_row(std::string("swept_") + sweep_bin_names[bin], run.bins[bin]);
-      bins_row("behind_big_sweep", run.behind_sweep);
-      bins_row("other_non_match", run.other_non_match);
+      bins_row("behind_big_sweep_time", run.behind_time);
+      bins_row("other_non_match_time", run.other_time);
+      bins_row("behind_big_sweep_next64", run.behind_count);
+      bins_row("other_non_match_next64", run.other_count);
       fflush(bins_csv);
     }
     if (hist_csv) {

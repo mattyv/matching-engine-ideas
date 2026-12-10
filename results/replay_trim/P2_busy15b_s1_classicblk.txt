@@ -1,0 +1,41 @@
+replay /home/matt/data/replay/es_2026-11-24: 23187794 requests (6361 snapshot warm-up), 745791 aggressors
+window 14:30:00..14:45:00 UTC: requests 6163861..7792201 = 1628340 timed, warm-up before it 6163861 requests
+speed 1, max_gap 100us: venue span 899.989 s -> wall-clock duration of the timed window 92.178 s
+tsc 1.996 GHz
+== classicblk
+  untimed pass over the whole day (23187794 requests) in 0.5 s
+  oracle: OK (mismatch rate 0.353%, tolerance 1.000%) | aggressors checked 745726, tainted (not compared) 65, mismatched 2582 (fill count differs 71, resting order differs 2499, qty differs 12; 229 inside the window) | non-aggressor requests that traded 47 | stale cancels 158 amends 2933, rejected 0 | end-of-day levels compared 1352, different 1
+    aggressor at request 131552 (venue ts 1795479733418449331): resting differs at fill 0; engine 2 fills, venue 2 fills; engine first=(65885,1) venue first=(65900,1)
+    aggressor at request 135841 (venue ts 1795479790529450643): resting differs at fill 0; engine 2 fills, venue 2 fills; engine first=(60584,1) venue first=(58917,1)
+    aggressor at request 159378 (venue ts 1795480089241475985): resting differs at fill 2; engine 4 fills, venue 4 fills; engine first=(79412,1) venue first=(79412,1)
+    aggressor at request 167779 (venue ts 1795480203764126317): resting differs at fill 1; engine 5 fills, venue 5 fills; engine first=(83432,1) venue first=(83432,1)
+    aggressor at request 288808 (venue ts 1795481762219274859): resting differs at fill 3; engine 5 fills, venue 5 fills; engine first=(141042,1) venue first=(141042,1)
+    aggressor at request 311175 (venue ts 1795482000840177197): resting differs at fill 0; engine 2 fills, venue 2 fills; engine first=(151922,1) venue first=(151891,1)
+    aggressor at request 394321 (venue ts 1795482471192045433): resting differs at fill 0; engine 8 fills, venue 8 fills; engine first=(53742,1) venue first=(189561,1)
+    aggressor at request 401149 (venue ts 1795482506539348063): resting differs at fill 0; engine 3 fills, venue 3 fills; engine first=(194608,2) venue first=(194609,1)
+    end-of-day level side 0 price 1825: engine 8, venue 9
+  whole-day fill stream: 1343956 fills, hash 882649b23d8eb8f0
+  timed window: 1628340 requests, 92.178 s of wall clock to go
+  classicblk | OK | n 1628340 | loop 92.178 s | 0.02 M msg/s  (of the schedule; see late)
+  latency (completion - scheduled arrival), ns:
+    all      n   1628340 | mean     64.9 p50     38.1 p90     60.1 p99     355.1 p99.9     4702.8 p99.99     16423.6 max    172698.4
+    add      n    750968 | mean     53.8 p50     37.6 p90     48.6 p99      68.6 p99.9     4080.2 p99.99     15573.6 max    106896.8
+    cancel   n    620369 | mean     64.1 p50     35.6 p90     47.6 p99     428.3 p99.9     5072.0 p99.99     16585.4 max    172698.4
+    amend    n    177346 | mean    100.0 p50     56.6 p90    142.3 p99     558.0 p99.9     5024.9 p99.99     20624.0 max    129675.2
+    match    n     79657 | mean     98.1 p50     70.1 p90     93.2 p99     487.9 p99.9     5777.7 p99.99     16789.2 max     32469.5
+  matches by orders swept (venue's sweep size):
+    1        n     54920 | mean     91.0 p50     65.1 p90     80.1 p99     375.7 p99.9     5857.9 p99.99     16789.2 max     32469.5
+    2-3      n     19000 | mean    101.7 p50     78.1 p90     95.7 p99     409.7 p99.9     3753.6 p99.99     15409.3 max     32209.0
+    4-7      n      4638 | mean    124.4 p50     94.2 p90    121.7 p99     771.4 p99.9     3526.2 p99.99      5445.1 max     13280.5
+    8-15     n       935 | mean    220.9 p50    121.2 p90    329.6 p99    1324.8 p99.9     2489.9 p99.99      2489.9 max     31587.9
+    16-31    n       132 | mean    379.5 p50    208.4 p90    645.1 p99    1498.2 p99.9     2699.3 p99.99      2699.3 max      4903.7
+    32-63    n        26 | mean    571.0 p50    341.6 p90    967.7 p99    1520.7 p99.9     1520.7 p99.99      1520.7 max      2513.5
+    64+      n         6 | mean   5919.5 p50   5777.7 p90   8292.2 p99    8292.2 p99.9     8292.2 p99.99      8292.2 max     12708.0
+  non-match messages arriving within 10 us of replay time after a sweep of 16+ orders:
+    behind   n        29 | mean    590.1 p50     39.1 p90   2573.6 p99    4598.1 p99.9     4598.1 p99.99      4598.1 max      5908.0
+    others   n   1548654 | mean     63.2 p50     37.6 p90     56.1 p99     348.6 p99.9     4644.2 p99.99     16405.1 max    172698.4
+  non-match messages among the 64 messages after a sweep of 16+ orders:
+    behind64 n     10050 | mean     61.3 p50     36.6 p90     53.6 p99     487.9 p99.9     2573.6 p99.99      9653.1 max     12995.5
+    others64 n   1538633 | mean     63.2 p50     37.6 p90     56.1 p99     347.1 p99.9     4660.8 p99.99     16410.1 max    172698.4
+  late 0.40% | max backlog 114 messages
+ALL OK
