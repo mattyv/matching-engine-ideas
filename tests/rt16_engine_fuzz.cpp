@@ -110,6 +110,13 @@ struct cfg_big_levels : lob::rt16_default_policy {
   static constexpr std::size_t node_capacity = 8;
   static constexpr std::size_t max_live_orders = 512;
 };
+// cfg_default with the counters on, so their updates run under the fuzzer's
+// sanitizers and assertions (the counters must never change what the engine does).
+struct cfg_stats : lob::rt16_default_policy {
+  static constexpr std::size_t node_capacity = 8;
+  static constexpr std::size_t max_live_orders = 96;
+  static constexpr bool collect_stats = true;
+};
 
 // A handle is generation << 32 | ticket.
 template <class H>
@@ -1160,7 +1167,7 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
 
 // NOLINTNEXTLINE(cppcoreguidelines-macro-usage): wires run_ops<Policy> (the
 // template helper) to its own free function and FUZZ_TEST, once per config;
-// the alternative is nine near-identical copy-pasted blocks.
+// the alternative is ten near-identical copy-pasted blocks.
 #define RT16_ENGINE_FUZZ_TEST(ConfigType, Name)                     \
   void Name(std::uint32_t instrument_count_sel, bool reverse_drain, \
             const std::vector<op>& ops) {                           \
@@ -1179,6 +1186,7 @@ RT16_ENGINE_FUZZ_TEST(cfg_gen2_small, run_gen2_small);
 RT16_ENGINE_FUZZ_TEST(cfg_tiny_lookahead, run_tiny_lookahead);
 RT16_ENGINE_FUZZ_TEST(cfg_small_levels, run_small_levels);
 RT16_ENGINE_FUZZ_TEST(cfg_big_levels, run_big_levels);
+RT16_ENGINE_FUZZ_TEST(cfg_stats, run_stats);
 
 #undef RT16_ENGINE_FUZZ_TEST
 

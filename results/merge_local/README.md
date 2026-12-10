@@ -40,3 +40,20 @@ Throughput ns/msg, min/median/max:
 unchanged. `t8p` no better than current: the node after is usually the level's tail, which adds
 read anyway. Adopted: `t8`. Merge off is still about 2 ns faster than `t8`; that remainder (folds
 plus the remaining trigger prefetches) is not yet split.
+
+## 4. Skip the trigger at the tail node (10 Dec 2026)
+
+Counters showed tail-node triggers almost never fold (0.1%) yet are about half of all triggers, so
+`skip` queues a half-full node only if it has a node after it. 5 seeds, interleaved, core 2 isolated
+(a first attempt while agents compiled on the compact cores ran ~1.7x slow everywhere and was
+discarded). Throughput ns/msg, min/median/max:
+
+| mix | classic | current (trigger at 8) | skip tail | merge off |
+|---|---|---|---|---|
+| large | 30.8/30.8/31.1 | 35.6/35.7/36.1 | 35.3/35.6/35.9 | 33.6/33.8/34.1 |
+| mixed | 35.9/36.1/36.5 | 38.5/38.8/39.0 | 38.5/38.6/38.8 | 36.7/36.9/37.0 |
+
+Skip vs current: signs mixed per seed (-0.55 to +0.24 ns): no effect, not adopted. Merge off vs skip:
+1.6-1.9 ns faster in every seed (memory 90 -> 114-117 MB, mixed match p99 932 -> 1042 ns). So the
+merge cost is not the tail triggers' prefetches; it is the folds or the per-cancel bookkeeping (not
+yet split).

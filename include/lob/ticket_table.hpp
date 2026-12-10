@@ -234,6 +234,23 @@ class ticket_table {
     return loc_[ticket].location;
   }
 
+  // Tickets ever handed out (each entry from 0 up to this has been used).
+  [[nodiscard]] std::size_t issued() const noexcept { return fresh_tickets_; }
+  // Tickets that have used every generation and are free again, so can never
+  // be handed out. Found by scanning the table, because counting them as they
+  // retire slowed the hand-out path (the compiler moved the count into it).
+  // Linear in the tickets issued: for reports, not for the request path. A
+  // ticket on its last generation that is still in use counts once it is freed.
+  [[nodiscard, gnu::cold]] std::size_t retired() const noexcept {
+    std::size_t total = 0;
+    for (std::size_t ticket = 0; ticket < fresh_tickets_; ++ticket) {
+      const ticket_entry& entry = loc_[ticket];
+      total += static_cast<std::size_t>((entry.location & free_bit) != 0 &&
+                                        entry.gen >= gen_max);
+    }
+    return total;
+  }
+
   [[nodiscard]] std::size_t bytes() const noexcept {
     return loc_.size() * sizeof(ticket_entry);
   }

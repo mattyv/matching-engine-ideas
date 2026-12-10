@@ -1,0 +1,95 @@
+commit 75dde4c dirty
+platform_profile performance
+ac 1
+cpu AMD Ryzen AI 9 HX PRO 370 w/ Radeon 890M
+date 2026-12-10 10:47:49
+sets A,B,C,D
+books 500 amend 0.2 passes 5 extra ''
+binary c858970c670374d6 lob_bench
+binary 6d45d9bc613a1af0 aeron_e2e
+binary 9c4ac13cfce67052 aeronmd
+isolation check 2,14 : user threads still allowed: 3 ['gnome-sh:gdrv0', 'gnome-shel:cs0', 'gnome-shel:gl0']  (kernel threads: 97 )
+A seed 0 order rt16blk classicblk noop 10:47:52
+exit 0 results/latency_local/A_seed0_rt16blk.txt
+exit 0 results/latency_local/A_seed0_classicblk.txt
+exit 0 results/latency_local/A_seed0_noop.txt
+A seed 1 order classicblk noop rt16blk 10:49:19
+exit 0 results/latency_local/A_seed1_classicblk.txt
+exit 0 results/latency_local/A_seed1_noop.txt
+exit 0 results/latency_local/A_seed1_rt16blk.txt
+A seed 2 order noop rt16blk classicblk 10:50:45
+exit 0 results/latency_local/A_seed2_noop.txt
+exit 0 results/latency_local/A_seed2_rt16blk.txt
+exit 0 results/latency_local/A_seed2_classicblk.txt
+A seed 3 order classicblk rt16blk noop 10:52:12
+exit 0 results/latency_local/A_seed3_classicblk.txt
+exit 0 results/latency_local/A_seed3_rt16blk.txt
+exit 0 results/latency_local/A_seed3_noop.txt
+A seed 4 order rt16blk noop classicblk 10:53:38
+exit 0 results/latency_local/A_seed4_rt16blk.txt
+exit 0 results/latency_local/A_seed4_noop.txt
+exit 0 results/latency_local/A_seed4_classicblk.txt
+A done 10:55:05
+B pass 1 order rt16blk classicblk noopblk 10:55:05
+exit 0 results/latency_local/B_p1_rt16blk.txt
+exit 0 results/latency_local/B_p1_classicblk.txt
+exit 0 results/latency_local/B_p1_noopblk.txt
+B pass 2 order classicblk noopblk rt16blk 10:57:57
+exit 0 results/latency_local/B_p2_classicblk.txt
+exit 0 results/latency_local/B_p2_noopblk.txt
+exit 0 results/latency_local/B_p2_rt16blk.txt
+B pass 3 order noopblk rt16blk classicblk 11:00:49
+exit 0 results/latency_local/B_p3_noopblk.txt
+exit 0 results/latency_local/B_p3_rt16blk.txt
+exit 0 results/latency_local/B_p3_classicblk.txt
+B pass 4 order classicblk rt16blk noopblk 11:03:42
+exit 0 results/latency_local/B_p4_classicblk.txt
+exit 0 results/latency_local/B_p4_rt16blk.txt
+exit 0 results/latency_local/B_p4_noopblk.txt
+B pass 5 order rt16blk noopblk classicblk 11:06:34
+exit 0 results/latency_local/B_p5_rt16blk.txt
+exit 0 results/latency_local/B_p5_noopblk.txt
+exit 0 results/latency_local/B_p5_classicblk.txt
+B done 11:09:27
+isolation check 1,2,3,13,14,15 : user threads still allowed: 3 ['gnome-sh:gdrv0', 'gnome-shel:cs0', 'gnome-shel:gl0']  (kernel threads: 94 )
+C pass 1 order rt16blk,classicblk,noop 11:09:30
+exit 0 results/latency_local/C_p1.txt
+C pass 2 order classicblk,noop,rt16blk 11:16:00
+exit 0 results/latency_local/C_p2.txt
+C pass 3 order noop,rt16blk,classicblk 11:22:30
+exit 0 results/latency_local/C_p3.txt
+C pass 4 order classicblk,rt16blk,noop 11:28:59
+exit 0 results/latency_local/C_p4.txt
+C pass 5 order rt16blk,noop,classicblk 11:35:29
+exit 0 results/latency_local/C_p5.txt
+C done 11:41:59
+D stats run (untimed, compact cores) 11:41:59
+exit 0 results/latency_local/D_stats_seed0.txt
+D done 11:42:51
+done 11:42:51 failed runs: 0
+included, profile restored 11:42:52
+# set C rerun (first C attempt failed: driver copy could not load libaeron_driver.so; files in C_failed/)
+commit 75dde4c dirty
+platform_profile performance
+ac 1
+cpu AMD Ryzen AI 9 HX PRO 370 w/ Radeon 890M
+date 2026-12-10 11:50:35
+sets C
+books 500 amend 0.2 passes 5 extra ''
+binary c858970c670374d6 lob_bench
+binary 1edcc4541c318278 aeron_e2e
+binary 9c4ac13cfce67052 aeronmd
+isolation check 1,2,3,13,14,15 : user threads still allowed: 0 []  (kernel threads: 95 )
+C pass 1 order rt16blk,classicblk,noop 11:50:38
+exit 0 /tmp/claude-1000/s/036148300217/scratchpad/runC/C_p1.txt
+C pass 2 order classicblk,noop,rt16blk 11:52:33
+exit 0 /tmp/claude-1000/s/036148300217/scratchpad/runC/C_p2.txt
+C pass 3 order noop,rt16blk,classicblk 11:54:28
+exit 0 /tmp/claude-1000/s/036148300217/scratchpad/runC/C_p3.txt
+C pass 4 order classicblk,rt16blk,noop 11:56:23
+exit 0 /tmp/claude-1000/s/036148300217/scratchpad/runC/C_p4.txt
+C pass 5 order rt16blk,noop,classicblk 11:58:17
+exit 0 /tmp/claude-1000/s/036148300217/scratchpad/runC/C_p5.txt
+C done 12:00:12
+done 12:00:12 failed runs: 0
+included, profile restored 12:00:13

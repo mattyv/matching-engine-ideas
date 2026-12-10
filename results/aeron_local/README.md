@@ -30,3 +30,10 @@ Cause of the p50 gap: rt16 is now slower per message in process (lob_bench throu
 results/wide_local: large 36.9 vs 31.3 ns, mixed 40.8 vs 36.8; cancel +11, amend +26 ns), after
 classic got 5-20% faster on 8 Dec (results/gen_local, untraced). The CLAUDE.md figures (p99
 0.22-0.24x at 10M single) predate that.
+
+Correction (found 10 Dec): `run.sh` alternated the variant order per pass (`only=classicblk,rt16blk`
+or the reverse), but `aeron_e2e` at the time built its engines in a fixed order in code and ignored
+the order in `only=`. Every one of these 9 Dec runs therefore had rt16blk first inside each
+(rate, burst) group, classicblk second. The order was never alternated, so a first-place or
+second-place effect is not averaged out of these numbers. `aeron_e2e` now honours the `only=` order
+and writes a `turn` column (position within the group) to its csv.

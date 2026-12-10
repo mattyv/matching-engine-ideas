@@ -4,6 +4,7 @@
 #   make aeron-clean  remove them
 #   make e2e          build build/aeron_e2e (end-to-end Aeron inbound benchmark)
 #   make lob_bench    build build/lob_bench (the benchmark harness)
+#   make replay_bench build build/replay_bench (market-data replay; see scripts/es_to_requests.py)
 #   make check        build and run the two header checks (release build)
 #   make fuzz         FuzzTest + ASan/UBSan + coverage of rt16_engine.hpp (FUZZ_SECONDS per test, compact cores)
 #   make mutate       Mull mutation test of rt16_engine.hpp (compact cores)
@@ -18,7 +19,7 @@ AERON_BUILD   := build/aeron-build
 AERON_PREFIX  := build/aeron
 JOBS          ?= 16
 
-.PHONY: aeron aeron-clean e2e lob_bench check fuzz mutate
+.PHONY: aeron aeron-clean e2e lob_bench replay_bench check fuzz mutate
 
 FUZZ_SECONDS ?= 5
 fuzz:
@@ -38,6 +39,12 @@ BENCH_FLAGS  := -O2 -march=native -std=c++26 -DNDEBUG -Iinclude
 e2e: build/aeron_e2e
 
 lob_bench: build/lob_bench
+
+replay_bench: build/replay_bench
+
+build/replay_bench: bench/replay_bench.cpp bench/lob_bench.cpp $(HDRS)
+	@mkdir -p build
+	$(CXX_BENCH) $(BENCH_FLAGS) bench/replay_bench.cpp -o $@
 
 build/lob_bench: bench/lob_bench.cpp $(HDRS)
 	@mkdir -p build

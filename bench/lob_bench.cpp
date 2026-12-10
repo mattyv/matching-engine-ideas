@@ -15,6 +15,7 @@
 //   classicblk  lob::classic_engine, driven the same way          (default)
 //   rt16hdr     lob::rt16_engine, one add/cancel/amend call per message
 //   noop        the harness floor: no book at all (default under load=)
+//   noopblk     the same floor for the block variants: the block loop, no book
 //
 // Options: per=N orders per book (10000), timed=N timed messages (2000000),
 //   csv=FILE, only=LIST|all, seed=N (another workload draw; 0 is the original),
@@ -24,6 +25,24 @@
 //   instead of the size mix (0): orders too big for 16-bit running totals,
 //   which rt16 holds in a node of their own. wide=0 draws nothing extra.
 //   blk=N cap on a process() block (64),
+//   stats=1 turns on the rt16 engine's counters (Policy::collect_stats) and
+//   prints them with a census of the books after each workload's header line,
+//   plus FILE.stats.csv (books,mix,variant,key,value). Other variants print
+//   "stats: not supported for <variant>". stats=0 (default) is the plain policy.
+//   Where the counters come from: rt16hdr, from the correctness pass (the whole
+//   workload, message by message); rt16blk, from a second pass that applies the
+//   warm-up message by message and the timed part through process() in blocks,
+//   as the timed passes do (the line under the header says which). That pass is
+//   checked against the reference like the first; a difference prints MISMATCH.
+//   A stats=1 run is never a timing: every csv row carries stats=1 in its last
+//   column, and each printed result line is marked "[stats on: not a clean
+//   timing]".
+//   hist=1 also writes FILE.hist.csv: the whole latency histogram of each run
+//   (books,mix,variant,rate,burst,type,bucket_low_ns,bucket_high_ns,count),
+//   per type (add, cancel, match, amend, all). Buckets: 1 ns wide below 100 ns,
+//   then 1% wide, the same edges in every run, so seeds merge by adding counts.
+//   Built after the timed part from the samples already kept; hist=0 (default)
+//   writes nothing and changes nothing.
 //   load=LIST  comma-separated arrival rates in messages/sec (K/M suffixes ok,
 //              e.g. 1M,5M,10M,20M). Presence switches into load-test mode.
 //   burst=LIST comma-separated burst sizes (default 1; burst N means N messages
@@ -53,6 +72,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -118,6 +138,7 @@ struct Arena {
 
 
 static u32 g_blk = 64;  // blk=N: cap on a process() block
+[[maybe_unused]] static bool g_stats = false;  // stats=1: rt16 variants count and report (see main)
 
 // AMEND (amend=F): ext names the live order; book, price and qty are its new
 // price and size. Same price and a lower size reduces in place (keeps queue
@@ -183,6 +204,9 @@ struct Workload {
   size_t timedFrom = 0;
   u32 nAdds = 0, nBooks = 0, liveTarget = 0;
   u64 refCks = 0, refLots = 0;
+  u64 refOrders = 0;   // orders resting at the end of the workload
+  std::vector<u32> refBookOrders;  // the same, for each benchmark book
+  u64 refTraded = 0;   // resting orders traded (whole or in part), all matches
   size_t nAdd = 0, nCancel = 0, nMatch = 0, nAmend = 0;
   size_t nAmendAll = 0;  // amends anywhere, warm-up included
 };
@@ -383,6 +407,7 @@ static Workload generate(const Cfg& c) {
         w.refLots -= t;
         Q -= t;
         ++touched;
+        ++w.refTraded;
         if (o[e].qty == 0) {
           kill(e);
           q[g].pop_front();
@@ -424,6 +449,9 @@ static Workload generate(const Cfg& c) {
   w.timedFrom = w.msgs.size();
   for (size_t i = 0; i < c.timed; ++i) step(true);
   w.nAdds = (u32)o.size();
+  w.refOrders = live.size();
+  w.refBookOrders.assign(c.nBooks, 0);
+  for (u32 resting : live) ++w.refBookOrders[o[resting].g / P];
   return w;
 }
 
@@ -453,6 +481,75 @@ static double now_ns() {
              std::chrono::steady_clock::now().time_since_epoch())
       .count();
 }
+// hist=1: a latency histogram with fixed bucket edges. Buckets 0..99 are 1 ns
+// wide ([0,1), [1,2), ... [99,100)); from 100 ns up each bucket is 1% wider than
+// the one before (bucket 100 is [100, 101), bucket 101 is [101, 102.01), ...).
+// A sample of 153.4 ns lands in the bucket whose edges bracket it. The edges
+// depend on nothing but the bucket number, so histograms from different seeds
+// or runs always line up and merge by adding counts. The samples are the
+// RDTSC tick counts already kept for the percentiles, converted to ns: the
+// histogram keeps what the clock saw (ticks are about 10 ns apart on this CPU)
+// and invents no finer resolution.
+static bool g_hist = false;
+struct LatHist {
+  static constexpr size_t kLinearBuckets = 100;
+  static constexpr double kGrowth = 1.01;
+  std::vector<u64> counts;
+  static double edge(size_t bucket) {
+    if (bucket <= kLinearBuckets) return (double)bucket;
+    return (double)kLinearBuckets *
+           std::pow(kGrowth, (double)(bucket - kLinearBuckets));
+  }
+  static size_t bucket_of(double ns) {
+    if (!(ns > 0)) return 0;
+    if (ns < (double)kLinearBuckets) return (size_t)ns;
+    size_t bucket = kLinearBuckets + (size_t)(std::log(ns / (double)kLinearBuckets) /
+                                              std::log(kGrowth));
+    // The log can be off by one right at an edge: settle it against edge().
+    while (edge(bucket + 1) <= ns) ++bucket;
+    while (bucket > 0 && edge(bucket) > ns) --bucket;
+    return bucket;
+  }
+  void add(double ns) {
+    const size_t bucket = bucket_of(ns);
+    if (bucket >= counts.size()) counts.resize(bucket + 1, 0);
+    ++counts[bucket];
+  }
+  size_t total() const {
+    size_t sum = 0;
+    for (u64 count : counts) sum += count;
+    return sum;
+  }
+  template <class Ticks>
+  void add_ticks(const Ticks& ticks, double nsPerTick) {
+    for (auto tick : ticks) add((double)tick * nsPerTick);
+  }
+};
+// The five histograms of one run: every message, then each type.
+static constexpr const char* kHistTypeNames[5] = {"all", "add", "cancel",
+                                                   "match", "amend"};
+struct RunHist {
+  LatHist type[5];
+};
+// Appends one run's non-empty buckets. rate and burst are empty for a run that
+// has neither (the serialised latency pass).
+[[maybe_unused]] static void write_hist_rows(FILE* out, u32 books, const char* mix,
+                                             const char* variant, const char* rate,
+                                             const char* burst, const RunHist& hist) {
+  for (int kind = 0; kind < 5; ++kind) {
+    const LatHist& one = hist.type[kind];
+    for (size_t bucket = 0; bucket < one.counts.size(); ++bucket) {
+      if (!one.counts[bucket]) continue;
+      fprintf(out, "%u,%s,%s,%s,%s,%s,%.4f,%.4f,%llu\n", books, mix, variant, rate,
+              burst, kHistTypeNames[kind], LatHist::edge(bucket),
+              LatHist::edge(bucket + 1), (unsigned long long)one.counts[bucket]);
+    }
+  }
+  fflush(out);
+}
+static constexpr const char* kHistHeader =
+    "books,mix,variant,rate,burst,type,bucket_low_ns,bucket_high_ns,count\n";
+
 // mu = mean per message type. On AMD Zen, RDTSC ticks in ~10 ns steps, so
 // p50/p99 are coarse there; use mu.
 struct BinStat {
@@ -463,6 +560,7 @@ struct BinStat {
 struct OpLat {
   double p50[4] = {}, p99[4] = {}, mu[4] = {}, mean = 0;
   std::vector<BinStat> bins;
+  RunHist hist;  // filled only under hist=1
 };
 // Load-test mode (load=): mean/p50/p90/p99/p99.9/p99.99/max in ns, computed by
 // repeated nth_element (each call is a correct order statistic over the whole
@@ -506,6 +604,7 @@ struct LoadStat {
   double amdP50 = 0, amdP99 = 0, amdP999 = 0, amdMax = 0;
   double lateFrac = 0;
   u64 maxBacklog = 0;
+  RunHist hist;  // filled only under hist=1
 };
 struct Variant {
   const char* name;
@@ -514,6 +613,15 @@ struct Variant {
   u32 hw = 0;
   bool ok = false;
   double mb = 0;
+  // stats=1, rt16 variants only: the engine's counters and census at the end
+  // of a pass over the whole workload on a fresh engine. rt16hdr: the
+  // correctness pass, message by message. rt16blk: a second pass, warm-up
+  // message by message and the timed part through process() (statsNote says
+  // which).
+  bool hasStats = false;
+  const char* statsNote = "per-message pass";
+  lob::rt16_stats stats;
+  lob::rt16_census census;
   std::function<void(const Workload&)> rec;
   std::function<double(const Workload&)> thr;
   std::function<OpLat(const Workload&, double)> lat;
@@ -521,9 +629,12 @@ struct Variant {
       load;  // nsPerTick, rate (msg/s), burst
 };
 template <class B>
+concept CountsStats = requires { requires B::COUNTS_STATS; };
+template <class B>
 static void bind(Variant& v) {
   v.name = B::name();
   v.rec = [&v](const Workload& w) {
+    {
     B b(w.nBooks, 2 * w.liveTarget + 65536, false);
     std::vector<u64> h(w.nAdds);
     std::vector<u32> hb(w.nAdds);  // each order's book, kept beside its handle
@@ -547,8 +658,47 @@ static void bind(Variant& v) {
     }
     v.hw = b.high_water();
     v.mb = b.mb();
-    v.ok = std::string(B::name()) == "noop" ||
+    v.ok = std::string(B::name()).starts_with("noop") ||
            (b.cks == w.refCks && b.lots() == w.refLots);
+    if constexpr (CountsStats<B> && !IsBlk<B>) {
+      v.hasStats = true;
+      v.stats = b.b.stats();
+      v.census = b.b.census();
+    }
+    }  // the first engine is gone before the stats pass below makes another
+    // A block variant's counters come from a second pass that drives the
+    // timed part through process() in blocks, as the timed pass does, so the
+    // block-size counters mean something. Warm-up goes message by message.
+    if constexpr (CountsStats<B> && IsBlk<B>) {
+      B counted_book(w.nBooks, v.hw + 1, true);
+      const Msg* messages = w.msgs.data();
+      const u64* handles = v.hnd.data();
+      for (size_t index = 0; index < w.timedFrom; ++index)
+        apply(counted_book, messages[index], handles[index]);
+      counted_book.prepare(w, handles, v.hbook.data());
+      const size_t timed_count = w.msgs.size() - w.timedFrom;
+      for (size_t first = 0; first < timed_count;) {
+        const size_t count = std::min<size_t>(g_blk, timed_count - first);
+        counted_book.run(first, count, [](size_t, const auto&) {});
+        first += count;
+      }
+      // The counters are only worth reading if this pass did what the
+      // reference did: the same fills (checksum) and the same lots resting.
+      if (counted_book.cks != w.refCks || counted_book.lots() != w.refLots) {
+        v.ok = false;
+        fprintf(stderr,
+                "MISMATCH: %s stats pass through process() differs from the "
+                "reference (cks %llu vs %llu, lots %llu vs %llu)\n",
+                B::name(), (unsigned long long)counted_book.cks,
+                (unsigned long long)w.refCks,
+                (unsigned long long)counted_book.lots(),
+                (unsigned long long)w.refLots);
+      }
+      v.hasStats = true;
+      v.statsNote = "warm-up message by message, timed part through process()";
+      v.stats = counted_book.b.stats();
+      v.census = counted_book.b.census();
+    }
   };
   v.thr = [&v](const Workload& w) {
     B b(w.nBooks, v.hw + 1, true);
@@ -600,6 +750,12 @@ static void bind(Variant& v) {
       binned[m[i].type][w.bin[i] & 127].push_back((u32)(t1 - t0));
     }
     OpLat r;
+    if (g_hist) {  // before the percentiles below reorder the samples
+      for (int type = 0; type < 4; ++type) {
+        r.hist.type[1 + type].add_ticks(lat[type], nsPerTick);
+        r.hist.type[0].add_ticks(lat[type], nsPerTick);
+      }
+    }
     r.mean = sum / (double)(n - w.timedFrom) * nsPerTick;
     for (int k = 0; k < 4; ++k) {
       auto& x = lat[k];
@@ -637,7 +793,7 @@ static void bind(Variant& v) {
     size_t nTimed = n - w.timedFrom;
     LoadStat ls;
     if (nTimed == 0) {
-      ls.ok = std::string(B::name()) == "noop" ||
+      ls.ok = std::string(B::name()).starts_with("noop") ||
               (b.cks == w.refCks && b.lots() == w.refLots);
       return ls;
     }
@@ -718,7 +874,7 @@ static void bind(Variant& v) {
     }
     if constexpr (!IsBlk<B>) recs[nTimed - 1].ticks = __rdtsc() - prevArr;
     keep(b.cks);
-    ls.ok = std::string(B::name()) == "noop" ||
+    ls.ok = std::string(B::name()).starts_with("noop") ||
             (b.cks == w.refCks && b.lots() == w.refLots);
     ls.n = nTimed;
     ls.lateFrac = (double)lateCount / (double)nTimed;
@@ -735,6 +891,13 @@ static void bind(Variant& v) {
         amdL.push_back(rr.ticks);
       else
         matL.push_back(rr.ticks);
+    }
+    if (g_hist) {
+      ls.hist.type[0].add_ticks(all, nsPerTick);
+      ls.hist.type[1].add_ticks(addL, nsPerTick);
+      ls.hist.type[2].add_ticks(cxlL, nsPerTick);
+      ls.hist.type[3].add_ticks(matL, nsPerTick);
+      ls.hist.type[4].add_ticks(amdL, nsPerTick);
     }
     PctFull af = pct_full(all, nsPerTick);
     ls.mean = af.mean;
@@ -830,6 +993,10 @@ struct RT16HdrPolicy : lob::rt16_default_policy {
   static constexpr std::size_t node_capacity = 10'100'000;
   static constexpr std::size_t max_live_orders = 5'100'000;
 };
+// The same, with the engine's counters on (stats=1).
+struct RT16HdrStatsPolicy : RT16HdrPolicy {
+  static constexpr bool collect_stats = true;
+};
 // classic_engine's node_capacity counts 32-byte orders.
 struct ClassicHdrPolicy : lob::classic_default_policy {
   static constexpr std::size_t node_capacity = 5'100'000;
@@ -873,16 +1040,18 @@ static lob::request to_request(const Msg& m, u64 h, u32 book) {
 }
 
 // rt16hdr: lob::rt16_engine<>, one call per message.
-struct RT16HdrT {
-  using Book = lob::rt16_engine<RT16HdrPolicy>;
-  using Handle = Book::handle;
+template <class Policy>
+struct RT16HdrBase {
+  using Book = lob::rt16_engine<Policy>;
+  using Handle = typename Book::handle;
+  static constexpr bool COUNTS_STATS = Policy::collect_stats;
   static const char* name() { return "rt16hdr"; }
   Book b;
   u64 cks = 0;
   // capacity is the harness's generic per-phase sizing hint (2 * liveTarget
   // + 65536 while recording, node_high_water() + 1 while timing). The pools
   // are fixed on RT16HdrPolicy, so it only feeds the check below.
-  RT16HdrT(u32 nBooks, u32 capacity, bool) : b(nBooks) {
+  RT16HdrBase(u32 nBooks, u32 capacity, bool) : b(nBooks) {
     // Only the node pool is checked here. Tickets bound live orders; a run that
     // outgrows max_live_orders gets rejects, which the reference check reports
     // as MISMATCH.
@@ -931,8 +1100,13 @@ struct RT16HdrT {
 // builds the request array for the timed messages before the clock starts
 // (that is the input side's work, not the matcher's) and hands process()
 // blocks of at most g_blk requests. Warm-up still goes through add/cancel.
-struct RT16BlkT : RT16HdrT {
-  using RT16HdrT::RT16HdrT;
+template <class Policy>
+struct RT16BlkBase : RT16HdrBase<Policy> {
+  using Base = RT16HdrBase<Policy>;
+  using Base::Base;
+  using Book = typename Base::Book;
+  using Base::b;
+  using Base::cks;
   static const char* name() { return "rt16blk"; }
   static constexpr bool BLOCK = true;
   std::vector<lob::request> reqs;  // reqs[k] is timed message timedFrom + k
@@ -952,6 +1126,43 @@ struct RT16BlkT : RT16HdrT {
           cks += mix(owner) * (u64)qty;
         },
         done);
+  }
+};
+
+using RT16HdrT = RT16HdrBase<RT16HdrPolicy>;
+using RT16BlkT = RT16BlkBase<RT16HdrPolicy>;
+// stats=1 swaps these in for the two above.
+using RT16HdrStatsT = RT16HdrBase<RT16HdrStatsPolicy>;
+using RT16BlkStatsT = RT16BlkBase<RT16HdrStatsPolicy>;
+
+// noopblk: the floor for the block variants. It runs the same block loop as
+// rt16blk and classicblk (requests built before the clock, taken a block at a
+// time, the done callback stamped once per message) but keeps no book: each
+// request is only read, so the read is not optimised away. What it measures is
+// the harness; an engine's latency minus noopblk's is the book code. The
+// per-message noop above is the floor for per-message passes (the serialised
+// latency pass applies every variant that way).
+struct NoopBlkBook : NoopBook {
+  static const char* name() { return "noopblk"; }
+  static constexpr bool BLOCK = true;
+  using NoopBook::NoopBook;
+  std::vector<lob::request> requests;  // requests[index] is timed message timedFrom + index
+  void prepare(const Workload& workload, const u64* handles, const u32* books) {
+    requests.resize(workload.msgs.size() - workload.timedFrom);
+    for (size_t index = 0; index < requests.size(); ++index)
+      requests[index] = to_request<RT16BlkT::Book>(
+          workload.msgs[workload.timedFrom + index], handles[workload.timedFrom + index],
+          books[workload.timedFrom + index]);
+  }
+  // Applies timed messages first .. first+count-1; done(offset, result) gets the
+  // offset from first, as the engines' process() callback does.
+  template <class Done>
+  void run(size_t first, size_t count, Done&& done) {
+    for (size_t offset = 0; offset < count; ++offset) {
+      const lob::request& request = requests[first + offset];
+      cks += (u64)request.qty + request.price + request.type + request.side;
+      done(offset, 0);
+    }
   }
 };
 
@@ -1023,6 +1234,72 @@ struct ClassicBlkT {
   printf("; %zu warm-up msgs)\n", w.timedFrom);
 }
 
+// stats=1: prints one rt16 variant's counters and census as a compact block.
+// Every counter comes from for_each_counter(), so a new counter shows up here
+// and in the csv with no change to this code. Names are the engine's field
+// names; lines wrap near 100 columns.
+static double stat_pct(u64 part, u64 whole) {
+  return whole ? 100.0 * (double)part / (double)whole : 0.0;
+}
+template <class Counters>
+static void print_counter_lines(const Counters& counters) {
+  size_t column = 100;
+  counters.for_each_counter([&](const std::string& name, u64 value) {
+    const std::string token = name + "=" + std::to_string(value);
+    if (column + token.size() > 100) {
+      printf("\n   ");
+      column = 3;
+    }
+    printf(" %s", token.c_str());
+    column += token.size() + 1;
+  });
+  printf("\n");
+}
+[[maybe_unused]] static void print_stats(const Variant& variant, u32 book_count,
+                                         const char* mix_name) {
+  const lob::rt16_stats& stats = variant.stats;
+  const lob::rt16_census& census = variant.census;
+  auto as_number = [](u64 value) { return (unsigned long long)value; };
+  printf("  stats %s [stats on] (books=%u mix=%s; whole workload, %s)",
+         variant.name, book_count, mix_name, variant.statsNote);
+  print_counter_lines(stats);
+  // The question the merge counters were added to answer: how often does a
+  // node of each position fold when it comes due?
+  printf("    fold rate at due time:");
+  for (size_t position = 0; position < lob::rt16_node_position_count; ++position) {
+    const u64 folded = stats.due_folded_at[position];
+    const u64 failed = stats.due_failed_at[position];
+    printf("  %s %llu of %llu (%.1f%%)", lob::rt16_node_position_names[position],
+           as_number(folded), as_number(folded + failed),
+           stat_pct(folded, folded + failed));
+  }
+  printf("\n  census %s", variant.name);
+  print_counter_lines(census);
+  const u64 books = census.books_with_orders ? census.books_with_orders : 1;
+  const std::string busiest = census.books_with_orders
+                                  ? std::to_string(census.busiest_book)
+                                  : std::string("none");
+  printf("    per book (%llu books with orders; busiest book %s): nodes max %llu mean "
+         "%.1f, orders max %llu mean %.1f, levels max %llu mean %.1f, span max %llu "
+         "mean %.1f ticks\n",
+         as_number(census.books_with_orders), busiest.c_str(),
+         as_number(census.max_nodes_per_book), (double)census.live_nodes / (double)books,
+         as_number(census.max_orders_per_book), (double)census.live_orders / (double)books,
+         as_number(census.max_levels_per_book),
+         (double)census.levels_with_orders / (double)books,
+         as_number(census.max_span_ticks), (double)census.sum_span_ticks / (double)books);
+}
+// The same numbers as rows of books,mix,variant,key,value.
+[[maybe_unused]] static void write_stats_csv(FILE* out, const Variant& variant,
+                                             u32 book_count, const char* mix_name) {
+  auto write_row = [&](const std::string& key, u64 value) {
+    fprintf(out, "%u,%s,%s,%s,%llu\n", book_count, mix_name, variant.name,
+            key.c_str(), (unsigned long long)value);
+  };
+  variant.stats.for_each_counter(write_row);
+  variant.census.for_each_counter(write_row);
+}
+
 #ifndef LOB_NO_MAIN  // the check programs and aeron_e2e include this file for
                      // the workload and the variants
 int main(int argc, char** argv) {
@@ -1079,6 +1356,10 @@ int main(int argc, char** argv) {
       wideFrac = atof(a.c_str() + 5);
     else if (a.rfind("seed=", 0) == 0)
       seedOff = strtoull(a.c_str() + 5, nullptr, 10);
+    else if (a.rfind("stats=", 0) == 0)
+      g_stats = atoi(a.c_str() + 6) != 0;
+    else if (a.rfind("hist=", 0) == 0)
+      g_hist = atoi(a.c_str() + 5) != 0;
     else if (a.rfind("blk=", 0) == 0)
       g_blk = (u32)std::max(1, atoi(a.c_str() + 4));
     else if (a.rfind("only=", 0) == 0)
@@ -1114,14 +1395,32 @@ int main(int argc, char** argv) {
   for (int i = 0; i < 5; ++i) calibrate();
 
   const char* mixName[4] = {"1-lots", "small", "large", "mixed"};
-  const int R = 5, MAXV = 4;
+  const int R = 5, MAXV = 5;
   FILE* csv = fopen(csvName, "w");
   FILE* bcsv = fopen((std::string(csvName) + ".bins.csv").c_str(), "w");
   fprintf(bcsv, "books,mix,variant,type,size,depth,queue,count,mean,p50,p99\n");
   fprintf(csv,
           "books,live,mix,variant,thr_min,thr_med,thr_max,lat_mean,add_p50,"
           "cancel_p50,match_p50,add_p99,cancel_p99,match_p99,slots,mb,ok,add_"
-          "mean,cancel_mean,match_mean,amend_p50,amend_p99,amend_mean\n");
+          "mean,cancel_mean,match_mean,amend_p50,amend_p99,amend_mean,stats\n");
+  FILE* scsv = nullptr;
+  if (g_stats) {
+    scsv = fopen((std::string(csvName) + ".stats.csv").c_str(), "w");
+    if (!scsv) {
+      perror("stats csv");
+      return 1;
+    }
+    fprintf(scsv, "books,mix,variant,key,value\n");
+  }
+  FILE* hcsv = nullptr;
+  if (g_hist) {
+    hcsv = fopen((std::string(csvName) + ".hist.csv").c_str(), "w");
+    if (!hcsv) {
+      perror("hist csv");
+      return 1;
+    }
+    fputs(kHistHeader, hcsv);
+  }
   FILE* lcsv = nullptr;
   if (loadMode) {
     lcsv = fopen((std::string(csvName) + ".load.csv").c_str(), "w");
@@ -1130,7 +1429,7 @@ int main(int argc, char** argv) {
         "books,mix,variant,rate,burst,ok,n,mean,p50,p90,p99,p999,p9999,max,add_"
         "p50,add_p99,add_p999,add_max,cancel_p50,cancel_p99,cancel_p999,cancel_"
         "max,match_p50,match_p99,match_p999,match_max,late_frac,max_backlog,"
-        "amend_p50,amend_p99,amend_p999,amend_max\n");
+        "amend_p50,amend_p99,amend_p999,amend_max,stats\n");
   }
   for (u32 nb : books)
     // retired: the 1-lots and small mixes (settled). To bring them back, start
@@ -1148,8 +1447,15 @@ int main(int argc, char** argv) {
                std::string::npos;
       };
       if (want("noop", loadMode)) bind<NoopBook>(v[NV++]);
-      if (want("rt16hdr", false)) bind<RT16HdrT>(v[NV++]);
-      if (want("rt16blk", true)) bind<RT16BlkT>(v[NV++]);
+      if (want("noopblk", false)) bind<NoopBlkBook>(v[NV++]);
+      if (want("rt16hdr", false)) {
+        if (g_stats) bind<RT16HdrStatsT>(v[NV++]);
+        else bind<RT16HdrT>(v[NV++]);
+      }
+      if (want("rt16blk", true)) {
+        if (g_stats) bind<RT16BlkStatsT>(v[NV++]);
+        else bind<RT16BlkT>(v[NV++]);
+      }
       if (want("classicblk", true)) bind<ClassicBlkT>(v[NV++]);
       if (NV == 0) {
         fprintf(stderr, "no variant matches only=%s\n", only.c_str());
@@ -1158,8 +1464,21 @@ int main(int argc, char** argv) {
       for (int k = 0; k < NV; ++k)
         v[k].rec(w);  // correctness check: runs in every mode
       const bool am = w.nAmend > 0;
+      // stats=1: the counters of each rt16 variant, once the header line is out.
+      auto report_stats = [&]() {
+        if (!g_stats) return;
+        for (int index = 0; index < NV; ++index) {
+          if (v[index].hasStats) {
+            print_stats(v[index], nb, mixName[mixi]);
+            write_stats_csv(scsv, v[index], nb, mixName[mixi]);
+          } else {
+            printf("  stats: not supported for %s\n", v[index].name);
+          }
+        }
+      };
       if (loadMode) {
         print_workload(nb, w, mixName[mixi]);
+        report_stats();
         for (int k = 0; k < NV; ++k) {
           for (double rate : loadRates) {
             for (u32 burst : burstSizes) {
@@ -1168,26 +1487,34 @@ int main(int argc, char** argv) {
                   "  %-13s rate %10.0f burst %5u n %8zu %s | mean %6.1f p50 "
                   "%6.1f p90 %7.1f p99 %8.1f p999 %9.1f p9999 %10.1f max "
                   "%10.1f | add p50 %6.1f p99 %8.1f | cxl p50 %6.1f p99 %8.1f "
-                  "| match p50 %6.1f p99 %8.1f | late %5.2f%% backlog %llu\n",
+                  "| match p50 %6.1f p99 %8.1f | late %5.2f%% backlog %llu%s\n",
                   v[k].name, rate, burst, ls.n, ls.ok ? "OK" : "MISMATCH",
                   ls.mean, ls.p50, ls.p90, ls.p99, ls.p999, ls.p9999, ls.mx,
                   ls.addP50, ls.addP99, ls.cxlP50, ls.cxlP99, ls.matchP50,
                   ls.matchP99, ls.lateFrac * 100.0,
-                  (unsigned long long)ls.maxBacklog);
+                  (unsigned long long)ls.maxBacklog,
+                  v[k].hasStats ? "  [stats on: not a clean timing]" : "");
               if (am)
                 printf("  %-13s   amend p50 %6.1f p99 %8.1f p999 %9.1f max %10.1f\n",
                        "", ls.amdP50, ls.amdP99, ls.amdP999, ls.amdMax);
               fprintf(lcsv,
                       "%u,%s,%s,%.0f,%u,%d,%zu,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%."
                       "2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%."
-                      "2f,%.2f,%.4f,%llu,%.2f,%.2f,%.2f,%.2f\n",
+                      "2f,%.2f,%.4f,%llu,%.2f,%.2f,%.2f,%.2f,%d\n",
                       nb, mixName[mixi], v[k].name, rate, burst, (int)ls.ok,
                       ls.n, ls.mean, ls.p50, ls.p90, ls.p99, ls.p999, ls.p9999,
                       ls.mx, ls.addP50, ls.addP99, ls.addP999, ls.addMax,
                       ls.cxlP50, ls.cxlP99, ls.cxlP999, ls.cxlMax, ls.matchP50,
                       ls.matchP99, ls.matchP999, ls.matchMax, ls.lateFrac,
                       (unsigned long long)ls.maxBacklog, ls.amdP50, ls.amdP99,
-                      ls.amdP999, ls.amdMax);
+                      ls.amdP999, ls.amdMax, (int)v[k].hasStats);
+              if (hcsv) {
+                char rateText[32], burstText[32];
+                snprintf(rateText, sizeof rateText, "%.0f", rate);
+                snprintf(burstText, sizeof burstText, "%u", burst);
+                write_hist_rows(hcsv, nb, mixName[mixi], v[k].name, rateText,
+                                burstText, ls.hist);
+              }
             }
           }
         }
@@ -1201,41 +1528,47 @@ int main(int argc, char** argv) {
         for (int k = 0; k < NV; ++k) ol[k] = v[k].lat(w, nsPerTick);
         calibrate();
         print_workload(nb, w, mixName[mixi]);
+        report_stats();
         for (int k = 0; k < NV; ++k) {
           std::sort(t[k].begin(), t[k].end());
           printf(
               "  %-13s thr ns/msg min %6.1f med %6.1f max %6.1f | lat mean "
               "%6.1f  p50 add %5.0f cxl %5.0f match %5.0f | p99 add %5.0f cxl "
               "%5.0f match %5.0f | mean add %5.1f cxl %5.1f match %5.1f | %8u "
-              "slots %7.1f MB %s\n",
+              "slots %7.1f MB %s%s\n",
               v[k].name, t[k][0], t[k][R / 2], t[k][R - 1], ol[k].mean,
               ol[k].p50[0], ol[k].p50[1], ol[k].p50[2], ol[k].p99[0],
               ol[k].p99[1], ol[k].p99[2], ol[k].mu[0], ol[k].mu[1], ol[k].mu[2],
-              v[k].hw, v[k].mb, v[k].ok ? "OK" : "MISMATCH");
+              v[k].hw, v[k].mb, v[k].ok ? "OK" : "MISMATCH",
+              v[k].hasStats ? "  [stats on: not a clean timing]" : "");
           if (am)
             printf("  %-13s amend p50 %5.0f p99 %5.0f mean %5.1f\n", "",
                    ol[k].p50[3], ol[k].p99[3], ol[k].mu[3]);
           fprintf(csv,
                   "%u,%u,%s,%s,%.2f,%.2f,%.2f,%.2f,%.1f,%.1f,%.1f,%.1f,%.1f,%."
-                  "1f,%u,%.1f,%d,%.2f,%.2f,%.2f,%.1f,%.1f,%.2f\n",
+                  "1f,%u,%.1f,%d,%.2f,%.2f,%.2f,%.1f,%.1f,%.2f,%d\n",
                   nb, w.liveTarget, mixName[mixi], v[k].name, t[k][0],
                   t[k][R / 2], t[k][R - 1], ol[k].mean, ol[k].p50[0],
                   ol[k].p50[1], ol[k].p50[2], ol[k].p99[0], ol[k].p99[1],
                   ol[k].p99[2], v[k].hw, v[k].mb, (int)v[k].ok, ol[k].mu[0],
                   ol[k].mu[1], ol[k].mu[2], ol[k].p50[3], ol[k].p99[3],
-                  ol[k].mu[3]);
+                  ol[k].mu[3], (int)v[k].hasStats);
         }
-        for (int k = 0; k < NV; ++k)
-          for (const BinStat& b : ol[k].bins)
+        if (hcsv)
+          for (int variant_index = 0; variant_index < NV; ++variant_index)
+            write_hist_rows(hcsv, nb, mixName[mixi], v[variant_index].name, "", "",
+                            ol[variant_index].hist);
+        for (int variant_index = 0; variant_index < NV; ++variant_index)
+          for (const BinStat& bin : ol[variant_index].bins)
             fprintf(bcsv, "%u,%s,%s,%s,%s,%s,%s,%u,%.2f,%.1f,%.1f\n", nb,
-                    mixName[mixi], v[k].name,
-                    b.type == ADD      ? "add"
-                    : b.type == CANCEL ? "cancel"
-                    : b.type == AMEND  ? "amend"
-                                       : "match",
-                    kSizeBin[b.bin & 7], kDepthBin[(b.bin >> 3) & 3],
-                    kQueueBin[b.type][(b.bin >> 5) & 3], b.n, b.mean, b.p50,
-                    b.p99);
+                    mixName[mixi], v[variant_index].name,
+                    bin.type == ADD      ? "add"
+                    : bin.type == CANCEL ? "cancel"
+                    : bin.type == AMEND  ? "amend"
+                                         : "match",
+                    kSizeBin[bin.bin & 7], kDepthBin[(bin.bin >> 3) & 3],
+                    kQueueBin[bin.type][(bin.bin >> 5) & 3], bin.n, bin.mean,
+                    bin.p50, bin.p99);
         fflush(stdout);
         fflush(csv);
         fflush(bcsv);
@@ -1244,6 +1577,8 @@ int main(int argc, char** argv) {
   fclose(csv);
   fclose(bcsv);
   if (lcsv) fclose(lcsv);
+  if (hcsv) fclose(hcsv);
+  if (scsv) fclose(scsv);
   for (int i = 0; i < 5; ++i) calibrate();
   auto spread = [](std::vector<double> x, const char* nm) {
     std::sort(x.begin(), x.end());

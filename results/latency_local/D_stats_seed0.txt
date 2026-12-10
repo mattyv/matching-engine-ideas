@@ -1,0 +1,109 @@
+tsc 1.996 GHz, 10000 orders per book, 2000000 timed messages, amend=0.2
+
+books=500 live=5000000 mix=large  (timed adds 804063, cancels 715696, matches 79985, amends 400256; 26000000 warm-up msgs)
+  stats rt16blk [stats on] (books=500 mix=large; whole workload, warm-up message by message, timed part through process())
+    requests_add=14239555 requests_ioc=920372 requests_cancel=8240861 requests_amend=4599212
+    requests_stale=0 requests_rejected_no_ticket=0 requests_rejected_no_node=0 blocks_by_size_1=0
+    blocks_by_size_2_4=0 blocks_by_size_5_8=0 blocks_by_size_9_32=0 blocks_by_size_33_plus=31250
+    amend_unchanged=0 amend_shrunk_in_place=3214452 amend_requeued=1384760 amend_crossed=0
+    amend_rejected=0 add_joined_tail=14588897 add_new_node_tail_full=839973
+    add_new_node_totals_overflow=0 add_new_node_tail_wide=0 add_new_level=195445 add_wide_order=0
+    node_from_free_list=566249 node_from_fresh=469169 nodes_freed_at_head=76468
+    nodes_freed_at_middle=114908 nodes_freed_at_tail=243204 nodes_freed_at_only=131754
+    merge_triggers_head=60695 merge_triggers_middle=272668 merge_triggers_tail=328697
+    merge_triggers_only=1105 merges_due=663164 folded_before=81246 folded_after=48404
+    skipped_refilled=159 skipped_other=0 failed=533355 due_folded_at_head=14326
+    due_folded_at_middle=114900 due_folded_at_tail=424 due_folded_at_only=0 due_failed_at_head=46369
+    due_failed_at_middle=157768 due_failed_at_tail=328119 due_failed_at_only=1099
+    failed_before_no_neighbour=47468 failed_before_wide=0 failed_before_too_full=485887
+    failed_before_overflow=0 failed_after_no_neighbour=329218 failed_after_wide=0
+    failed_after_too_full=204137 failed_after_overflow=0 orders_moved_in_folds=1037199 matches=920372
+    match_nodes_read_1=781079 match_nodes_read_2=133936 match_nodes_read_3=5336 match_nodes_read_4=21
+    match_nodes_read_5=0 match_nodes_read_6=0 match_nodes_read_7=0 match_nodes_read_8=0
+    match_nodes_read_9_plus=0 match_levels_swept_1=837933 match_levels_swept_2=81987
+    match_levels_swept_3=452 match_levels_swept_4_plus=0 orders_traded=1914401 levels_created=195445
+    levels_emptied_by_match=83306 levels_emptied_by_cancel=48448
+    fold rate at due time:  head 14326 of 60695 (23.6%)  middle 114900 of 272668 (42.1%)  tail 424 of 328543 (0.1%)  only 0 of 1099 (0.0%)
+  census rt16blk
+    live_nodes=469084 live_orders=4999998 wide_nodes=0 levels_with_orders=63691 node_fill_head_1=101
+    node_fill_head_2=310 node_fill_head_3=934 node_fill_head_4=1978 node_fill_head_5=3177
+    node_fill_head_6=4453 node_fill_head_7=5027 node_fill_head_8=5179 node_fill_head_9=7530
+    node_fill_head_10=6737 node_fill_head_11=6891 node_fill_head_12=6624 node_fill_head_13=5810
+    node_fill_head_14=4519 node_fill_head_15=2736 node_fill_head_16=1164 node_fill_middle_1=46
+    node_fill_middle_2=305 node_fill_middle_3=994 node_fill_middle_4=2567 node_fill_middle_5=5300
+    node_fill_middle_6=9015 node_fill_middle_7=13968 node_fill_middle_8=18915
+    node_fill_middle_9=49484 node_fill_middle_10=44536 node_fill_middle_11=41334
+    node_fill_middle_12=38760 node_fill_middle_13=35880 node_fill_middle_14=32080
+    node_fill_middle_15=27323 node_fill_middle_16=21716 node_fill_tail_1=3544 node_fill_tail_2=3544
+    node_fill_tail_3=3575 node_fill_tail_4=3660 node_fill_tail_5=3796 node_fill_tail_6=3940
+    node_fill_tail_7=3909 node_fill_tail_8=3989 node_fill_tail_9=3938 node_fill_tail_10=4180
+    node_fill_tail_11=4251 node_fill_tail_12=4441 node_fill_tail_13=4355 node_fill_tail_14=4463
+    node_fill_tail_15=4255 node_fill_tail_16=3330 node_fill_only_1=177 node_fill_only_2=116
+    node_fill_only_3=51 node_fill_only_4=42 node_fill_only_5=25 node_fill_only_6=13
+    node_fill_only_7=14 node_fill_only_8=4 node_fill_only_9=5 node_fill_only_10=4
+    node_fill_only_11=11 node_fill_only_12=7 node_fill_only_13=12 node_fill_only_14=20
+    node_fill_only_15=11 node_fill_only_16=9 nodes_per_level_1=521 nodes_per_level_2=3211
+    nodes_per_level_3=13189 nodes_per_level_4=11664 nodes_per_level_5=8168 nodes_per_level_6=6063
+    nodes_per_level_7=4111 nodes_per_level_8=3120 nodes_per_level_9_plus=13644 tickets_issued=5000027
+    tickets_retired=0 books_with_orders=500 max_nodes_per_book=20693 max_orders_per_book=228504
+    max_levels_per_book=128 max_span_ticks=127 sum_span_ticks=63235 busiest_book=1
+    per book (500 books with orders; busiest book 1): nodes max 20693 mean 938.2, orders max 228504 mean 10000.0, levels max 128 mean 127.4, span max 127 mean 126.5 ticks
+  rt16blk       thr ns/msg min   44.5 med   44.7 max   45.0 | lat mean  145.6  p50 add    50 cxl   180 match   100 | p99 add   250 cxl   491 match   481 | mean add  66.1 cxl 193.7 match 144.5 |   469169 slots    90.1 MB OK  [stats on: not a clean timing]
+                amend p50   220 p99   551 mean 219.7
+
+books=500 live=5000000 mix=mixed  (timed adds 854225, cancels 665423, matches 79960, amends 400392; 26000000 warm-up msgs)
+  stats rt16blk [stats on] (books=500 mix=mixed; whole workload, warm-up message by message, timed part through process())
+    requests_add=14771421 requests_ioc=919494 requests_cancel=7705951 requests_amend=4603134
+    requests_stale=0 requests_rejected_no_ticket=0 requests_rejected_no_node=0 blocks_by_size_1=0
+    blocks_by_size_2_4=0 blocks_by_size_5_8=0 blocks_by_size_9_32=0 blocks_by_size_33_plus=31250
+    amend_unchanged=0 amend_shrunk_in_place=1542447 amend_requeued=3060687 amend_crossed=0
+    amend_rejected=0 add_joined_tail=16408402 add_new_node_tail_full=926029
+    add_new_node_totals_overflow=0 add_new_node_tail_wide=0 add_new_level=497677 add_wide_order=0
+    node_from_free_list=955617 node_from_fresh=468089 nodes_freed_at_head=128127
+    nodes_freed_at_middle=134499 nodes_freed_at_tail=258247 nodes_freed_at_only=434766
+    merge_triggers_head=66407 merge_triggers_middle=312002 merge_triggers_tail=349139
+    merge_triggers_only=10673 merges_due=738221 folded_before=96616 folded_after=54601
+    skipped_refilled=191 skipped_other=0 failed=586813 due_folded_at_head=16273
+    due_folded_at_middle=134483 due_folded_at_tail=461 due_folded_at_only=0 due_failed_at_head=50134
+    due_failed_at_middle=177518 due_failed_at_tail=348510 due_failed_at_only=10651
+    failed_before_no_neighbour=60785 failed_before_wide=0 failed_before_too_full=526028
+    failed_before_overflow=0 failed_after_no_neighbour=359161 failed_after_wide=0
+    failed_after_too_full=227652 failed_after_overflow=0 orders_moved_in_folds=1209734 matches=919494
+    match_nodes_read_1=699801 match_nodes_read_2=145707 match_nodes_read_3=40189
+    match_nodes_read_4=15319 match_nodes_read_5=6903 match_nodes_read_6=4056 match_nodes_read_7=2497
+    match_nodes_read_8=1666 match_nodes_read_9_plus=3356 match_levels_swept_1=730507
+    match_levels_swept_2=135812 match_levels_swept_3=35160 match_levels_swept_4_plus=18015
+    orders_traded=2920364 levels_created=497677 levels_emptied_by_match=288619
+    levels_emptied_by_cancel=146147
+    fold rate at due time:  head 16273 of 66407 (24.5%)  middle 134483 of 312001 (43.1%)  tail 461 of 348971 (0.1%)  only 0 of 10651 (0.0%)
+  census rt16blk
+    live_nodes=468067 live_orders=4999997 wide_nodes=0 levels_with_orders=62911 node_fill_head_1=136
+    node_fill_head_2=435 node_fill_head_3=956 node_fill_head_4=1922 node_fill_head_5=2760
+    node_fill_head_6=3724 node_fill_head_7=4141 node_fill_head_8=4722 node_fill_head_9=7794
+    node_fill_head_10=7371 node_fill_head_11=7205 node_fill_head_12=6835 node_fill_head_13=5457
+    node_fill_head_14=4076 node_fill_head_15=2409 node_fill_head_16=1135 node_fill_middle_1=85
+    node_fill_middle_2=321 node_fill_middle_3=1089 node_fill_middle_4=2669 node_fill_middle_5=5308
+    node_fill_middle_6=9025 node_fill_middle_7=13640 node_fill_middle_8=18403
+    node_fill_middle_9=48297 node_fill_middle_10=45169 node_fill_middle_11=42163
+    node_fill_middle_12=39303 node_fill_middle_13=36012 node_fill_middle_14=32051
+    node_fill_middle_15=27757 node_fill_middle_16=22786 node_fill_tail_1=3376 node_fill_tail_2=3464
+    node_fill_tail_3=3499 node_fill_tail_4=3632 node_fill_tail_5=3617 node_fill_tail_6=3741
+    node_fill_tail_7=3724 node_fill_tail_8=3991 node_fill_tail_9=4037 node_fill_tail_10=3910
+    node_fill_tail_11=4022 node_fill_tail_12=3978 node_fill_tail_13=4369 node_fill_tail_14=4174
+    node_fill_tail_15=4202 node_fill_tail_16=3342 node_fill_only_1=587 node_fill_only_2=308
+    node_fill_only_3=219 node_fill_only_4=148 node_fill_only_5=112 node_fill_only_6=88
+    node_fill_only_7=58 node_fill_only_8=57 node_fill_only_9=57 node_fill_only_10=30
+    node_fill_only_11=35 node_fill_only_12=29 node_fill_only_13=33 node_fill_only_14=30
+    node_fill_only_15=31 node_fill_only_16=11 nodes_per_level_1=1833 nodes_per_level_2=1797
+    nodes_per_level_3=9527 nodes_per_level_4=11573 nodes_per_level_5=9113 nodes_per_level_6=6562
+    nodes_per_level_7=4858 nodes_per_level_8=3465 nodes_per_level_9_plus=14183 tickets_issued=5000025
+    tickets_retired=0 books_with_orders=500 max_nodes_per_book=21029 max_orders_per_book=231566
+    max_levels_per_book=128 max_span_ticks=127 sum_span_ticks=63015 busiest_book=1
+    per book (500 books with orders; busiest book 1): nodes max 21029 mean 936.1, orders max 231566 mean 10000.0, levels max 128 mean 125.8, span max 127 mean 126.0 ticks
+  rt16blk       thr ns/msg min   48.3 med   49.0 max   49.4 | lat mean  142.3  p50 add    50 cxl   190 match   100 | p99 add   210 cxl   461 match  1222 | mean add  60.4 cxl 195.0 match 178.2 |   468089 slots    89.9 MB OK  [stats on: not a clean timing]
+                amend p50   260 p99   521 mean 222.4
+
+noise cpu  n=12  min 1.823  med 1.840  max 1.856 ns/op  (max/min 1.02x)
+noise mem  n=12  min 101.074  med 103.744  max 122.037 ns/op  (max/min 1.21x)
+steal ticks during run: 0
+AnonHugePages:     32768 kB (at exit)

@@ -1,0 +1,58 @@
+tsc 1.996 GHz, 10000 orders per book, 2000000 timed messages, amend=0.2
+
+books=500 live=5000000 mix=large  (timed adds 804786, cancels 716790, matches 79525, amends 398899; 26000000 warm-up msgs)
+  rt16blk       rate    1000000 burst     1 n  2000000 OK | mean  126.8 p50   44.1 p90   290.5 p99    466.9 p999    4191.7 p9999    15775.0 max    50256.4 | add p50   32.1 p99    220.4 | cxl p50  162.3 p99    486.9 | match p50   60.1 p99    478.9 | late  0.25% backlog 51
+                  amend p50  172.3 p99    512.9 p999    3913.2 max    40638.7
+  rt16blk       rate    1000000 burst   100 n  2000000 OK | mean 2440.6 p50 2324.3 p90  4197.7 p99   5470.1 p999    9908.2 p9999    19195.3 max    23713.6 | add p50 2314.3 p99   5460.0 | cxl p50 2324.3 p99   5450.0 | match p50 2364.3 p99   5530.2 | late 99.00% backlog 100
+                  amend p50 2334.3 p99   5490.1 p999   10158.7 max    23633.5
+  rt16blk       rate    2000000 burst     1 n  2000000 OK | mean  118.3 p50   42.1 p90   257.5 p99    437.8 p999    5424.0 p9999    16126.7 max    29588.4 | add p50   30.1 p99    204.4 | cxl p50  143.3 p99    462.9 | match p50   58.1 p99    440.8 | late  0.66% backlog 59
+                  amend p50  148.3 p99    481.9 p999    5424.0 max    29588.4
+  rt16blk       rate    2000000 burst   100 n  2000000 OK | mean 2480.7 p50 2384.4 p90  4237.8 p99   5480.1 p999   10860.0 p9999    18844.7 max    30045.3 | add p50 2374.4 p99   5480.1 | cxl p50 2384.4 p99   5470.1 | match p50 2414.4 p99   5540.2 | late 99.00% backlog 100
+                  amend p50 2394.4 p99   5490.1 p999   11040.3 max    29995.2
+  rt16blk       rate    5000000 burst     1 n  2000000 OK | mean  139.3 p50   58.1 p90   271.0 p99    546.5 p999    8091.4 p9999    17217.7 max    24966.4 | add p50   33.6 p99    423.3 | cxl p50  147.8 p99    582.1 | match p50   65.6 p99    543.0 | late 27.78% backlog 125
+                  amend p50  154.8 p99    600.1 p999    8180.5 max    24966.4
+  rt16blk       rate    5000000 burst   100 n  2000000 OK | mean 2244.4 p50 2123.9 p90  3877.1 p99   5179.5 p999   11160.5 p9999    28542.5 max    32940.6 | add p50 2113.9 p99   5179.5 | cxl p50 2123.9 p99   5169.5 | match p50 2154.0 p99   5239.6 | late 99.00% backlog 200
+                  amend p50 2133.9 p99   5169.5 p999   11270.7 max    32890.5
+  rt16blk       rate   10000000 burst     1 n  2000000 OK | mean  344.4 p50  230.4 p90   561.0 p99   1913.5 p999   20457.6 p9999    37248.5 max    40103.7 | add p50  160.8 p99   1873.4 | cxl p50  270.5 p99   1923.5 | match p50  210.4 p99   1963.6 | late 76.08% backlog 384
+                  amend p50  280.5 p99   1983.6 p999   20658.0 max    39983.5
+  rt16blk       rate   10000000 burst   100 n  2000000 OK | mean 2495.7 p50 2384.4 p90  4277.9 p99   5750.6 p999   11711.5 p9999    19475.8 max    26919.5 | add p50 2374.4 p99   5750.6 | cxl p50 2384.4 p99   5750.6 | match p50 2424.5 p99   5800.7 | late 99.00% backlog 300
+                  amend p50 2394.4 p99   5750.6 p999   11501.1 max    26899.5
+  rt16blk       rate   15000000 burst     1 n  2000000 OK | mean  898.5 p50  557.5 p90   969.3 p99   6179.4 p999   84118.7 p9999   110675.5 max   112277.0 | add p50  523.0 p99   6156.8 | cxl p50  577.6 p99   6225.9 | match p50  554.5 p99   6213.4 | late 98.18% backlog 1677
+                  amend p50  588.1 p99   6126.3 p999   79495.2 max   112124.2
+  rt16blk       rate   15000000 burst   100 n  2000000 OK | mean 2372.0 p50 2164.0 p90  3907.2 p99   6652.2 p999   28502.4 p9999    48298.8 max    56363.6 | add p50 2154.0 p99   6602.1 | cxl p50 2164.0 p99   6662.3 | match p50 2194.0 p99   6692.3 | late 99.02% backlog 800
+                  amend p50 2174.0 p99   6732.4 p999   28792.9 max    56113.2
+  rt16blk       rate   20000000 burst     1 n  2000000 OK | mean 11713.7 p50 1292.4 p90 35475.2 p99 162799.4 p999  172336.9 p9999   173699.4 max   174170.3 | add p50 1282.4 p99 162749.3 | cxl p50 1302.4 p99 162789.4 | match p50 1322.4 p99 162749.3 | late 100.00% backlog 3470
+                  amend p50 1312.4 p99 162879.5 p999  172377.0 max   174170.3
+  rt16blk       rate   20000000 burst   100 n  2000000 OK | mean 5373.5 p50 2154.0 p90  4027.4 p99 126532.7 p999  143183.3 p9999   145156.9 max   146218.9 | add p50 2143.9 p99 126512.6 | cxl p50 2164.0 p99 126532.7 | match p50 2184.0 p99 124919.7 | late 99.09% backlog 2904
+                  amend p50 2164.0 p99 126863.3 p999  143293.5 max   145998.5
+
+books=500 live=5000000 mix=mixed  (timed adds 856183, cancels 663549, matches 79806, amends 400462; 26000000 warm-up msgs)
+  rt16blk       rate    1000000 burst     1 n  2000000 OK | mean  125.2 p50   44.1 p90   292.5 p99    484.9 p999    3907.2 p9999    14344.4 max    29482.2 | add p50   32.1 p99    210.4 | cxl p50  168.3 p99    488.9 | match p50   50.1 p99   1288.4 | late  0.32% backlog 30
+                  amend p50  182.3 p99    541.0 p999    4141.6 max    28712.8
+  rt16blk       rate    1000000 burst   100 n  2000000 OK | mean 2671.8 p50 2524.6 p90  4638.5 p99   6401.8 p999   11320.8 p9999    17652.5 max    26057.9 | add p50 2514.6 p99   6421.8 | cxl p50 2524.6 p99   6361.7 | match p50 2594.8 p99   6502.0 | late 99.00% backlog 100
+                  amend p50 2544.7 p99   6401.8 p999   11310.8 max    26037.9
+  rt16blk       rate    2000000 burst     1 n  2000000 OK | mean  125.2 p50   44.1 p90   267.5 p99    497.9 p999    4893.0 p9999    15755.0 max    25278.5 | add p50   31.1 p99    276.5 | cxl p50  154.3 p99    489.9 | match p50   49.1 p99   1349.5 | late  1.04% backlog 50
+                  amend p50  173.3 p99    551.0 p999    4026.4 max    23118.5
+  rt16blk       rate    2000000 burst   100 n  2000000 OK | mean 2631.0 p50 2524.6 p90  4508.3 p99   6161.3 p999   11931.9 p9999    22992.3 max    31037.1 | add p50 2504.6 p99   6171.3 | cxl p50 2524.6 p99   6141.3 | match p50 2574.7 p99   6291.6 | late 99.00% backlog 100
+                  amend p50 2534.7 p99   6171.3 p999   12372.8 max    29273.8
+  rt16blk       rate    5000000 burst     1 n  2000000 OK | mean  147.1 p50   56.6 p90   278.0 p99    950.7 p999    7622.0 p9999    18892.2 max    25899.1 | add p50   33.1 p99    835.5 | cxl p50  152.8 p99    939.2 | match p50   60.1 p99   1566.4 | late 27.84% backlog 129
+                  amend p50  165.3 p99    971.8 p999    7302.4 max    25789.4
+  rt16blk       rate    5000000 burst   100 n  2000000 OK | mean 2458.3 p50 2314.3 p90  4247.8 p99   6261.5 p999   14657.0 p9999    25577.0 max    39793.2 | add p50 2294.2 p99   6251.5 | cxl p50 2314.3 p99   6241.5 | match p50 2354.3 p99   6441.8 | late 99.00% backlog 200
+                  amend p50 2324.3 p99   6281.6 p999   14596.8 max    39652.9
+  rt16blk       rate   10000000 burst     1 n  2000000 OK | mean  473.7 p50  230.4 p90   601.6 p99   2554.7 p999   73925.9 p9999    95505.6 max    98921.9 | add p50  150.3 p99   2534.7 | cxl p50  270.5 p99   2544.7 | match p50  200.4 p99   2745.0 | late 73.87% backlog 974
+                  amend p50  280.5 p99   2574.7 p999   74647.3 max    98781.7
+  rt16blk       rate   10000000 burst   100 n  2000000 OK | mean 2550.3 p50 2444.5 p90  4358.0 p99   6121.3 p999   12282.6 p9999    20517.7 max    23583.4 | add p50 2424.5 p99   6101.2 | cxl p50 2444.5 p99   6121.3 | match p50 2494.6 p99   6201.4 | late 99.00% backlog 236
+                  amend p50 2454.5 p99   6131.3 p999   12112.3 max    23553.3
+  rt16blk       rate   15000000 burst     1 n  2000000 OK | mean 1100.0 p50  685.8 p90  1310.4 p99   7608.5 p999   64152.5 p9999    66295.4 max    67667.9 | add p50  650.7 p99   7624.0 | cxl p50  707.8 p99   7430.2 | match p50  696.3 p99   8302.3 | late 98.70% backlog 1005
+                  amend p50  720.3 p99   7685.1 p999   64050.3 max    67614.3
+  rt16blk       rate   15000000 burst   100 n  2000000 OK | mean 2645.8 p50 2304.2 p90  4227.8 p99   8716.0 p999   45884.4 p9999    50643.1 max    53738.8 | add p50 2294.2 p99   8676.0 | cxl p50 2314.3 p99   8535.7 | match p50 2354.3 p99   9507.5 | late 99.03% backlog 792
+                  amend p50 2324.3 p99   8916.4 p999   45864.3 max    53728.8
+  rt16blk       rate   20000000 burst     1 n  2000000 OK | mean 25895.8 p50 1322.4 p90 11441.0 p99 396559.2 p999  401528.4 p9999   402289.8 max   402910.9 | add p50 1302.4 p99 396889.8 | cxl p50 1322.4 p99 396098.4 | match p50 1352.5 p99 397010.1 | late 100.00% backlog 8032
+                  amend p50 1342.5 p99 396649.4 p999  401528.4 max   402910.9
+  rt16blk       rate   20000000 burst   100 n  2000000 OK | mean 28660.4 p50 2494.6 p90  7153.2 p99 408701.6 p999  413420.2 p9999   414722.6 max   415724.5 | add p50 2484.6 p99 408651.5 | cxl p50 2494.6 p99 408801.8 | match p50 2534.7 p99 408801.8 | late 99.23% backlog 8284
+                  amend p50 2504.6 p99 408641.5 p999  413400.2 max   415534.1
+
+noise cpu  n=10  min 1.171  med 1.173  max 1.206 ns/op  (max/min 1.03x)
+noise mem  n=10  min 72.190  med 74.924  max 90.592 ns/op  (max/min 1.25x)
+steal ticks during run: 0
+AnonHugePages:     32768 kB (at exit)

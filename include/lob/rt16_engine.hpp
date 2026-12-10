@@ -87,6 +87,7 @@
 #include <new>
 #include <ranges>
 #include <span>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -129,6 +130,9 @@ concept rt16_policy =
       { Policy::node_capacity } -> std::convertible_to<std::size_t>;
       { Policy::max_live_orders } -> std::convertible_to<std::size_t>;
       { Policy::generation_bits } -> std::convertible_to<std::uint32_t>;
+      // Required so that a policy that forgets it fails here, with this
+      // name, rather than deep inside the engine at the first counter.
+      { Policy::collect_stats } -> std::convertible_to<bool>;
     } && Policy::levels_per_book > 0 &&
     // The waiting list for tidy-ups is indexed with a mask, not a modulo.
     Policy::merge_delay >= 1 &&
@@ -226,8 +230,281 @@ struct rt16_default_policy {
   // bits only make retirement come sooner; the tests use 1 and 3 to make it
   // happen.
   static constexpr std::uint32_t generation_bits = 32;
+
+  // Whether the engine keeps running counts of what it does: how often a
+  // half-empty node asks for a tidy-up and how that ends, how many nodes each
+  // match reads, rejected and stale requests, and the most nodes ever in use
+  // (see rt16_stats). They answer questions such as "do tidy-ups usually
+  // succeed?" for tuning the other settings here.
+  //
+  // Off by default and free when off: every counter update sits inside an
+  // `if constexpr` on this setting, so with it false the engine's code is
+  // exactly what it would be without the feature. On, each update is a plain
+  // add to a counter (one thread, so no atomics), which still costs a little
+  // on the hot paths; measure before leaving it on in production.
+  // engine.census() does not depend on this setting.
+  static constexpr bool collect_stats = false;
 };
 static_assert(rt16_policy<rt16_default_policy>);
+
+// Where a node sits in its price level's list of nodes. A node that is the
+// only one in its level is `only`, not head or tail.
+// Example: a level with nodes A, B, C has A head, B middle, C tail.
+enum class rt16_node_position : std::uint8_t { head, middle, tail, only };
+inline constexpr std::size_t rt16_node_position_count = 4;
+inline constexpr std::array<const char*, rt16_node_position_count>
+    rt16_node_position_names{"head", "middle", "tail", "only"};
+
+namespace detail {
+
+// Calls callback(name, value) for each entry of a counter array, naming entry
+// i "<name>_<labels[i]>". Used by the for_each_counter functions below.
+template <class Callback, class Counts, std::size_t Size>
+void visit_counter_array(Callback& callback, const std::string& name,
+                         const Counts& counts,
+                         const std::array<const char*, Size>& labels) {
+  for (std::size_t index = 0; index < Size; ++index) {
+    callback(name + "_" + labels[index], counts[index]);
+  }
+}
+
+}  // namespace detail
+
+// Running counts kept while Policy::collect_stats is true; all zero otherwise.
+// Read them with engine.stats(), clear them with engine.reset_stats(), and
+// list them with for_each_counter().
+struct rt16_stats {
+  using count = std::uint64_t;
+  using by_position = std::array<count, rt16_node_position_count>;
+
+  // Why one neighbour could not take a node's orders.
+  struct refusals {
+    count no_neighbour = 0;  // there is no node on that side
+    count wide = 0;          // that node holds one big order and takes no more
+    count too_full = 0;      // the orders would not fit in its 16 slots
+    count overflow = 0;      // slots fit, but the totals would pass 65,535
+  };
+
+  // Requests, counted when they arrive (a stale cancel is still a cancel).
+  count requests_add = 0;      // add() that may rest
+  count requests_ioc = 0;      // add() that is immediate-or-cancel
+  count requests_cancel = 0;
+  count requests_amend = 0;
+  count requests_stale = 0;    // cancel or amend whose handle names no live order
+  // An add found no ticket. (An amend's re-add keeps the order's own ticket,
+  // so it never needs one.)
+  count requests_rejected_no_ticket = 0;
+  count requests_rejected_no_node = 0;    // it needed a node and the pool was empty
+
+  // process() calls, by how many requests the block held: 1, 2-4, 5-8, 9-32,
+  // 33 or more. Example: one block of 40 adds 1 to the last entry.
+  std::array<count, 5> blocks_by_size{};
+
+  // Amends that found a live order, by what they did. Exclusive.
+  count amend_unchanged = 0;        // same price and size: nothing happened
+  count amend_shrunk_in_place = 0;  // same price, smaller: keeps its place
+  count amend_requeued = 0;         // lost its place: cancelled and added again
+  count amend_crossed = 0;          // as requeued, and the re-add traded
+  count amend_rejected = 0;         // re-add found no node: the order is gone
+  // Note for the level, node and tidy-up counters below: an amend that loses
+  // its place is, inside the engine, a cancel followed by an add. So
+  // levels_created, levels_emptied_by_cancel, nodes_freed_at, merge_triggers
+  // and the placement counts include what amends do, not only cancels and adds.
+
+  // How each order that rested was placed. Exclusive; the six add up to the
+  // orders resting after an add or an amend's re-add.
+  count add_joined_tail = 0;             // fitted in the level's last node
+  count add_new_node_tail_full = 0;      // last node had all 16 slots in use
+  count add_new_node_totals_overflow = 0;  // slots free, but totals would pass 65,535
+  count add_new_node_tail_wide = 0;      // last node holds one wide order
+  count add_new_level = 0;               // the level had no orders at all
+  count add_wide_order = 0;              // above 65,535 lots: a node of its own
+  // Where each new node came from.
+  count node_from_free_list = 0;
+  count node_from_fresh = 0;
+  // Nodes freed, by where each sat in its level when it went (a trade that
+  // emptied it, a cancel of its last order, or a fold). A tail node with a
+  // node before it makes the engine refill the level's tail cache.
+  by_position nodes_freed_at{};
+
+  // A cancel left a node half full, so it was queued for a tidy-up, split by
+  // where the node sat then.
+  by_position merge_triggers{};
+
+  // Queued nodes that came due, and how each ended. The outcomes add up to
+  // merges_due, because every node that comes due ends in exactly one.
+  // Example: 1000 due = 180 folded_before + 90 folded_after + 600 skipped
+  // + 130 failed.
+  count merges_due = 0;
+  count folded_before = 0;  // its orders moved into the node before it
+  count folded_after = 0;   // its orders moved into the node after it
+  count skipped_refilled = 0;  // it has more than half its slots filled again
+  // Skipped for any other reason: the node was freed, or freed and reused as a
+  // wide node.
+  count skipped_other = 0;
+  count failed = 0;         // it qualified but neither neighbour had room
+  // Folds and failures by where the node sits when it comes due (not where it
+  // sat when queued; cancels may have changed its neighbours).
+  by_position due_folded_at{};
+  by_position due_failed_at{};
+  // Why each side refused, counted only for failures. A failure has one entry
+  // in each of these two.
+  refusals failed_before{};
+  refusals failed_after{};
+  count orders_moved_in_folds = 0;
+
+  // Matches: calls that traded against the book, the nodes each read
+  // (histogram: entry 0 is one node, ... entry 7 is eight, entry 8 is nine or
+  // more), the price levels each swept (1, 2, 3, 4 or more) and the resting
+  // orders traded in total (whole or in part).
+  count matches = 0;
+  std::array<count, 9> match_nodes_read{};
+  std::array<count, 4> match_levels_swept{};
+  count orders_traded = 0;
+  // Price levels that gained their first order, and that lost their last,
+  // split by what emptied them.
+  count levels_created = 0;
+  count levels_emptied_by_match = 0;
+  count levels_emptied_by_cancel = 0;
+
+  // Calls callback(name, value) for every counter, in a fixed order. Anything
+  // that lists or sums the counters uses this, so a new field is added here
+  // and nowhere else.
+  template <class Callback>
+  void for_each_counter(Callback&& callback) const {
+    const auto each = [&](const char* name, count value) {
+      callback(std::string(name), value);
+    };
+    const auto each_array = [&](const char* name, const auto& counts,
+                                const auto& labels) {
+      detail::visit_counter_array(callback, name, counts, labels);
+    };
+    const auto each_refusal = [&](const char* name, const refusals& counts) {
+      const std::string prefix = name;
+      callback(prefix + "_no_neighbour", counts.no_neighbour);
+      callback(prefix + "_wide", counts.wide);
+      callback(prefix + "_too_full", counts.too_full);
+      callback(prefix + "_overflow", counts.overflow);
+    };
+    static constexpr std::array<const char*, 9> nodes_labels{
+        "1", "2", "3", "4", "5", "6", "7", "8", "9_plus"};
+    static constexpr std::array<const char*, 4> levels_labels{"1", "2", "3",
+                                                              "4_plus"};
+    static constexpr std::array<const char*, 5> block_labels{
+        "1", "2_4", "5_8", "9_32", "33_plus"};
+    each("requests_add", requests_add);
+    each("requests_ioc", requests_ioc);
+    each("requests_cancel", requests_cancel);
+    each("requests_amend", requests_amend);
+    each("requests_stale", requests_stale);
+    each("requests_rejected_no_ticket", requests_rejected_no_ticket);
+    each("requests_rejected_no_node", requests_rejected_no_node);
+    each_array("blocks_by_size", blocks_by_size, block_labels);
+    each("amend_unchanged", amend_unchanged);
+    each("amend_shrunk_in_place", amend_shrunk_in_place);
+    each("amend_requeued", amend_requeued);
+    each("amend_crossed", amend_crossed);
+    each("amend_rejected", amend_rejected);
+    each("add_joined_tail", add_joined_tail);
+    each("add_new_node_tail_full", add_new_node_tail_full);
+    each("add_new_node_totals_overflow", add_new_node_totals_overflow);
+    each("add_new_node_tail_wide", add_new_node_tail_wide);
+    each("add_new_level", add_new_level);
+    each("add_wide_order", add_wide_order);
+    each("node_from_free_list", node_from_free_list);
+    each("node_from_fresh", node_from_fresh);
+    each_array("nodes_freed_at", nodes_freed_at, rt16_node_position_names);
+    each_array("merge_triggers", merge_triggers, rt16_node_position_names);
+    each("merges_due", merges_due);
+    each("folded_before", folded_before);
+    each("folded_after", folded_after);
+    each("skipped_refilled", skipped_refilled);
+    each("skipped_other", skipped_other);
+    each("failed", failed);
+    each_array("due_folded_at", due_folded_at, rt16_node_position_names);
+    each_array("due_failed_at", due_failed_at, rt16_node_position_names);
+    each_refusal("failed_before", failed_before);
+    each_refusal("failed_after", failed_after);
+    each("orders_moved_in_folds", orders_moved_in_folds);
+    each("matches", matches);
+    each_array("match_nodes_read", match_nodes_read, nodes_labels);
+    each_array("match_levels_swept", match_levels_swept, levels_labels);
+    each("orders_traded", orders_traded);
+    each("levels_created", levels_created);
+    each("levels_emptied_by_match", levels_emptied_by_match);
+    each("levels_emptied_by_cancel", levels_emptied_by_cancel);
+  }
+};
+
+// A snapshot of what the books hold now, made by engine.census(), which walks
+// every level. It works whatever Policy::collect_stats says.
+//
+// A "book" is one side of one instrument. The per-book figures count only
+// books that hold at least one order.
+struct rt16_census {
+  using count = std::uint64_t;
+  count live_nodes = 0;
+  count live_orders = 0;
+  count wide_nodes = 0;         // nodes holding one order above 65,535 lots
+  count levels_with_orders = 0;
+  // Ordinary (not wide) nodes by how many orders they hold, split by the
+  // node's place in its level. Index with [position][orders - 1].
+  // Example: node_fill[head][15] is the head nodes holding 16 orders.
+  std::array<std::array<count, 16>, rt16_node_position_count> node_fill{};
+  // Levels by how many nodes they have: entry 0 is one node, ... entry 7 is
+  // eight, entry 8 is nine or more.
+  std::array<count, 9> nodes_per_level{};
+  // Tickets ever handed out (the table's fresh high-water mark) and tickets
+  // retired for good because they used every generation.
+  count tickets_issued = 0;
+  count tickets_retired = 0;
+  // Per book. Means are the live totals above divided by books_with_orders.
+  count books_with_orders = 0;
+  count max_nodes_per_book = 0;
+  count max_orders_per_book = 0;
+  count max_levels_per_book = 0;
+  // Span: ticks from a book's best occupied level to its worst. A book with
+  // one occupied level has span 0.
+  count max_span_ticks = 0;
+  count sum_span_ticks = 0;
+  // The book with the most orders, as instrument * 2 + side (buy 0, sell 1).
+  count busiest_book = 0;
+
+  template <class Callback>
+  void for_each_counter(Callback&& callback) const {
+    callback(std::string("live_nodes"), live_nodes);
+    callback(std::string("live_orders"), live_orders);
+    callback(std::string("wide_nodes"), wide_nodes);
+    callback(std::string("levels_with_orders"), levels_with_orders);
+    for (std::size_t position = 0; position < rt16_node_position_count;
+         ++position) {
+      for (std::size_t held = 0; held < node_fill[position].size(); ++held) {
+        callback(std::string("node_fill_") +
+                     rt16_node_position_names[position] + "_" +
+                     std::to_string(held + 1),
+                 node_fill[position][held]);
+      }
+    }
+    for (std::size_t nodes = 0; nodes < nodes_per_level.size(); ++nodes) {
+      callback(std::string("nodes_per_level_") +
+                   std::to_string(nodes + 1) +
+                   (nodes + 1 == nodes_per_level.size() ? "_plus" : ""),
+               nodes_per_level[nodes]);
+    }
+    callback(std::string("tickets_issued"), tickets_issued);
+    callback(std::string("tickets_retired"), tickets_retired);
+    callback(std::string("books_with_orders"), books_with_orders);
+    callback(std::string("max_nodes_per_book"), max_nodes_per_book);
+    callback(std::string("max_orders_per_book"), max_orders_per_book);
+    callback(std::string("max_levels_per_book"), max_levels_per_book);
+    callback(std::string("max_span_ticks"), max_span_ticks);
+    callback(std::string("sum_span_ticks"), sum_span_ticks);
+    callback(std::string("busiest_book"), busiest_book);
+  }
+};
+
+// What a policy with the counters off keeps in place of rt16_stats: nothing.
+struct rt16_no_stats {};
 
 // The order book. The file's header comment says how orders are stored.
 template <rt16_policy Policy = rt16_default_policy>
@@ -313,6 +590,10 @@ class rt16_engine {
     requires std::invocable<Fill&, u32, owner_id, u32, u32, u32>
   result add(u32 instrument, side book_side, u32 price, u32 qty, owner_id owner,
              Fill&& fill, time_in_force tif = time_in_force::rest) noexcept {
+    if constexpr (collect_stats) {
+      ++(tif == time_in_force::rest ? stats_.requests_add
+                                    : stats_.requests_ioc);
+    }
     return add_impl(instrument, book_side, price, qty, owner, fill, tif,
                     handle{});
   }
@@ -326,7 +607,13 @@ class rt16_engine {
   // gained the live check (whole run, results/gen_local: 100.3G instructions
   // without the forced inline, 94.5G with it).
   [[gnu::always_inline]] bool cancel(handle order_handle) noexcept {
+    if constexpr (collect_stats) {
+      ++stats_.requests_cancel;
+    }
     if (!tickets_.is_live(order_handle)) [[unlikely]] {
+      if constexpr (collect_stats) {
+        ++stats_.requests_stale;
+      }
       return false;
     }
     // Tidy up first: it can move orders, so look this one up only afterwards.
@@ -360,7 +647,13 @@ class rt16_engine {
                Fill&& fill) noexcept {
     assert(new_price < levels_per_book);
     assert(new_qty >= 1);
+    if constexpr (collect_stats) {
+      ++stats_.requests_amend;
+    }
     if (!tickets_.is_live(order_handle)) [[unlikely]] {
+      if constexpr (collect_stats) {
+        ++stats_.requests_stale;
+      }
       return result{handle{}, 0, 0, false, true};
     }
     // Tidy up first: it can move orders, so look this one up only afterwards.
@@ -388,9 +681,15 @@ class rt16_engine {
     }
     if (new_price == current_price) {
       if (new_qty == current_qty) {
+        if constexpr (collect_stats) {
+          ++stats_.amend_unchanged;
+        }
         return result{order_handle, 0, new_qty};
       }
       if (new_qty < current_qty) {
+        if constexpr (collect_stats) {
+          ++stats_.amend_shrunk_in_place;
+        }
         const u32 diff = current_qty - new_qty;
         level_entry& level = levels_[node.level];
         level.total -= diff;
@@ -413,8 +712,18 @@ class rt16_engine {
     }
     const owner_id owner = id_row(node_idx)[tag].owner;
     cancel_located(node_idx, tag);
-    return add_impl(instrument, book_side, new_price, new_qty, owner, fill,
-                    time_in_force::rest, order_handle);
+    if constexpr (collect_stats) {
+      const result readded = add_impl(instrument, book_side, new_price, new_qty,
+                                      owner, fill, time_in_force::rest,
+                                      order_handle);
+      ++(readded.rejected     ? stats_.amend_rejected
+         : readded.filled != 0 ? stats_.amend_crossed
+                               : stats_.amend_requeued);
+      return readded;
+    } else {
+      return add_impl(instrument, book_side, new_price, new_qty, owner, fill,
+                      time_in_force::rest, order_handle);
+    }
   }
 
   // Applies block[0..block_size) strictly in order, each request as add(),
@@ -447,6 +756,15 @@ class rt16_engine {
              std::invocable<Done&, std::size_t, const result&>
   void process(Block&& block, Fill&& fill, Done&& done) noexcept {
     const std::size_t block_size = std::ranges::size(block);
+    if constexpr (collect_stats) {
+      if (block_size != 0) {
+        ++stats_.blocks_by_size[block_size == 1   ? 0
+                                : block_size <= 4 ? 1
+                                : block_size <= 8 ? 2
+                                : block_size <= 32 ? 3
+                                                   : 4];
+      }
+    }
     const auto first = std::ranges::begin(block);
     const auto apply = [&](std::size_t req_index) noexcept {
       const request& req = first[static_cast<std::ptrdiff_t>(req_index)];
@@ -573,6 +891,86 @@ class rt16_engine {
            (fresh_ * slots_per_node * sizeof(row_entry)) + tickets_.bytes();
   }
 
+  static constexpr bool collect_stats = Policy::collect_stats;
+
+  // The running counts. All zero unless Policy::collect_stats is true.
+  [[nodiscard]] const rt16_stats& stats() const noexcept {
+    if constexpr (collect_stats) {
+      return stats_;
+    } else {
+      static const rt16_stats none{};
+      return none;
+    }
+  }
+  // Zeroes the counts.
+  void reset_stats() noexcept {
+    if constexpr (collect_stats) {
+      stats_ = rt16_stats{};
+    }
+  }
+
+  // Counts what the books hold now by walking every level. Slow (it reads
+  // every node), so call it between runs, never on the request path. It does
+  // not depend on Policy::collect_stats and adds nothing to the other
+  // functions.
+  [[nodiscard, gnu::cold, gnu::noinline]] rt16_census census() const noexcept {
+    rt16_census out;
+    out.tickets_issued = tickets_.issued();
+    out.tickets_retired = tickets_.retired();
+    const u32 book_count = instrument_count_ * 2;
+    for (u32 book = 0; book < book_count; ++book) {
+      std::uint64_t book_nodes = 0;
+      std::uint64_t book_orders = 0;
+      std::uint64_t book_levels = 0;
+      u32 best_ladder = nil;
+      u32 worst_ladder = 0;
+      for (u32 ladder = 0; ladder < levels_per_book; ++ladder) {
+        const level_entry& level =
+            levels_[static_cast<std::size_t>(book) * levels_per_book + ladder];
+        if (level.head == nil) {
+          continue;
+        }
+        ++book_levels;
+        if (best_ladder == nil) {
+          best_ladder = ladder;
+        }
+        worst_ladder = ladder;
+        std::size_t nodes_in_level = 0;
+        for (u32 node_idx = level.head; node_idx != nil;
+             node_idx = nodes_[node_idx].next) {
+          const node_type& node = nodes_[node_idx];
+          ++nodes_in_level;
+          book_orders += node.count;
+          if (node.wide) {
+            ++out.wide_nodes;
+            continue;
+          }
+          const auto position = position_of(node);
+          ++out.node_fill[static_cast<std::size_t>(position)][node.count - 1U];
+        }
+        book_nodes += nodes_in_level;
+        ++out.nodes_per_level[std::min<std::size_t>(nodes_in_level, 9) - 1];
+      }
+      out.live_nodes += book_nodes;
+      out.live_orders += book_orders;
+      out.levels_with_orders += book_levels;
+      if (book_levels == 0) {
+        continue;
+      }
+      ++out.books_with_orders;
+      out.max_nodes_per_book = std::max(out.max_nodes_per_book, book_nodes);
+      out.max_levels_per_book = std::max(out.max_levels_per_book, book_levels);
+      if (book_orders > out.max_orders_per_book) {
+        out.max_orders_per_book = book_orders;
+        out.busiest_book = book;
+      }
+      const std::uint64_t span = worst_ladder - best_ladder;
+      out.max_span_ticks = std::max(out.max_span_ticks, span);
+      out.sum_span_ticks += span;
+    }
+    return out;
+  }
+
  private:
   static constexpr u32 tag_bits =
       static_cast<u32>(std::countr_zero(slots_per_node));
@@ -604,6 +1002,9 @@ class rt16_engine {
       static_cast<u32>(slots_per_node) / 2;
 
   static constexpr std::size_t cache_line_bytes = 64;
+
+  // Why a neighbour refused a fold (merge_node), kept only for the counters.
+  enum class refusal : u8 { none, no_neighbour, wide, too_full, overflow };
 
   // A node: up to 16 orders at one price, in exactly one cache line, so the
   // totals, tags and counts of a run of orders arrive together in one read.
@@ -818,6 +1219,29 @@ class rt16_engine {
   // Places in the waiting list for tidy-ups (see pend_).
   static constexpr u32 ring_size = merge_delay;
 
+  // Where `node` sits in its level's list (counters and census only).
+  [[nodiscard]] static rt16_node_position position_of(
+      const node_type& node) noexcept {
+    if (node.prev == nil) {
+      return node.next == nil ? rt16_node_position::only
+                              : rt16_node_position::head;
+    }
+    return node.next == nil ? rt16_node_position::tail
+                            : rt16_node_position::middle;
+  }
+
+  // Adds one to a refusal counter (counters only).
+  static void count_refusal(rt16_stats::refusals& counts,
+                            refusal reason) noexcept {
+    switch (reason) {
+      case refusal::no_neighbour: ++counts.no_neighbour; break;
+      case refusal::wide: ++counts.wide; break;
+      case refusal::too_full: ++counts.too_full; break;
+      case refusal::overflow: ++counts.overflow; break;
+      case refusal::none: break;
+    }
+  }
+
   // One price level: its first and last node, and the lots resting there.
   //
   // The problem. A new order joins the back of its level. To tell whether it
@@ -954,11 +1378,20 @@ class rt16_engine {
   // When there is nothing to do. By the time its turn comes, the node may
   // have emptied completely, filled up again, or become a single large
   // order. Then it is left as it is.
+  //
+  // How the counters see it (collect_stats). The list holds node numbers, and
+  // a freed node's number can be handed to a new node before its turn comes.
+  // The check is made on whatever node holds that number now: if it is at half
+  // or less and not wide, it is tidied like any other, and counts as folded or
+  // failed. Only a node that is empty, wide, or above half counts as skipped.
   void merge_waiting_node() noexcept {
     const u32 slot = pend_cursor_ & (ring_size - 1);
     const u32 due = pend_[slot];
     pend_[slot] = nil;
     if (due != nil) {
+      if constexpr (collect_stats) {
+        ++stats_.merges_due;
+      }
       node_type& due_node = nodes_[due];
       // The node went on the list when a cancel left it half full. By now
       // further cancels may have emptied it more, so the test is "at most
@@ -967,6 +1400,14 @@ class rt16_engine {
       if (due_node.count != 0 && !due_node.wide &&
           due_node.count <= merge_trigger_half) {
         merge_node(due, due_node, levels_[due_node.level]);
+      } else if constexpr (collect_stats) {
+        // A freed node has count 0 and a stale wide flag: it is "other", as
+        // is a node that is now wide.
+        if (due_node.count == 0 || due_node.wide) {
+          ++stats_.skipped_other;
+        } else {
+          ++stats_.skipped_refilled;
+        }
       }
     }
   }
@@ -983,9 +1424,15 @@ class rt16_engine {
       const u32 node_idx = free_head_;
       free_head_ = nodes_[node_idx].next;
       --free_count_;
+      if constexpr (collect_stats) {
+        ++stats_.node_from_free_list;
+      }
       return node_idx;
     }
     assert(fresh_ < node_capacity);
+    if constexpr (collect_stats) {
+      ++stats_.node_from_fresh;
+    }
     return static_cast<u32>(fresh_++);
   }
 
@@ -993,6 +1440,9 @@ class rt16_engine {
   // level's first and last node, clears the level's occupancy bit if the level
   // is now empty, and fixes the tail cache if the last node went.
   void drop_node(u32 idx, node_type& node, level_entry& level) noexcept {
+    if constexpr (collect_stats) {
+      ++stats_.nodes_freed_at[static_cast<std::size_t>(position_of(node))];
+    }
     if (node.prev != nil) {
       nodes_[node.prev].next = node.next;
     } else {
@@ -1057,18 +1507,46 @@ class rt16_engine {
     // Check for room before changing anything, so a refusal leaves no trace.
     // (Handing out a ticket may retire used-up ones; that is not live state.)
     if (!fits_tail && !can_add_node()) [[unlikely]] {
+      if constexpr (collect_stats) {
+        ++stats_.requests_rejected_no_node;
+      }
       return {handle{}, false};
     }
     u32 ticket = ticket_table_type::ticket_of(reuse);
     u32 gen = ticket_table_type::gen_of(reuse);
     if (reuse == handle{}) {
       if (!tickets_.alloc(ticket, gen)) [[unlikely]] {
+        if constexpr (collect_stats) {
+          ++stats_.requests_rejected_no_ticket;
+        }
         return {handle{}, false};
       }
     }
 
     level.total += qty;
     total_lots_ += qty;
+    if constexpr (collect_stats) {
+      // Why a new node was needed, in order: the order is too big for a shared
+      // node; the level is empty; the last node is wide; the last node has no
+      // free slot; or the totals would pass 65,535.
+      if (fits_tail) {
+        ++stats_.add_joined_tail;
+      } else if (qty > max_node_total) {
+        ++stats_.add_wide_order;
+      } else if (node_idx == nil) {
+        ++stats_.add_new_level;
+      } else if (nodes_[node_idx].wide) {
+        // Read from the node itself: the level's cache is refilled from a
+        // wide node's first total when the node after it is dropped, so it is
+        // not always 0 for a wide tail.
+        ++stats_.add_new_node_tail_wide;
+      } else if (count == slots_per_node) {
+        ++stats_.add_new_node_tail_full;
+      } else {
+        ++stats_.add_new_node_totals_overflow;
+      }
+      stats_.levels_created += static_cast<u64>(node_idx == nil);
+    }
     if (fits_tail) {
       node_type& node = nodes_[node_idx];
       const u32 tag = static_cast<u32>(std::countr_zero(free_tags));
@@ -1125,6 +1603,9 @@ class rt16_engine {
       level.total -= qty;
       total_lots_ -= qty;
       drop_node(node_idx, node, level);
+      if constexpr (collect_stats) {
+        stats_.levels_emptied_by_cancel += static_cast<u64>(level.head == nil);
+      }
       ++pend_cursor_;
       return;
     }
@@ -1151,6 +1632,9 @@ class rt16_engine {
 
     if (count == 1) {
       drop_node(node_idx, node, level);
+      if constexpr (collect_stats) {
+        stats_.levels_emptied_by_cancel += static_cast<u64>(level.head == nil);
+      }
       ++pend_cursor_;
       return;
     }
@@ -1164,6 +1648,9 @@ class rt16_engine {
     // from now. The trigger stays a branch: branch-free forms were measured
     // and rejected.
     if (node.count == merge_trigger_half) {
+      if constexpr (collect_stats) {
+        ++stats_.merge_triggers[static_cast<std::size_t>(position_of(node))];
+      }
       if (node.next != nil) {
         _mm_prefetch(reinterpret_cast<const char*>(&nodes_[node.next]),
                      _MM_HINT_T0);
@@ -1206,6 +1693,8 @@ class rt16_engine {
     const u32 count_moving = node.count;
     const u32 last_moving = node.last_total();
     const u32 prev_idx = node.prev;
+    // Why the node before refused (counters only).
+    [[maybe_unused]] refusal before_refusal = refusal::none;
     if (prev_idx != nil && !nodes_[prev_idx].wide) {
       node_type& prev_node = nodes_[prev_idx];
       const u32 count_prev = prev_node.count;
@@ -1225,9 +1714,23 @@ class rt16_engine {
                                 pack_location(prev_idx, new_tag));
         }
         prev_node.count = static_cast<u8>(count_prev + count_moving);
+        if constexpr (collect_stats) {
+          // Before drop_node, which reuses the node's links.
+          ++stats_.folded_before;
+          ++stats_.due_folded_at[static_cast<std::size_t>(position_of(node))];
+          stats_.orders_moved_in_folds += count_moving;
+        }
         drop_node(node_idx, node, level);
         return;
       }
+      if constexpr (collect_stats) {
+        before_refusal = count_prev + count_moving > slots_per_node
+                             ? refusal::too_full
+                             : refusal::overflow;
+      }
+    } else if constexpr (collect_stats) {
+      before_refusal =
+          prev_idx == nil ? refusal::no_neighbour : refusal::wide;
     }
     const u32 next_idx = node.next;
     if (next_idx != nil && !nodes_[next_idx].wide) {
@@ -1260,9 +1763,32 @@ class rt16_engine {
           level.cache = pack_tail_cache(next_node.last_total(),
                                         next_node.free_tags);
         }
+        if constexpr (collect_stats) {
+          ++stats_.folded_after;
+          ++stats_.due_folded_at[static_cast<std::size_t>(position_of(node))];
+          stats_.orders_moved_in_folds += count_moving;
+        }
         drop_node(node_idx, node, level);
+      } else if constexpr (collect_stats) {
+        record_merge_failure(
+            node, before_refusal,
+            count_next + count_moving > slots_per_node ? refusal::too_full
+                                                       : refusal::overflow);
       }
+    } else if constexpr (collect_stats) {
+      record_merge_failure(node, before_refusal,
+                           next_idx == nil ? refusal::no_neighbour
+                                           : refusal::wide);
     }
+  }
+
+  // A due node found no room on either side (counters only).
+  void record_merge_failure(const node_type& node, refusal before_reason,
+                            refusal after_reason) noexcept {
+    ++stats_.failed;
+    ++stats_.due_failed_at[static_cast<std::size_t>(position_of(node))];
+    count_refusal(stats_.failed_before, before_reason);
+    count_refusal(stats_.failed_after, after_reason);
   }
 
   // Trades up to `qty` lots against `book`, best price first and oldest
@@ -1280,6 +1806,10 @@ class rt16_engine {
     const side book_side = layout::side_of(book);
     const u32 book_base = layout::book_base(book);
     u32 remaining = qty;
+    [[maybe_unused]] u32 nodes_read = 0;       // counters only
+    [[maybe_unused]] u32 orders_traded = 0;    // counters only
+    [[maybe_unused]] u32 levels_visited = 0;   // counters only
+    [[maybe_unused]] u32 last_level = nil;     // counters only
     while (remaining != 0) {
       const u32 best_level = occ_.best_level(book);
       if (best_level == nil || (best_level - book_base) > limit_ladder) {
@@ -1289,8 +1819,18 @@ class rt16_engine {
       level_entry& level = levels_[best_level];
       const u32 node_idx = level.head;
       node_type& node = nodes_[node_idx];
+      if constexpr (collect_stats) {
+        ++nodes_read;
+        if (best_level != last_level) {
+          ++levels_visited;
+          last_level = best_level;
+        }
+      }
       if (node.wide) [[unlikely]] {
         // A wide node holds one order, so trade against it directly.
+        if constexpr (collect_stats) {
+          ++orders_traded;
+        }
         const auto ids = id_row(node_idx);
         const u32 order_qty = node.wide_qty();
         const u32 taken = remaining < order_qty ? remaining : order_qty;
@@ -1301,6 +1841,9 @@ class rt16_engine {
         if (taken == order_qty) {
           release_filled(ids[0]);
           drop_node(node_idx, node, level);
+          if constexpr (collect_stats) {
+            stats_.levels_emptied_by_match += static_cast<u64>(level.head == nil);
+          }
         } else {
           // Stays wide even though what is left fits 16 bits.
           node.set_wide_qty(order_qty - taken);
@@ -1322,10 +1865,16 @@ class rt16_engine {
           release_filled(ids[node.tags[slot]]);
           prev = running_total;
         }
+        if constexpr (collect_stats) {
+          orders_traded += count;
+        }
         remaining -= total;
         level.total -= total;
         total_lots_ -= total;
         drop_node(node_idx, node, level);
+        if constexpr (collect_stats) {
+          stats_.levels_emptied_by_match += static_cast<u64>(level.head == nil);
+        }
       } else {
         // The trade stops inside this node: whole_slots orders fill whole,
         // then one order fills in part.
@@ -1341,6 +1890,9 @@ class rt16_engine {
           prev = running_total;
         }
         const u32 partial_qty = remaining - prev;
+        if constexpr (collect_stats) {
+          orders_traded += whole_slots + static_cast<u32>(partial_qty != 0);
+        }
         if (partial_qty != 0) {
           const u32 leaves = (node.totals[whole_slots] - prev) - partial_qty;
           fill(ids[node.tags[whole_slots]].ticket,
@@ -1358,6 +1910,14 @@ class rt16_engine {
         level.total -= remaining;
         total_lots_ -= remaining;
         remaining = 0;
+      }
+    }
+    if constexpr (collect_stats) {
+      if (nodes_read != 0) {
+        ++stats_.matches;
+        ++stats_.match_nodes_read[std::min<u32>(nodes_read, 9) - 1];
+        ++stats_.match_levels_swept[std::min<u32>(levels_visited, 4) - 1];
+        stats_.orders_traded += orders_traded;
       }
     }
     return qty - remaining;
@@ -1413,6 +1973,9 @@ class rt16_engine {
       if (tif == time_in_force::rest && reuse == handle{} &&
           !tickets_.has_fresh() && refuse_for_ticket(best_opp, qty))
           [[unlikely]] {
+        if constexpr (collect_stats) {
+          ++stats_.requests_rejected_no_ticket;
+        }
         return result{handle{}, 0, qty, true};
       }
       filled = match(opp_book, qty, limit, fill);
@@ -1464,6 +2027,12 @@ class rt16_engine {
   // goes up once per cancel (an amend's cancel and re-add counts; an
   // in-place amend does not).
   u32 pend_cursor_ = 0;
+  // Last, and empty when the counters are off, so the engine is the same
+  // size and layout as one without the feature. Written only when
+  // Policy::collect_stats is true.
+  [[no_unique_address]] std::conditional_t<collect_stats, rt16_stats,
+                                           rt16_no_stats>
+      stats_{};
 };
 
 }  // namespace lob

@@ -13,7 +13,15 @@
 // A media driver must already be running on AERON_DIR (scripts/e2e_run.sh
 // starts one on a compact core). Options as lob_bench plus aeron_dir=,
 // term=BYTES (default 256m), verify=1 (check every frame header), mcore=2,
-// pcore=3, ccore=6 (where the clients' conductor threads run).
+// pcore=3, ccore=6 (where the clients' conductor threads run), hist=1 (also
+// write FILE.hist.csv, the whole latency histogram of each run; see lob_bench.cpp).
+//
+// Variants (only=LIST, default rt16blk,classicblk; engines take turns in the
+// order listed): rt16blk, classicblk, and
+// noop, which drains the same blocks through the same stream but keeps no book:
+// it only reads each request and stamps its completion. Whatever latency noop
+// shows is Aeron, the producer and the machine; the engines' extra over noop is
+// the book code.
 //
 // Frame layout: payload 32 bytes, so every frame is 32 header + 32 payload = 64
 // bytes (32-byte frame alignment) and block payloads sit at offset + 32 with
@@ -45,6 +53,7 @@
 #include <cstring>
 #include <memory>
 #include <span>
+#include <type_traits>
 
 #include "lob_bench.cpp"
 
@@ -71,6 +80,11 @@ struct Shared {
   // errno of mlockall in each process; 0 = locked. Set before ready/timing.
   int mlockMatcher, mlockProducer;
   u64 matcherHugeKb;  // AnonHugePages of the matcher after setup
+  // Completion stamps that came out before their frame's arrival tick (the
+  // CPU read the clock a few ticks ahead of the frame, or the two cores' TSCs
+  // differ a little). Each is recorded as 0 ticks and counted here; the worst
+  // one says how far ahead of arrival the clock was read, in ticks.
+  u64 clampedSamples, worstNegativeTicks;
 };
 struct Params {
   std::string dir = "/dev/shm/aeron-e2e";
@@ -89,9 +103,9 @@ static void pin(int cpu) {
   }
 }
 static u64 minflt() {
-  rusage r;
-  getrusage(RUSAGE_THREAD, &r);
-  return (u64)r.ru_minflt;
+  rusage usage;
+  getrusage(RUSAGE_THREAD, &usage);
+  return (u64)usage.ru_minflt;
 }
 #define CK(x)                                                     \
   do {                                                            \
@@ -105,9 +119,9 @@ static u64 minflt() {
 // per process), so no first-touch fault lands inside a timed message. The
 // driver already pre-touched the file's pages.
 static void populate_logs(bool write) {
-  std::ifstream f("/proc/self/maps");
+  std::ifstream maps("/proc/self/maps");
   std::string line;
-  while (std::getline(f, line)) {
+  while (std::getline(maps, line)) {
     if (line.size() < 9 || line.find(".logbuffer") == std::string::npos)
       continue;
     unsigned long a, b;
@@ -170,7 +184,7 @@ struct MatchState {
   u64* ticks;
   u8* types;
   Shared* sh;
-  size_t k = 0;  // messages processed
+  size_t done_count = 0;  // messages processed
   bool verify;
 };
 
@@ -190,34 +204,64 @@ static void on_block(void* cd, const uint8_t* buf, size_t len, int32_t,
     return;
   }
   if (s.verify)
-    for (size_t j = 0; j < cnt; ++j) {
-      const uint8_t* f = buf + j * kFrame;
-      if (*(const int32_t*)f != (int32_t)kFrame || *(const uint16_t*)(f + 6) != 1)
+    for (size_t frame_index = 0; frame_index < cnt; ++frame_index) {
+      const uint8_t* frame = buf + frame_index * kFrame;
+      if (*(const int32_t*)frame != (int32_t)kFrame ||
+          *(const uint16_t*)(frame + 6) != 1)
         ++sh.badFrames;
     }
   ++sh.blocks;
   if (cnt > sh.maxBlock) sh.maxBlock = cnt;
   B& b = *s.b;
-  u64* ticks = s.ticks + s.k;
-  u8* types = s.types + s.k;
+  u64* ticks = s.ticks + s.done_count;
+  u8* types = s.types + s.done_count;
   const uint8_t* pl = buf + kHdr;
+  // Completion minus arrival, in ticks. If the clock was read before the
+  // arrival tick (see Shared::clampedSamples) the unsigned difference would
+  // wrap to about 2^64, so it is counted and recorded as 0.
+  auto stamp = [&](size_t frame_index, u64 now) {
+    const u64 arrival = *(const u64*)(buf + frame_index * kFrame + 24);
+    if (now >= arrival) {
+      ticks[frame_index] = now - arrival;
+    } else {
+      ticks[frame_index] = 0;
+      ++sh.clampedSamples;
+      if (arrival - now > sh.worstNegativeTicks)
+        sh.worstNegativeTicks = arrival - now;
+    }
+  };
+  if constexpr (std::is_same_v<B, NoopBook>) {
+    // No book: read each request (so the read is not optimised away) and stamp
+    // its completion, as the engines' done callback does.
+    for (size_t frame_index = 0; frame_index < cnt; ++frame_index) {
+      const uint8_t* frame = buf + frame_index * kFrame;
+      const auto& request = *(const lob::request*)(frame + kHdr);
+      b.cks += (u64)request.qty + request.price + request.type + request.side;
+      stamp(frame_index, __rdtsc());
+      types[frame_index] = request.type == (u8)lob::request_type::cancel  ? CANCEL
+                           : request.type == (u8)lob::request_type::amend ? AMEND
+                           : request.side == (u8)lob::side::buy           ? MATCH
+                                                                          : ADD;
+    }
+    s.done_count += cnt;
+    return;
+  } else
   b.b.process(
       lob::strided_requests(reinterpret_cast<const std::byte*>(pl), kFrame,
                             cnt),
       [&](u32, u32 owner, u32 qty, u32, u32) {
         b.cks += mix(owner) * (u64)qty;
       },
-      [&](size_t j, const auto&) {
-        const u64 now = __rdtsc();
-        const uint8_t* f = buf + j * kFrame;
-        ticks[j] = now - *(const u64*)(f + 24);
-        const auto& r = *(const lob::request*)(f + kHdr);
-        types[j] = r.type == (u8)lob::request_type::cancel  ? CANCEL
-                   : r.type == (u8)lob::request_type::amend ? AMEND
-                   : r.side == (u8)B::Book::side::buy       ? MATCH
-                                                            : ADD;
+      [&](size_t frame_index, const auto&) {
+        stamp(frame_index, __rdtsc());
+        const uint8_t* frame = buf + frame_index * kFrame;
+        const auto& request = *(const lob::request*)(frame + kHdr);
+        types[frame_index] = request.type == (u8)lob::request_type::cancel  ? CANCEL
+                             : request.type == (u8)lob::request_type::amend ? AMEND
+                             : request.side == (u8)B::Book::side::buy       ? MATCH
+                                                                            : ADD;
       });
-  s.k += cnt;
+  s.done_count += cnt;
 }
 
 template <class B>
@@ -255,10 +299,10 @@ static void matcher_main(const Workload& w, Variant& v, Shared* sh, u64* ticks,
   MatchState<B> st{&b, ticks, types, sh, 0, P.verify};
   sh->matcherReady.store(1, std::memory_order_release);
   const u64 f0 = minflt();
-  while (st.k < nTimed) {
-    long r = aeron_subscription_block_poll(sub, on_block<B>, &st,
-                                           kBlockFrames * kFrame);
-    if (r < 0) {
+  while (st.done_count < nTimed) {
+    long polled = aeron_subscription_block_poll(sub, on_block<B>, &st,
+                                                kBlockFrames * kFrame);
+    if (polled < 0) {
       fprintf(stderr, "block_poll: %s\n", aeron_errmsg());
       _exit(2);
     }
@@ -266,8 +310,10 @@ static void matcher_main(const Workload& w, Variant& v, Shared* sh, u64* ticks,
   }
   sh->matcherFaults = minflt() - f0;
   keep(b.cks);
-  sh->processed = st.k;
-  sh->ok = b.cks == w.refCks && b.lots() == w.refLots;
+  sh->processed = st.done_count;
+  // noop keeps no book, so it has nothing to check against the reference.
+  sh->ok = std::is_same_v<B, NoopBook> ||
+           (b.cks == w.refCks && b.lots() == w.refLots);
   sh->matcherDone.store(1, std::memory_order_release);
   while (!sh->producerDone.load(std::memory_order_acquire)) {
   }
@@ -305,28 +351,28 @@ static void producer_main(const Pay* pay, size_t nTimed, double nsPerTick,
   _mm_lfence();
   const u64 t0 = __rdtsc();
   _mm_lfence();
-  for (size_t k = 0; k < nTimed; ++k) {
-    const u64 arr = t0 + (k / N) * (u64)N * period;
+  for (size_t index = 0; index < nTimed; ++index) {
+    const u64 arr = t0 + (index / N) * (u64)N * period;
     while (__rdtsc() < arr) {
     }
     aeron_buffer_claim_t c;
-    int64_t r;
+    int64_t claim_result;
     bool counted = false;
-    while ((r = aeron_exclusive_publication_try_claim(pub, kHdr, &c)) < 0) {
-      if (r == AERON_PUBLICATION_BACK_PRESSURED) {
+    while ((claim_result = aeron_exclusive_publication_try_claim(pub, kHdr, &c)) < 0) {
+      if (claim_result == AERON_PUBLICATION_BACK_PRESSURED) {
         if (!counted) ++bp;
         counted = true;
-      } else if (r == AERON_PUBLICATION_ADMIN_ACTION) {
+      } else if (claim_result == AERON_PUBLICATION_ADMIN_ACTION) {
         ++admin;
-      } else if (r == AERON_PUBLICATION_NOT_CONNECTED) {
+      } else if (claim_result == AERON_PUBLICATION_NOT_CONNECTED) {
         ++notc;
       } else {
-        fprintf(stderr, "try_claim: %lld\n", (long long)r);
+        fprintf(stderr, "try_claim: %lld\n", (long long)claim_result);
         sh->failed.store(1);
         _exit(2);
       }
     }
-    memcpy(c.data, &pay[k], 32);
+    memcpy(c.data, &pay[index], 32);
     memcpy(c.frame_header + 24, &arr, 8);
     aeron_buffer_claim_commit(&c);
   }
@@ -353,15 +399,19 @@ struct Eng {
 };
 
 // The same requests RT16BlkT::prepare builds.
+// noop has no book of its own: its requests are shaped for the rt16 book.
 template <class B>
-static void build_blk(Eng& e, const Workload& w) {
-  size_t n = w.msgs.size() - w.timedFrom;
-  e.pay.resize(n);
-  const u64* h = e.v.hnd.data();
-  const u32* hb = e.v.hbook.data();
-  for (size_t k = 0; k < n; ++k)
-    e.pay[k] = to_request<typename B::Book>(
-        w.msgs[w.timedFrom + k], h[w.timedFrom + k], hb[w.timedFrom + k]);
+static void build_blk(Eng& engine, const Workload& w) {
+  using RequestBook = typename std::conditional_t<std::is_same_v<B, NoopBook>,
+                                                  RT16BlkT, B>::Book;
+  const size_t timed_count = w.msgs.size() - w.timedFrom;
+  engine.pay.resize(timed_count);
+  const u64* handles = engine.v.hnd.data();
+  const u32* books = engine.v.hbook.data();
+  for (size_t index = 0; index < timed_count; ++index)
+    engine.pay[index] = to_request<RequestBook>(
+        w.msgs[w.timedFrom + index], handles[w.timedFrom + index],
+        books[w.timedFrom + index]);
 }
 
 struct Res {
@@ -372,6 +422,7 @@ struct Res {
   u64 maxBlock = 0, bp = 0, admin = 0, pads = 0, bad = 0, blocks = 0;
   u64 mf = 0, pf = 0, matcherHugeKb = 0;
   int mlockMatcher = 0, mlockProducer = 0;
+  u64 clamped = 0, worstNegative = 0;
   bool fail = false;
 };
 
@@ -380,7 +431,7 @@ int main(int argc, char** argv) {
   u32 perBook = 10000;
   size_t timed = 2000000;
   const char* csvName = "e2e.csv";
-  std::string only = "rt16blk,classicblk";
+  std::string only = "rt16blk,classicblk";  // noop too, by name
   double churn = 2.0, amendFrac = 0;
   u64 seedOff = 0;  // seed=N: a different workload draw; 0 = the historical one
   std::vector<double> loadRates;
@@ -392,10 +443,10 @@ int main(int argc, char** argv) {
     std::vector<T> out;
     size_t i = 0;
     while (i <= s.size()) {
-      size_t j = s.find(',', i);
-      out.push_back(one(s.substr(i, j == std::string::npos ? j : j - i)));
-      if (j == std::string::npos) break;
-      i = j + 1;
+      size_t comma = s.find(',', i);
+      out.push_back(one(s.substr(i, comma == std::string::npos ? comma : comma - i)));
+      if (comma == std::string::npos) break;
+      i = comma + 1;
     }
     return out;
   };
@@ -422,6 +473,7 @@ int main(int argc, char** argv) {
     else if (a.rfind("only=", 0) == 0) only = a.substr(5);
     else if (a.rfind("aeron_dir=", 0) == 0) P.dir = a.substr(10);
     else if (a.rfind("term=", 0) == 0) P.term = a.substr(5);
+    else if (a.rfind("hist=", 0) == 0) g_hist = atoi(a.c_str() + 5) != 0;
     else if (a.rfind("verify=", 0) == 0) P.verify = atoi(a.c_str() + 7) != 0;
     else if (a.rfind("mcore=", 0) == 0) P.mcore = atoi(a.c_str() + 6);
     else if (a.rfind("pcore=", 0) == 0) P.pcore = atoi(a.c_str() + 6);
@@ -469,7 +521,17 @@ int main(int argc, char** argv) {
           "cancel_p999,cancel_max,match_p50,match_p99,match_p999,match_max,"
           "max_block,backpressure,admin_action,pad_blocks,bad_frames,"
           "matcher_minflt,producer_minflt,amend_p50,amend_p99,amend_p999,"
-          "amend_max,mlockall_matcher,mlockall_producer\n");
+          "amend_max,mlockall_matcher,mlockall_producer,turn,clamped,worst_negative_ticks\n");
+  FILE* hcsv = nullptr;
+  if (g_hist) {
+    hcsv = fopen((std::string(csvName) + ".hist.csv").c_str(), "w");
+    if (!hcsv) {
+      perror("hist csv");
+      return 1;
+    }
+    fputs(kHistHeader, hcsv);
+  }
+  bool anyRunFailed = false;
   const char* mixName[4] = {"1-lots", "small", "large", "mixed"};
   int stream = 1000 + (int)(getpid() % 20000) * 10;
   for (u32 nb : books)
@@ -478,25 +540,31 @@ int main(int argc, char** argv) {
             amendFrac};
       Workload w = generate(c);
       std::vector<std::unique_ptr<Eng>> engs;
-      auto want = [&](const char* nm) {
-        return ("," + only + ",").find("," + std::string(nm) + ",") !=
-               std::string::npos;
+      // One engine per name in only=, in the order given: that order is the
+      // order the engines take turns inside each (rate, burst), so a driver
+      // script can rotate it from pass to pass.
+      auto add_engine = [&](auto tag) {
+        using Variant_t = typename decltype(tag)::type;
+        auto engine = std::make_unique<Eng>();
+        bind<Variant_t>(engine->v);
+        engine->matcher = matcher_main<Variant_t>;
+        engine->v.rec(w);
+        build_blk<Variant_t>(*engine, w);
+        engs.push_back(std::move(engine));
       };
-      if (want("rt16blk")) {
-        auto e = std::make_unique<Eng>();
-        bind<RT16BlkT>(e->v);
-        e->matcher = matcher_main<RT16BlkT>;
-        e->v.rec(w);
-        build_blk<RT16BlkT>(*e, w);
-        engs.push_back(std::move(e));
-      }
-      if (want("classicblk")) {
-        auto e = std::make_unique<Eng>();
-        bind<ClassicBlkT>(e->v);
-        e->matcher = matcher_main<ClassicBlkT>;
-        e->v.rec(w);
-        build_blk<ClassicBlkT>(*e, w);
-        engs.push_back(std::move(e));
+      for (size_t from = 0; from <= only.size();) {
+        size_t comma = only.find(',', from);
+        const std::string name = only.substr(
+            from, comma == std::string::npos ? std::string::npos : comma - from);
+        if (name == "noop") add_engine(std::type_identity<NoopBook>{});
+        else if (name == "rt16blk") add_engine(std::type_identity<RT16BlkT>{});
+        else if (name == "classicblk") add_engine(std::type_identity<ClassicBlkT>{});
+        else if (!name.empty()) {
+          fprintf(stderr, "unknown variant %s in only=\n", name.c_str());
+          return 1;
+        }
+        if (comma == std::string::npos) break;
+        from = comma + 1;
       }
       if (engs.empty()) {
         fprintf(stderr, "no variant matches only=%s\n", only.c_str());
@@ -506,8 +574,8 @@ int main(int argc, char** argv) {
       // Interleave engines inside each (rate, burst).
       for (double rate : loadRates)
         for (u32 burst : bursts)
-          for (auto& ep : engs) {
-            Eng& e = *ep;
+          for (size_t turn = 0; turn < engs.size(); ++turn) {  // turn: position in the group
+            Eng& engine = *engs[turn];
             memset((void*)sh, 0, sizeof *sh);
             memset(ticks, 0, timed * 8);
             memset(types, 0, timed);
@@ -516,12 +584,12 @@ int main(int argc, char** argv) {
             const int st = ++stream;
             pid_t mp = fork();
             if (mp == 0) {
-              e.matcher(w, e.v, sh, ticks, types, P, st);
+              engine.matcher(w, engine.v, sh, ticks, types, P, st);
               _exit(0);
             }
             pid_t pp = fork();
             if (pp == 0) {
-              producer_main(e.pay.data(), timed, nsPerTick, rate, burst, sh, P,
+              producer_main(engine.pay.data(), timed, nsPerTick, rate, burst, sh, P,
                             st);
               _exit(0);
             }
@@ -531,8 +599,8 @@ int main(int argc, char** argv) {
             bool bad = false;
             while (live > 0) {
               int status;
-              pid_t r = waitpid(-1, &status, WNOHANG);
-              if (r > 0) {
+              pid_t reaped = waitpid(-1, &status, WNOHANG);
+              if (reaped > 0) {
                 --live;
                 if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
                   bad = true;
@@ -549,17 +617,32 @@ int main(int argc, char** argv) {
             }
             Res R;
             R.fail = bad;
-            R.ok = !bad && sh->ok && e.v.ok && sh->processed == timed &&
+            R.ok = !bad && sh->ok && engine.v.ok && sh->processed == timed &&
                    sh->badFrames == 0;
             R.n = (size_t)sh->processed;
+            if (!R.ok) anyRunFailed = true;
             std::vector<u64> all, addL, cxlL, matL, amdL;
-            for (size_t k = 0; k < (bad ? 0 : timed); ++k) {
-              all.push_back(ticks[k]);
-              (types[k] == ADD      ? addL
-               : types[k] == CANCEL ? cxlL
-               : types[k] == AMEND  ? amdL
-                                    : matL)
-                  .push_back(ticks[k]);
+            for (size_t index = 0; index < (bad ? 0 : timed); ++index) {
+              all.push_back(ticks[index]);
+              (types[index] == ADD      ? addL
+               : types[index] == CANCEL ? cxlL
+               : types[index] == AMEND  ? amdL
+                                        : matL)
+                  .push_back(ticks[index]);
+            }
+            if (hcsv) {  // before pct_full reorders the samples
+              RunHist hist;
+              hist.type[0].add_ticks(all, nsPerTick);
+              hist.type[1].add_ticks(addL, nsPerTick);
+              hist.type[2].add_ticks(cxlL, nsPerTick);
+              hist.type[3].add_ticks(matL, nsPerTick);
+              hist.type[4].add_ticks(amdL, nsPerTick);
+              char rateText[32], burstText[32];
+              snprintf(rateText, sizeof rateText, "%.0f", rate);
+              snprintf(burstText, sizeof burstText, "%u", burst);
+              if (!bad)
+                write_hist_rows(hcsv, nb, mixName[mixi], engine.v.name, rateText,
+                                burstText, hist);
             }
             R.all = pct_full(all, nsPerTick);
             R.add = pct_full(addL, nsPerTick);
@@ -576,6 +659,8 @@ int main(int argc, char** argv) {
             R.matcherHugeKb = sh->matcherHugeKb;
             R.mlockMatcher = sh->mlockMatcher;
             R.mlockProducer = sh->mlockProducer;
+            R.clamped = sh->clampedSamples;
+            R.worstNegative = sh->worstNegativeTicks;
             char matcherLock[48], producerLock[48];
             lock_status(R.mlockMatcher, matcherLock, sizeof matcherLock);
             lock_status(R.mlockProducer, producerLock, sizeof producerLock);
@@ -584,8 +669,8 @@ int main(int argc, char** argv) {
                    "%10.1f | add p50 %6.1f p99 %8.1f p999 %9.1f | cxl p50 %6.1f "
                    "p99 %8.1f p999 %9.1f | match p50 %6.1f p99 %8.1f p999 %9.1f "
                    "| maxblk %llu backpressure %llu admin %llu pad %llu bad "
-                   "%llu minflt m %llu p %llu | mlockall m %s p %s | matcher AnonHugePages %llu kB\n",
-                   e.v.name, rate, burst, R.n, R.ok ? "OK" : "MISMATCH",
+                   "%llu minflt m %llu p %llu | mlockall m %s p %s | matcher AnonHugePages %llu kB | turn %zu clamped %llu (worst %llu ticks)\n",
+                   engine.v.name, rate, burst, R.n, R.ok ? "OK" : "MISMATCH",
                    R.all.mean, R.all.p50, R.all.p90, R.all.p99, R.all.p999,
                    R.all.p9999, R.all.mx, R.add.p50, R.add.p99, R.add.p999,
                    R.cxl.p50, R.cxl.p99, R.cxl.p999, R.mat.p50, R.mat.p99,
@@ -593,7 +678,8 @@ int main(int argc, char** argv) {
                    (unsigned long long)R.bp, (unsigned long long)R.admin,
                    (unsigned long long)R.pads, (unsigned long long)R.bad,
                    (unsigned long long)R.mf, (unsigned long long)R.pf, matcherLock,
-                   producerLock, (unsigned long long)R.matcherHugeKb);
+                   producerLock, (unsigned long long)R.matcherHugeKb, turn,
+                   (unsigned long long)R.clamped, (unsigned long long)R.worstNegative);
             if (!amdL.empty())
               printf("  %-13s   amend p50 %6.1f p99 %8.1f p999 %9.1f max %10.1f\n",
                      "", R.amd.p50, R.amd.p99, R.amd.p999, R.amd.mx);
@@ -601,8 +687,8 @@ int main(int argc, char** argv) {
                     "%u,%s,%s,aeron,%.0f,%u,%d,%zu,%.2f,%.2f,%.2f,%.2f,%.2f,"
                     "%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,"
                     "%.2f,%.2f,%.2f,%llu,%llu,%llu,%llu,%llu,%llu,%llu,"
-                    "%.2f,%.2f,%.2f,%.2f,%s,%s\n",
-                    nb, mixName[mixi], e.v.name, rate, burst, (int)R.ok, R.n,
+                    "%.2f,%.2f,%.2f,%.2f,%s,%s,%zu,%llu,%llu\n",
+                    nb, mixName[mixi], engine.v.name, rate, burst, (int)R.ok, R.n,
                     R.all.mean, R.all.p50, R.all.p90, R.all.p99, R.all.p999,
                     R.all.p9999, R.all.mx, R.add.p50, R.add.p99, R.add.p999,
                     R.add.mx, R.cxl.p50, R.cxl.p99, R.cxl.p999, R.cxl.mx,
@@ -611,9 +697,14 @@ int main(int argc, char** argv) {
                     (unsigned long long)R.admin, (unsigned long long)R.pads,
                     (unsigned long long)R.bad, (unsigned long long)R.mf,
                     (unsigned long long)R.pf, R.amd.p50, R.amd.p99, R.amd.p999,
-                    R.amd.mx, matcherLock, producerLock);
+                    R.amd.mx, matcherLock, producerLock, turn,
+                    (unsigned long long)R.clamped,
+                    (unsigned long long)R.worstNegative);
           }
     }
   fclose(csv);
-  return 0;
+  if (hcsv) fclose(hcsv);
+  // Non-zero if any run failed or mismatched, so a driver script cannot mistake
+  // a run where every row is ok=0 for a success.
+  return anyRunFailed ? 3 : 0;
 }
