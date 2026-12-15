@@ -44,6 +44,11 @@ the gateway.
 
 - The actual throttle and live-order numbers. Size `node_capacity` for instruments x 2 x price
   levels in use, plus the orders.
+- **A price level's total must stay below 2^32 lots.** The engine keeps it in 32 bits and checks for
+  overflow in debug builds only; in a release build it wraps silently. At 4,095 lots an order, that
+  takes 1,048,833 orders resting at one price, and the default table allows about 4.2 million live
+  orders. Rules 3 and 4 do not rule it out, because rule 4 is per login. Either limit the live orders
+  in an engine to 1,048,832, or have the gateway track the total resting at each price. Not decided.
 
 ## Timing attacks, measured 15 Dec 2026 (`results/timing_attacks_local`)
 

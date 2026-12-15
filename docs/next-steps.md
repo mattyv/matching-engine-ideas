@@ -14,3 +14,40 @@ Smaller known items: add costs 1-2 ns more since the 128-byte id row (try prefet
 line the add writes); prefetch the next free node in `rest_order`; the Aeron p99.9 spike.
 
 - **Before building a gateway**, read `docs/gateway.md`: the rules it must enforce (login and client order ids, maximum order quantity, live-order limit, throttle, what must not reach clients).
+
+## Later experiments
+
+### `rt32`: running totals in 32 bits (added 15 Dec 2026, not built)
+
+**Question:** does a node with 32-bit totals beat `rt16` when most orders are too large for 16 bits?
+
+**Why:** `rt16` totals stop at 65,535 lots per node, and a larger order gets a node of its own. That
+costs nothing on ES (largest order seen: 1,000 lots). In the Coinbase BTC-USD sample, sizes are in
+units of 1e-8 BTC and 95% of orders are too large, so nearly every order would sit alone in a node and
+a sweep would gain nothing from running totals.
+
+**Start when:** a market with such sizes is wanted. First check whether the gateway could use a
+coarser size unit instead, which needs no engine change.
+
+| Layout | Orders per node | Expected cost |
+|---|---|---|
+| 64-byte node (build this first) | 8 | Twice the nodes on a long sweep. ES has 11-17 orders per level near the best price, so usually 2-3 nodes where `rt16` needs 1-2. |
+| 128-byte node | 16 | Two cache lines per node, more memory. |
+
+**How:** one engine, not a copy (Matt, 15 Dec). The width of a total becomes a policy setting, 16 bits
+by default, so `rt16` stays the primary configuration. Orders per node, the largest order that can
+share a node, and the tail cache's fields follow from it. The matching, ticket and price-ladder code is
+shared. The node's vector operations need a 32-bit version of each, in AVX-512 and AVX2; eight 32-bit
+totals fill the same 256-bit register as sixteen 16-bit ones.
+
+**Must hold first:** `rt16` release code is unchanged by the templating (compare the disassembly, time
+any difference), and the fuzz, node and differential checks run on both widths.
+
+**Test:** `rt32` against `rt16` and `classic`, at least 3 interleaved passes, on the ES replay and on
+a BTC-USD replay (only one minute of data so far, so more is needed). Report sweeps by size, time per
+message and memory.
+
+**Keep it if** it beats both on BTC-USD sweeps in every pass. Expect it to lose to `rt16` on ES, in
+which case it is a compile-time choice per market, not a replacement. A 32-bit total can still
+overflow, so either the wide-node path stays or the gateway's maximum order quantity has to rule it
+out.
