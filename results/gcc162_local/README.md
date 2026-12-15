@@ -48,6 +48,18 @@ A stalled run here is one with a p99.9 above 100 us.
 
 At 10M/s the maximum was 0.2 to 0.5 ms. The stalls fall in every pass and in both positions, with no
 page faults and no back-pressure counted. At 10M/s they explain every pass that goes against the
-pattern in the table. Cause not found. Two things differ from 9 Dec and either could be it: the desktop
-was in use, and Aeron is now built by GCC 16.2. To tell them apart, run the same test with Aeron and
-`aeron_e2e` built by `E2E_CXX=g++-16`, interleaved with 16.2, on a quiet desktop.
+pattern in the table. Cause not found; see below.
+
+### Which compiler built Aeron: not the cause
+
+`stalls.sh`, with the music player closed: the same runs with Aeron and `aeron_e2e` built by Ubuntu's
+GCC 16 and by GCC 16.2, 5 passes, order alternated (`stalls_summary.txt`). Stalled at 10M/s: 9 of 60
+and 13 of 60. At 1M/s in bursts of 1000: 12 of 20 and 10 of 20. Both engines stall.
+
+### The code: no sign that it is the cause
+
+`stalls_old_new/`: the 10 Dec code (2d7f4c0) against this one, both with the GCC 16 build of Aeron, 5
+passes, at 10M/s only. Runs with a maximum above 150 us: 1 of 60 with the old code, 2 of 60 with
+the new. The stalls had nearly gone, minutes after the test above. Either the 1M/s runs, left out here,
+set them up, or something else on the machine had stopped. A run that separates the two was still going
+when this was written.

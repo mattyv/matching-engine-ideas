@@ -1,0 +1,29 @@
+not OK: 0
+snapshot  1M burst    1:  0 of 20 stalled 
+snapshot  1M burst  100:  0 of 20 stalled 
+snapshot  1M burst 1000: 12 of 20 stalled p1:rt16/l:173us p1:clas/m:102us p2:rt16/l:183us p2:clas/m:165us p2:rt16/m:164us p3:rt16/l:216us p4:clas/m:127us p4:rt16/m:185us p5:rt16/l:166us p5:clas/l:140us p5:rt16/m:104us p5:clas/m:105us
+snapshot 10M burst    1:  3 of 20 stalled p1:rt16/m:186us p2:rt16/m:447us p4:clas/l:151us
+snapshot 10M burst  100:  2 of 20 stalled p2:rt16/m:326us p3:rt16/m:245us
+snapshot 10M burst 1000:  4 of 20 stalled p1:rt16/l:259us p2:rt16/l:655us p3:rt16/m:375us p4:rt16/m:254us
+gcc162    1M burst    1:  0 of 20 stalled 
+gcc162    1M burst  100:  0 of 20 stalled 
+gcc162    1M burst 1000: 10 of 20 stalled p1:clas/l:182us p1:rt16/m:207us p1:clas/m:135us p2:clas/l:138us p3:rt16/m:134us p3:clas/m:196us p4:clas/l:185us p4:rt16/l:119us p4:clas/m:104us p5:clas/m:245us
+gcc162   10M burst    1:  4 of 20 stalled p1:clas/m:113us p2:clas/m:363us p3:rt16/l:176us p5:rt16/l:215us
+gcc162   10M burst  100:  5 of 20 stalled p1:clas/l:265us p2:clas/m:209us p3:clas/m:185us p4:clas/m:197us p5:rt16/l:333us
+gcc162   10M burst 1000:  4 of 20 stalled p1:clas/l:374us p2:clas/l:311us p3:clas/m:262us p4:clas/m:273us
+mixed  1M    1 rt16blk    | p50       86       86 (2/5) | p99      509      691 (2/5) | p999     2446     2905 (2/5) | max    37076    33626 (3/5)
+mixed  1M    1 classicblk | p50       86       84 (5/5) | p99     1018      611 (4/5) | p999     8142     6842 (4/5) | max    66437    35132 (4/5)
+mixed 10M    1 rt16blk    | p50      521      501 (4/5) | p99     2585     2094 (3/5) | p999    12682     6992 (3/5) | max    23862    18975 (4/5)
+mixed 10M    1 classicblk | p50      411      411 (2/5) | p99     8105     8315 (2/5) | p999    14676    15057 (1/5) | max    24313    28972 (2/5)
+mixed 10M  100 rt16blk    | p50     3085     3086 (4/5) | p99     6662     6672 (4/5) | p999    12121    10178 (3/5) | max    27439    27901 (3/5)
+mixed 10M  100 classicblk | p50     2945     3015 (2/5) | p99    11771    15258 (2/5) | p999    18553   185435 (1/5) | max    30765   228258 (1/5)
+mixed 10M 1000 rt16blk    | p50    24965    24955 (3/5) | p99    51733    51715 (3/5) | p999    65859    65470 (4/5) | max    97625    97433 (4/5)
+mixed 10M 1000 classicblk | p50    24213    24083 (3/5) | p99    56160    55781 (2/5) | p999    67670    67409 (2/5) | max    88687    97869 (1/5)
+large  1M    1 rt16blk    | p50       86       86 (3/5) | p99      603      491 (4/5) | p999     2987     2014 (4/5) | max    34499    33673 (3/5)
+large  1M    1 classicblk | p50       86       86 (2/5) | p99      495      523 (2/5) | p999     1988     2945 (1/5) | max    38739    26089 (5/5)
+large 10M    1 rt16blk    | p50      401      421 (1/5) | p99     1413     1643 (0/5) | p999     5550     9708 (1/5) | max    23022    42206 (1/5)
+large 10M    1 classicblk | p50      341      351 (0/5) | p99     1082     1122 (1/5) | p999     5420     4999 (2/5) | max    18242    36056 (1/5)
+large 10M  100 rt16blk    | p50     2925     2935 (1/5) | p99     5840     5901 (3/5) | p999     8505     9918 (2/5) | max    26667    31097 (3/5)
+large 10M  100 classicblk | p50     2815     2805 (2/5) | p99     5430     5470 (2/5) | p999     8135     8055 (3/5) | max    21719    22540 (3/5)
+large 10M 1000 rt16blk    | p50    23532    23031 (4/5) | p99    49097    47367 (4/5) | p999    61609    59375 (4/5) | max    90450    86727 (4/5)
+large 10M 1000 classicblk | p50    21588    22110 (1/5) | p99    43647    45262 (1/5) | p999    51721    60099 (1/5) | max    74462    87428 (1/5)

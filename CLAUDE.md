@@ -89,7 +89,8 @@ and leaves rt16 level; unexplained. AVX2 costs nothing measurable.
 - **p99, large sizes**: classic ahead: 1.44 against 1.12 us at 10M/s single, about 10% in bursts at
   10M/s. Level at 1M/s single.
 - **Stalls**: 9 of the 60 runs at 10M/s (5 rt16, 4 classic) stalled for 0.2-0.5 ms, against none on
-  9 Dec, and bursts of 1000 at 1M/s stalled in 11 of 20 against 3. Both engines. Cause not found, so do
+  9 Dec, and bursts of 1000 at 1M/s stalled in 11 of 20 against 3. Both engines, and
+  Aeron built by either GCC. Cause not found, so do
   not trust the maximum, p99.9 or p99.99 at 10M/s, or anything above p50 in those 1M/s bursts.
 
 Older results that still stand:
