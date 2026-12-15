@@ -28,7 +28,7 @@
             "id": "api",
             "label": "Order Operations\nAdd, cancel and amend orders",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "engine",
             "x": 42,
@@ -39,7 +39,7 @@
             "id": "match",
             "label": "Matching\nTrades by price, then time",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "engine",
             "x": 312.5,
@@ -50,7 +50,7 @@
             "id": "ladders",
             "label": "Price Ladders\nTrack level totals and best prices",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "state",
             "x": 682.5,
@@ -61,7 +61,7 @@
             "id": "queues",
             "label": "Order Queues\nHold resting orders in arrival order",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "state",
             "x": 460.5,
@@ -72,7 +72,7 @@
             "id": "ids",
             "label": "Order Location Table\nFinds an order by its ID",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "state",
             "x": 47,
@@ -83,7 +83,7 @@
             "id": "memory",
             "label": "Memory Pool\nSupplies huge pages on Linux",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "state",
             "x": 703.5,
@@ -505,7 +505,7 @@
             "id": "api",
             "label": "Engine Interface\nHandles add, cancel, amend",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "entry",
             "x": 644,
@@ -516,7 +516,7 @@
             "id": "match",
             "label": "Matcher\nFills by price-time priority",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "ops",
             "x": 2112,
@@ -527,7 +527,7 @@
             "id": "rest",
             "label": "Order Resting\nAppends remainder to queue",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "ops",
             "x": 2096,
@@ -538,7 +538,7 @@
             "id": "remove",
             "label": "Order Removal\nRemoves cancelled or repriced orders",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "ops",
             "x": 1346,
@@ -549,7 +549,7 @@
             "id": "merge",
             "label": "Deferred Node Merger\nCompacts sparse nodes later",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "ops",
             "x": 2082,
@@ -560,7 +560,7 @@
             "id": "ladder",
             "label": "Price Ladder\nLevel totals and occupancy bitmap",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "state",
             "x": 2796,
@@ -571,7 +571,7 @@
             "id": "nodes",
             "label": "Order Node Pool\nQueues running totals and tags",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "state",
             "x": 2796,
@@ -582,7 +582,7 @@
             "id": "ids",
             "label": "Order ID Tables\nMap order IDs and locations",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "state",
             "x": 2798,
@@ -593,7 +593,7 @@
             "id": "mem",
             "label": "Huge Page Memory\nDefault allocator for large tables",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "memory",
             "x": 2082,
@@ -1339,7 +1339,7 @@
             "id": "check",
             "label": "Assert order preconditions in add()",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "entry",
             "x": 553,
@@ -1350,7 +1350,7 @@
             "id": "cross",
             "label": "Best opposite level within price limit?",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "entry",
             "x": 537,
@@ -1362,7 +1362,7 @@
             "id": "match",
             "label": "match() fills in price-time priority",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "matching",
             "x": 673.5,
@@ -1373,7 +1373,7 @@
             "id": "rem",
             "label": "Remainder left and tif is rest?",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "matching",
             "x": 569,
@@ -1385,7 +1385,7 @@
             "id": "level",
             "label": "rest_order(): add quantity to level totals",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "placement",
             "x": 1035.5,
@@ -1396,7 +1396,7 @@
             "id": "fit",
             "label": "Order fits in existing tail node?",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "placement",
             "x": 1071.5,
@@ -1408,7 +1408,7 @@
             "id": "join",
             "label": "Join tail: write slot, ID, tail cache",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "placement",
             "x": 1176.5,
@@ -1419,7 +1419,7 @@
             "id": "alloc",
             "label": "alloc_node(): take free or fresh node",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "newnode",
             "x": 418,
@@ -1430,7 +1430,7 @@
             "id": "wide",
             "label": "Quantity above 65,535 lots?",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "newnode",
             "x": 458,
@@ -1442,7 +1442,7 @@
             "id": "widen",
             "label": "Set up single-order wide node",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "newnode",
             "x": 300,
@@ -1453,7 +1453,7 @@
             "id": "narrow",
             "label": "Set up normal node using tag 0",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "newnode",
             "x": 596,
@@ -1464,7 +1464,7 @@
             "id": "link",
             "label": "Link as tail, write ID and cache",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "newnode",
             "x": 438,
@@ -1475,7 +1475,7 @@
             "id": "handle",
             "label": "make_handle(): order ID or packed location",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "finish",
             "x": 689.5,
@@ -1486,7 +1486,7 @@
             "id": "ret",
             "label": "Return handle, filled and remaining",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "finish",
             "x": 553,
@@ -1721,7 +1721,7 @@
             "id": "gate",
             "label": "Opposite best within limit price?",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "entry",
             "x": 982,
@@ -1733,7 +1733,7 @@
             "id": "loop",
             "label": "Quantity still remaining?",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "walk",
             "x": 871.5,
@@ -1745,7 +1745,7 @@
             "id": "best",
             "label": "best_level exists and within limit?",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "walk",
             "x": 875.5,
@@ -1757,7 +1757,7 @@
             "id": "wide",
             "label": "Level's head node is wide?",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "walk",
             "x": 640,
@@ -1769,7 +1769,7 @@
             "id": "wfill",
             "label": "Report fill of wide order, reduce totals",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "fill",
             "x": 758,
@@ -1780,7 +1780,7 @@
             "id": "fits",
             "label": "Remaining covers whole node total?",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "fill",
             "x": 422,
@@ -1792,7 +1792,7 @@
             "id": "wdone",
             "label": "Wide order fully taken?",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "fill",
             "x": 715,
@@ -1804,7 +1804,7 @@
             "id": "sweep",
             "label": "Fill every order, subtract node total",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "fill",
             "x": 299,
@@ -1815,7 +1815,7 @@
             "id": "partial",
             "label": "Fill head orders, last possibly partially; drop_first_k_slots, update totals",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "fill",
             "x": 963,
@@ -1826,7 +1826,7 @@
             "id": "shrink",
             "label": "set_wide_qty keeps reduced order wide",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "settle",
             "x": 50,
@@ -1837,7 +1837,7 @@
             "id": "drop",
             "label": "drop_node unlinks and frees emptied node",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "settle",
             "x": 479,
@@ -1848,7 +1848,7 @@
             "id": "ret",
             "label": "Return filled quantity to add()",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "settle",
             "x": 1406,
@@ -2069,7 +2069,7 @@
             "id": "tick",
             "label": "Run due merge, if node still qualifies",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "entry",
             "x": 452,
@@ -2080,7 +2080,7 @@
             "id": "resolve",
             "label": "Resolve handle to node and tag",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "entry",
             "x": 309.5,
@@ -2091,7 +2091,7 @@
             "id": "wide",
             "label": "Wide node?",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "remove",
             "x": 360.5,
@@ -2103,7 +2103,7 @@
             "id": "widesub",
             "label": "Subtract whole quantity from level totals",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "remove",
             "x": 26,
@@ -2114,7 +2114,7 @@
             "id": "compress",
             "label": "Find tag slot, compress totals and tags",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "remove",
             "x": 465.5,
@@ -2125,7 +2125,7 @@
             "id": "state",
             "label": "Update count, free tags, totals, tail cache",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "state",
             "x": 449.5,
@@ -2136,7 +2136,7 @@
             "id": "empty",
             "label": "Was it the node's last order?",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "state",
             "x": 505.5,
@@ -2148,7 +2148,7 @@
             "id": "drop",
             "label": "Unlink and free node, clear empty level",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "cleanup",
             "x": 64,
@@ -2159,7 +2159,7 @@
             "id": "trigger",
             "label": "Count now half, quarter or eighth full?",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "cleanup",
             "x": 514,
@@ -2171,7 +2171,7 @@
             "id": "park",
             "label": "Park node in pend_ (no delay: merge now)",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "cleanup",
             "x": 401.5,
@@ -2182,7 +2182,7 @@
             "id": "cursor",
             "label": "Advance pend_cursor_",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "cleanup",
             "x": 590,
@@ -2376,7 +2376,7 @@
             "id": "entry",
             "label": "Run due merge, then resolve handle",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "lookup",
             "x": 765.5,
@@ -2387,7 +2387,7 @@
             "id": "read",
             "label": "Read side, price and current quantity",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "lookup",
             "x": 753.5,
@@ -2398,7 +2398,7 @@
             "id": "price",
             "label": "Same price?",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "decide",
             "x": 832.5,
@@ -2410,7 +2410,7 @@
             "id": "qty",
             "label": "New quantity versus current?",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "decide",
             "x": 406,
@@ -2422,7 +2422,7 @@
             "id": "noop",
             "label": "Return same handle, order unchanged",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "keep",
             "x": 26,
@@ -2433,7 +2433,7 @@
             "id": "reduce",
             "label": "Reduce totals in place, return handle",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "keep",
             "x": 370,
@@ -2444,7 +2444,7 @@
             "id": "cancel",
             "label": "Save order ID, then cancel order",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "replace",
             "x": 989.5,
@@ -2455,7 +2455,7 @@
             "id": "cross",
             "label": "Opposite price crosses new price?",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "replace",
             "x": 985.5,
@@ -2467,7 +2467,7 @@
             "id": "match",
             "label": "Match in price-time priority",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "replace",
             "x": 924.5,
@@ -2478,7 +2478,7 @@
             "id": "left",
             "label": "Quantity remaining?",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "replace",
             "x": 960.5,
@@ -2490,7 +2490,7 @@
             "id": "rest",
             "label": "Rest remainder at back of queue",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "replace",
             "x": 794,
@@ -2501,7 +2501,7 @@
             "id": "result",
             "label": "Return resting handle, filled and remaining",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "replace",
             "x": 864.5,
@@ -2705,7 +2705,7 @@
             "id": "remove",
             "label": "Remove cancelled order from its node",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "queue",
             "x": 521,
@@ -2716,7 +2716,7 @@
             "id": "trig",
             "label": "Exactly 8, 4 or 2 orders left?",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "queue",
             "x": 545,
@@ -2728,7 +2728,7 @@
             "id": "enq",
             "label": "Write node index into pending ring",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "queue",
             "x": 432.5,
@@ -2739,7 +2739,7 @@
             "id": "adv",
             "label": "Advance ring cursor",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "queue",
             "x": 589,
@@ -2750,7 +2750,7 @@
             "id": "take",
             "label": "Later cancel or amend empties due slot",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "recheck",
             "x": 513,
@@ -2761,7 +2761,7 @@
             "id": "elig",
             "label": "Node live, not wide, at most half full?",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "recheck",
             "x": 509,
@@ -2773,7 +2773,7 @@
             "id": "pfit",
             "label": "Previous node can absorb it?",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "merge",
             "x": 428.5,
@@ -2785,7 +2785,7 @@
             "id": "nfit",
             "label": "Next node can absorb it?",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "merge",
             "x": 638.5,
@@ -2797,7 +2797,7 @@
             "id": "mprev",
             "label": "Append orders to previous, update ID table",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "merge",
             "x": 26,
@@ -2808,7 +2808,7 @@
             "id": "mnext",
             "label": "Prepend orders to next, update ID table",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "merge",
             "x": 426,
@@ -2819,7 +2819,7 @@
             "id": "keep",
             "label": "No merge for this entry",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "outcome",
             "x": 919.5,
@@ -2830,7 +2830,7 @@
             "id": "free",
             "label": "Unlink node and push onto free list",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "outcome",
             "x": 248,
@@ -3033,7 +3033,7 @@
             "id": "caller",
             "label": "Order Caller\nsubmits new orders",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "inputs",
             "x": 609.5,
@@ -3043,7 +3043,7 @@
             "id": "check",
             "label": "Crossing Check\ncan opposite book trade?",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "inputs",
             "x": 577.5,
@@ -3053,7 +3053,7 @@
             "id": "walker",
             "label": "Best Level Walker\nprice-time priority loop",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "matching",
             "x": 599,
@@ -3063,7 +3063,7 @@
             "id": "filler",
             "label": "Head Node Filler\nallocates quantity to orders",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "matching",
             "x": 689,
@@ -3073,7 +3073,7 @@
             "id": "updater",
             "label": "Book Updater\ntrims or frees nodes",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "matching",
             "x": 736,
@@ -3083,7 +3083,7 @@
             "id": "settle",
             "label": "Remainder Handler\ncomputes what is left",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "resting",
             "x": 2357,
@@ -3093,7 +3093,7 @@
             "id": "rest",
             "label": "Resting Order Writer\nappends at level tail",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "resting",
             "x": 2456,
@@ -3103,7 +3103,7 @@
             "id": "index",
             "label": "Level Index\nbitmap, levels, lot totals",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "storage",
             "x": 896.5,
@@ -3113,7 +3113,7 @@
             "id": "pool",
             "label": "Node Pool\norder nodes, IDs, free list",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "storage",
             "x": 1378,
@@ -3123,7 +3123,7 @@
             "id": "loc",
             "label": "ID Location Table\nmaps order ID to slot",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "storage",
             "x": 2546,
@@ -3133,7 +3133,7 @@
             "id": "fillcb",
             "label": "Fill Callback\ncaller receives each trade",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "outputs",
             "x": 1456,
@@ -3143,7 +3143,7 @@
             "id": "result",
             "label": "Add Result\nreturned to the caller",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "outputs",
             "x": 1840,
@@ -3287,7 +3287,7 @@
             "id": "add",
             "label": "Order Add\nsubmits remainder, receives handle",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "entry",
             "x": 221,
@@ -3297,7 +3297,7 @@
             "id": "check",
             "label": "Tail Room Check\nupdates totals, picks path",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "logic",
             "x": 350,
@@ -3307,7 +3307,7 @@
             "id": "append",
             "label": "Tail Append\nfills next tail slot",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "logic",
             "x": 576.5,
@@ -3317,7 +3317,7 @@
             "id": "create",
             "label": "New Node Builder\nallocates normal or wide node",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "logic",
             "x": 1045,
@@ -3327,7 +3327,7 @@
             "id": "handle",
             "label": "Handle Maker\npacks node and tag",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "logic",
             "x": 432,
@@ -3337,7 +3337,7 @@
             "id": "levels",
             "label": "Level Table\ntotals, tail cache, occupancy bits",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "store",
             "x": 1607,
@@ -3347,7 +3347,7 @@
             "id": "pool",
             "label": "Node Pool\nnodes, ID rows, free list",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "store",
             "x": 1655,
@@ -3357,7 +3357,7 @@
             "id": "loc",
             "label": "ID Location Table\norder ID to location",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "store",
             "x": 1629,
@@ -3468,7 +3468,7 @@
             "id": "caller",
             "label": "Order Caller\nholds the resting order handle",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "entry",
             "x": 27,
@@ -3478,7 +3478,7 @@
             "id": "prefetch",
             "label": "Two-Stage Prefetch\noptionally warms cache before cancel",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "entry",
             "x": 37,
@@ -3488,7 +3488,7 @@
             "id": "idtable",
             "label": "ID Table\nmaps order ID to location",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "locate",
             "x": 512,
@@ -3498,7 +3498,7 @@
             "id": "resolver",
             "label": "Handle Resolver\nunpacks node and tag",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "locate",
             "x": 539.5,
@@ -3508,7 +3508,7 @@
             "id": "canceller",
             "label": "Located Canceller\nremoves order from its node",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "mutate",
             "x": 1344,
@@ -3518,7 +3518,7 @@
             "id": "merger",
             "label": "Deferred Merger\ncombines sparse nodes later",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "mutate",
             "x": 1284.5,
@@ -3528,7 +3528,7 @@
             "id": "dropper",
             "label": "Empty Node Remover\nunlinks and releases nodes",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "mutate",
             "x": 1854.5,
@@ -3538,7 +3538,7 @@
             "id": "nodes",
             "label": "Node Pool\nrunning totals and tag rows",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "store",
             "x": 1268.5,
@@ -3548,7 +3548,7 @@
             "id": "levels",
             "label": "Level State\ntotals, tail cache, occupancy bits",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "store",
             "x": 1628.5,
@@ -3558,7 +3558,7 @@
             "id": "freelist",
             "label": "Free List\nnodes available for reuse",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "store",
             "x": 2040.5,
@@ -3678,7 +3678,7 @@
             "id": "caller",
             "label": "Caller\nrequests amends, receives fills",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "input",
             "x": 560.5,
@@ -3688,7 +3688,7 @@
             "id": "resolver",
             "label": "Handle Resolver\nfinds order's node and tag",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "lookup",
             "x": 26,
@@ -3698,7 +3698,7 @@
             "id": "idtable",
             "label": "ID Table\nmaps order ID to location",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "lookup",
             "x": 61.5,
@@ -3708,7 +3708,7 @@
             "id": "decide",
             "label": "Amend Decision\nreduce in place or re-add",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "logic",
             "x": 1338,
@@ -3718,7 +3718,7 @@
             "id": "reduce",
             "label": "In-place Reducer\nshrinks quantity, keeps queue position",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "logic",
             "x": 1856.5,
@@ -3728,7 +3728,7 @@
             "id": "cancel",
             "label": "Order Removal\ncancels orders, merges sparse nodes",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "logic",
             "x": 1168.5,
@@ -3738,7 +3738,7 @@
             "id": "match",
             "label": "Re-add Matching\ntrades against the opposite side",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "logic",
             "x": 807.5,
@@ -3748,7 +3748,7 @@
             "id": "rest",
             "label": "Remainder Resting\nqueues unfilled quantity at back",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "logic",
             "x": 646.5,
@@ -3758,7 +3758,7 @@
             "id": "pool",
             "label": "Order Node Pool\nrunning totals, tags, order IDs",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "store",
             "x": 2368,
@@ -3768,7 +3768,7 @@
             "id": "levels",
             "label": "Price Levels\nqueues, totals, occupancy bitmap",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "store",
             "x": 2394,
@@ -3913,7 +3913,7 @@
             "id": "caller",
             "label": "Cancel and Amend Requests\nName a resting order",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "input",
             "x": 1527,
@@ -3923,7 +3923,7 @@
             "id": "resolve",
             "label": "Handle Resolver\nFinds order's node and tag",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "cancel",
             "x": 2758,
@@ -3933,7 +3933,7 @@
             "id": "removal",
             "label": "Order Removal\nCompresses slot, detects sparse node",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "cancel",
             "x": 2752,
@@ -3943,7 +3943,7 @@
             "id": "ring",
             "label": "Pending Merge Ring\nDelays sparse node merges",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "cancel",
             "x": 2722,
@@ -3953,7 +3953,7 @@
             "id": "tick",
             "label": "Pending Merge Check\nRevalidates the due node",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "merge",
             "x": 302,
@@ -3963,7 +3963,7 @@
             "id": "merger",
             "label": "Node Merger\nMoves orders into neighbour node",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "merge",
             "x": 586.5,
@@ -3973,7 +3973,7 @@
             "id": "release",
             "label": "Emptied Node Release\nUnlinks and frees node",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "merge",
             "x": 86,
@@ -3983,7 +3983,7 @@
             "id": "idtable",
             "label": "ID Table\nOrder ID to location",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "store",
             "x": 1794,
@@ -3993,7 +3993,7 @@
             "id": "pool",
             "label": "Node Pool\nOrder nodes and free list",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "store",
             "x": 1651,
@@ -4003,7 +4003,7 @@
             "id": "idrows",
             "label": "ID Rows\nOrder ID per node tag",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "store",
             "x": 2090,
@@ -4013,7 +4013,7 @@
             "id": "levels",
             "label": "Price Level Entries\nList ends and tail cache",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "group": "store",
             "x": 1107,
@@ -4133,7 +4133,7 @@
             "id": "incoming",
             "label": "Incoming (add)",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 1712.5,
             "y": 0,
@@ -4143,7 +4143,7 @@
             "id": "matching",
             "label": "Matching",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 137,
             "y": 135,
@@ -4153,7 +4153,7 @@
             "id": "resting",
             "label": "Resting",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 1009,
             "y": 270,
@@ -4163,7 +4163,7 @@
             "id": "partial",
             "label": "Resting, partially filled",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 336.5,
             "y": 405,
@@ -4173,7 +4173,7 @@
             "id": "amending",
             "label": "Cancel-and-re-add (amend)",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 1208,
             "y": 559,
@@ -4183,7 +4183,7 @@
             "id": "filled",
             "label": "Fully filled",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 540,
             "y": 559,
@@ -4193,7 +4193,7 @@
             "id": "dropped",
             "label": "IOC remainder dropped",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 1557,
             "y": 270,
@@ -4203,7 +4203,7 @@
             "id": "cancelled",
             "label": "Cancelled",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 924,
             "y": 559,
@@ -4385,7 +4385,7 @@
             "id": "fresh",
             "label": "Fresh (never allocated)",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 1698.5,
             "y": 0
@@ -4394,7 +4394,7 @@
             "id": "free",
             "label": "Free list",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 1422.5,
             "y": 732
@@ -4403,7 +4403,7 @@
             "id": "alloc",
             "label": "Allocated (alloc_node)",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 1702.5,
             "y": 135
@@ -4412,7 +4412,7 @@
             "id": "tail",
             "label": "Narrow appendable tail (1-16 orders)",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 523,
             "y": 270
@@ -4421,7 +4421,7 @@
             "id": "interior",
             "label": "Narrow interior (1-16 orders)",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 706,
             "y": 424
@@ -4430,7 +4430,7 @@
             "id": "pending",
             "label": "Merge pending (pend_ ring)",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 233.5,
             "y": 578
@@ -4439,7 +4439,7 @@
             "id": "wide",
             "label": "Wide single-order node",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 1702.5,
             "y": 578
@@ -4551,7 +4551,7 @@
             "id": "nottrig",
             "label": "Resting Node (not queued)",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 374,
             "y": 0
@@ -4560,7 +4560,7 @@
             "id": "pending",
             "label": "Pending in pend_ ring",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 194,
             "y": 154
@@ -4569,7 +4569,7 @@
             "id": "due",
             "label": "Due: Recheck",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 209,
             "y": 443
@@ -4578,7 +4578,7 @@
             "id": "tryprev",
             "label": "Try Merge into Prev",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 918,
             "y": 578
@@ -4587,7 +4587,7 @@
             "id": "trynext",
             "label": "Try Merge into Next",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 781.5,
             "y": 713
@@ -4596,7 +4596,7 @@
             "id": "merged",
             "label": "Merged and Freed",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 1240.5,
             "y": 867
@@ -4605,7 +4605,7 @@
             "id": "skipped",
             "label": "Skipped",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 435.5,
             "y": 867
@@ -4614,7 +4614,7 @@
             "id": "freed",
             "label": "Freed (count = 0)",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 344,
             "y": 308
@@ -4713,7 +4713,7 @@
             "id": "add",
             "label": "rt16_engine add()",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 766,
             "y": 20
@@ -4722,7 +4722,7 @@
             "id": "occ",
             "label": "Occupancy Bitmap",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 1029,
             "y": 20
@@ -4731,7 +4731,7 @@
             "id": "match",
             "label": "Matcher match()",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 1488,
             "y": 20
@@ -4740,7 +4740,7 @@
             "id": "book",
             "label": "Price Levels and Node Pool",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 1961,
             "y": 20
@@ -4756,7 +4756,7 @@
             "id": "rest",
             "label": "rest_order()",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 2481,
             "y": 20
@@ -4863,7 +4863,7 @@
             "id": "add",
             "label": "add()",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 160,
             "y": 20
@@ -4872,7 +4872,7 @@
             "id": "rest",
             "label": "rest_order()",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 612,
             "y": 20
@@ -4881,7 +4881,7 @@
             "id": "level",
             "label": "Level Entry (tail, tail cache)",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 1183,
             "y": 20
@@ -4890,7 +4890,7 @@
             "id": "pool",
             "label": "Node Pool",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 1443,
             "y": 20
@@ -4899,7 +4899,7 @@
             "id": "occ",
             "label": "Occupancy Bitmap",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 1703,
             "y": 20
@@ -4908,7 +4908,7 @@
             "id": "ids",
             "label": "ID Rows",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 1963,
             "y": 20
@@ -4917,7 +4917,7 @@
             "id": "table",
             "label": "ID Table / make_handle()",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 2223,
             "y": 20
@@ -5021,7 +5021,7 @@
             "id": "engine",
             "label": "rt16_engine (cancel path)",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 420,
             "y": 20
@@ -5030,7 +5030,7 @@
             "id": "ring",
             "label": "Deferred-Merge Ring",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 949,
             "y": 20
@@ -5039,7 +5039,7 @@
             "id": "idtable",
             "label": "ID Table",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 1273,
             "y": 20
@@ -5048,7 +5048,7 @@
             "id": "node",
             "label": "Price-Level Node Pool",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 1597,
             "y": 20
@@ -5057,7 +5057,7 @@
             "id": "level",
             "label": "Level Entry & Totals",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 2035,
             "y": 20
@@ -5066,7 +5066,7 @@
             "id": "book",
             "label": "Occupancy Bitmap & Free List",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 2295,
             "y": 20
@@ -5165,7 +5165,7 @@
             "id": "amend",
             "label": "rt16_engine amend()",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 752,
             "y": 20
@@ -5174,7 +5174,7 @@
             "id": "idmap",
             "label": "Handle Resolution / ID Table",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 1111,
             "y": 20
@@ -5183,7 +5183,7 @@
             "id": "book",
             "label": "Price Level Nodes",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 1470,
             "y": 20
@@ -5192,7 +5192,7 @@
             "id": "add",
             "label": "rt16_engine add() / Matching",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 1838,
             "y": 20
@@ -5301,7 +5301,7 @@
             "id": "engine",
             "label": "cancel / amend entry",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 420,
             "y": 20
@@ -5310,7 +5310,7 @@
             "id": "remove",
             "label": "cancel_located",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 680,
             "y": 20
@@ -5319,7 +5319,7 @@
             "id": "ring",
             "label": "Pending Merge Ring",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 1027,
             "y": 20
@@ -5328,7 +5328,7 @@
             "id": "merge",
             "label": "merge_node",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 1287,
             "y": 20
@@ -5337,7 +5337,7 @@
             "id": "nodes",
             "label": "Node Pool & Level List",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 1774,
             "y": 20
@@ -5346,7 +5346,7 @@
             "id": "ids",
             "label": "ID Rows & ID Table",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 2034,
             "y": 20
@@ -5439,7 +5439,7 @@
             "id": "engine",
             "label": "rt16_engine<Policy>",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 628.5,
             "y": 0,
@@ -5458,7 +5458,7 @@
             "id": "node",
             "label": "node_type (64-byte node)",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 0,
             "y": 210,
@@ -5474,7 +5474,7 @@
             "id": "level",
             "label": "level_entry (price level)",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 57,
             "y": 366,
@@ -5488,7 +5488,7 @@
             "id": "handle",
             "label": "handle",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 742,
             "y": 375,
@@ -5501,7 +5501,7 @@
             "id": "result",
             "label": "result",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 682,
             "y": 228,
@@ -5515,7 +5515,7 @@
             "id": "side",
             "label": "side «enum»",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 242,
             "y": 237,
@@ -5528,7 +5528,7 @@
             "id": "tif",
             "label": "time_in_force «enum»",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 462,
             "y": 237,
@@ -5541,7 +5541,7 @@
             "id": "policyc",
             "label": "rt16_policy «concept»",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 922,
             "y": 219,
@@ -5556,7 +5556,7 @@
             "id": "defpolicy",
             "label": "rt16_default_policy",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 1038.25,
             "y": 486,
@@ -5570,7 +5570,7 @@
             "id": "hugepage",
             "label": "detail::huge_page_memory_resource",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 1265.5,
             "y": 486,
@@ -5699,7 +5699,7 @@
             "id": "policy",
             "label": "rt16_default_policy",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 0,
             "y": 318,
@@ -5716,7 +5716,7 @@
             "id": "engine",
             "label": "rt16_engine",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 543.75,
             "y": 0,
@@ -5741,7 +5741,7 @@
             "id": "level",
             "label": "level_entry",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 294.25,
             "y": 492,
@@ -5756,7 +5756,7 @@
             "id": "node",
             "label": "node_type",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 489.75,
             "y": 630,
@@ -5775,7 +5775,7 @@
             "id": "idrow",
             "label": "id_row",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 565.75,
             "y": 840,
@@ -5787,7 +5787,7 @@
             "id": "loc",
             "label": "loc_ entry",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 758.25,
             "y": 510,
@@ -5800,7 +5800,7 @@
             "id": "occ",
             "label": "occupancy bitmap",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 255,
             "y": 363,
@@ -5812,7 +5812,7 @@
             "id": "handle",
             "label": "handle",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 909.25,
             "y": 363,
@@ -5824,7 +5824,7 @@
             "id": "result",
             "label": "result",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 966.75,
             "y": 99,
@@ -5942,7 +5942,7 @@
             "id": "caller",
             "label": "Caller Thread\nsole writer, matches and fills",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 0,
             "y": 209,
@@ -5952,7 +5952,7 @@
             "id": "levels",
             "label": "Price Levels\nbook totals and occupancy",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 290,
             "y": 0,
@@ -5962,7 +5962,7 @@
             "id": "pool",
             "label": "Order Node Pool\nqueued orders and free list",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 290,
             "y": 308,
@@ -5972,7 +5972,7 @@
             "id": "loc",
             "label": "Order Location Table\nfinds orders by identifier",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 290,
             "y": 88,
@@ -5982,7 +5982,7 @@
             "id": "ring",
             "label": "Deferred Merge Ring\npostponed node compaction",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 290,
             "y": 418,
@@ -5992,7 +5992,7 @@
             "id": "mem",
             "label": "Huge Page Memory\ndefault backing allocator",
             "files": [
-              "include/lob/rt16_engine.hpp"
+              "include/lob/rt16/engine.hpp"
             ],
             "x": 290,
             "y": 198,
@@ -6040,7 +6040,7 @@
   "codeThreads": [
     {
       "id": "tour-t1",
-      "file": "include/lob/rt16_engine.hpp",
+      "file": "include/lob/rt16/engine.hpp",
       "line": 1004,
       "snippet": "result add_impl(u32 instrument, side s, u32 price, u32 qty, order_id id,",
       "anchored": true,
@@ -6056,7 +6056,7 @@
     },
     {
       "id": "tour-t2",
-      "file": "include/lob/rt16_engine.hpp",
+      "file": "include/lob/rt16/engine.hpp",
       "line": 918,
       "snippet": "u32 match(u32 book, u32 qty, u32 limit_ladder, Fill&& fill) noexcept {",
       "anchored": true,
@@ -6072,7 +6072,7 @@
     },
     {
       "id": "tour-t3",
-      "file": "include/lob/rt16_engine.hpp",
+      "file": "include/lob/rt16/engine.hpp",
       "line": 707,
       "snippet": "[[nodiscard]] rest_outcome rest_order(u32 level_index, u32 qty,",
       "anchored": false,
@@ -6088,7 +6088,7 @@
     },
     {
       "id": "tour-t4",
-      "file": "include/lob/rt16_engine.hpp",
+      "file": "include/lob/rt16/engine.hpp",
       "line": 736,
       "snippet": "bool const need_fresh_ticket = has_id_table && ticket_hint == nil;",
       "anchored": false,
@@ -6104,7 +6104,7 @@
     },
     {
       "id": "tour-t5",
-      "file": "include/lob/rt16_engine.hpp",
+      "file": "include/lob/rt16/engine.hpp",
       "line": 403,
       "snippet": "struct level_entry {",
       "anchored": true,
@@ -6120,7 +6120,7 @@
     },
     {
       "id": "tour-t6",
-      "file": "include/lob/rt16_engine.hpp",
+      "file": "include/lob/rt16/engine.hpp",
       "line": 368,
       "snippet": "struct alignas(cache_line_bytes) node_type {",
       "anchored": true,
@@ -6136,7 +6136,7 @@
     },
     {
       "id": "tour-t7",
-      "file": "include/lob/rt16_engine.hpp",
+      "file": "include/lob/rt16/engine.hpp",
       "line": 600,
       "snippet": "[[nodiscard]] handle make_handle(u32 node_idx, u32 tag,",
       "anchored": false,
@@ -6152,7 +6152,7 @@
     },
     {
       "id": "tour-t8",
-      "file": "include/lob/rt16_engine.hpp",
+      "file": "include/lob/rt16/engine.hpp",
       "line": 749,
       "snippet": "void cancel_located(u32 node_idx, u32 tag) noexcept {",
       "anchored": true,
@@ -6168,7 +6168,7 @@
     },
     {
       "id": "tour-t9",
-      "file": "include/lob/rt16_engine.hpp",
+      "file": "include/lob/rt16/engine.hpp",
       "line": 576,
       "snippet": "void tick_pending_merge() noexcept {",
       "anchored": true,
@@ -6184,7 +6184,7 @@
     },
     {
       "id": "tour-t10",
-      "file": "include/lob/rt16_engine.hpp",
+      "file": "include/lob/rt16/engine.hpp",
       "line": 240,
       "snippet": "result amend(u32 instrument, handle h, u32 new_price, u32 new_qty,",
       "anchored": true,
@@ -6200,7 +6200,7 @@
     },
     {
       "id": "tour-t11",
-      "file": "include/lob/rt16_engine.hpp",
+      "file": "include/lob/rt16/engine.hpp",
       "line": 821,
       "snippet": "void merge_node(u32 n, node_type& node, level_entry& level) noexcept {",
       "anchored": true,
@@ -6216,7 +6216,7 @@
     },
     {
       "id": "tour-t12",
-      "file": "include/lob/rt16_engine.hpp",
+      "file": "include/lob/rt16/engine.hpp",
       "line": 53,
       "snippet": "class huge_page_memory_resource final : public std::pmr::memory_resource {",
       "anchored": true,
@@ -6232,7 +6232,7 @@
     },
     {
       "id": "tour-t13",
-      "file": "include/lob/rt16_engine.hpp",
+      "file": "include/lob/rt16/engine.hpp",
       "line": 313,
       "snippet": "void hint_cancel(handle h) noexcept {",
       "anchored": true,

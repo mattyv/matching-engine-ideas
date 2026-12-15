@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Mutation-tests include/lob/rt16_engine.hpp with Mull: builds the fuzz test in FuzzTest's
+# Mutation-tests include/lob/rt16/engine.hpp (and rt16/node.hpp, rt16/stats.hpp, via mull.yml) with Mull: builds the fuzz test in FuzzTest's
 # unit-test mode with Mull's Clang plugin and ASan+UBSan (so a mutant that only reads out of
 # bounds is killed, not survived), then runs mull-runner (mull.yml limits mutants to
 # the header). Report: results/header_check/mull/.
@@ -9,7 +9,9 @@ cd "$(dirname "$0")/.."
 CORES=${CORES:-4-11,16-23}
 if [ -z "${LOB_PINNED:-}" ]; then LOB_PINNED=1 exec taskset -c "$CORES" "$0" "$@"; fi
 MIN_TIMEOUT_MS=${1:-5000}
-OUT=results/header_check/mull
+# MULL_OUT picks the report directory; LOB_EXTRA_FLAGS adds compiler flags, for example
+# LOB_EXTRA_FLAGS=-DLOB_RT16_FORCE_AVX2 MULL_OUT=results/header_check/mull_avx2 scripts/mutate_header.sh
+OUT=${MULL_OUT:-results/header_check/mull}
 BUILD=build/mutate_header
 mkdir -p "$OUT"
 FAIL=0
@@ -20,7 +22,7 @@ MULL_LLVM_VERSION=19  # the installed Mull plugin is mull-19; Clang must match i
 GXX=${GXX:-g++-16}
 PLUGIN=/usr/lib/mull-ir-frontend-$MULL_LLVM_VERSION
 # Point Clang at GCC 16's libstdc++ (the system default g++ is older).
-CLANG_GCC="--gcc-install-dir=$(dirname "$($GXX -print-libgcc-file-name)")"
+CLANG_GCC="--gcc-install-dir=$(dirname "$($GXX -print-libgcc-file-name)") ${LOB_EXTRA_FLAGS:-}"
 DEPS_CACHE="$PWD/build/test_header/_deps"  # shared FetchContent checkout with test_header.sh
 
 rm -rf "$BUILD"

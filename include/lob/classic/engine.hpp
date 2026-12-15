@@ -1,4 +1,4 @@
-// lob/classic_engine.hpp -- classic_engine: the baseline order book. It is the
+// lob/classic/engine.hpp -- classic_engine: the baseline order book. It is the
 // textbook layout (a ladder of price levels, and at each price a linked list
 // of orders) given exactly the same contract as rt16_engine, so that
 // comparing the two measures the layout and nothing else.
@@ -48,9 +48,9 @@
 #include <type_traits>
 #include <vector>
 
-#include "lob/book_layout.hpp"
-#include "lob/request.hpp"
-#include "lob/ticket_table.hpp"
+#include "lob/common/price_ladder.hpp"
+#include "lob/common/request.hpp"
+#include "lob/common/ticket_table.hpp"
 
 namespace lob {
 
@@ -77,7 +77,7 @@ concept classic_policy =
 // changes them at startup and constants let the compiler fold arithmetic.
 struct classic_default_policy {
   // Price levels in each book. A price is a whole number from 0 up to
-  // levels_per_book - 1.
+  // levels_per_book - 1; a price at or above it is refused (result::rejected).
   static constexpr std::uint32_t levels_per_book = 128;
   // How far ahead of the request being applied process() looks, counted in
   // requests. It asks the CPU to load a request's table entry
@@ -174,6 +174,9 @@ class classic_engine {
     requires std::invocable<Fill&, u32, owner_id, u32, u32, u32>
   result add(u32 instrument, side book_side, u32 price, u32 qty, owner_id owner,
              Fill&& fill, time_in_force tif = time_in_force::rest) noexcept {
+    if (price >= levels_per_book) [[unlikely]] {
+      return result{handle{}, 0, qty, true};  // outside the book: refused
+    }
     return add_impl(instrument, book_side, price, qty, owner, fill, tif,
                     handle{});
   }
@@ -201,6 +204,10 @@ class classic_engine {
   // added again at the back of the queue at the new price, and that re-add
   // may trade.
   //
+  // A price outside the book is refused with result::rejected before
+  // anything changes: the order keeps its place, and result::resting is its
+  // handle, which is still live.
+  //
   // The handle. It stays the same while the order rests. If the re-add fills
   // in full, or is rejected, the handle is dead afterwards. A rejected re-add
   // made no fills. It can only be a re-add that crossed nothing, because after
@@ -212,10 +219,14 @@ class classic_engine {
     requires std::invocable<Fill&, u32, owner_id, u32, u32, u32>
   result amend(handle order_handle, u32 new_price, u32 new_qty,
                Fill&& fill) noexcept {
-    assert(new_price < levels_per_book);
     assert(new_qty >= 1);
     if (!tickets_.is_live(order_handle)) [[unlikely]] {
       return result{handle{}, 0, 0, false, true};
+    }
+    // A price outside the book is refused before anything is touched, so the
+    // order keeps its place and its handle.
+    if (new_price >= levels_per_book) [[unlikely]] {
+      return result{order_handle, 0, new_qty, true};  // still resting
     }
     const u32 idx =
         tickets_.location(ticket_table_type::ticket_of(order_handle));
@@ -260,14 +271,15 @@ class classic_engine {
   // when their turn comes. Policy::lookahead_table and lookahead_node set how
   // far.
   //
-  // What is trusted. The block is trusted, checked by assert only (off with
-  // NDEBUG): the type; for an add, the side, tif, instrument, price and
-  // quantity; for an amend, the price and quantity. With asserts off, a
-  // request of unknown type is skipped and done is not called for it. Handles
-  // are not trusted: any 64-bit value is safe. Safe is not authorised:
-  // whether the sender may touch that order is the gateway's job. A cancel's
-  // or amend's instrument and side are hints for the look-ahead only, and may
-  // hold any value.
+  // What is trusted. The block's requests meet the preconditions of add(),
+  // cancel() and amend() (their "Requires"), and each has a known type: that
+  // is the caller's job, checked in debug builds only. A price outside the
+  // book (price >= levels_per_book) is not trusted: the add or amend is
+  // refused with result::rejected and nothing changes (an amended order keeps
+  // its handle, and `resting` says so). Handles are not trusted: any 64-bit
+  // value is safe. Safe is not authorised: whether the sender may touch that
+  // order is the gateway's job. A cancel's or amend's instrument, side and
+  // price are hints for the look-ahead only, and may hold any value.
   template <std::ranges::random_access_range Block, class Fill, class Done>
     requires std::ranges::sized_range<Block> &&
              std::same_as<std::ranges::range_value_t<Block>, request> &&
@@ -370,8 +382,8 @@ class classic_engine {
 
   // Lots resting across all books.
   [[nodiscard]] u64 resting_lots() const noexcept { return total_lots_; }
-  // Lots resting at one price level. add() asserts that the level will not
-  // overflow 32 bits, so check this first to avoid tripping it.
+  // Lots resting at one price level. The caller passes an instrument below
+  // the configured count and a price below levels_per_book.
   [[nodiscard]] u64 level_total(u32 instrument, side book_side,
                                 u32 price) const noexcept {
     assert(instrument < instrument_count_);

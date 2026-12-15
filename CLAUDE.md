@@ -10,18 +10,22 @@ header-only in `include/lob/`.**
 
 | Path | What |
 |---|---|
-| `include/lob/rt16_engine.hpp` | The engine. Add/cancel/amend with matching internal, for a set of instruments, each with a buy and a sell side, sharing one node pool and one ticket table. `process(block, fill, done)` applies a block of 32-byte `lob::request` records in order, prefetching ahead within the block (handle path: ticket → node; price path: level → tail node and id row). The handle (the exchange order id) is `generation << 32 | ticket`: tickets are reused LIFO (up to `max_live_orders`), each reuse bumps the generation, and a cancel or amend with a handle that names no live order is refused (`cancel` returns false, `amend`/`process()` give `result::stale`) for any 64-bit value. The client's own account/trader id (`owner`, u32) is stored with the ticket in the node's 128-byte row and reported in fills with the ticket. Every fill reports `leaves`; a full pool gives `result::rejected`, not an assert. One policy type sets levels per side, merge delay (a power of two; the tail cache and deferred merging are always on), look-ahead distances, `node_capacity`, `max_live_orders`, `generation_bits`. `collect_stats` (policy, off by default, compiled away) gives `stats()` counters (requests, rejects by cause, placements, merges by position and outcome, sweeps, levels, block sizes); `census()` walks the books on demand. **C++26**; checks are `assert` (off with `-DNDEBUG`); storage is `std::pmr` on huge pages. |
-| `include/lob/classic_engine.hpp` | The baseline: price ladder plus an intrusive doubly linked list of 32-byte orders, with exactly `rt16_engine`'s contract (tickets, crossing check, results, rejects, `process()` look-ahead). Every claim about `rt16` is made against this. |
-| `include/lob/request.hpp` | Shared by both: `request`, `request_type`, `side`, `time_in_force`, `opposite()`, `strided_requests` (views an Aeron block in place), the huge-page memory resource. |
-| `include/lob/ticket_table.hpp` | Shared by both: `handle`, `result`, and the ticket table (free list, generations, live check, `can_alloc()` for the atomic reject). |
-| `include/lob/book_layout.hpp` | Shared by both: the price-ladder mapping, book and level index arithmetic, and the per-book occupancy bitmap. |
+| `include/lob/rt16/engine.hpp` | The engine. Add/cancel/amend with matching internal, for a set of instruments, each with a buy and a sell side, sharing one node pool and one ticket table. `process(block, fill, done)` applies a block of 32-byte `lob::request` records in order, prefetching ahead within the block (handle path: ticket → node; price path: level → tail node and id row). The handle (the exchange order id) is `generation << 32 | ticket`: tickets are reused LIFO (up to `max_live_orders`), each reuse bumps the generation, and a cancel or amend with a handle that names no live order is refused (`cancel` returns false, `amend`/`process()` give `result::stale`) for any 64-bit value. The client's own account/trader id (`owner`, u32) is stored with the ticket in the node's 128-byte row and reported in fills with the ticket. Every fill reports `leaves`; a full pool gives `result::rejected`, not an assert. So does a price outside the book (nothing changed; an amended order stays live and `resting` is its handle). One policy type sets levels per side, merge delay (a power of two; the tail cache and deferred merging are always on), look-ahead distances, `node_capacity`, `max_live_orders`, `generation_bits`. `collect_stats` (policy, off by default, compiled away) gives `stats()` counters (requests, rejects by cause, placements, merges by position and outcome, sweeps, levels, block sizes); `census()` walks the books on demand. **C++26**; checks are `assert` (off with `-DNDEBUG`); storage is `std::pmr` on huge pages. |
+| `include/lob/rt16/node.hpp` | The 64-byte node (`detail::rt16_node`) and its row operations, includable on its own; its top comment explains how a level is stored (nodes, running totals, tags, wide nodes). Two bodies per operation, chosen at compile time: AVX-512 (BW+VL+VBMI2: mask and compress) or AVX2 fallback (vector masks, slide-and-blend, byte shuffle); `LOB_RT16_FORCE_AVX2` forces AVX2 on an AVX-512 machine; neither gives an `#error`. Both bodies stay compiled where AVX-512 exists so `bench/node_ops_check.cpp` can compare them byte for byte. |
+| `include/lob/rt16/stats.hpp` | `rt16_stats` counters and `rt16_census` result types, with `for_each_counter()`. Plain data; the engine fills them. |
+| `include/lob/classic/engine.hpp` | The baseline: price ladder plus an intrusive doubly linked list of 32-byte orders, with exactly `rt16_engine`'s contract (tickets, crossing check, results, rejects, `process()` look-ahead). Every claim about `rt16` is made against this. |
+| `include/lob/common/request.hpp` | Shared by both: `request`, `request_type`, `side`, `time_in_force`, `opposite()`, `strided_requests` (views an Aeron block in place), the huge-page memory resource. |
+| `include/lob/common/ticket_table.hpp` | Shared by both: `handle`, `result`, and the ticket table (free list, generations, live check, `can_alloc()` for the atomic reject). |
+| `include/lob/common/price_ladder.hpp` | Shared by both: the price-ladder mapping, book and level index arithmetic, and the per-book occupancy: a layered bitmap (one summary bit per 64-level word, a third layer above 4,096 levels) plus a remembered best level per book, so the crossing check is one load and the search after a level empties is one step per layer. `-DLOB_LADDER_SEARCH_SCAN` builds the old scan-from-position-0 instead, for timing old against new (`make ladder-both`). A price at or above `levels_per_book` gives `result::rejected`, nothing changed, handle still live (both engines; `requests_rejected_bad_price` in rt16 stats). |
 | `bench/lob_bench.cpp` | In-process harness: workload generator (size mixes, amends, `wide=` orders above 65,535 lots, `seed=`), reference model (prints `OK`/`MISMATCH`), throughput, serialised latency, latency bins by type/size/depth/orders swept (`FILE.bins.csv`), load test (`load=`, `burst=`, `FILE.load.csv`). Variants: `rt16blk`, `classicblk` (default), `rt16hdr` (per-message calls), `noop`, `noopblk` (block-shaped floor). `stats=1` prints engine counters (never a clean timing); `hist=1` writes latency histograms. |
 | `bench/aeron_e2e.cpp` | End to end: a producer process publishes requests over Aeron IPC; the matcher drains blocks and calls `process()`. Variants `rt16blk`, `classicblk`, `noop`; `hist=1`; CSV has `turn` and clamped-sample columns. |
 | `bench/replay_bench.cpp`, `scripts/es_to_requests.py` | Real CME ES market-by-order replay (Databento `GLBX.MDP3` `mbo`; data and converted files in `~/data/databento`, `~/data/replay`, outside the repo). Converter turns a day into requests + the venue's fills; harness replays a UTC window (`from=`/`to=`) open loop at `speed=1` (real time), `speed=F` (compressed) or `max`, `max_gap=` caps quiet gaps; reports per type, matches by sweep size, and messages behind a 16+ sweep. Oracle: engine fills vs CME fills (0.35-0.67% of aggressors differ, venue fill order; rt16 and classic identical). API key in `~/.config/databento/key`. |
 | `bench/rt16_engine_check.cpp` | Replays the bench workloads through `rt16_engine` (five configs: default, `merge_delay` 1 and 64, tiny look-ahead, 200 levels; each plain and via `process()`) against the reference. |
+| `bench/rt16_stats_check.hpp` | Shared, header-only: the counter consistency checks (`counters_consistent`) and the tallies (`Observed`) of what a caller did, used by `rt16_engine_check` and the fuzz test. |
+| `bench/node_ops_check.cpp` | Equivalence test of the AVX-512 and AVX2 node operations (every slot/count, random rows, whole-node byte compare); part of `make check`. `make check-avx2`, `check-v3` and the `-scan` variants (`check-scan`, `check-avx2-scan`, `check-v3-scan`; `make check-all` runs all six) rerun both checks and a short `lob_bench` correctness run with the AVX2 path forced / built for `-march=x86-64-v3`. |
 | `bench/classic_engine_check.cpp` | Differential test: identical two-sided streams (marketable limits, IOC, both amend kinds, pool and ticket exhaustion, stale and forged handles, 3-bit and 1-bit generations) through both engines; fills, results (including `stale`) and level totals must match exactly. |
-| `tests/rt16_engine_fuzz.cpp`, `CMakeLists.txt` | FuzzTest property test of `rt16_engine` (ten configs, one with `collect_stats`). CMake only because FuzzTest needs it. |
-| `scripts/test_header.sh`, `mutate_header.sh`, `mull.yml`, `tidy.sh` | Fuzz + coverage, Mull mutation test, clang-tidy. Run natively (`make fuzz`, `make mutate`), pinned to the compact cores; LLVM 19 (to match mull-19) with GCC 16's libstdc++. clang-tidy is not installed. |
+| `tests/rt16_engine_fuzz.cpp`, `CMakeLists.txt` | FuzzTest property test of `rt16_engine` (every config with `collect_stats` on; each sequence ends with `rt16_check::counters_consistent` from `bench/rt16_stats_check.hpp`, the same counter checks `rt16_engine_check` makes) plus directed tests with exact counter values (`Stats*`, `Census*`). CMake only because FuzzTest needs it. |
+| `scripts/test_header.sh`, `coverage_gate.py`, `mutate_header.sh`, `mull.yml`, `tidy.sh` | Fuzz, coverage gate, Mull mutation test, clang-tidy. Run natively (`make fuzz`, `make mutate`), pinned to the compact cores; LLVM 19 (to match mull-19) with GCC 16's libstdc++. Step 3 of `test_header.sh` runs the fuzz and directed tests twice (normal, and `-DLOB_RT16_FORCE_AVX2`), merges line coverage, writes `results/header_check/coverage/` (`uncovered_<header>.txt`, `summary.txt`) and FAILS on any never-executed line not in `coverage/accepted.md` (matched by source text). `LOB_EXTRA_FLAGS=...` adds compiler flags to every build in `test_header.sh` and `mutate_header.sh`; `LOB_ONLY_COVERAGE=1` skips steps 1-2; `MULL_OUT=dir` redirects the mutation report. clang-tidy is not installed. |
 | `scripts/e2e_run.sh` | Driver for Aeron end-to-end runs. |
 | `scripts/latency_runset.sh`, `scripts/report.py` | The standard latency run set (A in-process, B load sweep, C Aeron, D untimed stats; restores tuna/powerswitch on exit) and its Plotly report (`.venv`, `requirements.txt`): highlights, terms, percentile spectra, verdict table ("holds" only if every pass agrees). |
 | `results/classicblk_local` | The fair comparison, `rt16blk` vs `classicblk` (6 Dec 2026). |
@@ -29,6 +33,9 @@ header-only in `include/lob/`.**
 | `results/aeron_local` | rt16blk vs classicblk through Aeron, 5 passes (9 Dec 2026): the current state below. |
 | `results/clientrow_local` | Client id in the node row, before/after (now the owner). |
 | `results/header_check/` | Mutation-test results and accepted survivors. |
+| `results/ladder_local` | New best-price search, AVX2 and GCC 16.2, both engines on the ES replay (15 Dec 2026): `README.md`. |
+| `results/timing_attacks_local` | Two security reviews (thinking like a trader) and the timing-attack program with its results (15 Dec 2026). |
+| `docs/gateway.md` | What a future gateway must enforce. Request checking belongs there, not in the engine. |
 | `docs/decisions.md` | Design decisions, one line each, with the reason. |
 | `docs/next-steps.md` | The plan. |
 | `docs/references.md`, `reports/`, `research_notes/` | Papers and projects; threading/queue and failover research. |
@@ -36,6 +43,7 @@ header-only in `include/lob/`.**
 ## Build and run (this machine)
 
 ```
+taskset -c 4-11,16-23 make quick               # while editing: normal build, one seed of each main check, under a minute
 taskset -c 4-11,16-23 make lob_bench check     # build/lob_bench, both checks (must print ALL OK)
 taskset -c 4-11,16-23 make aeron               # once
 taskset -c 4-11,16-23 make e2e E2E_CXX=g++-16  # build/aeron_e2e
@@ -55,7 +63,15 @@ CME E-mini S&P 500 futures (ES: $50 × index, tick 0.25 = $12.50; not the Micro,
 - Coinbase BTC-USD (one minute, Tardis free day): similar short sweeps; sizes in 1e-8 BTC do not fit u16 totals (95% wide) and prices span 813k ticks.
 - Latency run set (`results/latency_local`): rt16 7-15% slower per message; Aeron p99 at 10M/s mixed 2.2 vs 8.1 us (rt16 better), large mix +39% (classic better).
 
-## Current state (9 Dec 2026)
+## Current state
+
+**15 Dec 2026, ES replay in process** (`results/ladder_local`): rt16 22.7 ns per message, classic 20.5;
+it was 27.9 against 20.0 before the new best-price search. Sweeps of 64+ orders: 336 against 619 ns.
+AVX2 costs nothing measurable. GCC 16.2 (`~/opt/gcc-16.2`) speeds classic up 10% and not rt16,
+unexplained. The Aeron numbers below predate all of this.
+
+**9 Dec 2026, through Aeron:**
+
 
 Fair comparison, 500 books, 20% amends, through Aeron, 5 passes (`results/aeron_local`):
 - **p50**: `rt16blk` now trails `classicblk`: 1.4-1.5× at 10M/s single, 8-10% in bursts, level
@@ -85,7 +101,7 @@ Fair comparison, 500 books, 20% amends, through Aeron, 5 passes (`results/aeron_
 - **Ticket**: an index into the ticket table; `loc_[ticket]` holds the order's (node, tag) and the ticket's generation.
 - **Generation**: how many times a ticket has been handed out (from 1). The handle is `generation << 32 | ticket`, so a stale handle never matches a reused ticket. A ticket past `generation_bits` is retired.
 - **Owner**: the client's own account/trader id (u32), kept in the row and reported in fills. The engine never sees client order ids; "order id" means the handle.
-- **Classic**: the baseline, `classic_engine.hpp`.
+- **Classic**: the baseline, `classic/engine.hpp`.
 
 ## Rules learned the hard way
 

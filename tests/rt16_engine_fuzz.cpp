@@ -1,5 +1,5 @@
 // tests/rt16_engine_fuzz.cpp - Google FuzzTest property test for
-// include/lob/rt16_engine.hpp: drives lob::rt16_engine<Policy> and a trivially
+// include/lob/rt16/engine.hpp: drives lob::rt16_engine<Policy> and a trivially
 // correct reference model (instruments, two sides, price-time priority) with
 // the same add()/cancel()/amend() calls, generated from typed FuzzTest
 // domains (not a hand-decoded byte stream), and requires identical
@@ -22,24 +22,32 @@
 //                                                 # sanitizer/coverage instr.
 #include <algorithm>
 #include <array>
+#include <utility>
 #include <cstdint>
 #include <cstring>
 #include <deque>
 #include <iterator>
+#include <map>
 #include <memory_resource>
 #include <ranges>
 #include <span>
+#include <string>
 #include <tuple>
 #include <variant>
 #include <vector>
 
 #include "fuzztest/fuzztest.h"
 #include "gtest/gtest.h"
-#include "lob/rt16_engine.hpp"
+#include "lob/rt16/engine.hpp"
+#include "rt16_stats_check.hpp"
 
 namespace {
 
 // -------------------------------------------------------------------- configs
+// Several configs below switch the counters on (collect_stats) so that the
+// counter updates on the merge, reject and block paths run under the directed
+// tests and the fuzzer's checks, not only under cfg_stats; the counters must
+// never change what the engine does.
 // node_capacity and max_live_orders are compile-time now (Policy, not a
 // constructor argument), so each fuzzed config fixes its own small pool
 // instead of a runtime node_cap_sel -- spread across a few sizes so pool
@@ -51,12 +59,14 @@ namespace {
 struct cfg_default : lob::rt16_default_policy {
   static constexpr std::size_t node_capacity = 8;
   static constexpr std::size_t max_live_orders = 96;
+  static constexpr bool collect_stats = true;
 };
 // A merge runs on the very next cancel or amend after it is scheduled.
 struct cfg_merge_delay1 : lob::rt16_default_policy {
   static constexpr std::uint32_t merge_delay = 1;
   static constexpr std::size_t node_capacity = 32;
   static constexpr std::size_t max_live_orders = 512;
+  static constexpr bool collect_stats = true;
 };
 // A long ring: merges wait 64 cancels, so many are pending at once and most
 // find their node changed (or dropped) by the time they are due.
@@ -64,6 +74,7 @@ struct cfg_merge_delay64 : lob::rt16_default_policy {
   static constexpr std::uint32_t merge_delay = 64;
   static constexpr std::size_t node_capacity = 128;
   static constexpr std::size_t max_live_orders = 512;
+  static constexpr bool collect_stats = true;
 };
 // 1-bit generations and a tiny ticket table: every ticket serves one order and
 // is then retired, so a sweep whose first order has a retired ticket (the
@@ -72,6 +83,7 @@ struct cfg_gen1 : lob::rt16_default_policy {
   static constexpr std::size_t node_capacity = 4;
   static constexpr std::size_t max_live_orders = 12;
   static constexpr std::uint32_t generation_bits = 1;
+  static constexpr bool collect_stats = true;
 };
 // A small ticket table with 2-bit generations (a ticket is handed out 3
 // times) and a node pool much larger than the table. Tickets run out while
@@ -83,6 +95,7 @@ struct cfg_gen2_small : lob::rt16_default_policy {
   static constexpr std::size_t node_capacity = 32;
   static constexpr std::size_t max_live_orders = 12;
   static constexpr std::uint32_t generation_bits = 2;
+  static constexpr bool collect_stats = true;
 };
 // 3-bit generations: a ticket is handed out 7 times and then retired, so a
 // long run wraps every ticket, retires them one by one, and finally runs the
@@ -91,6 +104,7 @@ struct cfg_gen3 : lob::rt16_default_policy {
   static constexpr std::size_t node_capacity = 32;
   static constexpr std::size_t max_live_orders = 256;
   static constexpr std::uint32_t generation_bits = 3;
+  static constexpr bool collect_stats = true;
 };
 // Shortest look-ahead the policy allows: process() prefetches one request
 // ahead for the node and two for the table entry.
@@ -99,19 +113,24 @@ struct cfg_tiny_lookahead : lob::rt16_default_policy {
   static constexpr std::uint32_t lookahead_node = 1;
   static constexpr std::size_t node_capacity = 16;
   static constexpr std::size_t max_live_orders = 128;
+  static constexpr bool collect_stats = true;
 };
 struct cfg_small_levels : lob::rt16_default_policy {
   static constexpr std::uint32_t levels_per_book = 3;
   static constexpr std::size_t node_capacity = 128;
   static constexpr std::size_t max_live_orders = 512;
+  static constexpr bool collect_stats = true;
 };
 struct cfg_big_levels : lob::rt16_default_policy {
   static constexpr std::uint32_t levels_per_book = 200;
   static constexpr std::size_t node_capacity = 8;
   static constexpr std::size_t max_live_orders = 512;
+  static constexpr bool collect_stats = true;
 };
-// cfg_default with the counters on, so their updates run under the fuzzer's
-// sanitizers and assertions (the counters must never change what the engine does).
+// The counters on, as in cfg_default and several directed configs: their
+// updates run under the fuzzer's sanitizers and assertions (the counters must
+// never change what the engine does). Kept as its own config so a later
+// cfg_default change cannot silently drop the counters from the fuzzer.
 struct cfg_stats : lob::rt16_default_policy {
   static constexpr std::size_t node_capacity = 8;
   static constexpr std::size_t max_live_orders = 96;
@@ -305,6 +324,39 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
   const std::uint32_t instrument_count = 1U + (instrument_count_sel % 3U);
   Book book(instrument_count);
   const std::uint32_t levels = Book::levels_per_book;
+
+  // What this run saw the engine do, tallied at every call, so the engine's
+  // own counters can be held against it at the end (rt16_stats_check.hpp).
+  rt16_check::Observed seen;
+  using result_t = typename Book::result;
+  const auto note_add = [&](const result_t& res, bool immediate) {
+    rt16_check::observe_add<result_t, handle_t>(seen, res, immediate);
+  };
+  const auto note_cancel = [&](bool cancelled) {
+    ++seen.cancel_calls;
+    seen.cancel_stale += cancelled ? 0U : 1U;
+  };
+  const auto note_amend = [&](const result_t& res) {
+    rt16_check::observe_amend<result_t, handle_t>(seen, res);
+  };
+  const auto do_add = [&](std::uint32_t instrument, side_t side,
+                          std::uint32_t price, std::uint32_t qty,
+                          std::uint32_t owner, auto&& fill, tif_t tif) {
+    const result_t res = book.add(instrument, side, price, qty, owner, fill, tif);
+    note_add(res, tif == tif_t::immediate_or_cancel);
+    return res;
+  };
+  const auto do_cancel = [&](handle_t handle) {
+    const bool cancelled = book.cancel(handle);
+    note_cancel(cancelled);
+    return cancelled;
+  };
+  const auto do_amend = [&](handle_t handle, std::uint32_t price,
+                            std::uint32_t qty, auto&& fill) {
+    const result_t res = book.amend(handle, price, qty, fill);
+    note_amend(res);
+    return res;
+  };
 
   struct model_order {
     std::uint32_t id;  // the owner
@@ -861,6 +913,18 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
       ASSERT_EQ(i, calls) << "op " << r << " done() out of order";
       ASSERT_LT(i, exps.size());
       ++calls;
+      switch (static_cast<lob::request_type>(reqs[i].type)) {
+        case lob::request_type::add:
+          note_add(res, static_cast<tif_t>(reqs[i].tif) ==
+                            tif_t::immediate_or_cancel);
+          break;
+        case lob::request_type::cancel:
+          note_cancel(!res.stale);
+          break;
+        case lob::request_type::amend:
+          note_amend(res);
+          break;
+      }
       const expected& e = exps[i];
       ASSERT_FALSE(res.rejected) << "op " << r << " req " << i << " rejected";
       ASSERT_EQ(res.stale, e.stale) << "op " << r << " req " << i << " stale";
@@ -889,6 +953,9 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
       book.process(std::span<const lob::request>(reqs), fill_cb, done_cb);
     }
     ASSERT_EQ(calls, reqs.size()) << "op " << r << " done() call count";
+    if (!reqs.empty()) {
+      ++seen.blocks_by_size[rt16_check::block_class(reqs.size())];
+    }
   };
 
   for (std::size_t r = 0; r < ops.size(); ++r) {
@@ -925,7 +992,7 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
           if (no_ticket || book.free_nodes() == 0) {
             before = snapshot();
           }
-          const auto res = book.add(
+          const auto res = do_add(
               inst, static_cast<side_t>(side_u8), price, qty, id32,
               [&](std::uint32_t rticket, std::uint32_t rowner,
                   std::uint32_t rqty, std::uint32_t rprice,
@@ -982,7 +1049,7 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
       if (!live.empty()) {
         const std::size_t idx = pick_live_index(o->ref_sel, live.size());
         const Live entry = live[idx];
-        ASSERT_TRUE(book.cancel(handle_t{entry.h}))
+        ASSERT_TRUE(do_cancel(handle_t{entry.h}))
             << "op " << r << " cancel() of a live handle was refused";
         auto& dq = model[entry.instrument][entry.side][entry.price];
         const auto it = std::find_if(
@@ -998,7 +1065,7 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
       const std::uint64_t h = forge_handle(*st);
       const std::vector<std::uint64_t> before = snapshot();
       if (st->amend) {
-        const auto res = book.amend(
+        const auto res = do_amend(
             handle_t{h}, cluster_price(st->price_sel),
             1U + (st->qty_sel % k_qty_up_jitter),
             [&](std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
@@ -1009,7 +1076,7 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
         ASSERT_EQ(res.filled, 0U);
         ASSERT_EQ(res.remaining, 0U);
       } else {
-        ASSERT_FALSE(book.cancel(handle_t{h}))
+        ASSERT_FALSE(do_cancel(handle_t{h}))
             << "op " << r << " stale cancel not refused";
       }
       ASSERT_EQ(snapshot(), before)
@@ -1049,7 +1116,7 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
           }
         }
         std::vector<fill_t> actual_fills;
-        const auto res = book.amend(
+        const auto res = do_amend(
             handle_t{entry.h}, new_price, new_qty,
             [&](std::uint32_t rticket, std::uint32_t rowner, std::uint32_t rqty,
                 std::uint32_t rprice, std::uint32_t rleaves) {
@@ -1133,7 +1200,7 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
   while (!live.empty()) {
     const std::size_t idx = reverse_drain ? 0 : live.size() - 1;
     const Live entry = live[idx];
-    ASSERT_TRUE(book.cancel(handle_t{entry.h}));
+    ASSERT_TRUE(do_cancel(handle_t{entry.h}));
     auto& dq = model[entry.instrument][entry.side][entry.price];
     const auto it =
         std::find_if(dq.begin(), dq.end(),
@@ -1147,13 +1214,13 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
       << "resting_lots() after draining every order";
   // Every handle that ever died is still dead, now with nothing live at all.
   for (const std::uint64_t h : graveyard) {
-    ASSERT_FALSE(book.cancel(handle_t{h})) << "a dead handle cancelled";
+    ASSERT_FALSE(do_cancel(handle_t{h})) << "a dead handle cancelled";
   }
   for (std::uint32_t inst = 0; inst < instrument_count; ++inst) {
     for (const std::uint8_t side_u8 : {k_buy, k_sell}) {
       const std::uint32_t aggressive_price = side_u8 == k_buy ? levels - 1 : 0;
       bool filled_anything = false;
-      book.add(
+      do_add(
           inst, static_cast<side_t>(side_u8), aggressive_price,
           k_drain_probe_qty, 0U,
           [&](std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
@@ -1162,6 +1229,12 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
       ASSERT_FALSE(filled_anything)
           << "add() filled something after draining every order";
     }
+  }
+  // With the counters on, every one of them must agree with the tally above
+  // and with the others (the relations are listed in rt16_stats_check.hpp).
+  if constexpr (Policy::collect_stats) {
+    EXPECT_TRUE(rt16_check::counters_consistent(book, seen, true,
+                                                instrument_count, "fuzz run"));
   }
 }
 
@@ -1242,6 +1315,7 @@ TEST(RT16EngineFuzz, Gen1MarketableSweepWithRetiredTicketsRefused) {
 struct cfg_one_node : lob::rt16_default_policy {
   static constexpr std::size_t node_capacity = 1;
   static constexpr std::size_t max_live_orders = 64;
+  static constexpr bool collect_stats = true;
 };
 // max_live_orders == 3 is exact: the ticket-release check below only bites
 // when the three adds spend every ticket.
@@ -1252,6 +1326,7 @@ struct cfg_two_nodes : lob::rt16_default_policy {
 struct cfg_one_ticket : lob::rt16_default_policy {
   static constexpr std::size_t node_capacity = 64;
   static constexpr std::size_t max_live_orders = 1;
+  static constexpr bool collect_stats = true;
 };
 
 TEST(RT16EngineFuzz, RejectsWhenNodePoolIsFull) {
@@ -1315,6 +1390,7 @@ struct cfg_one_bit_gen : lob::rt16_default_policy {
   static constexpr std::size_t node_capacity = 16;
   static constexpr std::size_t max_live_orders = 4;
   static constexpr std::uint32_t generation_bits = 1;
+  static constexpr bool collect_stats = true;
 };
 
 TEST(RT16EngineFuzz, MarketableRestingOrderWithNoTicketRejectedBeforeMatching) {
@@ -1701,7 +1777,7 @@ TEST(RT16EngineFuzz, StridedRequestsWalksFrames) {
 }
 
 // T1: amend()'s in-place reduce refreshes the tail cache with a branch-free
-// select (rt16_engine.hpp:299); both operators there only matter when the
+// select (rt16/engine.hpp:299); both operators there only matter when the
 // amended node is the level's tail. Phase 1: the node is the level's only
 // node, so it is the tail. Phase 2: two nodes; the amended order is in the
 // non-tail one, so the cache must be left alone.
@@ -1751,7 +1827,7 @@ TEST(RT16EngineFuzz, AmendDownAtTailRefreshesTailCache) {
 }
 
 // T2: dropping a level's tail node must refresh the cache from the new
-// tail's own last slot, not an off-by-one neighbour (rt16_engine.hpp:649).
+// tail's own last slot, not an off-by-one neighbour (rt16/engine.hpp:649).
 // 17 orders fill node A (16) and start node B (1, the tail). Cancelling an
 // early order in A leaves it short of full; cancelling B's lone order drops
 // B and must re-derive the cache from A's current last slot.
@@ -1780,7 +1856,7 @@ TEST(RT16EngineFuzz, DropOfTailNodeRefreshesCache) {
 }
 
 // T3: cancel_located()'s branch-free tail-cache update after a node survives
-// a cancel (rt16_engine.hpp:788). Two orders, one node (the level's tail);
+// a cancel (rt16/engine.hpp:788). Two orders, one node (the level's tail);
 // cancelling the first leaves the node alive with one order, so the cache
 // must be refreshed from it, not left stale.
 TEST(RT16EngineFuzz, CancelAtTailRefreshesCache) {
@@ -1809,7 +1885,7 @@ TEST(RT16EngineFuzz, CancelAtTailRefreshesCache) {
 }
 
 // T4: match()'s multi-order sweep loop and its per-slot fill quantity
-// (rt16_engine.hpp:978, 980). Three resting sells (5, 3, 10) at one price,
+// (rt16/engine.hpp:978, 980). Three resting sells (5, 3, 10) at one price,
 // then a crossing IOC buy for 9: must fill 5, then 3, then 1 of the 10,
 // leaving 9 resting. run_ops()'s reference model checks the exact fill
 // sequence.
@@ -1843,7 +1919,7 @@ TEST(RT16EngineFuzz, PartialSweepFillsInOrder) {
 
 // T5: the u16 running-total boundary in rest_order() (max_node_total ==
 // 65535) -- whether a second add joins the tail node or needs a fresh one
-// (rt16_engine.hpp:677, 691), and whether a lone order right at the limit is
+// (rt16/engine.hpp:677, 691), and whether a lone order right at the limit is
 // wrongly classified wide (726).
 TEST(RT16EngineFuzz, QuantityBoundaryAtTailLimit) {
   using engine_t = lob::rt16_engine<cfg_default>;
@@ -1907,9 +1983,10 @@ struct cfg_merge_delay4 : lob::rt16_default_policy {
   static constexpr std::uint32_t merge_delay = 4;
   static constexpr std::size_t node_capacity = 16;
   static constexpr std::size_t max_live_orders = 64;
+  static constexpr bool collect_stats = true;
 };
 
-// T6: the deferred-merge ring's due check (rt16_engine.hpp:591, both
+// T6: the deferred-merge ring's due check (rt16/engine.hpp:591, both
 // operators), its scheduling trigger (800, 801, 802), and that every
 // cancel_located() exit path advances the ring exactly once (766, 794, 822).
 TEST(RT16EngineFuzz, MergeFiresExactlyAtDelay) {
@@ -2138,8 +2215,41 @@ TEST(RT16EngineFuzz, MergeBoundaries) {
   }
 }
 
+// A node that has dropped to half full asks to be tidied into a neighbour. A
+// wide node (one order above 65,535 lots, alone in its node) takes no other
+// order, so when the only neighbour is wide the tidy-up is refused and the
+// counters say why. Example: node A of 16 orders then a wide node W at one
+// price. Cancel 8 of A. A has no node before it and W after it is wide, so
+// the refusal is counted as "no neighbour" before and "wide" after, and
+// nothing moves.
+TEST(RT16EngineFuzz, MergeRefusedWhenOnlyNeighbourIsWide) {
+  using engine_t = lob::rt16_engine<cfg_merge_delay1>;
+  constexpr std::uint32_t k_price = 10;
+  const auto noop_fill = [](std::uint32_t, std::uint32_t, std::uint32_t,
+                            std::uint32_t, std::uint32_t) {};
+  engine_t book(1);
+  auto a = fill_node(book, k_price, 16, 1, 0);
+  const auto wide =
+      book.add(0, engine_t::side::sell, k_price, 70000, 500, noop_fill);
+  ASSERT_FALSE(wide.rejected);
+  for (std::uint32_t i = 0; i < 8; ++i) {
+    book.cancel(a[i]);
+  }
+  const std::size_t free_before = book.free_nodes();
+  run_due_merge(book, a[8], k_price, 1);
+  EXPECT_EQ(book.free_nodes(), free_before) << "nothing may move";
+  EXPECT_EQ(book.stats().failed, 1U);
+  EXPECT_EQ(book.stats().failed_before.no_neighbour, 1U);
+  EXPECT_EQ(book.stats().failed_after.wide, 1U);
+  for (std::uint32_t i = 8; i < 16; ++i) {
+    book.cancel(a[i]);
+  }
+  book.cancel(wide.resting);
+  ASSERT_EQ(book.resting_lots(), std::uint64_t{0});
+}
+
 // T8: merging a node into next refreshes the level's tail cache when next
-// is itself the tail (rt16_engine.hpp:884, 885); otherwise a later add uses
+// is itself the tail (rt16/engine.hpp:884, 885); otherwise a later add uses
 // a stale cache and corrupts the merged node's tags.
 TEST(RT16EngineFuzz, MergeIntoTailNextRefreshesCache) {
   using engine_t = lob::rt16_engine<cfg_merge_delay1>;
@@ -2173,7 +2283,7 @@ TEST(RT16EngineFuzz, MergeIntoTailNextRefreshesCache) {
   ASSERT_EQ(book.resting_lots(), std::uint64_t{0});
 }
 
-// T9: own_level_index()'s instrument-to-book multiply (rt16_engine.hpp:425).
+// T9: own_level_index()'s instrument-to-book multiply (rt16/engine.hpp:425).
 // An order on instrument 1 must not show up on instrument 0's book.
 TEST(RT16EngineFuzz, LevelTotalIsolatesInstrument) {
   using engine_t = lob::rt16_engine<cfg_default>;
@@ -2976,6 +3086,126 @@ TEST(RT16EngineGenerations, BlockHintsPriceOneAboveTopOnLastBook) {
   EXPECT_EQ(book.resting_lots(), std::uint64_t{0});
 }
 
+// --------------------------------------------- prices outside the book
+// A price at or above levels_per_book is refused whole: result::rejected, no
+// fills, nothing changed, and an amended order keeps its place and handle.
+// The fuzzer picks the prices (just past the last level, around 2^31, up to
+// 2^32 - 1) and the kind of request; the book holds one resting order on each
+// side so a refusal that did change something would show.
+struct cfg_bad_price_small : lob::rt16_default_policy {
+  static constexpr std::uint32_t levels_per_book = 3;
+  static constexpr std::size_t node_capacity = 8;
+  static constexpr std::size_t max_live_orders = 16;
+  static constexpr bool collect_stats = true;
+};
+
+auto bad_price_domain(std::uint32_t levels) {
+  return fuzztest::OneOf(
+      fuzztest::InRange<std::uint32_t>(levels, levels + 300U),
+      fuzztest::InRange<std::uint32_t>(0x7FFFFF00U, 0x80000100U),
+      fuzztest::InRange<std::uint32_t>(0xFFFFFF00U, 0xFFFFFFFFU));
+}
+
+template <class Policy>
+void run_bad_prices(const std::vector<std::pair<std::uint32_t, std::uint8_t>>&
+                        steps) {
+  using book_t = lob::rt16_engine<Policy>;
+  using side_t = typename book_t::side;
+  constexpr std::uint32_t levels = Policy::levels_per_book;
+  const auto no_fill = [](std::uint32_t, std::uint32_t, std::uint32_t,
+                          std::uint32_t, std::uint32_t) {};
+  std::uint32_t fills = 0;
+  const auto count_fill = [&](std::uint32_t, std::uint32_t, std::uint32_t,
+                              std::uint32_t, std::uint32_t) { ++fills; };
+  book_t book(1);
+  const auto sell = book.add(0, side_t::sell, levels - 1, 3, 1, no_fill).resting;
+  const auto buy = book.add(0, side_t::buy, 0, 2, 2, no_fill).resting;
+  ASSERT_NE(sell.value(), 0U);
+  ASSERT_NE(buy.value(), 0U);
+  std::uint64_t refused = 0;
+  // `still` is the order an amend left resting; none for an add.
+  const auto expect_refused = [&](const lob::result& result, std::uint32_t qty,
+                                  lob::handle still = lob::handle{}) {
+    EXPECT_TRUE(result.rejected);
+    EXPECT_FALSE(result.stale);
+    EXPECT_EQ(result.filled, 0U);
+    EXPECT_EQ(result.remaining, qty);
+    EXPECT_EQ(result.resting.value(), still.value());
+    ++refused;
+  };
+  for (const auto& [price, kind] : steps) {
+    ASSERT_GE(price, levels);
+    switch (kind % 5U) {
+      case 0:
+        expect_refused(book.add(0, side_t::buy, price, 7, 3, count_fill), 7);
+        break;
+      case 1:
+        expect_refused(
+            book.add(0, side_t::sell, price, 5, 3, count_fill,
+                     book_t::time_in_force::immediate_or_cancel),
+            5);
+        break;
+      case 2:
+        expect_refused(book.amend(sell, price, 3, count_fill), 3, sell);
+        break;
+      case 3:
+        expect_refused(book.amend(buy, price, 1, count_fill), 1, buy);  // smaller
+        break;
+      default: {
+        std::array<lob::request, 2> block{};
+        block[0].type = static_cast<std::uint8_t>(lob::request_type::add);
+        block[0].side = static_cast<std::uint8_t>(side_t::sell);
+        block[0].price = price;
+        block[0].qty = 4;
+        block[0].owner = 3;
+        block[1].type = static_cast<std::uint8_t>(lob::request_type::amend);
+        block[1].handle = sell.value();
+        block[1].price = price;
+        block[1].qty = 3;
+        block[1].side = static_cast<std::uint8_t>(side_t::sell);
+        std::size_t seen = 0;
+        book.process(block, count_fill,
+                     [&](std::size_t, const lob::result& result) {
+                       expect_refused(result, seen == 0 ? 4U : 3U,
+                                      seen == 0 ? lob::handle{} : sell);
+                       ++seen;
+                     });
+        EXPECT_EQ(seen, 2U);
+        break;
+      }
+    }
+  }
+  EXPECT_EQ(fills, 0U);
+  EXPECT_EQ(book.resting_lots(), std::uint64_t{5});
+  EXPECT_EQ(book.level_total(0, side_t::sell, levels - 1), std::uint64_t{3});
+  EXPECT_EQ(book.level_total(0, side_t::buy, 0), std::uint64_t{2});
+  if constexpr (Policy::collect_stats) {
+    EXPECT_EQ(book.stats().requests_rejected_bad_price, refused);
+    EXPECT_EQ(book.stats().requests_rejected_no_node, 0U);
+    EXPECT_EQ(book.stats().requests_rejected_no_ticket, 0U);
+  }
+  // Both handles are still live: the refused amends did not touch them.
+  EXPECT_TRUE(book.cancel(sell));
+  EXPECT_TRUE(book.cancel(buy));
+  EXPECT_EQ(book.resting_lots(), std::uint64_t{0});
+}
+
+void bad_prices_default_levels(
+    const std::vector<std::pair<std::uint32_t, std::uint8_t>>& steps) {
+  run_bad_prices<cfg_stats>(steps);
+}
+void bad_prices_three_levels(
+    const std::vector<std::pair<std::uint32_t, std::uint8_t>>& steps) {
+  run_bad_prices<cfg_bad_price_small>(steps);
+}
+FUZZ_TEST(RT16EngineFuzz, bad_prices_default_levels)
+    .WithDomains(fuzztest::VectorOf(fuzztest::PairOf(
+        bad_price_domain(lob::rt16_default_policy::levels_per_book),
+        fuzztest::Arbitrary<std::uint8_t>())));
+FUZZ_TEST(RT16EngineFuzz, bad_prices_three_levels)
+    .WithDomains(fuzztest::VectorOf(fuzztest::PairOf(
+        bad_price_domain(3), fuzztest::Arbitrary<std::uint8_t>())));
+
 // Policy limits are compile-time: the concept refuses what the encodings
 // cannot hold.
 struct cfg_limit_ok : lob::rt16_default_policy {
@@ -3002,5 +3232,827 @@ static_assert(!lob::rt16_policy<cfg_zero_generation_bits>);
 static_assert(!lob::rt16_policy<cfg_wide_generation_bits>);
 static_assert(sizeof(lob::request) == 32);
 static_assert(std::same_as<lob::owner_id, std::uint32_t>);
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// Directed tests of the counters, with exact expected values.
+//
+// Each test drives a small, fully worked sequence and then checks every
+// counter: the ones named in `expected` must equal the value given, and every
+// counter not named must be zero. So a counter that moves when it should not
+// fails just as one that stays put does. The expected numbers are worked out
+// by hand in the comment above each test, not copied from a run.
+//
+// The random tests above already check that the counters agree with each
+// other and with a tally of what the caller did (rt16_check::counters_consistent);
+// these tests pin down the individual meanings, such as "joined the tail node"
+// against "new node because the tail was full".
+namespace {
+
+using counter_map = std::map<std::string, std::uint64_t>;
+
+template <class Book>
+void expect_counters(const Book& book, const counter_map& expected,
+                     const char* what) {
+  SCOPED_TRACE(what);
+  counter_map actual;
+  book.stats().for_each_counter(
+      [&](const std::string& name, std::uint64_t value) {
+        actual[name] = value;
+      });
+  for (const auto& [name, value] : expected) {
+    ASSERT_TRUE(actual.contains(name)) << "no counter named " << name;
+    EXPECT_EQ(actual[name], value) << name;
+  }
+  for (const auto& [name, value] : actual) {
+    if (!expected.contains(name)) {
+      EXPECT_EQ(value, 0U) << name << " should be zero";
+    }
+  }
+}
+
+const auto k_ignore_fills = [](std::uint32_t, std::uint32_t, std::uint32_t,
+                               std::uint32_t, std::uint32_t) {};
+
+// Every way an order can be placed, one price per group.
+// Price 10: 16 orders of 1 lot. The first makes the level (new level), the
+//   next 15 join its tail node (now 16 of 16 slots used); a 17th finds the
+//   tail full and starts a second node.
+// Price 11: an order of 65,000 lots, then one of 1,000. Slots are free in the
+//   node, but 66,000 would pass the 65,535 a node's totals can hold, so the
+//   second starts a new node (totals overflow).
+// Price 12: an order of 70,000 lots is too big for a shared node and takes a
+//   node of its own (wide order, which also makes the level). A 5-lot order
+//   then finds a wide tail and starts a node (tail wide). A second wide
+//   order (80,000) is again a wide order.
+// 22 adds in all; 7 nodes, all never used before; 3 levels made.
+TEST(RT16EngineFuzz, StatsPlacementKinds) {
+  using engine_t = lob::rt16_engine<cfg_merge_delay1>;
+  engine_t book(1);
+  const auto sell = engine_t::side::sell;
+  for (std::uint32_t order = 0; order < 17; ++order) {
+    ASSERT_FALSE(book.add(0, sell, 10, 1, order, k_ignore_fills).rejected);
+  }
+  ASSERT_FALSE(book.add(0, sell, 11, 65000, 100, k_ignore_fills).rejected);
+  ASSERT_FALSE(book.add(0, sell, 11, 1000, 101, k_ignore_fills).rejected);
+  ASSERT_FALSE(book.add(0, sell, 12, 70000, 200, k_ignore_fills).rejected);
+  ASSERT_FALSE(book.add(0, sell, 12, 5, 201, k_ignore_fills).rejected);
+  ASSERT_FALSE(book.add(0, sell, 12, 80000, 202, k_ignore_fills).rejected);
+  expect_counters(book,
+                  {{"requests_add", 22},
+                   {"add_new_level", 2},
+                   {"add_joined_tail", 15},
+                   {"add_new_node_tail_full", 1},
+                   {"add_new_node_totals_overflow", 1},
+                   {"add_new_node_tail_wide", 1},
+                   {"add_wide_order", 2},
+                   {"levels_created", 3},
+                   {"node_from_fresh", 7}},
+                  "placement kinds");
+}
+
+// Each amend outcome once, on one book.
+//   a = sell 5 @10, b = sell 5 @10 (b joins a's node), then:
+//   amend a to 10 x 5: same price and size, nothing happens (unchanged).
+//   amend a to 10 x 3: smaller at the same price, keeps its place (shrunk).
+//   amend a to 11 x 3: a different price, so cancelled and added again
+//     (requeued). a leaves b alone in the node at 10; at 11 it makes a level.
+//   amend b to 10 x 7: bigger, so it loses its place (requeued). Cancelling
+//     b empties the level at 10 and frees its node; the re-add makes the
+//     level again and takes that node back from the free list.
+//   c = buy 2 @5 rests; amend c to 11 x 2: cancelling c empties its level and
+//     frees its node, then the re-add crosses b (sell 7 @10) and trades 2:
+//     crossed. One node, one level and one order traded, nothing rests.
+// Placements: a, b, a again, b again and c are the five that rest after an
+// add or a re-add: new level, joined tail, new level, new level, new level.
+TEST(RT16EngineFuzz, StatsAmendOutcomes) {
+  using engine_t = lob::rt16_engine<cfg_merge_delay1>;
+  engine_t book(1);
+  const auto sell = engine_t::side::sell;
+  const auto buy = engine_t::side::buy;
+  const auto a = book.add(0, sell, 10, 5, 1, k_ignore_fills).resting;
+  const auto b = book.add(0, sell, 10, 5, 2, k_ignore_fills).resting;
+  EXPECT_FALSE(book.amend(a, 10, 5, k_ignore_fills).rejected);
+  EXPECT_FALSE(book.amend(a, 10, 3, k_ignore_fills).rejected);
+  const auto a_moved = book.amend(a, 11, 3, k_ignore_fills);
+  EXPECT_NE(a_moved.resting, engine_t::handle{});
+  EXPECT_FALSE(book.amend(b, 10, 7, k_ignore_fills).rejected);
+  const auto c = book.add(0, buy, 5, 2, 3, k_ignore_fills).resting;
+  const auto crossed = book.amend(c, 11, 2, k_ignore_fills);
+  EXPECT_EQ(crossed.filled, 2U);
+  EXPECT_EQ(crossed.resting, engine_t::handle{});
+  expect_counters(book,
+                  {{"requests_add", 3},
+                   {"requests_amend", 5},
+                   {"amend_unchanged", 1},
+                   {"amend_shrunk_in_place", 1},
+                   {"amend_requeued", 2},
+                   {"amend_crossed", 1},
+                   {"add_new_level", 4},
+                   {"add_joined_tail", 1},
+                   {"levels_created", 4},
+                   {"levels_emptied_by_cancel", 2},
+                   {"node_from_fresh", 3},
+                   {"node_from_free_list", 1},
+                   {"nodes_freed_at_only", 2},
+                   {"matches", 1},
+                   {"match_nodes_read_1", 1},
+                   {"match_levels_swept_1", 1},
+                   {"orders_traded", 1}},
+                  "amend outcomes");
+}
+
+// An amend whose re-add finds no node loses the order. The pool has one node;
+// x and y share it at price 10. Amending y to price 11 cancels y (the node
+// still holds x), and the re-add needs a second node, so it is refused: the
+// order is gone (amend rejected), counted once as an amend and once as a
+// request refused for lack of a node.
+TEST(RT16EngineFuzz, StatsAmendRejectedForNoNode) {
+  using engine_t = lob::rt16_engine<cfg_one_node>;
+  engine_t book(1);
+  const auto sell = engine_t::side::sell;
+  ASSERT_FALSE(book.add(0, sell, 10, 1, 1, k_ignore_fills).rejected);
+  const auto y = book.add(0, sell, 10, 1, 2, k_ignore_fills).resting;
+  const auto moved = book.amend(y, 11, 1, k_ignore_fills);
+  ASSERT_TRUE(moved.rejected);
+  expect_counters(book,
+                  {{"requests_add", 2},
+                   {"requests_amend", 1},
+                   {"amend_rejected", 1},
+                   {"requests_rejected_no_node", 1},
+                   {"add_new_level", 1},
+                   {"add_joined_tail", 1},
+                   {"levels_created", 1},
+                   {"node_from_fresh", 1}},
+                  "amend rejected");
+}
+
+// Cancels, and stale handles. One order is added and cancelled (its level
+// empties and its node, alone in its level, is freed). The same handle is
+// cancelled again and amended: each is a request and each is stale.
+TEST(RT16EngineFuzz, StatsCancelAndStale) {
+  using engine_t = lob::rt16_engine<cfg_merge_delay1>;
+  engine_t book(1);
+  const auto order =
+      book.add(0, engine_t::side::sell, 10, 4, 1, k_ignore_fills).resting;
+  EXPECT_TRUE(book.cancel(order));
+  EXPECT_FALSE(book.cancel(order));
+  EXPECT_TRUE(book.amend(order, 10, 4, k_ignore_fills).stale);
+  expect_counters(book,
+                  {{"requests_add", 1},
+                   {"requests_cancel", 2},
+                   {"requests_amend", 1},
+                   {"requests_stale", 2},
+                   {"add_new_level", 1},
+                   {"levels_created", 1},
+                   {"levels_emptied_by_cancel", 1},
+                   {"node_from_fresh", 1},
+                   {"nodes_freed_at_only", 1}},
+                  "cancel and stale");
+}
+
+// Every reason an add is refused, one engine each.
+// No ticket: one ticket in all; the first add takes it, the second finds none.
+TEST(RT16EngineFuzz, StatsRejectedForNoTicket) {
+  using engine_t = lob::rt16_engine<cfg_one_ticket>;
+  engine_t book(1);
+  const auto sell = engine_t::side::sell;
+  ASSERT_FALSE(book.add(0, sell, 10, 1, 1, k_ignore_fills).rejected);
+  ASSERT_TRUE(book.add(0, sell, 10, 1, 2, k_ignore_fills).rejected);
+  expect_counters(book,
+                  {{"requests_add", 2},
+                   {"requests_rejected_no_ticket", 1},
+                   {"add_new_level", 1},
+                   {"levels_created", 1},
+                   {"node_from_fresh", 1}},
+                  "no ticket");
+}
+
+// No node: one node in all; a second price needs a second node.
+TEST(RT16EngineFuzz, StatsRejectedForNoNode) {
+  using engine_t = lob::rt16_engine<cfg_one_node>;
+  engine_t book(1);
+  const auto sell = engine_t::side::sell;
+  ASSERT_FALSE(book.add(0, sell, 10, 1, 1, k_ignore_fills).rejected);
+  ASSERT_TRUE(book.add(0, sell, 11, 1, 2, k_ignore_fills).rejected);
+  expect_counters(book,
+                  {{"requests_add", 2},
+                   {"requests_rejected_no_node", 1},
+                   {"add_new_level", 1},
+                   {"levels_created", 1},
+                   {"node_from_fresh", 1}},
+                  "no node");
+}
+
+// Bad price: a book of 3 levels (prices 0 to 2). An add at 3 is refused. A
+// live order amended to price 3 is refused too and stays where it was (its
+// handle still cancels). A stale handle with a bad price is stale, not a bad
+// price: the handle is checked first.
+TEST(RT16EngineFuzz, StatsRejectedForBadPrice) {
+  using engine_t = lob::rt16_engine<cfg_bad_price_small>;
+  engine_t book(1);
+  const auto sell = engine_t::side::sell;
+  const auto live = book.add(0, sell, 1, 2, 1, k_ignore_fills).resting;
+  ASSERT_NE(live, engine_t::handle{});
+  EXPECT_TRUE(book.add(0, sell, 3, 1, 2, k_ignore_fills).rejected);
+  EXPECT_TRUE(book.amend(live, 3, 2, k_ignore_fills).rejected);
+  EXPECT_TRUE(book.amend(engine_t::handle{(7ULL << 32) | 5ULL}, 3, 2,
+                         k_ignore_fills)
+                  .stale);
+  EXPECT_TRUE(book.cancel(live));
+  expect_counters(book,
+                  {{"requests_add", 2},
+                   {"requests_amend", 2},
+                   {"requests_cancel", 1},
+                   {"requests_stale", 1},
+                   {"requests_rejected_bad_price", 2},
+                   {"add_new_level", 1},
+                   {"levels_created", 1},
+                   {"levels_emptied_by_cancel", 1},
+                   {"node_from_fresh", 1},
+                   {"nodes_freed_at_only", 1}},
+                  "bad price");
+}
+
+// A sweep of three nodes over two levels. Price 10 holds 17 orders of 1 lot
+// (a node of 16 and a node of 1), price 11 holds one order of 1 lot. A buy of
+// 18 limited to 11 (immediate-or-cancel) takes all three nodes and both
+// levels: one match, nodes read bucket "3", levels bucket "2", 18 orders
+// traded. The first node of price 10 is the head of its level, the second
+// becomes the only one when the head goes, and so does the node at 11: freed
+// by position head 1, only 2. Both levels end empty by trade.
+TEST(RT16EngineFuzz, StatsSweepAcrossLevelsAndNodes) {
+  using engine_t = lob::rt16_engine<cfg_merge_delay1>;
+  engine_t book(1);
+  const auto sell = engine_t::side::sell;
+  for (std::uint32_t order = 0; order < 17; ++order) {
+    ASSERT_FALSE(book.add(0, sell, 10, 1, order, k_ignore_fills).rejected);
+  }
+  ASSERT_FALSE(book.add(0, sell, 11, 1, 99, k_ignore_fills).rejected);
+  std::uint32_t traded = 0;
+  const auto result = book.add(
+      0, engine_t::side::buy, 11, 18, 500,
+      [&](std::uint32_t, std::uint32_t, std::uint32_t qty, std::uint32_t,
+          std::uint32_t) { traded += qty; },
+      lob::time_in_force::immediate_or_cancel);
+  EXPECT_EQ(result.filled, 18U);
+  EXPECT_EQ(traded, 18U);
+  expect_counters(book,
+                  {{"requests_add", 18},
+                   {"requests_ioc", 1},
+                   {"add_new_level", 2},
+                   {"add_joined_tail", 15},
+                   {"add_new_node_tail_full", 1},
+                   {"levels_created", 2},
+                   {"node_from_fresh", 3},
+                   {"matches", 1},
+                   {"match_nodes_read_3", 1},
+                   {"match_levels_swept_2", 1},
+                   {"orders_traded", 18},
+                   {"levels_emptied_by_match", 2},
+                   {"nodes_freed_at_head", 1},
+                   {"nodes_freed_at_only", 2}},
+                  "sweep");
+}
+
+// A trade that stops inside a node. Three orders of 2 lots rest at 10; a buy
+// of 3 takes the first whole and half of the second: one match, one node, one
+// level, two orders traded (a whole and a part), no node freed.
+TEST(RT16EngineFuzz, StatsPartialMatchInsideNode) {
+  using engine_t = lob::rt16_engine<cfg_merge_delay1>;
+  engine_t book(1);
+  const auto sell = engine_t::side::sell;
+  for (std::uint32_t order = 0; order < 3; ++order) {
+    ASSERT_FALSE(book.add(0, sell, 10, 2, order, k_ignore_fills).rejected);
+  }
+  const auto result =
+      book.add(0, engine_t::side::buy, 10, 3, 500, k_ignore_fills,
+               lob::time_in_force::immediate_or_cancel);
+  EXPECT_EQ(result.filled, 3U);
+  expect_counters(book,
+                  {{"requests_add", 3},
+                   {"requests_ioc", 1},
+                   {"add_new_level", 1},
+                   {"add_joined_tail", 2},
+                   {"levels_created", 1},
+                   {"node_from_fresh", 1},
+                   {"matches", 1},
+                   {"match_nodes_read_1", 1},
+                   {"match_levels_swept_1", 1},
+                   {"orders_traded", 2}},
+                  "partial match");
+}
+
+// process() blocks, counted by size. The buckets are 1, 2-4, 5-8, 9-32 and 33
+// or more, so the blocks below sit on each edge: 1; 4 (top of 2-4); 5 and 8
+// (bottom and top of 5-8); 9 and 32 (bottom and top of 9-32); 33. Each request
+// is an add of 1 lot at its own price (so none joins another and each makes
+// its own node and level). 1+4+5+8+9+32+33 = 92 adds, 92 levels, 92 nodes. An
+// empty block counts nothing.
+struct cfg_blocks : lob::rt16_default_policy {
+  static constexpr std::uint32_t levels_per_book = 128;
+  static constexpr std::size_t node_capacity = 128;
+  static constexpr std::size_t max_live_orders = 128;
+  static constexpr bool collect_stats = true;
+};
+
+TEST(RT16EngineFuzz, StatsBlocksBySize) {
+  using engine_t = lob::rt16_engine<cfg_blocks>;
+  engine_t book(1);
+  std::uint32_t next_price = 0;
+  const auto run_block = [&](std::size_t size) {
+    std::vector<lob::request> reqs(size);
+    for (auto& req : reqs) {
+      req.type = static_cast<std::uint8_t>(lob::request_type::add);
+      req.side = static_cast<std::uint8_t>(lob::side::sell);
+      req.price = next_price++;
+      req.qty = 1;
+    }
+    std::size_t dones = 0;
+    book.process(std::span<const lob::request>(reqs), k_ignore_fills,
+                 [&](std::size_t, const engine_t::result& res) {
+                   EXPECT_FALSE(res.rejected);
+                   ++dones;
+                 });
+    EXPECT_EQ(dones, size);
+  };
+  run_block(0);
+  for (const std::size_t size : {1U, 4U, 5U, 8U, 9U, 32U, 33U}) {
+    run_block(size);
+  }
+  expect_counters(book,
+                  {{"requests_add", 92},
+                   {"blocks_by_size_1", 1},
+                   {"blocks_by_size_2_4", 1},
+                   {"blocks_by_size_5_8", 2},
+                   {"blocks_by_size_9_32", 2},
+                   {"blocks_by_size_33_plus", 1},
+                   {"add_new_level", 92},
+                   {"levels_created", 92},
+                   {"node_from_fresh", 92}},
+                  "blocks by size");
+}
+
+}  // namespace
+
+// Tidy-ups of half-empty nodes, each ending worked out by hand. With
+// merge_delay 1 a node queued by one cancel is looked at on the very next
+// cancel or amend. A node is queued when a cancel leaves it with exactly 8 of
+// its 16 slots used, and it is split by where it sits then (head, middle,
+// tail, only).
+namespace {
+
+// Folded into the node before. Nodes A (head) and B (tail), 16 orders each.
+// Cancel 8 of A: A is queued. The first cancel of B looks at A: it has no
+// node before and B (16 slots used) cannot take 8 more, so it fails (no
+// neighbour before, too full after). Cancel 7 more of B: the last leaves B
+// with 8 and queues it. An unchanged amend looks at B: A has 8 slots used and
+// totals 5,535, B has 8 and 60,000, and 16 slots and 65,535 lots both fit, so
+// B folds into A (before) and its 8 orders move. B, the tail, is freed.
+TEST(RT16EngineFuzz, StatsMergeFoldedBefore) {
+  using engine_t = lob::rt16_engine<cfg_merge_delay1>;
+  engine_t book(1);
+  auto first = fill_node(book, 10, 16, 5528, 0);
+  auto second = fill_node(book, 10, 16, 59993, 100);
+  for (std::uint32_t index = 0; index < 8; ++index) {
+    book.cancel(first[index]);
+  }
+  for (std::uint32_t index = 0; index < 8; ++index) {
+    book.cancel(second[index]);
+  }
+  run_due_merge(book, first[8], 10, 1);
+  expect_counters(book,
+                  {{"requests_add", 32},
+                   {"requests_cancel", 16},
+                   {"requests_amend", 1},
+                   {"amend_unchanged", 1},
+                   {"add_new_level", 1},
+                   {"add_joined_tail", 30},
+                   {"add_new_node_tail_full", 1},
+                   {"levels_created", 1},
+                   {"node_from_fresh", 2},
+                   {"merge_triggers_head", 1},
+                   {"merge_triggers_tail", 1},
+                   {"merges_due", 2},
+                   {"folded_before", 1},
+                   {"due_folded_at_tail", 1},
+                   {"orders_moved_in_folds", 8},
+                   {"nodes_freed_at_tail", 1},
+                   {"failed", 1},
+                   {"due_failed_at_head", 1},
+                   {"failed_before_no_neighbour", 1},
+                   {"failed_after_too_full", 1}},
+                  "folded before");
+}
+
+// Refused because the totals would pass 65,535. As above, but A holds 60,000
+// lots and B 10,000 once each has 8 orders. A fails as before. B has A before
+// it with room for 8 orders, but 70,000 lots would pass the cap (overflow),
+// and no node after (no neighbour).
+TEST(RT16EngineFuzz, StatsMergeFailedTotalsOverflow) {
+  using engine_t = lob::rt16_engine<cfg_merge_delay1>;
+  engine_t book(1);
+  auto first = fill_node(book, 10, 16, 59993, 0);
+  auto second = fill_node(book, 10, 16, 9993, 100);
+  for (std::uint32_t index = 0; index < 8; ++index) {
+    book.cancel(first[index]);
+  }
+  for (std::uint32_t index = 0; index < 8; ++index) {
+    book.cancel(second[index]);
+  }
+  run_due_merge(book, first[8], 10, 1);
+  expect_counters(book,
+                  {{"requests_add", 32},
+                   {"requests_cancel", 16},
+                   {"requests_amend", 1},
+                   {"amend_unchanged", 1},
+                   {"add_new_level", 1},
+                   {"add_joined_tail", 30},
+                   {"add_new_node_tail_full", 1},
+                   {"levels_created", 1},
+                   {"node_from_fresh", 2},
+                   {"merge_triggers_head", 1},
+                   {"merge_triggers_tail", 1},
+                   {"merges_due", 2},
+                   {"failed", 2},
+                   {"due_failed_at_head", 1},
+                   {"due_failed_at_tail", 1},
+                   {"failed_before_no_neighbour", 1},
+                   {"failed_before_overflow", 1},
+                   {"failed_after_too_full", 1},
+                   {"failed_after_no_neighbour", 1}},
+                  "failed overflow");
+}
+
+// Folded into the node after. Nodes F (full, 16), T (16) and N (8 orders,
+// 60,000 lots), in that order at one price. Cancel 8 of T: T, in the middle,
+// is queued. At its turn F before it is too full, but N after it takes the 8
+// (16 slots, 65,535 lots exactly): folded after, T freed from the middle.
+TEST(RT16EngineFuzz, StatsMergeFoldedAfter) {
+  using engine_t = lob::rt16_engine<cfg_merge_delay1>;
+  engine_t book(1);
+  auto full = fill_node(book, 10, 16, 1, 0);
+  auto trig = fill_node(book, 10, 16, 5528, 100);
+  auto next = fill_node(book, 10, 8, 59993, 200);
+  for (std::uint32_t index = 0; index < 8; ++index) {
+    book.cancel(trig[index]);
+  }
+  run_due_merge(book, full[0], 10, 1);
+  expect_counters(book,
+                  {{"requests_add", 40},
+                   {"requests_cancel", 8},
+                   {"requests_amend", 1},
+                   {"amend_unchanged", 1},
+                   {"add_new_level", 1},
+                   {"add_joined_tail", 37},
+                   {"add_new_node_tail_full", 2},
+                   {"levels_created", 1},
+                   {"node_from_fresh", 3},
+                   {"merge_triggers_middle", 1},
+                   {"merges_due", 1},
+                   {"folded_after", 1},
+                   {"due_folded_at_middle", 1},
+                   {"orders_moved_in_folds", 8},
+                   {"nodes_freed_at_middle", 1}},
+                  "folded after");
+  (void)next;
+}
+
+// Skipped because the node filled up again. One node of 16; cancel 8 (queued,
+// the only node of its level), add 2 more (they join it: 10 slots used), then
+// the due check finds it above half full and leaves it.
+TEST(RT16EngineFuzz, StatsMergeSkippedRefilled) {
+  using engine_t = lob::rt16_engine<cfg_merge_delay1>;
+  engine_t book(1);
+  auto orders = fill_node(book, 10, 16, 1, 0);
+  for (std::uint32_t index = 0; index < 8; ++index) {
+    book.cancel(orders[index]);
+  }
+  for (std::uint32_t extra = 0; extra < 2; ++extra) {
+    ASSERT_FALSE(
+        book.add(0, engine_t::side::sell, 10, 1, 50 + extra, k_ignore_fills)
+            .rejected);
+  }
+  run_due_merge(book, orders[8], 10, 1);
+  expect_counters(book,
+                  {{"requests_add", 18},
+                   {"requests_cancel", 8},
+                   {"requests_amend", 1},
+                   {"amend_unchanged", 1},
+                   {"add_new_level", 1},
+                   {"add_joined_tail", 17},
+                   {"levels_created", 1},
+                   {"node_from_fresh", 1},
+                   {"merge_triggers_only", 1},
+                   {"merges_due", 1},
+                   {"skipped_refilled", 1}},
+                  "skipped refilled");
+}
+
+// Skipped because the node is gone. merge_delay 4: the ring moves on one
+// place at each cancel (an unchanged amend looks at the ring but does not move
+// it), and a queued node is looked at when the ring comes round to its place,
+// on the fourth call after the one that queued it. Three more orders P1-P3 rest
+// beside one order O at price 20 for those calls to land on. A node of 16 at
+// price 10: cancel 8 (queued), then a buy of 8 takes the other 8 and frees the
+// node. Cancel P1, P2 and P3 (three calls that move the ring), then an
+// unchanged amend of O: the fourth call finds the node freed.
+TEST(RT16EngineFuzz, StatsMergeSkippedNodeGone) {
+  using engine_t = lob::rt16_engine<cfg_merge_delay4>;
+  engine_t book(1);
+  const auto sell = engine_t::side::sell;
+  const auto other = book.add(0, sell, 20, 1, 900, k_ignore_fills).resting;
+  std::vector<engine_t::handle> fillers;
+  for (std::uint32_t filler = 0; filler < 3; ++filler) {
+    fillers.push_back(
+        book.add(0, sell, 20, 1, 910 + filler, k_ignore_fills).resting);
+  }
+  auto orders = fill_node(book, 10, 16, 1, 0);
+  for (std::uint32_t index = 0; index < 8; ++index) {
+    book.cancel(orders[index]);
+  }
+  const auto bought =
+      book.add(0, engine_t::side::buy, 10, 8, 901, k_ignore_fills,
+               lob::time_in_force::immediate_or_cancel);
+  ASSERT_EQ(bought.filled, 8U);
+  for (const auto filler : fillers) {
+    ASSERT_TRUE(book.cancel(filler));
+  }
+  run_due_merge(book, other, 20, 1);
+  expect_counters(book,
+                  {{"requests_add", 20},
+                   {"requests_ioc", 1},
+                   {"requests_cancel", 11},
+                   {"requests_amend", 1},
+                   {"amend_unchanged", 1},
+                   {"add_new_level", 2},
+                   {"add_joined_tail", 18},
+                   {"levels_created", 2},
+                   {"node_from_fresh", 2},
+                   {"merge_triggers_only", 1},
+                   {"merges_due", 1},
+                   {"skipped_other", 1},
+                   {"matches", 1},
+                   {"match_nodes_read_1", 1},
+                   {"match_levels_swept_1", 1},
+                   {"orders_traded", 8},
+                   {"levels_emptied_by_match", 1},
+                   {"nodes_freed_at_only", 1}},
+                  "skipped node gone");
+}
+
+}  // namespace
+
+namespace {
+
+// The census of a book that holds orders, worked out by hand (the random
+// tests end with empty books, so they never get past an empty census).
+// Sell side: price 10 has 17 orders of 1 lot (a head node of 16 and a tail
+// node of 1), price 11 one wide order (70,000 lots), price 14 one order.
+// Buy side: price 5 has 3 orders. So: 5 nodes (one wide), 22 orders, 4 levels;
+// node fills: head 16 orders x1, tail 1 order x1, only 1 order x1 (price 14),
+// only 3 orders x1 (the buy level); levels by node count: three with one node,
+// one with two. 22 tickets issued, none retired. Two books hold orders; the
+// sell book is the busiest (19 orders, 4 nodes, 3 levels, prices 10 to 14 so a
+// span of 4); the buy book spans 0.
+TEST(RT16EngineFuzz, CensusOfPopulatedBooks) {
+  using engine_t = lob::rt16_engine<cfg_merge_delay1>;
+  engine_t book(1);
+  const auto sell = engine_t::side::sell;
+  for (std::uint32_t order = 0; order < 17; ++order) {
+    ASSERT_FALSE(book.add(0, sell, 10, 1, order, k_ignore_fills).rejected);
+  }
+  ASSERT_FALSE(book.add(0, sell, 11, 70000, 100, k_ignore_fills).rejected);
+  ASSERT_FALSE(book.add(0, sell, 14, 1, 101, k_ignore_fills).rejected);
+  for (std::uint32_t order = 0; order < 3; ++order) {
+    ASSERT_FALSE(
+        book.add(0, engine_t::side::buy, 5, 1, 200 + order, k_ignore_fills)
+            .rejected);
+  }
+  const lob::rt16_census census = book.census();
+  EXPECT_EQ(census.live_nodes, 5U);
+  EXPECT_EQ(census.live_orders, 22U);
+  EXPECT_EQ(census.wide_nodes, 1U);
+  EXPECT_EQ(census.levels_with_orders, 4U);
+  EXPECT_EQ(census.node_fill[static_cast<std::size_t>(
+                lob::rt16_node_position::head)][15],
+            1U);
+  EXPECT_EQ(census.node_fill[static_cast<std::size_t>(
+                lob::rt16_node_position::tail)][0],
+            1U);
+  EXPECT_EQ(census.node_fill[static_cast<std::size_t>(
+                lob::rt16_node_position::only)][0],
+            1U);
+  EXPECT_EQ(census.node_fill[static_cast<std::size_t>(
+                lob::rt16_node_position::only)][2],
+            1U);
+  std::uint64_t fill_total = 0;
+  for (const auto& by_position : census.node_fill) {
+    for (const auto nodes : by_position) {
+      fill_total += nodes;
+    }
+  }
+  EXPECT_EQ(fill_total, 4U);  // the four ordinary nodes, none other
+  EXPECT_EQ(census.nodes_per_level[0], 3U);
+  EXPECT_EQ(census.nodes_per_level[1], 1U);
+  EXPECT_EQ(census.tickets_issued, 22U);
+  EXPECT_EQ(census.tickets_retired, 0U);
+  EXPECT_EQ(census.books_with_orders, 2U);
+  EXPECT_EQ(census.max_nodes_per_book, 4U);
+  EXPECT_EQ(census.max_orders_per_book, 19U);
+  EXPECT_EQ(census.max_levels_per_book, 3U);
+  EXPECT_EQ(census.max_span_ticks, 4U);
+  EXPECT_EQ(census.sum_span_ticks, 4U);
+  EXPECT_EQ(census.busiest_book, 1U);
+}
+
+}  // namespace
+
+namespace {
+
+// An order of exactly 65,535 lots is the largest that shares a node (a wide
+// order is anything above it). Price 12: an order of 65,535 makes the level
+// (new level, not wide), then one more lot finds the node's totals full
+// (totals overflow). Price 13: 16 orders of 1 lot fill a node; an order of
+// 65,535 then finds the tail full (tail full: the slot count is checked, not
+// hidden by the size). 19 adds, 4 nodes, 2 levels.
+TEST(RT16EngineFuzz, StatsPlacementAtLargestSharedOrder) {
+  using engine_t = lob::rt16_engine<cfg_merge_delay1>;
+  engine_t book(1);
+  const auto sell = engine_t::side::sell;
+  ASSERT_FALSE(book.add(0, sell, 12, 65535, 1, k_ignore_fills).rejected);
+  ASSERT_FALSE(book.add(0, sell, 12, 1, 2, k_ignore_fills).rejected);
+  for (std::uint32_t order = 0; order < 16; ++order) {
+    ASSERT_FALSE(book.add(0, sell, 13, 1, 10 + order, k_ignore_fills).rejected);
+  }
+  ASSERT_FALSE(book.add(0, sell, 13, 65535, 30, k_ignore_fills).rejected);
+  expect_counters(book,
+                  {{"requests_add", 19},
+                   {"add_new_level", 2},
+                   {"add_joined_tail", 15},
+                   {"add_new_node_totals_overflow", 1},
+                   {"add_new_node_tail_full", 1},
+                   {"levels_created", 2},
+                   {"node_from_fresh", 4}},
+                  "largest shared order");
+}
+
+// A tidy-up refused on both sides, for the two different reasons. Nodes F
+// (16 orders), T (16) and N (8 orders, 60,001 lots), in that order at one
+// price. Cancel 8 of T: T, in the middle, has 8 orders and 5,535 lots. The node
+// before it is full (24 orders would not fit: too full), and the node after it
+// has room for the orders (8 + 8 = 16) but 5,535 + 60,001 = 65,536 passes
+// 65,535 (overflow).
+TEST(RT16EngineFuzz, StatsMergeFailedBothSides) {
+  using engine_t = lob::rt16_engine<cfg_merge_delay1>;
+  engine_t book(1);
+  auto full = fill_node(book, 10, 16, 1, 0);
+  auto trig = fill_node(book, 10, 16, 5528, 100);
+  auto next = fill_node(book, 10, 8, 59994, 200);
+  for (std::uint32_t index = 0; index < 8; ++index) {
+    book.cancel(trig[index]);
+  }
+  run_due_merge(book, full[0], 10, 1);
+  expect_counters(book,
+                  {{"requests_add", 40},
+                   {"requests_cancel", 8},
+                   {"requests_amend", 1},
+                   {"amend_unchanged", 1},
+                   {"add_new_level", 1},
+                   {"add_joined_tail", 37},
+                   {"add_new_node_tail_full", 2},
+                   {"levels_created", 1},
+                   {"node_from_fresh", 3},
+                   {"merge_triggers_middle", 1},
+                   {"merges_due", 1},
+                   {"failed", 1},
+                   {"due_failed_at_middle", 1},
+                   {"failed_before_too_full", 1},
+                   {"failed_after_overflow", 1}},
+                  "failed both sides");
+  (void)next;
+}
+
+// The census when two books hold the same number of orders: the busiest book
+// is the first one counted (the buy book, 0), not the last. 3 orders each.
+TEST(RT16EngineFuzz, CensusBusiestBookOnATie) {
+  using engine_t = lob::rt16_engine<cfg_merge_delay1>;
+  engine_t book(2);
+  for (std::uint32_t order = 0; order < 3; ++order) {
+    ASSERT_FALSE(
+        book.add(1, engine_t::side::buy, 5, 1, order, k_ignore_fills).rejected);
+    ASSERT_FALSE(
+        book.add(1, engine_t::side::sell, 9, 1, 10 + order, k_ignore_fills)
+            .rejected);
+  }
+  const lob::rt16_census census = book.census();
+  EXPECT_EQ(census.books_with_orders, 2U);
+  EXPECT_EQ(census.max_orders_per_book, 3U);
+  EXPECT_EQ(census.busiest_book, 2U);  // instrument 1, buy: 1 * 2 + 0
+}
+
+// The census lists its numbers by name, 86 of them: the four totals, 16 fills
+// for each of the four positions, 9 level sizes, two ticket counts and seven
+// per-book figures. A few are checked by name and value (the same book as
+// CensusOfPopulatedBooks, reduced: price 10 has 17 orders, price 14 one, buy
+// price 5 has 3).
+TEST(RT16EngineFuzz, CensusCountersByName) {
+  using engine_t = lob::rt16_engine<cfg_merge_delay1>;
+  engine_t book(1);
+  const auto sell = engine_t::side::sell;
+  for (std::uint32_t order = 0; order < 17; ++order) {
+    ASSERT_FALSE(book.add(0, sell, 10, 1, order, k_ignore_fills).rejected);
+  }
+  ASSERT_FALSE(book.add(0, sell, 14, 1, 101, k_ignore_fills).rejected);
+  for (std::uint32_t order = 0; order < 3; ++order) {
+    ASSERT_FALSE(
+        book.add(0, engine_t::side::buy, 5, 1, 200 + order, k_ignore_fills)
+            .rejected);
+  }
+  counter_map named;
+  std::size_t listed = 0;
+  book.census().for_each_counter(
+      [&](const std::string& name, std::uint64_t value) {
+        named[name] = value;
+        ++listed;
+      });
+  EXPECT_EQ(listed, 86U);
+  EXPECT_EQ(named.size(), 86U) << "a name was listed twice";
+  const counter_map expected{{"live_nodes", 4},
+                             {"live_orders", 21},
+                             {"levels_with_orders", 3},
+                             {"node_fill_head_16", 1},
+                             {"node_fill_tail_1", 1},
+                             {"node_fill_only_1", 1},
+                             {"node_fill_only_3", 1},
+                             {"node_fill_head_1", 0},
+                             {"node_fill_tail_16", 0},
+                             {"nodes_per_level_1", 2},
+                             {"nodes_per_level_2", 1},
+                             {"nodes_per_level_9_plus", 0},
+                             {"tickets_issued", 21},
+                             {"books_with_orders", 2},
+                             {"max_orders_per_book", 18},
+                             {"max_span_ticks", 4},
+                             {"busiest_book", 1}};
+  for (const auto& [name, value] : expected) {
+    ASSERT_TRUE(named.contains(name)) << name;
+    EXPECT_EQ(named[name], value) << name;
+  }
+}
+
+// Tickets retired for good. With one generation bit a ticket is used once; when
+// its order is cancelled the ticket is free again but never handed out, so the
+// census counts it. Two orders are added and both cancelled: issued 2, retired
+// 2. (With none held, a count that mixed up free and in-use tickets would be
+// off, and a scan that stopped after the first ticket would give 1.)
+TEST(RT16EngineFuzz, CensusCountsRetiredTickets) {
+  using engine_t = lob::rt16_engine<cfg_one_bit_gen>;
+  engine_t book(1);
+  const auto first =
+      book.add(0, engine_t::side::sell, 10, 1, 1, k_ignore_fills).resting;
+  const auto second =
+      book.add(0, engine_t::side::sell, 10, 1, 2, k_ignore_fills).resting;
+  ASSERT_TRUE(book.cancel(first));
+  ASSERT_TRUE(book.cancel(second));
+  EXPECT_EQ(book.census().tickets_issued, 2U);
+  EXPECT_EQ(book.census().tickets_retired, 2U);
+}
+
+// A book deep enough for three layers of the occupancy bitmap (more than 64 x
+// 64 = 4,096 levels). Sells at 100, 3000 and 4500: the best price is 100.
+// Cancel it and a buy of 1 must trade at 3000, found by the search from the top
+// layer down; then the 3000 order is gone and the next buy must trade at 4500.
+struct cfg_deep_ladder : lob::rt16_default_policy {
+  static constexpr std::uint32_t levels_per_book = 5000;
+  static constexpr std::size_t node_capacity = 16;
+  static constexpr std::size_t max_live_orders = 16;
+};
+
+TEST(RT16EngineFuzz, BestPriceSearchThroughThreeLayers) {
+  using engine_t = lob::rt16_engine<cfg_deep_ladder>;
+  engine_t book(1);
+  const auto sell = engine_t::side::sell;
+  const auto top = book.add(0, sell, 4500, 1, 1, k_ignore_fills).resting;
+  const auto middle = book.add(0, sell, 3000, 1, 2, k_ignore_fills).resting;
+  const auto bottom = book.add(0, sell, 100, 1, 3, k_ignore_fills).resting;
+  ASSERT_NE(top, engine_t::handle{});
+  ASSERT_NE(middle, engine_t::handle{});
+  ASSERT_TRUE(book.cancel(bottom));
+  std::vector<std::uint32_t> prices;
+  const auto record = [&](std::uint32_t, std::uint32_t, std::uint32_t,
+                          std::uint32_t price, std::uint32_t) {
+    prices.push_back(price);
+  };
+  for (std::uint32_t buy = 0; buy < 2; ++buy) {
+    const auto result =
+        book.add(0, engine_t::side::buy, 4999, 1, 50 + buy, record,
+                 lob::time_in_force::immediate_or_cancel);
+    EXPECT_EQ(result.filled, 1U);
+  }
+  EXPECT_EQ(prices, (std::vector<std::uint32_t>{3000, 4500}));
+  EXPECT_EQ(book.resting_lots(), std::uint64_t{0});
+}
 
 }  // namespace

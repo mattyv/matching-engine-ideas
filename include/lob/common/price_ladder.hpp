@@ -1,0 +1,287 @@
+// lob/common/price_ladder.hpp -- how the engines number their price books and price
+// levels, and the bitmap that records which levels hold orders. Both
+// rt16_engine and classic_engine use it.
+#pragma once
+
+#include <array>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <vector>
+
+#include "lob/common/request.hpp"
+
+namespace lob::detail {
+
+// The numbering. A book is one side (buy or sell) of one instrument. Each book
+// has LevelsPerBook price levels, in order along a "ladder": ladder position 0
+// is the book's best price. Every level in the engine also has one u32 index
+// of its own: its book's first level plus its ladder position.
+//
+// Example with 128 levels per book. Instrument 1's sell book is book number
+// 3. Its level at ladder position 5 has level index 3 * 128 + 5 = 389.
+template <std::uint32_t LevelsPerBook>
+struct book_layout {
+  using u32 = std::uint32_t;
+  using u64 = std::uint64_t;
+
+  static constexpr u32 levels_per_book = LevelsPerBook;
+  static constexpr u32 bits_per_word = std::numeric_limits<u64>::digits;
+  // How many 64-bit words of bitmap one book needs (one bit per level). Fixed
+  // at compile time so the search for the best level has a fixed length.
+  static constexpr u32 words_per_book =
+      (levels_per_book + bits_per_word - 1) / bits_per_word;
+
+  // Turns a price into a ladder position, and a ladder position back into a
+  // price (the same formula does both).
+  //
+  // The problem. The best price is the highest for buyers and the lowest for
+  // sellers, so the two sides would need separate matching code.
+  //
+  // The cure. A sell book stores price p at ladder position p. A buy book
+  // stores it upside down, at levels_per_book - 1 - p. Example with 128
+  // levels: a buy at 127 is position 0, a buy at 120 is position 7, and a
+  // sell at 7 is position 7. Position 0 is then the best price on both sides.
+  //
+  // Why. Matching and the "does this order cross the book" test become one
+  // piece of code with one comparison, and the lowest set bit of the
+  // occupancy bitmap is always the best level.
+  [[nodiscard]] static constexpr u32 ladder_index(side book_side,
+                                                  u32 price) noexcept {
+    return book_side == side::sell ? price : levels_per_book - 1 - price;
+  }
+
+  // Books are laid out instrument 0 buy, instrument 0 sell, instrument 1 buy,
+  // instrument 1 sell, ... so book = instrument * 2 + side (buy 0, sell 1).
+  [[nodiscard]] static constexpr u32 book_index(u32 instrument,
+                                                side book_side) noexcept {
+    return (instrument * 2) + static_cast<u32>(book_side);
+  }
+  [[nodiscard]] static constexpr u32 instrument_of(u32 book) noexcept {
+    return book / 2;
+  }
+  [[nodiscard]] static constexpr side side_of(u32 book) noexcept {
+    return static_cast<side>(book & 1U);
+  }
+
+  // A level's index is its book's first level plus its ladder position.
+  [[nodiscard]] static constexpr u32 book_base(u32 book) noexcept {
+    return book * levels_per_book;
+  }
+  [[nodiscard]] static constexpr u32 level_index(u32 book,
+                                                 u32 ladder) noexcept {
+    return book_base(book) + ladder;
+  }
+  [[nodiscard]] static constexpr u32 book_of(u32 level_index) noexcept {
+    return level_index / levels_per_book;
+  }
+  [[nodiscard]] static constexpr u32 ladder_of(u32 level_index) noexcept {
+    return level_index - book_base(book_of(level_index));
+  }
+};
+
+// Which levels hold orders, and which level is each book's best.
+//
+// What it keeps, per book:
+//  - one bit per level, set while the level holds an order (layer 0);
+//  - one bit per 64-bit word of the layer below, set while that word has any
+//    bit set (layer 1), and so on, one layer on top of another, until a layer
+//    fits in a single word;
+//  - the level index of the book's best price, remembered, or `none`.
+//
+// Why. The crossing check of every add and the "next level" step of every
+// match need the best level. Walking the bitmap from ladder position 0 costs
+// more the wider the book is and the further from position 0 the market sits
+// (4,096 levels with the market at 2,049 is 32 empty words, four cache lines,
+// each time). Remembering the best makes the common read one load. The layers
+// make the rare search, when the best level empties, a few steps whatever the
+// width.
+//
+// The two-level search, worked. 4,096 levels = 64 words of 64 levels, so
+// layer 1 is one word with one bit per word. Say the only occupied levels are
+// 2,049 and 3,000. Level 2,049 is bit 1 of word 32 (2,049 = 32 * 64 + 1), so
+// word 32 has bit 1 set and the summary word has bit 32 set; level 3,000 is
+// bit 56 of word 46, so summary bit 46. Finding the best level:
+//
+//   summary word:  lowest set bit is 32            -> word 32
+//   word 32:       lowest set bit is 1             -> level 32 * 64 + 1 = 2,049
+//
+// Two steps, whatever the other 4,094 levels hold. A book of up to 64 levels
+// is one word and one step. A book wider than 4,096 levels (64 * 64) gets a
+// third layer, so one more step, and so on: the number of layers is fixed at
+// compile time from levels_per_book.
+//
+// Keeping it right. set() sets the bit in every layer, without looking.
+// clear() clears the bit in layer 0, and clears the bit in the next layer only
+// if that word became zero, and so on up. The remembered best is updated in
+// the same two calls, which are the only places an engine changes occupancy:
+// set() lowers it if the new level is better, and clear() searches again only
+// if the level cleared was the best.
+//
+// LOB_LADDER_SEARCH_SCAN builds the older version instead: one layer, no
+// remembered best, best_level() walking the words from position 0. It exists
+// so the two can be timed against each other.
+template <std::uint32_t LevelsPerBook>
+class occupancy {
+ private:
+  using layout = book_layout<LevelsPerBook>;
+  using u32 = std::uint32_t;
+  using u64 = std::uint64_t;
+  static constexpr u32 bits_per_word = layout::bits_per_word;
+  static constexpr u32 words_per_book = layout::words_per_book;
+
+ public:
+  // What best_level() returns for a book with no orders.
+  static constexpr u32 none = std::numeric_limits<u32>::max();
+
+#ifdef LOB_LADDER_SEARCH_SCAN
+  explicit occupancy(u32 book_count)
+      : words_(static_cast<std::size_t>(book_count) * words_per_book, 0) {}
+
+  void set(u32 level_index) noexcept {
+    const u32 book = layout::book_of(level_index);
+    const u32 local = level_index % LevelsPerBook;
+    words_[(static_cast<std::size_t>(book) * words_per_book) +
+           (local / bits_per_word)] |= u64{1} << (local % bits_per_word);
+  }
+  void clear(u32 level_index) noexcept {
+    const u32 book = layout::book_of(level_index);
+    const u32 local = level_index % LevelsPerBook;
+    words_[(static_cast<std::size_t>(book) * words_per_book) +
+           (local / bits_per_word)] &= ~(u64{1} << (local % bits_per_word));
+  }
+  // The level index of the book's best price (its lowest occupied ladder
+  // position), or `none` if the book is empty. Forced inline so the check for
+  // "does this order cross" makes no call. Leaving the attribute off was not
+  // measured.
+  [[nodiscard, gnu::always_inline]] u32 best_level(u32 book) const noexcept {
+    const u32 base = book * words_per_book;
+    for (u32 word_index = 0; word_index < words_per_book; ++word_index) {
+      const u64 word = words_[base + word_index];
+      if (word != 0) {
+        return (book * LevelsPerBook) + (word_index * bits_per_word) +
+               static_cast<u32>(std::countr_zero(word));
+      }
+    }
+    return none;
+  }
+
+ private:
+  std::vector<u64> words_;
+#else
+ private:
+  // How many layers a book needs, and where each starts inside the book's
+  // run of words. words_in_layer[0] is words_per_book; each next layer has one
+  // bit per word of the one below, so ceil(that / 64) words; the last layer
+  // is one word.
+  struct shape_type {
+    u32 layers;
+    std::array<u32, 8> words_in_layer;
+    std::array<u32, 8> first_word;  // offset within the book's words
+    u32 words_per_book_total;
+  };
+  static constexpr shape_type make_shape() {
+    shape_type shape{};
+    u32 words = words_per_book;
+    u32 total = 0;
+    for (;;) {
+      shape.words_in_layer[shape.layers] = words;
+      shape.first_word[shape.layers] = total;
+      total += words;
+      ++shape.layers;
+      if (words == 1) {
+        break;
+      }
+      words = (words + bits_per_word - 1) / bits_per_word;
+    }
+    shape.words_per_book_total = total;
+    return shape;
+  }
+  static constexpr shape_type shape = make_shape();
+  static constexpr u32 layers = shape.layers;
+  static constexpr u32 top = layers - 1;
+
+ public:
+  explicit occupancy(u32 book_count)
+      : words_(static_cast<std::size_t>(book_count) *
+                   shape.words_per_book_total,
+               0),
+        best_(book_count, none) {}
+
+  // Marks a level occupied. Sets its bit in every layer, then lowers the
+  // book's remembered best if this level is better.
+  void set(u32 level_index) noexcept {
+    const u32 book = layout::book_of(level_index);
+    u64* base = book_words(book);
+    u32 bit = level_index % LevelsPerBook;
+    for (u32 layer = 0; layer < layers; ++layer) {
+      base[shape.first_word[layer] + (bit / bits_per_word)] |=
+          u64{1} << (bit % bits_per_word);
+      bit /= bits_per_word;
+    }
+    if (best_[book] == none || level_index < best_[book]) {
+      best_[book] = level_index;
+    }
+  }
+  // Marks a level empty. Clears its bit, and the bit above it only if its
+  // word is now zero, and so on up. If it was the best level, finds the next
+  // best (or `none`).
+  void clear(u32 level_index) noexcept {
+    const u32 book = layout::book_of(level_index);
+    u64* base = book_words(book);
+    u32 bit = level_index % LevelsPerBook;
+    for (u32 layer = 0; layer < layers; ++layer) {
+      u64& word = base[shape.first_word[layer] + (bit / bits_per_word)];
+      word &= ~(u64{1} << (bit % bits_per_word));
+      if (word != 0) {
+        break;
+      }
+      bit /= bits_per_word;
+    }
+    if (best_[book] == level_index) {
+      best_[book] = search(book);
+    }
+  }
+  // The level index of the book's best price (its lowest occupied ladder
+  // position), or `none` if the book is empty: the remembered value, one
+  // load. Forced inline so the check for "does this order cross" makes no
+  // call.
+  [[nodiscard, gnu::always_inline]] u32 best_level(u32 book) const noexcept {
+    return best_[book];
+  }
+
+ private:
+  [[nodiscard]] u64* book_words(u32 book) noexcept {
+    return words_.data() +
+           (static_cast<std::size_t>(book) * shape.words_per_book_total);
+  }
+  [[nodiscard]] const u64* book_words(u32 book) const noexcept {
+    return words_.data() +
+           (static_cast<std::size_t>(book) * shape.words_per_book_total);
+  }
+  // The lowest occupied level of a book, found from the top layer down: the
+  // lowest set bit of the top word names a word of the layer below, and so on
+  // to layer 0. One step per layer, none of them a loop over words.
+  [[nodiscard]] u32 search(u32 book) const noexcept {
+    const u64* base = book_words(book);
+    const u64 top_word = base[shape.first_word[top]];
+    if (top_word == 0) {
+      return none;
+    }
+    u32 position = static_cast<u32>(std::countr_zero(top_word));
+    for (u32 layer = top; layer > 0; --layer) {
+      const u64 word =
+          base[shape.first_word[layer - 1] + position];
+      position = (position * bits_per_word) +
+                 static_cast<u32>(std::countr_zero(word));
+    }
+    return (book * LevelsPerBook) + position;
+  }
+
+  std::vector<u64> words_;
+  std::vector<u32> best_;  // per book: best level index, or none
+#endif
+};
+
+}  // namespace lob::detail

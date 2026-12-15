@@ -1,4 +1,4 @@
-// lob/ticket_table.hpp -- what a client holds to name its order (`handle`),
+// lob/common/ticket_table.hpp -- what a client holds to name its order (`handle`),
 // what an add or amend reports back (`result`), and the table that tells a
 // live order from a dead one (`ticket_table`). Both rt16_engine and
 // classic_engine use it. Needs C++20 or later.
@@ -44,15 +44,24 @@ class handle {
 
 // What the engine reports for one add, amend or request in a block.
 struct result {
-  // The handle of the part that now rests in the book. It is the default
-  // handle when nothing rests: an immediate_or_cancel order, an order filled
-  // in full, or a rejected order.
+  // The handle of the order that rests in the book now: if this is not the
+  // default handle, that handle names a live order. For an add it is the new
+  // order. For an amend it is the amended order, unchanged, including when
+  // the amend is refused for a price outside the book and the order keeps
+  // its place. It is the
+  // default handle when nothing rests: an immediate_or_cancel order, an order
+  // filled in full, a refused add, and an amended order that was filled in
+  // full or lost its place to a refusal for want of room (its old handle is
+  // dead).
   handle resting;
   // Lots traded by this call.
   std::uint32_t filled = 0;
   // Lots of the order not traded by this call.
   std::uint32_t remaining = 0;
-  // The order should have rested but there was no room: no free node (no free
+  // The request was refused. Two causes. (1) A price outside the book's
+  // levels (price >= levels_per_book): nothing changed at all, and an amended
+  // order keeps its place and its handle (reported in `resting`). (2) The
+  // order should have rested but there was no room: no free node (no free
   // order, in classic_engine) or no free ticket. No fills were made and
   // nothing changed, except that an amended order's old handle is dead (see
   // amend()). The engine checks before it trades anything. A full ticket

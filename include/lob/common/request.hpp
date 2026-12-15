@@ -1,4 +1,4 @@
-// lob/request.hpp -- what both engines (rt16_engine, classic_engine) share:
+// lob/common/request.hpp -- what both engines (rt16_engine, classic_engine) share:
 // the 32-byte request a client sends, a view over requests lying in memory
 // the caller owns, and the default memory resource, which uses huge pages.
 // Needs C++23 or later (std::start_lifetime_as).

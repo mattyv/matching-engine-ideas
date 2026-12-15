@@ -84,8 +84,8 @@
 #include <string>
 #include <vector>
 
-#include "lob/classic_engine.hpp"
-#include "lob/rt16_engine.hpp"
+#include "lob/classic/engine.hpp"
+#include "lob/rt16/engine.hpp"
 
 using u8 = uint8_t;
 using u16 = uint16_t;
@@ -1166,7 +1166,7 @@ struct NoopBlkBook : NoopBook {
   }
 };
 
-// classicblk: lob::classic_engine<> (include/lob/classic_engine.hpp), the
+// classicblk: lob::classic_engine<> (include/lob/classic/engine.hpp), the
 // baseline with rt16_engine's full contract (tickets, crossing check, results,
 // leaves, rejects), driven exactly as rt16blk is: process() blocks of at most
 // g_blk requests built before the clock starts, warm-up through add/cancel.

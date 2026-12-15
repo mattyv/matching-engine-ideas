@@ -1,43 +1,29 @@
-// lob/rt16_engine.hpp -- rt16_engine: a limit order book for a set of
-// instruments. It adds, cancels and amends orders, and trades an incoming
-// order against the book when it crosses. All instruments share one pool of
-// nodes and one ticket table. Background: archive/docs/design.md section 3;
-// archive/docs/findings.md runs 9, 10, 12, 14.
+// Copyright (c) 2026 Matt Varendorff. All rights reserved.
 //
-// How a price level is stored. The orders at one price sit in a list of
-// nodes. A node is a 64-byte block, exactly one CPU cache line, holding up to
-// 16 orders. An order's position inside its node is its slot (1st, 2nd, ...).
-// A node does not store each order's size. It stores running totals: entry i
-// is the total size of the orders in slots 0 to i. Example: sizes 5, 3, 10
-// are stored as 5, 8, 18.
+// lob/rt16/engine.hpp -- rt16_engine, the matching engine.
 //
-// Why running totals. A trade for 6 lots must find where it stops. One
-// compare of the whole row against 6 shows that the first entry of at least 6
-// is the second (8). So order 1 fills, order 2 fills 1 of its 3, and the node
-// is left holding orders of 2 and 10. A cancel is one subtract from every
-// later entry. Neither loops over the orders. (They use AVX-512, so each is a
-// few instructions.)
+// A header-only limit order book for a set of instruments, each with a buy
+// and a sell side. It adds, cancels and amends orders, and trades an incoming
+// order against the book when it crosses, reporting every fill. Requests
+// arrive in blocks of 32-byte records (lob/common/request.hpp) and are applied in
+// order, with the next requests' memory fetched ahead while the current one
+// runs. All instruments share one pool of nodes and one ticket table.
 //
-// Tags. When an order joins a node it gets a tag, a small fixed number that
-// it keeps while it stays in that node. A second row holds each slot's tag.
-// An order is found by (node, tag), never by slot. When a cancel or a fill
-// closes a gap, the orders behind shuffle down a slot, but their tags do not
-// change. So nothing else has to be told that they moved.
+// The aim is predictable latency: a trade that sweeps many resting orders
+// should cost little more than one that fills a single order. Orders at a
+// price are packed 16 to a cache line with running totals (below), so a
+// sweep reads a few lines instead of one per order. Every claim about this
+// engine is measured against lob/classic/engine.hpp, which has the same
+// contract.
 //
-// Wide nodes. The totals are 16-bit, so one order above 65,535 lots cannot
-// share a node. It gets a node to itself, called wide, which keeps the
-// order's size as one 32-bit number across the first two entries.
-// Example: a 100,000-lot order gets a node with count 1, tag 0, and 100,000
-// stored across totals[0] and totals[1]. Every path that reads sizes checks
-// the node's wide flag first, because the running-total arithmetic would
-// misread that number as two 16-bit totals.
+// Needs AVX-512 (BW, VL and VBMI2) or AVX2, and C++23 or later. Background:
+// archive/docs/design.md section 3; archive/docs/findings.md runs 9, 10, 12, 14.
 //
-// Why keep them. Measured 9 Dec 2026 (results/wide_local), 500 books:
-// with no wide orders, a build with the wide checks compiled out showed no
-// difference that held across all five seeds. The flag sits on a line
-// already loaded, and the branch always goes the same way. With 1% of orders and matches at 65,536 to
-// 262,143 lots (lob_bench wide=0.01), throughput was unchanged, matches
-// stayed about 1.8x faster than classic, and memory rose 89 to 102 MB.
+// How a price level is stored (nodes of 16 orders with running totals, tags
+// and wide nodes) is explained at the top of lob/rt16/node.hpp. In short: a
+// price level is a list of 64-byte nodes, each holding up to 16 orders as
+// running totals, so a trade or a cancel is a few instructions on one cache
+// line.
 //
 // Tickets and handles. The handle is (generation << 32 | ticket). A ticket is
 // a number given to each resting order, up to Policy::max_live_orders at
@@ -48,12 +34,31 @@
 // instead of hitting whichever order holds the ticket now. Any 64-bit handle
 // value is safe to pass. "Order id" in this engine always means the handle.
 //
+//   handle, 64 bits:   | generation 3 | ticket 41 |
+//                                          |
+//   ticket table                           v
+//   entry 41:   generation 3, node 9, tag 7
+//                    |           |       |
+//                    |           v       v
+//                    |        node 9:  tags 2 7 5  ->  tag 7 is in slot 1
+//                    v
+//               equal to the handle's generation, so the order is live;
+//               a handle saying generation 2 would get result::stale
+//
 // Owners and fills. The owner is the client's own account or trader id. Next
 // to each node sits an id row holding {ticket, owner} for each of its orders,
 // so a fill reports who traded from one place: one cache miss per order
 // filled, not two. Fills report the ticket, not the whole handle, for the
 // same reason: the generation lives in the ticket table, and reading it would
 // add a second cache miss per order swept.
+//
+//   node 9                         id row of node 9, one entry per tag
+//   slot     0  1  2               tag      0   1   2      ...   7
+//   tags     2  7  5               ticket   .   .   17     ...   41
+//   totals   5  8  18              owner    .   .   600    ...   77
+//
+//   A trade filling slot 0 reads tag 2, then entry 2 of the id row:
+//   ticket 17, owner 600.
 //
 // Running out of room. An order that finds no free node or ticket is not
 // rested. It gets result::rejected, with no fills and nothing changed. A trade
@@ -62,16 +67,9 @@
 // for a node: a remainder exists only if the trade emptied one.
 //
 // process() applies a block of requests in order and loads data ahead of
-// itself while it does. One thread only. Needs AVX-512 BW, VL and VBMI2 and
-// C++23 or later. Checks are plain assert.
+// itself while it does. One thread only. Checks are plain assert.
+//
 #pragma once
-
-#if !defined(__AVX512BW__) || !defined(__AVX512VL__) || \
-    !defined(__AVX512VBMI2__)
-#error \
-    "lob/rt16_engine.hpp requires AVX-512 BW, VL and VBMI2 -- compile with " \
-       "-mavx512bw -mavx512vl -mavx512vbmi2 (or an -march= that implies them, e.g. icelake-server)"
-#endif
 
 #include <immintrin.h>
 
@@ -92,24 +90,16 @@
 #include <utility>
 #include <vector>
 
-#include "lob/book_layout.hpp"
-#include "lob/request.hpp"
-#include "lob/ticket_table.hpp"
+#include "lob/common/price_ladder.hpp"
+#include "lob/common/request.hpp"
+#include "lob/rt16/node.hpp"
+#include "lob/rt16/stats.hpp"
+#include "lob/common/ticket_table.hpp"
 
 namespace lob {
 
 namespace detail {
 
-// A node holds up to 16 orders.
-//
-// An order's location is stored as one u32: (node number << 4) | tag. The top
-// bit must stay clear, because the ticket table uses it to mark a free
-// ticket. That caps the node count at 2^27.
-inline constexpr std::size_t rt16_slots_per_node = 16;
-inline constexpr std::size_t rt16_max_nodes =
-    std::size_t{1} << (std::numeric_limits<std::uint32_t>::digits - 1 -
-                       static_cast<std::uint32_t>(
-                           std::countr_zero(rt16_slots_per_node)));
 // Tickets are 31 bits. The marker that ends the free list is 0x7FFFFFFF, so
 // the most tickets is one fewer than 2^31.
 inline constexpr std::size_t rt16_max_tickets =
@@ -165,10 +155,12 @@ struct rt16_default_policy {
   //
   // Raising it widens the range of prices a book can hold. Cost: 16 bytes
   // per level for each side of each instrument (500 instruments at 128
-  // levels is 2 MB), and a longer scan of the occupancy bitmap when a level
-  // empties and the engine looks for the next best price.
+  // levels is 2 MB) plus one bit per level for the occupancy bitmap, a few
+  // bits per 64 levels above that, and a remembered best level per book. Finding the next best price when a level empties takes
+  // one step per 64-fold of width (see occupancy in
+  // lob/common/price_ladder.hpp), so a wide book costs almost nothing more.
+  // A price at or above this is refused (result::rejected).
   //
-  // A price outside the range is a caller bug, caught by an assert only.
   static constexpr std::uint32_t levels_per_book = 128;
 
   // How many cancels and amends pass between a node asking to be tidied up
@@ -247,266 +239,8 @@ struct rt16_default_policy {
 };
 static_assert(rt16_policy<rt16_default_policy>);
 
-// Where a node sits in its price level's list of nodes. A node that is the
-// only one in its level is `only`, not head or tail.
-// Example: a level with nodes A, B, C has A head, B middle, C tail.
-enum class rt16_node_position : std::uint8_t { head, middle, tail, only };
-inline constexpr std::size_t rt16_node_position_count = 4;
-inline constexpr std::array<const char*, rt16_node_position_count>
-    rt16_node_position_names{"head", "middle", "tail", "only"};
-
-namespace detail {
-
-// Calls callback(name, value) for each entry of a counter array, naming entry
-// i "<name>_<labels[i]>". Used by the for_each_counter functions below.
-template <class Callback, class Counts, std::size_t Size>
-void visit_counter_array(Callback& callback, const std::string& name,
-                         const Counts& counts,
-                         const std::array<const char*, Size>& labels) {
-  for (std::size_t index = 0; index < Size; ++index) {
-    callback(name + "_" + labels[index], counts[index]);
-  }
-}
-
-}  // namespace detail
-
-// Running counts kept while Policy::collect_stats is true; all zero otherwise.
-// Read them with engine.stats(), clear them with engine.reset_stats(), and
-// list them with for_each_counter().
-struct rt16_stats {
-  using count = std::uint64_t;
-  using by_position = std::array<count, rt16_node_position_count>;
-
-  // Why one neighbour could not take a node's orders.
-  struct refusals {
-    count no_neighbour = 0;  // there is no node on that side
-    count wide = 0;          // that node holds one big order and takes no more
-    count too_full = 0;      // the orders would not fit in its 16 slots
-    count overflow = 0;      // slots fit, but the totals would pass 65,535
-  };
-
-  // Requests, counted when they arrive (a stale cancel is still a cancel).
-  count requests_add = 0;      // add() that may rest
-  count requests_ioc = 0;      // add() that is immediate-or-cancel
-  count requests_cancel = 0;
-  count requests_amend = 0;
-  count requests_stale = 0;    // cancel or amend whose handle names no live order
-  // An add found no ticket. (An amend's re-add keeps the order's own ticket,
-  // so it never needs one.)
-  count requests_rejected_no_ticket = 0;
-  count requests_rejected_no_node = 0;    // it needed a node and the pool was empty
-
-  // process() calls, by how many requests the block held: 1, 2-4, 5-8, 9-32,
-  // 33 or more. Example: one block of 40 adds 1 to the last entry.
-  std::array<count, 5> blocks_by_size{};
-
-  // Amends that found a live order, by what they did. Exclusive.
-  count amend_unchanged = 0;        // same price and size: nothing happened
-  count amend_shrunk_in_place = 0;  // same price, smaller: keeps its place
-  count amend_requeued = 0;         // lost its place: cancelled and added again
-  count amend_crossed = 0;          // as requeued, and the re-add traded
-  count amend_rejected = 0;         // re-add found no node: the order is gone
-  // Note for the level, node and tidy-up counters below: an amend that loses
-  // its place is, inside the engine, a cancel followed by an add. So
-  // levels_created, levels_emptied_by_cancel, nodes_freed_at, merge_triggers
-  // and the placement counts include what amends do, not only cancels and adds.
-
-  // How each order that rested was placed. Exclusive; the six add up to the
-  // orders resting after an add or an amend's re-add.
-  count add_joined_tail = 0;             // fitted in the level's last node
-  count add_new_node_tail_full = 0;      // last node had all 16 slots in use
-  count add_new_node_totals_overflow = 0;  // slots free, but totals would pass 65,535
-  count add_new_node_tail_wide = 0;      // last node holds one wide order
-  count add_new_level = 0;               // the level had no orders at all
-  count add_wide_order = 0;              // above 65,535 lots: a node of its own
-  // Where each new node came from.
-  count node_from_free_list = 0;
-  count node_from_fresh = 0;
-  // Nodes freed, by where each sat in its level when it went (a trade that
-  // emptied it, a cancel of its last order, or a fold). A tail node with a
-  // node before it makes the engine refill the level's tail cache.
-  by_position nodes_freed_at{};
-
-  // A cancel left a node half full, so it was queued for a tidy-up, split by
-  // where the node sat then.
-  by_position merge_triggers{};
-
-  // Queued nodes that came due, and how each ended. The outcomes add up to
-  // merges_due, because every node that comes due ends in exactly one.
-  // Example: 1000 due = 180 folded_before + 90 folded_after + 600 skipped
-  // + 130 failed.
-  count merges_due = 0;
-  count folded_before = 0;  // its orders moved into the node before it
-  count folded_after = 0;   // its orders moved into the node after it
-  count skipped_refilled = 0;  // it has more than half its slots filled again
-  // Skipped for any other reason: the node was freed, or freed and reused as a
-  // wide node.
-  count skipped_other = 0;
-  count failed = 0;         // it qualified but neither neighbour had room
-  // Folds and failures by where the node sits when it comes due (not where it
-  // sat when queued; cancels may have changed its neighbours).
-  by_position due_folded_at{};
-  by_position due_failed_at{};
-  // Why each side refused, counted only for failures. A failure has one entry
-  // in each of these two.
-  refusals failed_before{};
-  refusals failed_after{};
-  count orders_moved_in_folds = 0;
-
-  // Matches: calls that traded against the book, the nodes each read
-  // (histogram: entry 0 is one node, ... entry 7 is eight, entry 8 is nine or
-  // more), the price levels each swept (1, 2, 3, 4 or more) and the resting
-  // orders traded in total (whole or in part).
-  count matches = 0;
-  std::array<count, 9> match_nodes_read{};
-  std::array<count, 4> match_levels_swept{};
-  count orders_traded = 0;
-  // Price levels that gained their first order, and that lost their last,
-  // split by what emptied them.
-  count levels_created = 0;
-  count levels_emptied_by_match = 0;
-  count levels_emptied_by_cancel = 0;
-
-  // Calls callback(name, value) for every counter, in a fixed order. Anything
-  // that lists or sums the counters uses this, so a new field is added here
-  // and nowhere else.
-  template <class Callback>
-  void for_each_counter(Callback&& callback) const {
-    const auto each = [&](const char* name, count value) {
-      callback(std::string(name), value);
-    };
-    const auto each_array = [&](const char* name, const auto& counts,
-                                const auto& labels) {
-      detail::visit_counter_array(callback, name, counts, labels);
-    };
-    const auto each_refusal = [&](const char* name, const refusals& counts) {
-      const std::string prefix = name;
-      callback(prefix + "_no_neighbour", counts.no_neighbour);
-      callback(prefix + "_wide", counts.wide);
-      callback(prefix + "_too_full", counts.too_full);
-      callback(prefix + "_overflow", counts.overflow);
-    };
-    static constexpr std::array<const char*, 9> nodes_labels{
-        "1", "2", "3", "4", "5", "6", "7", "8", "9_plus"};
-    static constexpr std::array<const char*, 4> levels_labels{"1", "2", "3",
-                                                              "4_plus"};
-    static constexpr std::array<const char*, 5> block_labels{
-        "1", "2_4", "5_8", "9_32", "33_plus"};
-    each("requests_add", requests_add);
-    each("requests_ioc", requests_ioc);
-    each("requests_cancel", requests_cancel);
-    each("requests_amend", requests_amend);
-    each("requests_stale", requests_stale);
-    each("requests_rejected_no_ticket", requests_rejected_no_ticket);
-    each("requests_rejected_no_node", requests_rejected_no_node);
-    each_array("blocks_by_size", blocks_by_size, block_labels);
-    each("amend_unchanged", amend_unchanged);
-    each("amend_shrunk_in_place", amend_shrunk_in_place);
-    each("amend_requeued", amend_requeued);
-    each("amend_crossed", amend_crossed);
-    each("amend_rejected", amend_rejected);
-    each("add_joined_tail", add_joined_tail);
-    each("add_new_node_tail_full", add_new_node_tail_full);
-    each("add_new_node_totals_overflow", add_new_node_totals_overflow);
-    each("add_new_node_tail_wide", add_new_node_tail_wide);
-    each("add_new_level", add_new_level);
-    each("add_wide_order", add_wide_order);
-    each("node_from_free_list", node_from_free_list);
-    each("node_from_fresh", node_from_fresh);
-    each_array("nodes_freed_at", nodes_freed_at, rt16_node_position_names);
-    each_array("merge_triggers", merge_triggers, rt16_node_position_names);
-    each("merges_due", merges_due);
-    each("folded_before", folded_before);
-    each("folded_after", folded_after);
-    each("skipped_refilled", skipped_refilled);
-    each("skipped_other", skipped_other);
-    each("failed", failed);
-    each_array("due_folded_at", due_folded_at, rt16_node_position_names);
-    each_array("due_failed_at", due_failed_at, rt16_node_position_names);
-    each_refusal("failed_before", failed_before);
-    each_refusal("failed_after", failed_after);
-    each("orders_moved_in_folds", orders_moved_in_folds);
-    each("matches", matches);
-    each_array("match_nodes_read", match_nodes_read, nodes_labels);
-    each_array("match_levels_swept", match_levels_swept, levels_labels);
-    each("orders_traded", orders_traded);
-    each("levels_created", levels_created);
-    each("levels_emptied_by_match", levels_emptied_by_match);
-    each("levels_emptied_by_cancel", levels_emptied_by_cancel);
-  }
-};
-
-// A snapshot of what the books hold now, made by engine.census(), which walks
-// every level. It works whatever Policy::collect_stats says.
-//
-// A "book" is one side of one instrument. The per-book figures count only
-// books that hold at least one order.
-struct rt16_census {
-  using count = std::uint64_t;
-  count live_nodes = 0;
-  count live_orders = 0;
-  count wide_nodes = 0;         // nodes holding one order above 65,535 lots
-  count levels_with_orders = 0;
-  // Ordinary (not wide) nodes by how many orders they hold, split by the
-  // node's place in its level. Index with [position][orders - 1].
-  // Example: node_fill[head][15] is the head nodes holding 16 orders.
-  std::array<std::array<count, 16>, rt16_node_position_count> node_fill{};
-  // Levels by how many nodes they have: entry 0 is one node, ... entry 7 is
-  // eight, entry 8 is nine or more.
-  std::array<count, 9> nodes_per_level{};
-  // Tickets ever handed out (the table's fresh high-water mark) and tickets
-  // retired for good because they used every generation.
-  count tickets_issued = 0;
-  count tickets_retired = 0;
-  // Per book. Means are the live totals above divided by books_with_orders.
-  count books_with_orders = 0;
-  count max_nodes_per_book = 0;
-  count max_orders_per_book = 0;
-  count max_levels_per_book = 0;
-  // Span: ticks from a book's best occupied level to its worst. A book with
-  // one occupied level has span 0.
-  count max_span_ticks = 0;
-  count sum_span_ticks = 0;
-  // The book with the most orders, as instrument * 2 + side (buy 0, sell 1).
-  count busiest_book = 0;
-
-  template <class Callback>
-  void for_each_counter(Callback&& callback) const {
-    callback(std::string("live_nodes"), live_nodes);
-    callback(std::string("live_orders"), live_orders);
-    callback(std::string("wide_nodes"), wide_nodes);
-    callback(std::string("levels_with_orders"), levels_with_orders);
-    for (std::size_t position = 0; position < rt16_node_position_count;
-         ++position) {
-      for (std::size_t held = 0; held < node_fill[position].size(); ++held) {
-        callback(std::string("node_fill_") +
-                     rt16_node_position_names[position] + "_" +
-                     std::to_string(held + 1),
-                 node_fill[position][held]);
-      }
-    }
-    for (std::size_t nodes = 0; nodes < nodes_per_level.size(); ++nodes) {
-      callback(std::string("nodes_per_level_") +
-                   std::to_string(nodes + 1) +
-                   (nodes + 1 == nodes_per_level.size() ? "_plus" : ""),
-               nodes_per_level[nodes]);
-    }
-    callback(std::string("tickets_issued"), tickets_issued);
-    callback(std::string("tickets_retired"), tickets_retired);
-    callback(std::string("books_with_orders"), books_with_orders);
-    callback(std::string("max_nodes_per_book"), max_nodes_per_book);
-    callback(std::string("max_orders_per_book"), max_orders_per_book);
-    callback(std::string("max_levels_per_book"), max_levels_per_book);
-    callback(std::string("max_span_ticks"), max_span_ticks);
-    callback(std::string("sum_span_ticks"), sum_span_ticks);
-    callback(std::string("busiest_book"), busiest_book);
-  }
-};
-
-// What a policy with the counters off keeps in place of rt16_stats: nothing.
-struct rt16_no_stats {};
-
-// The order book. The file's header comment says how orders are stored.
+// The order book. The header comments of this file and of lob/rt16/node.hpp
+// say how orders are stored.
 template <rt16_policy Policy = rt16_default_policy>
 class rt16_engine {
  private:
@@ -594,6 +328,9 @@ class rt16_engine {
       ++(tif == time_in_force::rest ? stats_.requests_add
                                     : stats_.requests_ioc);
     }
+    if (price >= levels_per_book) [[unlikely]] {
+      return refuse_bad_price(qty);
+    }
     return add_impl(instrument, book_side, price, qty, owner, fill, tif,
                     handle{});
   }
@@ -634,6 +371,10 @@ class rt16_engine {
   // added again at the back of the queue at the new price, and that re-add
   // may trade.
   //
+  // A price outside the book is refused with result::rejected before
+  // anything changes: the order keeps its place, and result::resting is its
+  // handle, which is still live.
+  //
   // The handle. It stays the same while the order rests. If the re-add fills
   // in full, or is rejected, the handle is dead afterwards. A rejected re-add
   // made no fills. It can only be a re-add that crossed nothing, because after
@@ -645,7 +386,6 @@ class rt16_engine {
     requires std::invocable<Fill&, u32, owner_id, u32, u32, u32>
   result amend(handle order_handle, u32 new_price, u32 new_qty,
                Fill&& fill) noexcept {
-    assert(new_price < levels_per_book);
     assert(new_qty >= 1);
     if constexpr (collect_stats) {
       ++stats_.requests_amend;
@@ -655,6 +395,11 @@ class rt16_engine {
         ++stats_.requests_stale;
       }
       return result{handle{}, 0, 0, false, true};
+    }
+    // A price outside the book is refused before anything is touched, so the
+    // order keeps its place and its handle.
+    if (new_price >= levels_per_book) [[unlikely]] {
+      return refuse_bad_price(new_qty, order_handle);
     }
     // Tidy up first: it can move orders, so look this one up only afterwards.
     merge_waiting_node();
@@ -741,14 +486,15 @@ class rt16_engine {
   // when their turn comes. Policy::lookahead_table and lookahead_node set how
   // far.
   //
-  // What is trusted. The block is trusted, checked by assert only (off with
-  // NDEBUG): the type; for an add, the side, tif, instrument, price and
-  // quantity; for an amend, the price and quantity. With asserts off, a
-  // request of unknown type is skipped and done is not called for it. Handles
-  // are not trusted: any 64-bit value is safe. Safe is not authorised:
-  // whether the sender may touch that order is the gateway's job. A cancel's
-  // or amend's instrument and side are hints for the look-ahead only, and may
-  // hold any value.
+  // What is trusted. The block's requests meet the preconditions of add(),
+  // cancel() and amend() (their "Requires"), and each has a known type: that
+  // is the caller's job, checked in debug builds only. A price outside the
+  // book (price >= levels_per_book) is not trusted: the add or amend is
+  // refused with result::rejected and nothing changes (an amended order keeps
+  // its handle, and `resting` says so). Handles are not trusted: any 64-bit
+  // value is safe. Safe is not authorised: whether the sender may touch that
+  // order is the gateway's job. A cancel's or amend's instrument, side and
+  // price are hints for the look-ahead only, and may hold any value.
   template <std::ranges::random_access_range Block, class Fill, class Done>
     requires std::ranges::sized_range<Block> &&
              std::same_as<std::ranges::range_value_t<Block>, request> &&
@@ -868,8 +614,8 @@ class rt16_engine {
 
   // Lots resting across all books.
   [[nodiscard]] u64 resting_lots() const noexcept { return total_lots_; }
-  // Lots resting at one price level. add() asserts that the level will not
-  // overflow 32 bits, so check this first to avoid tripping it.
+  // Lots resting at one price level. The caller passes an instrument below
+  // the configured count and a price below levels_per_book.
   [[nodiscard]] u64 level_total(u32 instrument, side book_side,
                                 u32 price) const noexcept {
     assert(instrument < instrument_count_);
@@ -1001,201 +747,13 @@ class rt16_engine {
   static constexpr u32 merge_trigger_half =
       static_cast<u32>(slots_per_node) / 2;
 
-  static constexpr std::size_t cache_line_bytes = 64;
+  static constexpr std::size_t cache_line_bytes = detail::rt16_node_bytes;
+  // A node: see detail::rt16_node in lob/rt16/node.hpp.
+  using node_type = detail::rt16_node;
 
   // Why a neighbour refused a fold (merge_node), kept only for the counters.
   enum class refusal : u8 { none, no_neighbour, wide, too_full, overflow };
 
-  // A node: up to 16 orders at one price, in exactly one cache line, so the
-  // totals, tags and counts of a run of orders arrive together in one read.
-  //  - next, prev: the neighbouring nodes in this price level's list.
-  //  - level: the level this node belongs to.
-  //  - count: how many orders it holds.
-  //  - totals[slot]: the running total up to and including that slot.
-  //  - tags[slot]: the tag of the order in that slot.
-  //  - free_tags: one bit per tag, set while no order holds that tag.
-  //  - wide: 1 if this is a wide node, which keeps its one order's size as a
-  //    single u32 across totals[0] and totals[1].
-  // Example: orders of 5, 3 and 10 give count 3 and totals 5, 8, 18.
-  //
-  // The member functions that touch a row are a few instructions each, used
-  // inside add, cancel and match. They are forced inline so that none can
-  // become a call on those paths. Leaving the attribute off was not measured.
-  struct alignas(cache_line_bytes) node_type {
-    u32 next, prev, level;
-    u16 free_tags;
-    u8 count, wide;
-    u16 totals[slots_per_node];
-    u8 tags[slots_per_node];
-
-    // The running total of the last order, which is the size of the whole
-    // node.
-    [[nodiscard]] u32 last_total() const noexcept { return totals[count - 1]; }
-    // The size of the order in a slot: its running total less the one before.
-    [[nodiscard]] u32 slot_qty(u32 slot) const noexcept {
-      return static_cast<u32>(totals[slot]) -
-             ((slot != 0U) ? static_cast<u32>(totals[slot - 1]) : 0U);
-    }
-    // Finds the slot (0 up to count - 1) that holds `tag`. An order is known
-    // by its tag, not its slot, so every cancel and amend looks the slot up
-    // here.
-    //
-    // How: compare all 16 tags with `tag` at once, one bit per slot that
-    // matches, and take the lowest. Example, looking for tag 7 with count 4:
-    //
-    //   slot     0  1  2  3 | 4  5 ...
-    //   tags     2  0  7  5 | 7  .      slots 4 on are empty but can still
-    //   == 7?    0  0  1  0 | 1  0      hold an old tag, like this 7
-    //   & count  0  0  1  0 | 0  0      so keep only the first `count` bits
-    //   answer   slot 2
-    //
-    // Without the count mask a stale 7 in an empty slot could be found first.
-    [[gnu::always_inline]] u32 find_tag_slot(u32 tag) const noexcept {
-      const __m128i tag_row =
-          _mm_loadu_si128(reinterpret_cast<const __m128i*>(tags));
-      const u32 hits = static_cast<u32>(_mm_movemask_epi8(_mm_cmpeq_epi8(
-                           tag_row, _mm_set1_epi8(static_cast<char>(tag))))) &
-                       ((1U << count) - 1);
-      // The caller looked up a live ticket, so its tag is here.
-      assert(hits != 0);
-      return static_cast<u32>(std::countr_zero(hits));
-    }
-    // Takes the order in `slot` out of the running totals: every later total
-    // drops by its size, then the row closes the gap. Two instructions, no
-    // loop over the orders.
-    //
-    // Example: orders of 5, 3, 10 and 2; cancel the 3 in slot 1 (qty 3).
-    //
-    //   slot           0   1   2   3
-    //   totals         5   8  18  20
-    //   step 1: subtract 3 from slots after 1 (mask 0011...)
-    //                  5   8  15  17
-    //   step 2: compress, keeping every slot but 1 (mask 1011...)
-    //                  5  15  17   0
-    //
-    // Step 2 packs the kept entries to the front in order and fills the end
-    // with zeros. The tag row needs the same compress (remove_tag_slot).
-    // Entries past count are junk and never read; step 1 may wrap them.
-    [[gnu::always_inline]] void remove_totals_slot(u32 slot, u32 qty) noexcept {
-      __m256i row = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(totals));
-      row = _mm256_mask_sub_epi16(
-          row,
-          static_cast<__mmask16>(static_cast<u32>(all_tags_free) << (slot + 1)),
-          row, _mm256_set1_epi16(static_cast<short>(qty)));
-      _mm256_storeu_si256(
-          reinterpret_cast<__m256i*>(totals),
-          _mm256_maskz_compress_epi16(static_cast<__mmask16>(~(1U << slot)), row));
-    }
-    // Makes the order in `slot` smaller by `diff`: subtracts it from that
-    // slot's total and every later total. No gap to close. This is amend()'s
-    // in-place size reduction, which keeps the order's place in the queue.
-    //
-    // Example: orders of 5, 3, 10 and 2; the 10 in slot 2 becomes 6 (diff 4).
-    //
-    //   slot           0   1   2   3
-    //   totals         5   8  18  20
-    //   subtract 4 from slot 2 on (mask 0011...)
-    //                  5   8  14  16     sizes now 5, 3, 6, 2
-    [[gnu::always_inline]] void reduce_totals_slot(u32 slot, u32 diff) noexcept {
-      __m256i row = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(totals));
-      row = _mm256_mask_sub_epi16(
-          row, static_cast<__mmask16>(static_cast<u32>(all_tags_free) << slot),
-          row, _mm256_set1_epi16(static_cast<short>(diff)));
-      _mm256_storeu_si256(reinterpret_cast<__m256i*>(totals), row);
-    }
-    // Closes the gap that removing `slot` leaves in the tag row, the same
-    // compress as step 2 of remove_totals_slot but on 16 bytes.
-    //
-    // Example: remove slot 1.
-    //
-    //   tags     2  0  7  5    ->    2  7  5  0
-    [[gnu::always_inline]] void remove_tag_slot(u32 slot) noexcept {
-      const __m128i tag_row =
-          _mm_loadu_si128(reinterpret_cast<const __m128i*>(tags));
-      _mm_storeu_si128(
-          reinterpret_cast<__m128i*>(tags),
-          _mm_maskz_compress_epi8(static_cast<__mmask16>(~(1U << slot)),
-                                  tag_row));
-    }
-    // How many whole orders a trade of `qty` lots fills. Because the totals
-    // run upwards, the orders it fills whole are exactly those whose total
-    // is at or below qty, so one compare of the row answers it.
-    //
-    // Example: orders of 5, 3, 10 and 2, and a trade of 12.
-    //
-    //   slot           0   1   2   3 | 4 ...
-    //   totals         5   8  18  20 | 0      junk past count
-    //   <= 12?         1   1   0   0 | 1
-    //   & count        1   1   0   0 | 0
-    //   count bits     2  -> the 5 and the 3 fill whole; the 10 fills 4 of 10
-    //
-    // Without the count mask the junk 0 past the end would be counted.
-    [[gnu::always_inline]] u32 count_at_or_below(u32 qty) const noexcept {
-      const __m256i row =
-          _mm256_loadu_si256(reinterpret_cast<const __m256i*>(totals));
-      const __m256i qty_row = _mm256_set1_epi16(static_cast<short>(qty));
-      return static_cast<u32>(
-          std::popcount(
-              static_cast<u32>(_mm256_cmple_epu16_mask(row, qty_row)) &
-              ((1U << count) - 1)));
-    }
-    // After a trade of `qty` lots that stops part way through the node:
-    // removes the whole_slots slots that filled whole (count_at_or_below gave
-    // it) and takes qty off the totals that remain.
-    //
-    // Example: orders of 5, 3, 10 and 2, a trade of 12, so whole_slots = 2.
-    //
-    //   slot           0   1   2   3
-    //   totals         5   8  18  20
-    //   step 1: subtract 12 from every slot, stopping at 0
-    //                  0   0   6   8
-    //   step 2: compress, dropping the first 2 slots (mask 0011...)
-    //                  6   8   0   0     sizes now 6 and 2
-    //   tags     2  0  7  5   ->   7  5  0  0   (same compress)
-    //
-    // The 10 that filled in part keeps its place at the front with 6 left.
-    // Step 1 stops at 0 (a saturating subtract) only to keep the junk tidy:
-    // the slots it clamps are the ones step 2 drops. When whole_slots is 0
-    // there is nothing to drop, so only step 1 is stored.
-    [[gnu::always_inline]] void drop_first_k_slots(u32 whole_slots,
-                                                  u32 qty) noexcept {
-      __m256i row = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(totals));
-      row = _mm256_subs_epu16(row, _mm256_set1_epi16(static_cast<short>(qty)));
-      if (whole_slots != 0) {
-        const auto keep =
-            static_cast<__mmask16>(static_cast<u32>(all_tags_free)
-                                   << whole_slots);
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(totals),
-                            _mm256_maskz_compress_epi16(keep, row));
-        const __m128i tag_row =
-            _mm_loadu_si128(reinterpret_cast<const __m128i*>(tags));
-        _mm_storeu_si128(reinterpret_cast<__m128i*>(tags),
-                         _mm_maskz_compress_epi8(keep, tag_row));
-      } else {
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(totals), row);
-      }
-    }
-    // A wide node holds one order, whose size is one u32 stored across totals[0]
-    // and totals[1].
-    [[nodiscard]] u32 wide_qty() const noexcept {
-      return std::bit_cast<u32>(std::array<u16, 2>{totals[0], totals[1]});
-    }
-    void set_wide_qty(u32 qty) noexcept {
-      const auto halves = std::bit_cast<std::array<u16, 2>>(qty);
-      totals[0] = halves[0];
-      totals[1] = halves[1];
-    }
-  };
-  static_assert(sizeof(node_type) == cache_line_bytes,
-                "rt16_engine: node must be exactly one 64-byte cache line");
-  static_assert(alignof(node_type) == cache_line_bytes,
-                "rt16_engine: node must be cache-line aligned");
-  static_assert(std::has_single_bit(slots_per_node),
-                "rt16_engine: slots_per_node must be a power of two");
-  static_assert(slots_per_node ==
-                    static_cast<std::size_t>(std::numeric_limits<u16>::digits),
-                "rt16_engine: slots_per_node must equal the free-tag mask's "
-                "bit width (u16 free_tags, one bit per slot)");
 
   // One entry of an id row: an order's ticket and owner, side by side. A node
   // has a row of 16 entries (128 bytes), indexed by tag. A fill reads both
@@ -1921,6 +1479,20 @@ class rt16_engine {
       }
     }
     return qty - remaining;
+  }
+
+  // The answer for an add or amend whose price is outside the book
+  // (price >= levels_per_book): rejected, nothing traded, nothing changed.
+  // Example with 128 levels: a price of 128, or 4,294,967,295, gets this.
+  // A price outside the book. Nothing changed. For an amend, pass the
+  // order's handle: the order is untouched and still rests, and `resting`
+  // says so. For an add the default handle says nothing rests.
+  [[nodiscard]] result refuse_bad_price(u32 qty,
+                                        handle still_resting = handle{}) noexcept {
+    if constexpr (collect_stats) {
+      ++stats_.requests_rejected_bad_price;
+    }
+    return result{still_resting, 0, qty, true};
   }
 
   // The work of add() and of amend()'s re-add. `reuse` is the amended order's

@@ -30,6 +30,7 @@
 // g++-16 -O1 -g -fsanitize=address,undefined -D_GLIBCXX_ASSERTIONS
 //     -march=native -std=c++26 -Iinclude bench/classic_engine_check.cpp
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <span>
@@ -40,8 +41,8 @@
 #include <unordered_map>
 #include <vector>
 
-#include "lob/classic_engine.hpp"
-#include "lob/rt16_engine.hpp"
+#include "lob/classic/engine.hpp"
+#include "lob/rt16/engine.hpp"
 
 namespace {
 
@@ -140,7 +141,7 @@ struct Runner {
   // coverage counters
   u64 n_add = 0, n_ioc = 0, n_cancel = 0, n_amend_in = 0, n_amend_re = 0,
       n_amend_same = 0, n_cross = 0, n_partial_rest = 0, n_fills = 0,
-      n_reject = 0, n_amend_reject = 0, n_big = 0, n_stale = 0;
+      n_reject = 0, n_amend_reject = 0, n_big = 0, n_stale = 0, n_bad_price = 0;
 
   Runner(const Config& c, u64 seed)
       : cfg(c), rng(seed), rt(c.instruments), gen(c.instruments),
@@ -190,6 +191,31 @@ struct Runner {
     }
     return r;
   }
+  // An add, or an amend of a live order, at a price outside the book. The
+  // price is 0xFFFFFFFF or close to it, or a little past the last level.
+  lob::request bad_price_op() {
+    static constexpr u32 offsets[] = {0, 1, 2, 1000, 0x7FFFFFFFu};
+    lob::request r{};
+    const u32 pick = rnd(8);
+    r.price = pick < 5 ? LPB + offsets[pick] : 0xFFFFFFFFu - rnd(16);
+    r.qty = pick_qty();
+    if (!ids.empty() && rnd(2) == 0) {
+      const u64 id = ids[rnd(static_cast<u32>(ids.size()))];
+      const Live& l = live.at(id);
+      target_id = id;
+      r.type = static_cast<std::uint8_t>(lob::request_type::amend);
+      r.instrument = l.inst;
+      r.handle = l.handle;
+      r.side = static_cast<std::uint8_t>(l.side);
+      return r;
+    }
+    r.type = static_cast<std::uint8_t>(lob::request_type::add);
+    r.instrument = rnd(cfg.instruments);
+    r.side = static_cast<std::uint8_t>(rnd(2));
+    r.owner = static_cast<u32>(next_id++);
+    r.tif = static_cast<std::uint8_t>(rnd(100) < 25 ? 1 : 0);
+    return r;
+  }
   // Update the model from one op's fills and result (uses the generator's).
   void note_fills(const std::vector<Fill>& fs) {
     for (const Fill& f : fs) {
@@ -234,6 +260,9 @@ struct Runner {
     ++op_count;
     if (rnd(100) < 8) {
       return stale_op();
+    }
+    if (rnd(100) < 3) {
+      return bad_price_op();
     }
     if (k < cancel_pct() && !ids.empty()) {  // cancel
       const u64 id = ids[rnd(static_cast<u32>(ids.size()))];
@@ -330,6 +359,18 @@ struct Runner {
       bury(live.at(target_id).handle);
       forget(target_id);
       ++n_cancel;
+      return;
+    }
+    if (r.price >= LPB && t != lob::request_type::cancel) {
+      // Outside the book: refused whole. An add leaves nothing, an amend
+      // leaves the order resting and its handle live (the model keeps both).
+      // A refused amend leaves the order resting: its handle comes back.
+      const u64 expected_handle =
+          t == lob::request_type::amend ? live.at(target_id).handle : 0;
+      EXPECT(g.rejected && g.filled == 0 && g.remaining == r.qty &&
+                 g.handle == expected_handle && fs.empty(),
+             "bad price %u not refused cleanly", r.price);
+      ++n_bad_price;
       return;
     }
     if (t == lob::request_type::add) {
@@ -519,7 +560,7 @@ bool run_config(const Config& cfg, u64 seed, size_t ops, bool blocks) {
     std::printf(
         "%-26s %-7s seed %llu OK  (adds %llu ioc %llu cancels %llu amend: "
         "in-place %llu re-add %llu same %llu; crossing %llu, part-fill+rest "
-        "%llu, fills %llu, rejects %llu (amend %llu), big %llu, stale %llu)\n",
+        "%llu, fills %llu, rejects %llu (amend %llu), big %llu, stale %llu, bad price %llu)\n",
         cfg.name, blocks ? "process" : "direct", (unsigned long long)seed,
         (unsigned long long)r.n_add, (unsigned long long)r.n_ioc,
         (unsigned long long)r.n_cancel, (unsigned long long)r.n_amend_in,
@@ -527,7 +568,7 @@ bool run_config(const Config& cfg, u64 seed, size_t ops, bool blocks) {
         (unsigned long long)r.n_cross, (unsigned long long)r.n_partial_rest,
         (unsigned long long)r.n_fills, (unsigned long long)r.n_reject,
         (unsigned long long)r.n_amend_reject, (unsigned long long)r.n_big,
-        (unsigned long long)r.n_stale);
+        (unsigned long long)r.n_stale, (unsigned long long)r.n_bad_price);
     return true;
   } catch (int) {
     std::printf("%-26s %-7s seed %llu FAILED\n", cfg.name,
@@ -609,6 +650,82 @@ bool garbage_hints_stale(const char* name) {
   });
   const bool ok = stale == blk.size() && e.resting_lots() == lots &&
                   e.level_total(0, E::side::buy, 10) == l0;
+  std::printf("%-26s %s\n", name, ok ? "OK" : "FAILED");
+  return ok;
+}
+
+// A price outside the book (price >= levels_per_book, here 128) is refused by
+// both engines alike: result::rejected with the whole quantity remaining, no
+// fills, nothing changed. An amend to such a price leaves the order resting,
+// untouched, and its handle live. A stale handle still reads as stale. The
+// same holds for requests inside a process() block. The prices include values
+// near 2^32, which would wrap any arithmetic that added to them.
+template <class E>
+bool bad_price_refused(const char* name) {
+  constexpr u32 levels = 128;
+  E e(2);
+  u32 fills = 0;
+  auto count = [&](u32, u32, u32, u32, u32) { ++fills; };
+  auto nf = [](u32, u32, u32, u32, u32) {};
+  const auto sell = e.add(0, E::side::sell, 50, 3, 1, nf).resting;
+  const auto buy = e.add(0, E::side::buy, 40, 2, 2, nf).resting;
+  const u64 lots = e.resting_lots();
+  const u32 bad_prices[] = {levels,     levels + 1, 1000,       65536,
+                            0x7FFFFFFFu, 0x80000000u, 0xFFFFFFF0u, 0xFFFFFFFEu,
+                            0xFFFFFFFFu};
+  bool ok = sell != typename E::handle{} && buy != typename E::handle{};
+  for (const u32 price : bad_prices) {
+    for (const auto side : {E::side::buy, E::side::sell}) {
+      for (const auto tif : {E::time_in_force::rest,
+                             E::time_in_force::immediate_or_cancel}) {
+        const auto r = e.add(0, side, price, 5, 9, count, tif);
+        ok &= r.rejected && r.filled == 0 && r.remaining == 5 &&
+              r.resting == typename E::handle{} && !r.stale;
+      }
+    }
+    const auto a = e.amend(sell, price, 3, count);
+    ok &= a.rejected && a.filled == 0 && a.remaining == 3 && !a.stale &&
+          a.resting == sell;
+    const auto b = e.amend(buy, price, 1, count);  // a smaller size too
+    ok &= b.rejected && b.filled == 0 && !b.stale && b.resting == buy;
+  }
+  ok &= fills == 0 && e.resting_lots() == lots &&
+        e.level_total(0, E::side::sell, 50) == 3 &&
+        e.level_total(0, E::side::buy, 40) == 2;
+  // The last price inside the book still works, and the orders can still be
+  // amended and cancelled: their handles are live.
+  const auto edge = e.add(0, E::side::sell, levels - 1, 1, 3, nf);
+  ok &= !edge.rejected && edge.resting != typename E::handle{};
+  ok &= e.cancel(edge.resting);
+  const auto same = e.amend(sell, 50, 3, nf);
+  ok &= !same.rejected && same.resting == sell;
+  // A request block mixing bad and good requests, in order.
+  std::vector<lob::request> blk(5);
+  for (auto& r : blk) r = lob::request{};
+  blk[0].type = 0; blk[0].instrument = 0; blk[0].side = 1;  // add, bad price
+  blk[0].price = 0xFFFFFFFFu; blk[0].qty = 4; blk[0].owner = 7;
+  blk[1].type = 2; blk[1].handle = sell.value(); blk[1].price = levels;  // amend
+  blk[1].qty = 3; blk[1].instrument = 0; blk[1].side = 1;
+  blk[2].type = 0; blk[2].instrument = 0; blk[2].side = 1;  // add, good price
+  blk[2].price = 60; blk[2].qty = 4; blk[2].owner = 7;
+  blk[3].type = 2; blk[3].handle = buy.value(); blk[3].price = 0x80000000u;
+  blk[3].qty = 2; blk[3].instrument = 0; blk[3].side = 0;  // amend, bad price
+  blk[4].type = 1; blk[4].handle = sell.value(); blk[4].instrument = 0;
+  blk[4].side = 1;  // cancel: the amend above must have left it live
+  std::array<bool, 5> rejected{};
+  std::array<bool, 5> stale{};
+  e.process(blk, nf, [&](std::size_t index, const typename E::result& x) {
+    rejected[index] = x.rejected;
+    stale[index] = x.stale;
+  });
+  ok &= rejected[0] && rejected[1] && !rejected[2] && rejected[3] &&
+        !rejected[4] && !stale[1] && !stale[3] && !stale[4];
+  ok &= e.level_total(0, E::side::sell, 60) == 4 &&
+        e.level_total(0, E::side::sell, 50) == 0 &&
+        e.level_total(0, E::side::buy, 40) == 2;
+  // A stale handle with a bad price is stale, not rejected.
+  const auto late = e.amend(sell, 0xFFFFFFFFu, 1, nf);
+  ok &= late.stale && !late.rejected;
   std::printf("%-26s %s\n", name, ok ? "OK" : "FAILED");
   return ok;
 }
@@ -708,18 +825,24 @@ bool full_table_accepts(const char* name) {
   return ok;
 }
 
-int main() {
+// `quick` as the first argument runs one seed with a quarter of the ops (for
+// `make quick`); the directed tests run in full either way.
+int main(int argc, char** argv) {
+  const bool quick = argc > 1 && std::strcmp(argv[1], "quick") == 0;
   bool ok = true;
   ok &= full_table_accepts<lob::classic_engine<FullCl>>("classic full table");
   ok &= full_table_accepts<lob::rt16_engine<FullRt>>("rt16 full table");
   ok &= atomic_reject<lob::classic_engine<AtomicCl>>("classic atomic reject");
   ok &= atomic_reject<lob::rt16_engine<AtomicRt>>("rt16 atomic reject");
+  ok &= bad_price_refused<lob::classic_engine<>>("classic bad prices");
+  ok &= bad_price_refused<lob::rt16_engine<>>("rt16 bad prices");
   ok &= garbage_hints_stale<lob::classic_engine<>>("classic garbage hints");
   ok &= garbage_hints_stale<lob::rt16_engine<>>("rt16 garbage hints");
   ok &= high_water_bytes_exact();
   const u64 seeds[] = {1, 2, 3, 0xC0FFEE};
-  const size_t N = 40000;
+  const size_t N = quick ? 10000 : 40000;
   for (u64 seed : seeds) {
+    if (quick && seed != 1) continue;
     for (bool blocks : {false, true}) {
       ok &= run_config<P1>({"lpb16 live64 merge", 2, 64, false, 3, 6},
                            seed, N, blocks);
