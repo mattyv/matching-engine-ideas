@@ -23,10 +23,10 @@ header-only in `include/lob/`.**
 | `bench/replay_bench.cpp`, `scripts/es_to_requests.py` | Real CME ES market-by-order replay (Databento `GLBX.MDP3` `mbo`; data and converted files in `~/data/databento`, `~/data/replay`, outside the repo). Converter turns a day into requests + the venue's fills; harness replays a UTC window (`from=`/`to=`) open loop at `speed=1` (real time), `speed=F` (compressed) or `max`, `max_gap=` caps quiet gaps; reports per type, matches by sweep size, and messages behind a 16+ sweep. Oracle: engine fills vs CME fills (0.35-0.67% of aggressors differ, venue fill order; rt16 and classic identical). API key in `~/.config/databento/key`. |
 | `bench/rt16_engine_check.cpp` | Replays the bench workloads through `rt16_engine` (five configs: default, `merge_delay` 1 and 64, tiny look-ahead, 200 levels; each plain and via `process()`) against the reference. |
 | `bench/rt16_stats_check.hpp` | Shared, header-only: the counter consistency checks (`counters_consistent`) and the tallies (`Observed`) of what a caller did, used by `rt16_engine_check` and the fuzz test. |
-| `bench/node_ops_check.cpp` | Equivalence test of the AVX-512 and AVX2 node operations (every slot/count, random rows, whole-node byte compare), plus a scalar model (loops, no vectors) that each compiled body is checked against on valid nodes, so an AVX2-only build (`check-v3`) has an oracle too; part of `make check`. `make check-avx2`, `check-v3` and the `-scan` variants (`check-scan`, `check-avx2-scan`, `check-v3-scan`; `make check-all` runs all six) rerun the checks and a short `lob_bench` correctness run with the AVX2 path forced / built for `-march=x86-64-v3`. |
+| `bench/node_ops_check.cpp` | Equivalence test of the AVX-512 and AVX2 node operations (every slot/count, random rows, whole-node byte compare), plus a scalar model (loops, no vectors) that each compiled body is checked against on valid nodes, so an AVX2-only build (`check-v3`) has an oracle too; part of `make check`. `make check-avx2`, `check-v3` and the `-scan` variants (`check-scan`, `check-avx2-scan`, `check-v3-scan`; `make check-all` runs all six, and `check-clang` and `check-clang-avx2`, the same checks built by Clang 22) rerun the checks and a short `lob_bench` correctness run with the AVX2 path forced / built for `-march=x86-64-v3`. |
 | `bench/classic_engine_check.cpp` | Differential test: identical two-sided streams (marketable limits, IOC, both amend kinds, pool and ticket exhaustion, stale and forged handles, 3-bit and 1-bit generations) through both engines; fills, results (including `stale`) and level totals must match exactly. |
-| `tests/rt16_engine_fuzz.cpp`, `CMakeLists.txt` | FuzzTest property test of `rt16_engine` against a reference model (every config with `collect_stats` on; each sequence ends with `rt16_check::counters_consistent` from `bench/rt16_stats_check.hpp`, the same counter checks `rt16_engine_check` makes) plus directed tests with exact counter values (`Stats*`, `Census*`). It generates only requests that meet the contracts' preconditions, plus the engine's four runtime refusals (price outside the book, no node, no ticket, stale handle; `EveryRefusalCauseIsGenerated` fails if one never happens). Each input runs either as single calls or (a fuzzed flag) regrouped into `process()` blocks of varying size; a block is built against the model before it runs, so inside blocks the test leaves out adds and amends whose outcome under a nearly full pool it cannot foresee, and models only two refusals: an add that needs a ticket or a node when none is left (`EveryRefusalCauseIsGenerated` requires blocks to reach both). Amend refusals for lack of a node are fuzzed through single calls only. The postconditions are the engine's own contract checks, so the test is built with `-UNDEBUG` and does not compile with `NDEBUG` (RelWithDebInfo defines it; until 15 Dec the fuzz and mutation builds ran with contracts and asserts off). `RT16EngineContractDeathTest` breaks the amend precondition on purpose (death tests). It also explicitly instantiates the engine so that a member no test calls shows in the coverage gate. CMake only because FuzzTest needs it. |
-| `scripts/test_header.sh`, `coverage_gate.py`, `mutate_header.sh`, `mull.yml`, `tidy.sh` | Fuzz, coverage gate, Mull mutation test, clang-tidy. Run natively (`make fuzz`, `make mutate`), pinned to the compact cores; LLVM 19 (to match mull-19) with GCC 16's libstdc++. Step 3 of `test_header.sh` runs the fuzz and directed tests twice (normal, and `-DLOB_RT16_FORCE_AVX2`), merges line coverage, writes `results/header_check/coverage/` (`uncovered_<header>.txt`, `summary.txt`) and FAILS on any never-executed line not in `coverage/accepted.md` (matched by source text; an entry accepts exactly one line, or exactly `xN` lines: fewer fails too), and on missing input (a header with no instrumented line in some mode, a failed llvm tool). It covers the rt16 headers, the common headers and the contract headers (`contract.hpp`, `book_contracts.hpp`); `classic/engine.hpp` is left out because the fuzz test does not run it (step 1 runs `bench/classic_engine_check.cpp` with contracts on, without coverage). Steps 1-3 run partly in parallel. `LOB_EXTRA_FLAGS=...` adds compiler flags to every build in `test_header.sh` and `mutate_header.sh`; `LOB_ONLY_COVERAGE=1` skips steps 1-2 (0 or unset runs them); `MULL_OUT=dir` redirects the mutation report. clang-tidy is not installed. |
+| `tests/rt16_fuzz_*.cpp`, `tests/rt16_fuzz_common.hpp`, `CMakeLists.txt` | FuzzTest property test of `rt16_engine`, split into eleven files linked into one binary so they compile in parallel (shared models, configs and helpers in `rt16_fuzz_common.hpp`, namespace `rt16_fuzz`, which also refuses to build with `NDEBUG`; the fuzzed configs are spread over `rt16_fuzz_run_a..e.cpp`), against a reference model (every config with `collect_stats` on; each sequence ends with `rt16_check::counters_consistent` from `bench/rt16_stats_check.hpp`, the same counter checks `rt16_engine_check` makes) plus directed tests with exact counter values (`Stats*`, `Census*`). It generates only requests that meet the contracts' preconditions, plus the engine's four runtime refusals (price outside the book, no node, no ticket, stale handle; `EveryRefusalCauseIsGenerated` fails if one never happens). Each input runs either as single calls or (a fuzzed flag) regrouped into `process()` blocks of varying size; a block is built against the model before it runs, so inside blocks the test leaves out adds and amends whose outcome under a nearly full pool it cannot foresee, and models only two refusals: an add that needs a ticket or a node when none is left (`EveryRefusalCauseIsGenerated` requires blocks to reach both). Amend refusals for lack of a node are fuzzed through single calls only. The postconditions are the engine's own contract checks, so the test is built with `-UNDEBUG` and does not compile with `NDEBUG` (RelWithDebInfo defines it; until 15 Dec the fuzz and mutation builds ran with contracts and asserts off). `RT16EngineContractDeathTest` breaks the amend precondition on purpose (death tests). It also explicitly instantiates the engine so that a member no test calls shows in the coverage gate. CMake only because FuzzTest needs it. |
+| `scripts/test_header.sh`, `coverage_gate.py`, `mutate_header.sh`, `mull.yml`, `tidy.sh` | Fuzz, coverage gate, Mull mutation test, clang-tidy. Run natively (`make fuzz`, `make mutate`), pinned to the compact cores; Clang 22 (to match mull-22) with GCC 16.2's libstdc++ (`toolchain.mk`). Step 3 of `test_header.sh` runs the fuzz and directed tests twice (normal, and `-DLOB_RT16_FORCE_AVX2`), merges line coverage, writes `results/header_check/coverage/` (`uncovered_<header>.txt`, `summary.txt`) and FAILS on any never-executed line not in `coverage/accepted.md` (matched by source text; an entry accepts exactly one line, or exactly `xN` lines: fewer fails too), and on missing input (a header with no instrumented line in some mode, a failed llvm tool). It covers the rt16 headers, the common headers and the contract headers (`contract.hpp`, `book_contracts.hpp`); `classic/engine.hpp` is left out because the fuzz test does not run it (step 1 runs `bench/classic_engine_check.cpp` with contracts on, without coverage). Steps 1-3 run partly in parallel. `LOB_EXTRA_FLAGS=...` adds compiler flags to every build in `test_header.sh` and `mutate_header.sh`; `LOB_ONLY_COVERAGE=1` skips steps 1-2 (0 or unset runs them); `MULL_OUT=dir` redirects the mutation report. clang-tidy is not installed. |
 | `scripts/e2e_run.sh` | Driver for Aeron end-to-end runs. |
 | `scripts/latency_runset.sh`, `scripts/report.py` | The standard latency run set (A in-process, B load sweep, C Aeron, D untimed stats; restores tuna/powerswitch on exit) and its Plotly report (`.venv`, `requirements.txt`): highlights, terms, percentile spectra, verdict table ("holds" only if every pass agrees). |
 | `results/classicblk_local` | The fair comparison, `rt16blk` vs `classicblk` (6 Dec 2026). |
@@ -43,15 +43,23 @@ header-only in `include/lob/`.**
 
 ## Build and run (this machine)
 
+Compilers (`toolchain.mk` names them; `scripts/toolchain.sh` reads it for the scripts): **GCC 16.2**
+(`~/opt/gcc-16.2`, not on PATH) builds the benchmarks, the checks and `aeron_e2e`; **Clang 22** (with
+GCC 16.2's libstdc++, no libc++) builds the fuzz, coverage and mutation tests (Mull 22) and `make
+check-clang`. Every binary comes entirely from one compiler: GCC output is under `build/`, Clang's under
+`build/clang*`, `build/test_header-<compilers>` and `build/mutate_header-<compilers>`, each with a compiler stamp, and Aeron's C library
+lives in `build/aeron-<gcc version>-<hash>`, and `aeron_e2e` in `build/e2e-<same tag>/` (`build/aeron_e2e` links to the last one built, so builds by two compilers sit side by side; `scripts/e2e_run.sh` and `latency_runset.sh` take `E2E_CXX=` to choose one and refuse a binary or driver made by other compilers; benchmark binaries have a `.compiler` file beside them). A missing compiler stops the build (no fallback). Override:
+`make CXX_BENCH=g++-16`, `GCC_HOME=...`, `CLANGXX=...`; scripts take `GXX=...`. `make quick` is GCC only.
+
 ```
 taskset -c 4-11,16-23 make quick               # while editing: normal build, one seed of each main check, under a minute
 taskset -c 4-11,16-23 make lob_bench check     # build/lob_bench and the checks (rt16 and classic engines, node operations, price ladder: must print ALL OK)
 taskset -c 4-11,16-23 make aeron               # once
-taskset -c 4-11,16-23 make e2e E2E_CXX=g++-16  # build/aeron_e2e
+taskset -c 4-11,16-23 make e2e                 # build/aeron_e2e (Aeron's C library built by the same compiler)
 taskset -c 2 build/lob_bench 500 amend=0.2 seed=0 csv=out.csv   # after tuna isolate; see ~/.claude/CLAUDE.md
 ```
 
-Sanitizer build of a check: `g++-16 -O1 -g -march=native -std=c++26 -Iinclude -Wall -Wextra
+Sanitizer build of a check: `~/opt/gcc-16.2/bin/g++-16.2 -O1 -g -march=native -std=c++26 -Iinclude -Wall -Wextra
 -fsanitize=address,undefined -fno-sanitize-recover=all -D_GLIBCXX_ASSERTIONS bench/rt16_engine_check.cpp`.
 Machine: ThinkPad P14s Gen 6 (Zen 5, AVX-512). Benchmark core 2; two-process tests on 1-3 and
 13-15; driver on a compact core. Isolation, perf and timing rules are in `~/.claude/CLAUDE.md`.
@@ -66,23 +74,25 @@ CME E-mini S&P 500 futures (ES: $50 × index, tick 0.25 = $12.50; not the Micro,
 
 ## Current state
 
-**15 Dec 2026, ES replay in process** (`results/ladder_local`): rt16 22.7 ns per message, classic 20.5;
-it was 27.9 against 20.0 before the new best-price search. Sweeps of 64+ orders: 336 against 619 ns.
-AVX2 costs nothing measurable. GCC 16.2 (`~/opt/gcc-16.2`) speeds classic up 10% and not rt16,
-unexplained. The Aeron numbers below predate all of this.
+**15 Dec 2026, GCC 16.2, ES replay in process** (`results/gcc162_local`): rt16 22.8 ns per message,
+classic 18.6. Sweeps of 64+ orders: 337 against 538 ns. The new best-price search took rt16 from 27.9
+to 22.7 (`results/ladder_local`). GCC 16.2 makes classic 8% faster than Ubuntu's GCC 16 snapshot did
+and leaves rt16 level; unexplained. AVX2 costs nothing measurable.
 
-**9 Dec 2026, through Aeron:**
+**15 Dec 2026, through Aeron**, 500 books, 20% amends, 5 passes, everything on GCC 16.2
+(`results/gcc162_local`; medians, rt16 against classic):
+- **p50**: rt16 behind by about 20% at 10M/s single (was 1.4-1.5x on 9 Dec), 4-10% in bursts, level
+  at 1M/s single.
+- **p99, mixed sizes**: rt16 well ahead: 2.1 against 8.0 us at 10M/s single, 6.7 against 11.8 us at
+  10M/s in bursts of 100 (every pass), 0.72 against 1.06 us at 1M/s single
+  (4 of 5 passes). About level at bursts of 1000.
+- **p99, large sizes**: classic ahead: 1.44 against 1.12 us at 10M/s single, about 10% in bursts at
+  10M/s. Level at 1M/s single.
+- **Stalls**: 9 of the 60 runs at 10M/s (5 rt16, 4 classic) stalled for 0.2-0.5 ms, against none on
+  9 Dec, and bursts of 1000 at 1M/s stalled in 11 of 20 against 3. Both engines. Cause not found, so do
+  not trust the maximum, p99.9 or p99.99 at 10M/s, or anything above p50 in those 1M/s bursts.
 
-
-Fair comparison, 500 books, 20% amends, through Aeron, 5 passes (`results/aeron_local`):
-- **p50**: `rt16blk` now trails `classicblk`: 1.4-1.5× at 10M/s single, 8-10% in bursts, level
-  at 1M/s single. Every pass. Cause: rt16 is about 15% slower per message in process (36.9 vs
-  31.3 ns/msg; cancel +11, amend +26 ns) since classic got 5-20% faster on 8 Dec, untraced
-  (`results/gen_local`).
-- **p99, mixed sizes**: `rt16blk` well ahead: 2.2 against 8.4 µs at 10M/s single, 7.0 against
-  12.2 µs in bursts of 100, 0.53/0.76 µs at 1M/s. Level at bursts of 1000 and on the large mix.
-- **Far tail**: p99.9 2-12 µs, p99.99 10-21 µs, max 25-56 µs at 1M/s single, the same for both
-  engines, so outside the book code. Not yet split between Aeron, producer and machine.
+Older results that still stand:
 - **Matches sweeping 8+ orders**: 487 ns against 1988 (6 Dec). Wide orders (above 65,535 lots):
   matches about 1.8× faster than classic, no cost when absent (`results/wide_local`).
 - **Memory**: about 55% of classic's.

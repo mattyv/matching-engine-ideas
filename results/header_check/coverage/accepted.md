@@ -6,7 +6,7 @@ entry matches by source text, never by line number; a trailing `...` matches any
 with it. An entry excuses one line; if the same text is unexecuted in several places, write the
 number after the closing backtick (``- `break;` x3 -- reason``), and a further line with that text
 fails the gate. An entry that excuses no line also fails it. Add a line here only with a reason; first try a directed test in
-tests/rt16_engine_fuzz.cpp. Format: ``- `source text` -- reason``, under a `## header` heading.
+tests/rt16_fuzz_*.cpp (the whole set of files). Format: ``- `source text` -- reason``, under a `## header` heading.
 
 ## rt16/engine.hpp
 

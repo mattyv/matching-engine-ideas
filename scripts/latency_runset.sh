@@ -25,8 +25,8 @@
 # (matcher 2, producer 3, media driver on compact CPU 5). Whatever happens, the
 # trap gives the CPUs back and restores the power profile.
 #
-# The binaries must already be built (taskset -c 4-11,16-23 make lob_bench e2e
-# E2E_CXX=g++-16). They are copied into OUT_DIR/bin first, so a rebuild during
+# The binaries must already be built (taskset -c 4-11,16-23 make lob_bench e2e;
+# the compilers are named in toolchain.mk). They are copied into OUT_DIR/bin first, so a rebuild during
 # the run cannot change what is measured, and their checksums go in run.log.
 #
 # BENCH_EXTRA="per=200 timed=50000" is appended to every harness command line:
@@ -44,9 +44,12 @@ AMEND=0.2
 PASSES=5
 
 cd "$REPO" || exit 1
+# The compilers (toolchain.mk). E2E_CXX=g++-16 selects the end-to-end build made by that
+# compiler; its media driver is in the Aeron build of the same compilers.
+. scripts/toolchain.sh || exit 1
 REAL_BIN_LOB=build/lob_bench
-REAL_BIN_E2E=build/aeron_e2e
-REAL_BIN_DRIVER=build/aeron/bin/aeronmd
+REAL_BIN_E2E=$E2E_BIN
+REAL_BIN_DRIVER=$AERON_PREFIX/bin/aeronmd
 
 # ------------------------------------------------------------ small helpers
 want_set() { [[ ",$SETS," == *",$1,"* ]]; }
@@ -151,16 +154,19 @@ print('isolation check', sys.argv[1], ': user threads still allowed:', user_thre
 # ------------------------------------------------------------ preflight
 for binary in "$REAL_BIN_LOB" "$REAL_BIN_E2E" "$REAL_BIN_DRIVER"; do
   if [ ! -x "$binary" ]; then
-    echo "missing $binary: build first (taskset -c $COMPACT_CORES make lob_bench e2e E2E_CXX=g++-16)" >&2
+    echo "missing $binary: build first (taskset -c $COMPACT_CORES make lob_bench e2e)" >&2
     exit 1
   fi
 done
+# Refuse binaries that a different compiler made than the one named now (printing who made them).
+require_built_by_gcc "$REAL_BIN_LOB"
+require_e2e_built_by_current
 
 BIN_DIR="$OUT_DIR/bin"
 LOB="$BIN_DIR/lob_bench"
 E2E="$BIN_DIR/aeron_e2e"
 # The media driver is NOT copied: it finds its shared libraries relative to its
-# own location (build/aeron/lib), so a copy cannot start (found 10 Dec: set C of
+# own location ($AERON_PREFIX/lib), so a copy cannot start (found 10 Dec: set C of
 # the first real run had no driver and every row failed).
 DRIVER=$REAL_BIN_DRIVER
 if [ "$DRY_RUN" = 1 ]; then
@@ -234,6 +240,8 @@ log_line "cpu $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ */
 log_line "date $(date '+%Y-%m-%d %H:%M:%S')"
 log_line "sets $SETS"
 log_line "books $BOOKS amend $AMEND passes $PASSES extra '$BENCH_EXTRA'"
+log_line "lob_bench compiler $(cat "$REAL_BIN_LOB.compiler")"
+log_line "aeron_e2e compilers $(tr '\n' ' ' < "$REAL_BIN_E2E.compiler")"
 for binary in "$LOB" "$E2E" "$DRIVER"; do
   log_line "binary $(sha256sum "$binary" | cut -c1-16) $(basename "$binary")"
 done

@@ -23,7 +23,7 @@
 //
 // Prints ALL OK, or the first mismatch, and exits non-zero on a mismatch.
 //
-// g++-16 -O2 -march=native -std=c++26 -DNDEBUG -Iinclude bench/node_ops_check.cpp
+// Build and run: make check (GCC 16.2), make check-clang (Clang 22); see toolchain.mk.
 #include <cstdint>
 #include <cstdio>
 #include <cstring>

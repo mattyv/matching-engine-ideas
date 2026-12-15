@@ -50,6 +50,7 @@ PASSES=${PASSES:-5}
 TRIM=${TRIM:-0}
 
 cd "$REPO" || exit 1
+. scripts/toolchain.sh || exit 1  # the compilers (toolchain.mk)
 REAL_BIN=build/replay_bench
 
 # name day from to
@@ -148,6 +149,7 @@ if [ ! -x "$REAL_BIN" ]; then
   echo "missing $REAL_BIN: build first (taskset -c $COMPACT_CORES make replay_bench)" >&2
   exit 1
 fi
+require_built_by_gcc "$REAL_BIN"  # refuses a binary a different compiler made
 for entry in "${WINDOWS[@]}"; do
   read -r window_name day _ _ <<< "$entry"
   for suffix in req fills meta.json; do

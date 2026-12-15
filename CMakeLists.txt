@@ -1,8 +1,10 @@
-# Builds tests/rt16_engine_fuzz.cpp against Google FuzzTest. This file exists only because
-# FuzzTest's own build is CMake-based; everything else in the repo (the release/-Werror checks,
-# bench/rt16_engine_check.cpp) stays a direct compiler invocation from scripts/test_header.sh.
-# Needs a recent Clang, CMake and Ninja -- see scripts/Dockerfile.clang and scripts/x86.sh. The Mac
-# cannot configure or build this (no AVX-512; FuzzTest itself is untested here).
+# Builds the tests/rt16_fuzz_*.cpp files, linked into one test binary, against Google FuzzTest.
+# This file exists only because FuzzTest's own build is CMake-based; everything else in the repo
+# (the release/-Werror checks, bench/rt16_engine_check.cpp) stays a direct compiler invocation from
+# scripts/test_header.sh. Needs Clang 22 (the version the Mull plugin and llvm-cov are matched to;
+# scripts/toolchain.sh), CMake and Ninja. The Mac cannot configure or build this (no AVX-512).
+# The tests are split into several files so the compiler can build them in parallel; the shared
+# models and helpers are in tests/rt16_fuzz_common.hpp.
 cmake_minimum_required(VERSION 3.19)
 project(rt16_engine_fuzz CXX)
 
@@ -34,7 +36,18 @@ include(GoogleTest)
 
 fuzztest_setup_fuzzing_flags()
 
-add_executable(rt16_engine_fuzz_test tests/rt16_engine_fuzz.cpp)
+add_executable(rt16_engine_fuzz_test
+  tests/rt16_fuzz_run_a.cpp
+  tests/rt16_fuzz_run_b.cpp
+  tests/rt16_fuzz_run_c.cpp
+  tests/rt16_fuzz_run_d.cpp
+  tests/rt16_fuzz_run_e.cpp
+  tests/rt16_fuzz_refusals.cpp
+  tests/rt16_fuzz_capacity.cpp
+  tests/rt16_fuzz_generations.cpp
+  tests/rt16_fuzz_bad_prices.cpp
+  tests/rt16_fuzz_stats.cpp
+  tests/rt16_fuzz_instantiate.cpp)
 target_include_directories(rt16_engine_fuzz_test PRIVATE include bench)
 # RelWithDebInfo defines NDEBUG, which would switch every contract (lob/common/contract.hpp) off; the
 # fuzz test exists to run them, so NDEBUG is undefined again here, after the build type's flags.

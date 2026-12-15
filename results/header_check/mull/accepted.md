@@ -78,7 +78,7 @@ stage 6 runner output, saved as mull_normal_after_s6b/mull_runner.txt, says 13 o
 
 Before: 73% (81 survivors). The counters are now checked by the random tests
 (`bench/rt16_stats_check.hpp`, run at the end of every sequence) and by exact
-directed tests (`Stats*`, `Census*` in `tests/rt16_engine_fuzz.cpp`). Every survivor left is one
+directed tests (`Stats*`, `Census*` in `tests/rt16_fuzz_stats.cpp`). Every survivor left is one
 of these kinds, none of them a behaviour a caller can see:
 
 - Prefetch hints only (the result is the same whatever address is loaded): `rt16/engine.hpp`
@@ -156,3 +156,66 @@ New, and what was done:
   luck, so the score was not reproducible. The fuzz test now counts every fill callback in
   `Observed` and the check requires `stats.orders_traded` to equal it exactly. Killing the mutant is
   checked by planting it in a scratch copy (see the 15 Dec review run), not by a Mull re-run.
+
+## 15 Dec 2026, Clang 22 and Mull 22: 91%, 39 survivors of 479 (every one accounted for below)
+
+First run on the new toolchain (Clang 22.1.2 with GCC 16.2's libstdc++, Mull 22; `make mutate`, 14 min
+in all, 7m40s of it the Mull runner), normal build (AVX-512), the fuzz test now in eleven files.
+Before: 93%, 28 survivors of 405 (Clang 19, Mull 19). **The two scores are not directly comparable.**
+Two things changed between the runs: the tools, and the code, because the 93% run was made before the
+review fixes of the same day, which added checks to the engine headers and to the tests. Mull 22 made
+479 mutants against 405; the extra ones that survived are mostly address arithmetic inside prefetches
+(below). How much each change contributed was not separated. Line numbers are as of this run (rt16/engine.hpp,
+common/price_ladder.hpp, common/ticket_table.hpp). All 39 are listed here by group, with a count; the
+list adds up (5 + 2 + 2 + 3 + 1 + 10 + 4 + 2 + 5 + 5 killed = 39).
+
+**Killed by new tests (5)**, written for this run; each mutant was planted in a scratch copy of the
+header and the new scenario fails (a Mull re-run was not done, so this run's score still counts them):
+- engine.hpp 294 `instrument_count > 0` to `>= 0` (constructor): `NoInstrumentsIsCaught`.
+- engine.hpp 358 `instrument < instrument_count_` to `<=` (add's precondition): the later invariant
+  in add_impl still stops the call, so the planted run dies either way; the test's message check
+  ("precondition:", not "invariant:") is what tells them apart: `AddToAnInstrumentPastTheLastIsCaught`.
+- engine.hpp 363 `qty <=` to `<` (the add's level-total precondition, one lot too strict): an add that
+  fills a level to exactly 0xFFFFFFFF must be accepted: `AddThatFillsLevelToTheLastLotIsAccepted`.
+- engine.hpp 759 and 761, `level_total()`'s `instrument < count` and `price < levels_per_book` to `<=`:
+  `LevelTotalOfAnInstrumentPastTheLastIsCaught`, `LevelTotalOfAPriceAtTheLevelCountIsCaught`.
+(All in `tests/rt16_fuzz_generations.cpp`, `RT16EngineContractDeathTest`.)
+
+**Accepted, 34 mutants:**
+- Compile-time only (5): common/price_ladder.hpp 207 (`++` to `--`), 208 (`==` to `!=`), 211 (`+` to
+  `-`, `-` to `+`, `/` to `*`), `make_shape()`. The layer table is built by the compiler; the mutated
+  copy in the object file is never called. Same as the 15 Dec entry above.
+- Equivalent, as before (2): price_ladder.hpp 238 (`level_index < best_[book]`, setting the same
+  level again) and 249 (`layer < layers` in `occupancy::clear`).
+- ticket_table.hpp (2): 222 (`is_free()`, contracts only) and 292 (`retired()`), both `ticket <
+  fresh_tickets_` to `<=`: the entry one past the issued tickets is never free or retired, so the
+  answer is the same. Same entries as the 15 Dec run above.
+- Constructor limit (3): engine.hpp 295 (`instrument_count <= max / 2 / levels_per_book`, `<=` to `<`)
+  and 296 (the two `/` to `*`). They differ only for an instrument count at the 32-bit limit, which
+  would need a level table of many gigabytes to construct. Not testable.
+- Equivalent (1): engine.hpp 543 `new_qty < current_qty` to `<=` in amend (equal quantity returns
+  earlier). Same as the 541 entry above.
+- Prefetch address or loop bound only (10): engine.hpp 711 (`+` to `-`) and 712 (`*` to `/`), the
+  node address prefetched by the handle path; 719 (`tail != nil ? tail : 0U`), 721 and 722 (the
+  tail node address) and 726 (two `*`, the id row address) for the price path; 736 (look-ahead
+  loop bound `req_index + lookahead_table < block_size`); 1365 and 1369 (`node.next != nil`,
+  `node.prev != nil` guarding a prefetch). `_mm_prefetch` never faults and changes no result. Six
+  of these were accepted on the 15 Dec run, at lines 3 to 4 earlier in the file (716, 723 x2, 733,
+  1361, 1365; they are now 719, 726 x2, 736, 1365, 1369). The other four, 711, 712, 721 and 722, are
+  new Mull 22 mutants: the Mull 19 report (`git show 106873a:results/header_check/mull/mull_runner.txt`)
+  has no mutant, killed or survived, at those four points (its lines 708, 709, 718 and 719).
+- Equivalent (2): engine.hpp 1339 (`count > 1` in the tail-cache mask, as the 1335 entry) and 1547
+  (`remaining < order_qty ? remaining : order_qty`, equal operands, as the 1543 entry).
+- Invariants that fire only on an engine bug (4): 1143 (`fresh_ < node_capacity`), 1516 (`book <
+  instrument_count_ * 2`), 1669 (`instrument < instrument_count_`) and 1673 (`price <
+  levels_per_book`) in add_impl, all `<` to `<=`. The caller's own check (the precondition, now tested at
+  its edge) comes first, and a full pool is refused before 1143.
+- Contract helpers that change the answer only for an engine bug, or not at all (5): 1786
+  (`new_qty <= order.qty` to `<` in contract_amend_fits: equal quantity falls through to the total
+  test, same answer); 1798 (`new_price >= levels_per_book` to `>` in contract_same_level: for a price
+  equal to the level count the level index computed lies outside the order's own book, so it can never
+  equal the order's, and the answer is false either way); 1825 (best buy `<` best sell to `<=`: a
+  book with equal best prices is crossed, which the engine cannot reach); 1833 (`tally.emptied <
+  remembered`, a min of equal operands); 1836 (`++index` to `--index`: checks only the first emptied
+  order). The first four are the same entries as the 15 Dec run; the planted-bug runs exercise the
+  checks, a test of the check itself would need a deliberately broken engine.

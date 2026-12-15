@@ -10,5 +10,6 @@ under load, a quarter of the latency on matches that sweep 8 or more orders, abo
 memory. Details in `results/classicblk_local/README.md`.
 
 - `CLAUDE.md`: the brief, layout of the repo, build and run.
+- `toolchain.mk`: the compilers (GCC 16.2 and Clang 22) and how to override them.
 - `docs/decisions.md`: why things are the way they are.
 - `archive/`: the research phase that chose this design.

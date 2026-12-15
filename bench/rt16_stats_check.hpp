@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Matt Varendorff. All rights reserved.
 //
 // rt16_stats_check.hpp -- the consistency checks on rt16_engine's counters,
-// shared by bench/rt16_engine_check.cpp and tests/rt16_engine_fuzz.cpp.
+// shared by bench/rt16_engine_check.cpp and tests/rt16_fuzz_*.cpp.
 //
 // The caller tallies what it saw the engine do (`Observed`: calls made, stale
 // results, rejects, trades, blocks by size) and then asks counters_consistent()

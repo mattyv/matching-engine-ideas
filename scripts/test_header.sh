@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Tests include/lob/rt16/engine.hpp (and the rt16/node.hpp and rt16/stats.hpp it includes):
-#   1. FuzzTest fuzzing mode (Clang, ASan+UBSan, asserts on) -- every FUZZ_TEST in
-#      tests/rt16_engine_fuzz.cpp, each for $1 seconds, plus bench/rt16_engine_check.cpp under the
+#   1. The directed tests (once, in unit-test mode) and FuzzTest fuzzing mode (Clang, ASan+UBSan, asserts on) -- every FUZZ_TEST in
+#      tests/rt16_fuzz_*.cpp (one test binary, built from several files in parallel), each for $1 seconds, plus bench/rt16_engine_check.cpp under the
 #      same sanitizers.
 #   2. A release build with asserts off (-DNDEBUG, -Werror) of the header-only TU and the check
-#      program -- unchanged from before FuzzTest, still g++-16.
+#      program, built by GCC 16.2 (toolchain.mk).
 #   3. Coverage of the headers (rt16/engine, rt16/node, rt16/stats, common/request, common/ticket_table,
 #      common/price_ladder) under Clang source-based coverage (llvm-cov): the fuzz tests in fuzzing mode
 #      plus the plain directed tests, run twice, normal and with -DLOB_RT16_FORCE_AVX2, because the
@@ -18,19 +18,20 @@
 # Independent steps run at the same time (see "running in parallel" below): phase 1 builds the
 # fuzz binary and both coverage binaries while the sanitizer check and the release step run; phase 2
 # is the 16-process fuzz run on its own; phase 3 runs the two coverage modes together, then the gate.
-# Toolchain: LLVM 19 (matches mull-19 in scripts/mutate_header.sh) and g++-16; override with
-# LLVM_VER= / GXX=. Logs: out/test_header/ (cov_normal/, cov_avx2/ for step 3). Exits non-zero if any PASS/FAIL step fails.
+# Toolchain: Clang and LLVM 22 (matches mull-22 in scripts/mutate_header.sh) with GCC 16.2's libstdc++,
+# and GCC 16.2 for the release step; named in toolchain.mk (override as it describes, or GXX=). Every
+# binary comes entirely from one compiler: the build directory is named after the Clang and GCC that
+# fill it, and the downloaded FuzzTest sources are shared but nothing compiled is. Logs: out/test_header/ (cov_normal/, cov_avx2/ for step 3). Exits non-zero if any PASS/FAIL step fails.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 CORES=${CORES:-4-11,16-23}
 if [ -z "${LOB_PINNED:-}" ]; then LOB_PINNED=1 exec taskset -c "$CORES" "$0" "$@"; fi
-LLVM_VER=${LLVM_VER:-19}
-GXX=${GXX:-g++-16}
-CLANGXX=clang++-$LLVM_VER
-export CC=clang-$LLVM_VER CXX=$CLANGXX
+. scripts/toolchain.sh  # GXX, CLANGXX, LLVM_VER, LLVM_COV, ... (stops here if GCC 16.2 is missing)
+require_clang          # also sets CLANG_TAG
+export CC=$CLANG CXX=$CLANGXX
 SECONDS_PER_TEST=${1:-5}
 OUT=out/test_header
-BUILD=build/test_header
+BUILD=build/test_header-$CLANG_TAG
 mkdir -p "$OUT"
 FAIL=0
 pass() { echo "PASS: $1"; }
@@ -40,9 +41,13 @@ fail() { echo "FAIL: $1"; FAIL=1; }
 # LOB_EXTRA_FLAGS=-DLOB_RT16_FORCE_AVX2 scripts/test_header.sh 5   (tests the AVX2 node operations).
 EXTRA_FLAGS=${LOB_EXTRA_FLAGS:-}
 COMMON="-march=native -std=c++26 -Iinclude -Wall -Wextra $EXTRA_FLAGS"
-# Point Clang at GCC 16's libstdc++ (the system default g++ is older).
-CLANG_GCC="--gcc-install-dir=$(dirname "$($GXX -print-libgcc-file-name)") $EXTRA_FLAGS"
-DEPS_CACHE="$PWD/$BUILD/_deps"  # shared FetchContent checkout between steps 1 and 3
+# Point Clang at GCC 16.2's libstdc++ and run path (no libc++ is installed).
+CLANG_GCC="--gcc-install-dir=$GCC_INSTALL_DIR $EXTRA_FLAGS"
+LINK_RPATH="-Wl,-rpath,$GCC_LIBDIR"  # linking only: the binaries run on GCC 16.2's libstdc++
+# The downloaded FuzzTest, Abseil, GoogleTest and RE2 sources, shared by every build here and by
+# scripts/mutate_header.sh. Sources only: nothing compiled is kept in it, so a build by another
+# compiler can never pick up objects from this one (see fetch_sources).
+DEPS_CACHE="$PWD/build/deps-src"
 
 # LOB_ONLY_COVERAGE=1 skips steps 1 and 2 (to iterate on tests and the accepted list).
 ONLY_COVERAGE=
@@ -87,20 +92,36 @@ join_jobs() {
 # shared source, FETCHCONTENT_BASE_DIR at the build's own directory, so no two ninja runs write the
 # same files.
 DEP_NAMES="abseil-cpp antlr_cpp fuzztest googletest re2"
-configure_build() {  # configure_build BUILD_DIR LOG CMAKE_ARGUMENT...
-  local dir=$1 log=$2 name overrides=() have_sources=1
-  shift 2
+# The pins are the lines of CMakeLists.txt that say what to download (repository, commit, patch).
+# They are written next to the sources; if CMakeLists.txt changes them, the sources are fetched again.
+pins() { grep -E 'GIT_REPOSITORY|GIT_TAG|PATCH_COMMAND' CMakeLists.txt; }
+fetch_sources() {  # download the dependency sources once; leaves no build products behind
+  local name have_sources=1
   for name in $DEP_NAMES; do
     [ -d "$DEPS_CACHE/$name-src" ] || have_sources=0
   done
-  if [ "$have_sources" = 1 ]; then
-    for name in $DEP_NAMES; do
-      overrides+=("-DFETCHCONTENT_SOURCE_DIR_$(echo "$name" | tr a-z A-Z)=$DEPS_CACHE/$name-src")
-    done
-    overrides+=("-DFETCHCONTENT_BASE_DIR=$PWD/$dir/_deps")
-  else
-    overrides+=("-DFETCHCONTENT_BASE_DIR=$DEPS_CACHE")  # first run: download the sources
+  if [ "$have_sources" = 1 ] && [ "$(cat "$DEPS_CACHE/.pins" 2> /dev/null)" = "$(pins)" ]; then
+    return 0
   fi
+  [ "$have_sources" = 0 ] || echo "NOTE: the pinned dependency versions changed: fetching the sources again" >&2
+  for name in $DEP_NAMES; do
+    rm -rf "${DEPS_CACHE:?}/$name-src"
+  done
+  mkdir -p "$DEPS_CACHE" "$BUILD/fetch"
+  cmake -S . -B "$BUILD/fetch" -G Ninja -DFETCHCONTENT_BASE_DIR="$DEPS_CACHE" > "$OUT/cmake_fetch.log" 2>&1 || return 1
+  rm -rf "${BUILD:?}/fetch"
+  for name in $DEP_NAMES; do  # the configure also made empty build and subbuild trees
+    rm -rf "${DEPS_CACHE:?}/$name-build" "${DEPS_CACHE:?}/$name-subbuild"
+  done
+  pins > "$DEPS_CACHE/.pins"
+}
+configure_build() {  # configure_build BUILD_DIR LOG CMAKE_ARGUMENT...
+  local dir=$1 log=$2 name overrides=()
+  shift 2
+  for name in $DEP_NAMES; do
+    overrides+=("-DFETCHCONTENT_SOURCE_DIR_$(echo "$name" | tr a-z A-Z)=$DEPS_CACHE/$name-src")
+  done
+  overrides+=("-DFETCHCONTENT_BASE_DIR=$PWD/$dir/_deps")
   cmake -S . -B "$dir" -G Ninja "$@" "${overrides[@]}" > "$log" 2>&1
 }
 
@@ -115,7 +136,7 @@ job_build_fuzz() {
 
 job_sanitizer_check() {
   local sanitizer_flags="-O1 -g $COMMON -fsanitize=address,undefined -fno-sanitize-recover=all -D_GLIBCXX_ASSERTIONS"
-  if $CLANGXX $CLANG_GCC $sanitizer_flags bench/rt16_engine_check.cpp -o "$OUT/check_san" 2> "$OUT/build_check_san.log"; then
+  if $CLANGXX $CLANG_GCC $sanitizer_flags $LINK_RPATH bench/rt16_engine_check.cpp -o "$OUT/check_san" 2> "$OUT/build_check_san.log"; then
     pass "step 1 check program build"
   else
     fail "step 1 check program build (see $OUT/build_check_san.log)"
@@ -127,7 +148,7 @@ job_sanitizer_check() {
   fi
   # The classic engine has the same contracts and no other build runs them (the Makefile checks
   # are NDEBUG), so run its check here too, with contracts on.
-  if $CLANGXX $CLANG_GCC $sanitizer_flags bench/classic_engine_check.cpp -o "$OUT/classic_san" 2> "$OUT/build_classic_san.log"; then
+  if $CLANGXX $CLANG_GCC $sanitizer_flags $LINK_RPATH bench/classic_engine_check.cpp -o "$OUT/classic_san" 2> "$OUT/build_classic_san.log"; then
     pass "step 1 classic check program build"
   else
     fail "step 1 classic check program build (see $OUT/build_classic_san.log)"
@@ -140,7 +161,7 @@ job_sanitizer_check() {
 }
 
 job_release() {
-  local release_flags="-O2 $COMMON -DNDEBUG"
+  local release_flags="-O2 $COMMON -DNDEBUG -Wl,-rpath,$GCC_LIBDIR"
   if $GXX $release_flags bench/rt16_engine_check.cpp -o "$OUT/check_rel" 2> "$OUT/build_check_rel.log"; then
     pass "step 2 build"
   else
@@ -189,7 +210,7 @@ job_cov_run() {  # job_cov_run MODE: run the tests and write one llvm-cov report
   LLVM_PROFILE_FILE="$mode_out/unit.profraw" "$bin" > "$mode_out/unit.txt" 2>&1 || fail "step 3 plain tests ($mode)"
   # A failed merge or report must fail the step: with no data the gate would otherwise see no lines
   # at all (the gate itself also refuses an empty report).
-  if ! llvm-profdata-$LLVM_VER merge -sparse "$mode_out/unit.profraw" "$mode_out/fuzz.profraw" -o "$mode_out/fuzz.profdata" 2> "$mode_out/llvm_profdata.log"; then
+  if ! "$LLVM_PROFDATA" merge -sparse "$mode_out/unit.profraw" "$mode_out/fuzz.profraw" -o "$mode_out/fuzz.profdata" 2> "$mode_out/llvm_profdata.log"; then
     fail "step 3 llvm-profdata merge ($mode) (see $mode_out/llvm_profdata.log)"
     return
   fi
@@ -197,7 +218,7 @@ job_cov_run() {  # job_cov_run MODE: run the tests and write one llvm-cov report
   # count per source line, so there is no separate dedupe pass to keep.
   for header in $COV_HEADERS; do
     header_flat=${header//\//_}  # rt16/engine -> rt16_engine, for file names
-    if ! llvm-cov-$LLVM_VER show "$bin" -instr-profile="$mode_out/fuzz.profdata" "include/lob/$header.hpp" \
+    if ! "$LLVM_COV" show "$bin" -instr-profile="$mode_out/fuzz.profdata" "include/lob/$header.hpp" \
         > "$mode_out/$header_flat.hpp.cov.txt" 2> "$mode_out/llvm_cov_$header_flat.log"; then
       fail "step 3 llvm-cov show $header ($mode) (see $mode_out/llvm_cov_$header_flat.log)"
     fi
@@ -206,11 +227,15 @@ job_cov_run() {  # job_cov_run MODE: run the tests and write one llvm-cov report
 
 # ============================================================================== configure
 rm -rf "${OUT:?}"/cov_* "${OUT:?}"/*.profraw "${OUT:?}"/*.profdata "${OUT:?}"/job_*.txt
+if ! fetch_sources; then
+  fail "fetching the dependency sources (see $OUT/cmake_fetch.log)"
+fi
 CONFIGURED_FUZZ=0
 if [ -z "$ONLY_COVERAGE" ]; then
   rm -rf "${BUILD:?}/fuzz"
   if configure_build "$BUILD/fuzz" "$OUT/cmake_fuzz.log" \
-        -DCMAKE_BUILD_TYPE=RelWithDebInfo -DFUZZTEST_FUZZING_MODE=on -DLOB_SANITIZE=on -DCMAKE_CXX_FLAGS="$CLANG_GCC"; then
+        -DCMAKE_BUILD_TYPE=RelWithDebInfo -DFUZZTEST_FUZZING_MODE=on -DLOB_SANITIZE=on -DCMAKE_CXX_FLAGS="$CLANG_GCC" \
+        -DCMAKE_EXE_LINKER_FLAGS="$LINK_RPATH"; then
     CONFIGURED_FUZZ=1
   else
     fail "step 1 configure (see $OUT/cmake_fuzz.log)"
@@ -223,7 +248,7 @@ for MODE in $COV_MODES; do
   if configure_build "$BUILD/cov_$MODE" "$OUT/cov_$MODE/cmake.log" -DCMAKE_BUILD_TYPE=Debug \
         -DFUZZTEST_FUZZING_MODE=on \
         -DCMAKE_CXX_FLAGS="$CLANG_GCC $MODE_FLAGS -fprofile-instr-generate -fcoverage-mapping" \
-        -DCMAKE_EXE_LINKER_FLAGS="-fprofile-instr-generate"; then
+        -DCMAKE_EXE_LINKER_FLAGS="-fprofile-instr-generate $LINK_RPATH"; then
     CONFIGURED_COV="$CONFIGURED_COV $MODE"
   else
     fail "step 3 configure ($MODE) (see $OUT/cov_$MODE/cmake.log)"
@@ -249,6 +274,13 @@ join_jobs
 FUZZ_BIN="$BUILD/fuzz/rt16_engine_fuzz_test"
 if [ -z "$ONLY_COVERAGE" ]; then
   if [ -x "$FUZZ_BIN" ]; then
+    # --fuzz_for runs only the FUZZ_TESTs, so the directed tests (TEST) would never run under
+    # ASan/UBSan: run this binary once without it, which runs all of them.
+    if "$FUZZ_BIN" > "$OUT/directed_san.txt" 2> "$OUT/directed_san.err"; then
+      pass "step 1 directed tests under ASan/UBSan ($(grep -c '^\[       OK \]' "$OUT/directed_san.txt") passed)"
+    else
+      fail "step 1 directed tests under ASan/UBSan (see $OUT/directed_san.txt, $OUT/directed_san.err)"
+    fi
     NPROC=$(nproc)  # nproc honours the taskset mask: 16 compact CPUs
     # --fuzz_for=Ts runs every FUZZ_TEST in the binary for T seconds each, in
     # fuzzing mode; NPROC parallel copies spread that across cores (no explicit per-process seed

@@ -14,8 +14,7 @@
 // clearing the best level, so the search for the next one runs often.
 // Prints ALL OK, or the first disagreement, and exits non-zero on one.
 //
-// g++-16 -O2 -march=native -std=c++26 -DNDEBUG -Iinclude
-//     bench/price_ladder_check.cpp
+// Build and run: make check (GCC 16.2), make check-clang (Clang 22); see toolchain.mk.
 // It builds and passes with -DLOB_LADDER_SEARCH_SCAN as well: both searches
 // must give the same answers.
 #include <cstdint>

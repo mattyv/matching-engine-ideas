@@ -1,8 +1,8 @@
 // rt16_engine_check.cpp - proves include/lob/rt16/engine.hpp matches
 // lob_bench.cpp's reference model.
 //
-// Build: g++ -O2 -march=native -std=c++26 -Iinclude
-// bench/rt16_engine_check.cpp -o rt16_engine_check Run:   ./rt16_engine_check
+// Build and run: make check or make quick (GCC 16.2, named in toolchain.mk), make
+// check-clang (Clang 22); the binary is build/rt16_engine_check.
 //
 // Reuses lob_bench.cpp's generate()/Workload/Msg/mix() (via LOB_NO_MAIN, as
 // lob_gbench.cpp does) so the same reference checksum and lots total that the

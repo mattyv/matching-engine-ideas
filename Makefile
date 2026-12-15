@@ -1,31 +1,40 @@
 # Third-party builds. Everything lands under build/, which git ignores.
 #
-#   make aeron        fetch and build the Aeron C client and media driver
+#   make aeron        fetch and build the Aeron C client and media driver (with the e2e compiler)
 #   make aeron-clean  remove them
-#   make e2e          build build/aeron_e2e (end-to-end Aeron inbound benchmark)
+#   make e2e          build the end-to-end Aeron inbound benchmark in build/e2e-<compiler>/aeron_e2e (build/aeron_e2e links to it)
 #   make lob_bench    build build/lob_bench (the benchmark harness)
 #   make replay_bench build build/replay_bench (market-data replay; see scripts/es_to_requests.py)
 #   make check        build and run the header checks and the node-ops equivalence check (release build)
-#   make quick        the fast loop while editing: normal build, one seed of the main checks (aim: well under a minute)
+#   make quick        the fast loop while editing: normal build, one seed of the main checks (aim: well under a minute); GCC only
 #   make check-avx2   the same checks with the AVX2 node operations forced (-DLOB_RT16_FORCE_AVX2)
 #   make check-v3     the same checks built with -march=x86-64-v3 (no AVX-512 at all)
 #   make check-scan   the same checks with the older best-price search (-DLOB_LADDER_SEARCH_SCAN);
-#                     also check-avx2-scan, check-v3-scan; check-all runs every variant (each also runs price_ladder_check)
+#                     also check-avx2-scan, check-v3-scan
+#   make check-clang  the same checks built by Clang (build/clang); check-clang-avx2 with the AVX2 operations forced
+#   make check-all    every variant above, GCC and Clang (each also runs price_ladder_check)
 #   make ladder-both  build/lob_bench and replay_bench with the new search, and _scan ones with the old
 #   make fuzz         FuzzTest + ASan/UBSan + coverage of rt16/engine.hpp, rt16/node.hpp, rt16/stats.hpp (FUZZ_SECONDS per test, compact cores)
 #   make mutate       Mull mutation test of rt16/engine.hpp, rt16/node.hpp, rt16/stats.hpp (compact cores)
 #
-# Aeron builds with CMake itself; this file only pins the release and drives it.
+# Compilers: toolchain.mk names them (GCC 16.2 from ~/opt for the benchmarks, checks and e2e; Clang 22
+# for the Clang checks, fuzz and mutation tests) and says how to override them. Every binary comes
+# entirely from one compiler: GCC output is under build/, Clang output under build/clang*, and each
+# build directory has a stamp of the compiler that made it; change the compiler and everything rebuilds.
+#
+# Aeron builds with CMake itself; this file only pins the release and drives it. Its C library is
+# built by the same compiler as aeron_e2e, in a directory named after that compiler.
 # Off the benchmark cores: taskset -c 4-11,16-23 make aeron
+
+include toolchain.mk
 
 AERON_VERSION := 1.54.3
 AERON_REPO    := https://github.com/aeron-io/aeron.git
 AERON_SRC     := build/aeron-src
-AERON_BUILD   := build/aeron-build
-AERON_PREFIX  := build/aeron
+# AERON_BUILD and AERON_PREFIX (named after the end-to-end compiler) come from toolchain.mk.
 JOBS          ?= 16
 
-.PHONY: quick aeron aeron-clean e2e lob_bench replay_bench check check-avx2 check-v3 check-scan check-avx2-scan check-v3-scan check-all ladder-both fuzz mutate
+.PHONY: quick aeron aeron-clean e2e lob_bench replay_bench check check-avx2 check-v3 check-scan check-avx2-scan check-v3-scan check-clang check-clang-avx2 check-all ladder-both fuzz mutate FORCE
 
 FUZZ_SECONDS ?= 5
 fuzz:
@@ -33,42 +42,69 @@ fuzz:
 mutate:
 	scripts/mutate_header.sh
 
-E2E_CXX      ?= g++
+# ------------------------------------------------------------- compiler stamps
+# A stamp file holds the identity of a compiler and is rewritten only when that
+# changes, so a binary that depends on it is rebuilt exactly when the compiler
+# that made it is no longer the one in use. (Without it, make would keep a binary
+# built by one compiler after you switch to another.)
+STAMP_GCC   := build/.compiler-gcc
+STAMP_CLANG := build/.compiler-clang
+CLANG_ID    := $(shell p=$$(command -v '$(CLANGXX)') && echo "$$(realpath "$$p"): $$('$(CLANGXX)' --version | head -n 1), libstdc++ from $(CXX_ID)")
+
+FORCE:
+$(STAMP_GCC): FORCE
+	@mkdir -p build
+	@printf '%s\n' '$(CXX_ID)' | cmp -s - $@ || printf '%s\n' '$(CXX_ID)' > $@
+$(STAMP_CLANG): FORCE
+	@test -n '$(CLANG_ID)' || { echo "error: Clang not found: '$(CLANGXX)'. Install clang-$(LLVM_VERSION), or override CLANGXX. Nothing falls back to another compiler." >&2; exit 1; }
+	@mkdir -p build
+	@printf '%s\n' '$(CLANG_ID)' | cmp -s - $@ || printf '%s\n' '$(CLANG_ID)' > $@
+
+# ------------------------------------------------------------------ the builds
 E2E_CXXFLAGS := -O2 -march=native -std=c++26 -DNDEBUG -DLOB_NO_MAIN \
-                -Iinclude -Ibuild/aeron/include
-E2E_LIBS     := build/aeron/lib/libaeron_static.a -lpthread -ldl -lm -lrt
+                -Iinclude -I$(AERON_PREFIX)/include -Wl,-rpath,$(E2E_LIBDIR)
+E2E_LIBS     := $(AERON_PREFIX)/lib/libaeron_static.a -lpthread -ldl -lm -lrt
 
 HDRS         := include/lob/rt16/engine.hpp include/lob/rt16/node.hpp include/lob/rt16/stats.hpp include/lob/classic/engine.hpp include/lob/common/request.hpp include/lob/common/ticket_table.hpp include/lob/common/price_ladder.hpp include/lob/common/contract.hpp include/lob/common/book_contracts.hpp
-CXX_BENCH    ?= g++-16
-BENCH_FLAGS  := -O2 -march=native -std=c++26 -DNDEBUG -Iinclude
+# Flags every build shares; GCC builds add the run path of GCC 16.2's libstdc++
+# (Clang gets the same through CLANG_GCC_FLAGS).
+BASE_FLAGS   := -O2 -march=native -std=c++26 -DNDEBUG -Iinclude
+BENCH_FLAGS  := $(BASE_FLAGS) -Wl,-rpath,$(CXX_LIBDIR)
 
-e2e: build/aeron_e2e
+# aeron_e2e is built per compiler, in build/e2e-<tag>/ beside the Aeron build of the same
+# tag (with a .compiler file naming both compilers); build/aeron_e2e is a link to the one
+# this command selected, so builds by two compilers exist side by side. The scripts take
+# the same E2E_CXX and use the binary and the media driver of that compiler.
+e2e: $(E2E_BIN)
+	ln -sfn e2e-$(E2E_TAG)/aeron_e2e build/aeron_e2e
 
 lob_bench: build/lob_bench
 
 replay_bench: build/replay_bench
 
-build/replay_bench: bench/replay_bench.cpp bench/lob_bench.cpp $(HDRS)
+build/replay_bench: bench/replay_bench.cpp bench/lob_bench.cpp $(HDRS) $(STAMP_GCC)
 	@mkdir -p build
 	$(CXX_BENCH) $(BENCH_FLAGS) bench/replay_bench.cpp -o $@
+	@printf '%s\n' '$(CXX_ID)' > $@.compiler
 
-build/lob_bench: bench/lob_bench.cpp $(HDRS)
+build/lob_bench: bench/lob_bench.cpp $(HDRS) $(STAMP_GCC)
 	@mkdir -p build
 	$(CXX_BENCH) $(BENCH_FLAGS) bench/lob_bench.cpp -o $@
+	@printf '%s\n' '$(CXX_ID)' > $@.compiler
 
-build/rt16_engine_check: bench/rt16_engine_check.cpp bench/lob_bench.cpp bench/rt16_stats_check.hpp $(HDRS)
+build/rt16_engine_check: bench/rt16_engine_check.cpp bench/lob_bench.cpp bench/rt16_stats_check.hpp $(HDRS) $(STAMP_GCC)
 	@mkdir -p build
 	$(CXX_BENCH) $(BENCH_FLAGS) bench/rt16_engine_check.cpp -o $@
 
-build/classic_engine_check: bench/classic_engine_check.cpp $(HDRS)
+build/classic_engine_check: bench/classic_engine_check.cpp $(HDRS) $(STAMP_GCC)
 	@mkdir -p build
 	$(CXX_BENCH) $(BENCH_FLAGS) bench/classic_engine_check.cpp -o $@
 
-build/node_ops_check: bench/node_ops_check.cpp include/lob/rt16/node.hpp
+build/node_ops_check: bench/node_ops_check.cpp include/lob/rt16/node.hpp $(STAMP_GCC)
 	@mkdir -p build
 	$(CXX_BENCH) $(BENCH_FLAGS) bench/node_ops_check.cpp -o $@
 
-build/price_ladder_check: bench/price_ladder_check.cpp include/lob/common/price_ladder.hpp
+build/price_ladder_check: bench/price_ladder_check.cpp include/lob/common/price_ladder.hpp $(STAMP_GCC)
 	@mkdir -p build
 	$(CXX_BENCH) $(BENCH_FLAGS) bench/price_ladder_check.cpp -o $@
 
@@ -86,31 +122,34 @@ check: build/rt16_engine_check build/classic_engine_check build/node_ops_check b
 	build/node_ops_check
 	build/price_ladder_check
 
-# Variants of the checks and of lob_bench, each in its own directory:
+# Variants of the checks and of lob_bench, each in its own directory under build/:
 #   avx2        the AVX2 node operations forced on this machine (-DLOB_RT16_FORCE_AVX2)
 #   v3          built for a CPU with no AVX-512 at all (-march=x86-64-v3)
 #   scan        the older best-price search (-DLOB_LADDER_SEARCH_SCAN: walk the
 #               bitmap from position 0, nothing remembered)
 #   avx2-scan, v3-scan   both
+#   clang, clang-avx2    the normal build and the AVX2 build, made by Clang instead of GCC
 # check-NAME builds a variant and runs the four header checks plus a short lob_bench
-# correctness run (not a timing). check-all runs every variant.
-V3_FLAGS := -O2 -march=x86-64-v3 -mtune=znver5 -std=c++26 -DNDEBUG -Iinclude
+# correctness run (not a timing). check-all runs every variant. A variant is
+# built entirely by the one compiler it names, and depends on that compiler's stamp.
+# variant arguments: 1 name, 2 compiler command, 3 flags, 4 compiler stamp
+V3_FLAGS := -O2 -march=x86-64-v3 -mtune=znver5 -std=c++26 -DNDEBUG -Iinclude -Wl,-rpath,$(CXX_LIBDIR)
 define variant
-build/$(1)/rt16_engine_check: bench/rt16_engine_check.cpp bench/lob_bench.cpp bench/rt16_stats_check.hpp $$(HDRS)
+build/$(1)/rt16_engine_check: bench/rt16_engine_check.cpp bench/lob_bench.cpp bench/rt16_stats_check.hpp $$(HDRS) $(4)
 	@mkdir -p build/$(1)
-	$$(CXX_BENCH) $(2) bench/rt16_engine_check.cpp -o $$@
-build/$(1)/classic_engine_check: bench/classic_engine_check.cpp $$(HDRS)
+	$(2) $(3) bench/rt16_engine_check.cpp -o $$@
+build/$(1)/classic_engine_check: bench/classic_engine_check.cpp $$(HDRS) $(4)
 	@mkdir -p build/$(1)
-	$$(CXX_BENCH) $(2) bench/classic_engine_check.cpp -o $$@
-build/$(1)/lob_bench: bench/lob_bench.cpp $$(HDRS)
+	$(2) $(3) bench/classic_engine_check.cpp -o $$@
+build/$(1)/lob_bench: bench/lob_bench.cpp $$(HDRS) $(4)
 	@mkdir -p build/$(1)
-	$$(CXX_BENCH) $(2) bench/lob_bench.cpp -o $$@
-build/$(1)/node_ops_check: bench/node_ops_check.cpp include/lob/rt16/node.hpp
+	$(2) $(3) bench/lob_bench.cpp -o $$@
+build/$(1)/node_ops_check: bench/node_ops_check.cpp include/lob/rt16/node.hpp $(4)
 	@mkdir -p build/$(1)
-	$$(CXX_BENCH) $(2) bench/node_ops_check.cpp -o $$@
-build/$(1)/price_ladder_check: bench/price_ladder_check.cpp include/lob/common/price_ladder.hpp
+	$(2) $(3) bench/node_ops_check.cpp -o $$@
+build/$(1)/price_ladder_check: bench/price_ladder_check.cpp include/lob/common/price_ladder.hpp $(4)
 	@mkdir -p build/$(1)
-	$$(CXX_BENCH) $(2) bench/price_ladder_check.cpp -o $$@
+	$(2) $(3) bench/price_ladder_check.cpp -o $$@
 check-$(1): build/$(1)/rt16_engine_check build/$(1)/classic_engine_check build/$(1)/node_ops_check build/$(1)/lob_bench build/$(1)/price_ladder_check
 	build/$(1)/rt16_engine_check
 	build/$(1)/classic_engine_check
@@ -120,26 +159,43 @@ check-$(1): build/$(1)/rt16_engine_check build/$(1)/classic_engine_check build/$
 	@grep -E "OK|MISMATCH" build/$(1)/lob_bench.out
 	@! grep -q MISMATCH build/$(1)/lob_bench.out && grep -q OK build/$(1)/lob_bench.out
 endef
-$(eval $(call variant,avx2,$(BENCH_FLAGS) -DLOB_RT16_FORCE_AVX2))
-$(eval $(call variant,v3,$(V3_FLAGS)))
-$(eval $(call variant,scan,$(BENCH_FLAGS) -DLOB_LADDER_SEARCH_SCAN))
-$(eval $(call variant,avx2-scan,$(BENCH_FLAGS) -DLOB_RT16_FORCE_AVX2 -DLOB_LADDER_SEARCH_SCAN))
-$(eval $(call variant,v3-scan,$(V3_FLAGS) -DLOB_LADDER_SEARCH_SCAN))
-check-all: check check-avx2 check-v3 check-scan check-avx2-scan check-v3-scan
+$(eval $(call variant,avx2,$(CXX_BENCH),$(BENCH_FLAGS) -DLOB_RT16_FORCE_AVX2,$(STAMP_GCC)))
+$(eval $(call variant,v3,$(CXX_BENCH),$(V3_FLAGS),$(STAMP_GCC)))
+$(eval $(call variant,scan,$(CXX_BENCH),$(BENCH_FLAGS) -DLOB_LADDER_SEARCH_SCAN,$(STAMP_GCC)))
+$(eval $(call variant,avx2-scan,$(CXX_BENCH),$(BENCH_FLAGS) -DLOB_RT16_FORCE_AVX2 -DLOB_LADDER_SEARCH_SCAN,$(STAMP_GCC)))
+$(eval $(call variant,v3-scan,$(CXX_BENCH),$(V3_FLAGS) -DLOB_LADDER_SEARCH_SCAN,$(STAMP_GCC)))
+$(eval $(call variant,clang,$(CLANGXX) $(CLANG_GCC_FLAGS),$(BASE_FLAGS),$(STAMP_CLANG)))
+$(eval $(call variant,clang-avx2,$(CLANGXX) $(CLANG_GCC_FLAGS),$(BASE_FLAGS) -DLOB_RT16_FORCE_AVX2,$(STAMP_CLANG)))
+check-all: check check-avx2 check-v3 check-scan check-avx2-scan check-v3-scan check-clang check-clang-avx2
 
 # The two ladder searches side by side, for interleaved timing: build/lob_bench
 # and build/replay_bench use the remembered best price and the layered bitmap;
 # the _scan binaries walk the bitmap from position 0 as before.
 ladder-both: build/lob_bench build/lob_bench_scan build/replay_bench build/replay_bench_scan
-build/lob_bench_scan: bench/lob_bench.cpp $(HDRS)
+build/lob_bench_scan: bench/lob_bench.cpp $(HDRS) $(STAMP_GCC)
 	@mkdir -p build
 	$(CXX_BENCH) $(BENCH_FLAGS) -DLOB_LADDER_SEARCH_SCAN bench/lob_bench.cpp -o $@
-build/replay_bench_scan: bench/replay_bench.cpp bench/lob_bench.cpp $(HDRS)
+	@printf '%s\n' '$(CXX_ID)' > $@.compiler
+build/replay_bench_scan: bench/replay_bench.cpp bench/lob_bench.cpp $(HDRS) $(STAMP_GCC)
 	@mkdir -p build
 	$(CXX_BENCH) $(BENCH_FLAGS) -DLOB_LADDER_SEARCH_SCAN bench/replay_bench.cpp -o $@
+	@printf '%s\n' '$(CXX_ID)' > $@.compiler
 
-build/aeron_e2e: bench/aeron_e2e.cpp bench/lob_bench.cpp $(HDRS) $(AERON_PREFIX)/.built
+# ----------------------------------------------------------------------- Aeron
+# aeron_e2e links Aeron's C library, so both are built by E2E_CXX / E2E_CC (the
+# CMake build is told the compilers outright, not left to pick up cc and c++).
+# The directories are named after the compiler pair (the tag in toolchain.mk), so a
+# switch of compiler builds new ones and rebuilds nothing; .built records the
+# compilers that made the library, and if they differ from the ones in use the
+# link is refused rather than attempted.
+$(E2E_BIN): bench/aeron_e2e.cpp bench/lob_bench.cpp $(HDRS) $(AERON_PREFIX)/.built
+	@test "$$(cat $(AERON_PREFIX)/.built)" = "$$(printf '%s\n%s\n' '$(E2E_CC_ID)' '$(E2E_ID)')" || { \
+	  echo "error: $(AERON_PREFIX) was built by a different compiler than the one now building aeron_e2e ($(E2E_ID))." >&2; \
+	  echo "  built by: $$(tr '\n' ' ' < $(AERON_PREFIX)/.built)" >&2; \
+	  echo "  run: make aeron-clean aeron" >&2; exit 1; }
+	@mkdir -p $(E2E_DIR)
 	$(E2E_CXX) $(E2E_CXXFLAGS) bench/aeron_e2e.cpp -o $@ $(E2E_LIBS)
+	@printf '%s\n%s\n' '$(E2E_CC_ID)' '$(E2E_ID)' > $@.compiler
 
 aeron: $(AERON_PREFIX)/.built
 
@@ -149,7 +205,10 @@ $(AERON_SRC)/.fetched:
 	touch $@
 
 $(AERON_PREFIX)/.built: $(AERON_SRC)/.fetched
+	rm -rf $(AERON_BUILD) $(AERON_PREFIX)
 	cmake -S $(AERON_SRC) -B $(AERON_BUILD) -G Ninja \
+	  -DCMAKE_C_COMPILER=$(E2E_CC) \
+	  -DCMAKE_CXX_COMPILER=$(E2E_CXX) \
 	  -DCMAKE_BUILD_TYPE=Release \
 	  -DCMAKE_INSTALL_PREFIX=$(abspath $(AERON_PREFIX)) \
 	  -DBUILD_AERON_DRIVER=ON \
@@ -160,7 +219,9 @@ $(AERON_PREFIX)/.built: $(AERON_SRC)/.fetched
 	  -DAERON_INSTALL_TARGETS=ON
 	cmake --build $(AERON_BUILD) -j $(JOBS)
 	cmake --install $(AERON_BUILD)
-	touch $@
+	printf '%s\n%s\n' '$(E2E_CC_ID)' '$(E2E_ID)' > $@
 
+# Removes the Aeron source and the build for the current end-to-end compiler
+# (builds for other compilers are in their own build/aeron-<version>-<hash> directories).
 aeron-clean:
-	rm -rf $(AERON_SRC) $(AERON_BUILD) $(AERON_PREFIX)
+	rm -rf $(AERON_SRC) $(AERON_BUILD) $(AERON_PREFIX) $(E2E_DIR)

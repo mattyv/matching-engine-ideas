@@ -25,10 +25,9 @@
 // A reject is atomic (no fills, nothing changed): every result is checked,
 // and atomic_reject() builds the one case where only a ticket is missing.
 //
-// g++-16 -O2 -march=native -std=c++26 -DNDEBUG -Iinclude
-//     bench/classic_engine_check.cpp
-// g++-16 -O1 -g -fsanitize=address,undefined -D_GLIBCXX_ASSERTIONS
-//     -march=native -std=c++26 -Iinclude bench/classic_engine_check.cpp
+// Build and run: make check (or make quick), which use GCC 16.2 (toolchain.mk); make
+// check-clang builds it with Clang 22. With contracts and sanitizers: scripts/test_header.sh
+// (step 1, Clang, ASan and UBSan, -D_GLIBCXX_ASSERTIONS).
 #include <algorithm>
 #include <array>
 #include <cstdio>
