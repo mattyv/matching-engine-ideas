@@ -7,7 +7,7 @@
 // It runs the real class against a plain std::set per book, for book widths
 // chosen to hit every layer count: 1 and 63 and 64 levels (one word, one
 // layer), 65 and 4,096 (two layers, the second one word), 4,097 and 20,000
-// (three layers) and 300,000 (five layers: 4,688 words, 74, 2, 1; no engine
+// (three layers) and 300,000 (four layers: 4,688 words, 74, 2, 1; no engine
 // policy uses that many levels today).
 // Each width gets three books, so a level set in one book must not show up in
 // another. The calls are random but weighted toward the case that matters:

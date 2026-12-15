@@ -16,7 +16,7 @@
 // engine is measured against lob/classic/engine.hpp, which has the same
 // contract.
 //
-// Needs AVX-512 (BW, VL and VBMI2) or AVX2, and C++23 or later. Background:
+// Needs AVX-512 (BW, VL and VBMI2) or AVX2, and C++26. Background:
 // archive/docs/design.md section 3; archive/docs/findings.md runs 9, 10, 12, 14.
 //
 // How a price level is stored (nodes of 16 orders with running totals, tags
@@ -67,7 +67,9 @@
 // for a node: a remainder exists only if the trade emptied one.
 //
 // process() applies a block of requests in order and loads data ahead of
-// itself while it does. One thread only. Checks are plain assert.
+// itself while it does. One thread only. Each public operation states what it
+// requires and ensures as contracts (lob/common/contract.hpp), checked in
+// builds without -DNDEBUG; the rest of the checks are LOB_INVARIANT.
 //
 #pragma once
 
@@ -90,6 +92,8 @@
 #include <utility>
 #include <vector>
 
+#include "lob/common/book_contracts.hpp"
+#include "lob/common/contract.hpp"
 #include "lob/common/price_ladder.hpp"
 #include "lob/common/request.hpp"
 #include "lob/rt16/node.hpp"
@@ -100,10 +104,10 @@ namespace lob {
 
 namespace detail {
 
-// Tickets are 31 bits. The marker that ends the free list is 0x7FFFFFFF, so
-// the most tickets is one fewer than 2^31.
-inline constexpr std::size_t rt16_max_tickets =
-    (std::size_t{1} << 31) - 1;
+// Tickets are 31 bits (see max_tickets in lob/common/ticket_table.hpp): the
+// marker that ends the free list is 0x7FFFFFFF, so the most tickets is one
+// fewer than 2^31.
+inline constexpr std::size_t rt16_max_tickets = max_tickets;
 
 }  // namespace detail
 
@@ -138,7 +142,8 @@ concept rt16_policy =
     Policy::max_live_orders > 0 &&
     Policy::max_live_orders <= detail::rt16_max_tickets &&
     // The generation is the top half of a 64-bit handle.
-    Policy::generation_bits >= 1 && Policy::generation_bits <= 32;
+    Policy::generation_bits >= 1 &&
+    Policy::generation_bits <= max_generation_bits;
 
 // The engine's settings. They are fixed at compile time, because nobody
 // changes them at startup and constants let the compiler fold arithmetic.
@@ -156,9 +161,10 @@ struct rt16_default_policy {
   // Raising it widens the range of prices a book can hold. Cost: 16 bytes
   // per level for each side of each instrument (500 instruments at 128
   // levels is 2 MB) plus one bit per level for the occupancy bitmap, a few
-  // bits per 64 levels above that, and a remembered best level per book. Finding the next best price when a level empties takes
-  // one step per 64-fold of width (see occupancy in
-  // lob/common/price_ladder.hpp), so a wide book costs almost nothing more.
+  // bits per 64 levels above that, and a remembered best level per book.
+  // Finding the next best price when a level empties takes one step per
+  // 64-fold of width (see occupancy in lob/common/price_ladder.hpp), so a wide
+  // book costs almost nothing more.
   // A price at or above this is refused (result::rejected).
   //
   static constexpr std::uint32_t levels_per_book = 128;
@@ -259,9 +265,9 @@ class rt16_engine {
   static constexpr std::size_t node_capacity = Policy::node_capacity;
   static constexpr std::size_t max_live_orders = Policy::max_live_orders;
   static constexpr u32 generation_bits = Policy::generation_bits;
-  static_assert(node_capacity <= (std::size_t{1} << 27),
+  static_assert(node_capacity <= detail::rt16_max_nodes,
                 "rt16_engine: a packed location needs its top bit clear");
-  static_assert(max_live_orders <= (std::size_t{1} << 31) - 1,
+  static_assert(max_live_orders <= detail::rt16_max_tickets,
                 "rt16_engine: tickets are 31 bits");
   static constexpr std::size_t slots_per_node = detail::rt16_slots_per_node;
   using side = lob::side;
@@ -270,6 +276,11 @@ class rt16_engine {
   using handle = lob::handle;
   using result = lob::result;
 
+  // Requires: 0 < instrument_count <= 2^32 / 2 / levels_per_book, so that
+  //   every level has a u32 index.
+  // Ensures: every book is empty and every node is free.
+  // On refusal: there is none; a caller that breaks the first line has a bug.
+  //
   // instrument_count: how many instruments to serve, each with a buy book and
   // a sell book. The pool sizes come from the policy. `memory` supplies the
   // pools; the default asks for huge pages.
@@ -280,13 +291,14 @@ class rt16_engine {
         tickets_(memory),
         occ_(instrument_count * 2),
         instrument_count_(instrument_count) {
-    assert(instrument_count > 0);
-    assert(instrument_count <=
-           std::numeric_limits<u32>::max() / 2 / levels_per_book);
+    LOB_PRE(instrument_count > 0);
+    LOB_PRE(instrument_count <=
+            std::numeric_limits<u32>::max() / 2 / levels_per_book);
     const u32 book_count = instrument_count * 2;
     levels_.assign(static_cast<std::size_t>(book_count) * levels_per_book,
                    level_entry{});
     pend_.fill(nil);
+    LOB_POST(total_lots_ == 0 && free_nodes() == node_capacity);
   }
 
   // Not copyable or movable: the engine's counters and free lists point into
@@ -298,6 +310,25 @@ class rt16_engine {
   rt16_engine& operator=(rt16_engine&&) = delete;
   ~rt16_engine() = default;
 
+  // Requires (the caller's job, checked in debug builds only; the engine never
+  //   refuses these, because request checking belongs to the gateway):
+  //   instrument < the configured count; side is buy or sell; tif is rest or
+  //   immediate_or_cancel; qty >= 1; for a resting order, qty plus the total
+  //   already at its price level fits in 32 bits (a level that holds orders
+  //   cannot cross, so this is also the whole of what would rest); `fill`
+  //   does not call back into the engine and does not throw; one thread.
+  // Ensures: filled + rested + discarded == qty, where rested is `remaining`
+  //   when the result carries a handle and discarded is the rest (only an
+  //   immediate_or_cancel remainder, or the whole order when refused); the
+  //   fills reported add up to `filled`; the resting handle is live; every
+  //   order a fill emptied is gone from the ticket table; the lots resting in
+  //   the book, its live orders and the order's own price level change by
+  //   exactly that; and the instrument's best buy stays below its best sell
+  //   with its remembered best prices equal to what the bitmap says.
+  // On refusal: result::rejected for a price at or above levels_per_book (no
+  //   room for it), for no free node and for no usable ticket. Nothing was
+  //   traded and nothing changed, and no handle comes back.
+  //
   // Adds an order. It trades against the opposite side as far as `price`
   // allows, best price first and oldest first at each price. Then it rests
   // whatever is left at `price`, unless tif is immediate_or_cancel, in which
@@ -324,6 +355,29 @@ class rt16_engine {
     requires std::invocable<Fill&, u32, owner_id, u32, u32, u32>
   result add(u32 instrument, side book_side, u32 price, u32 qty, owner_id owner,
              Fill&& fill, time_in_force tif = time_in_force::rest) noexcept {
+    LOB_PRE(instrument < instrument_count_);
+    LOB_PRE(static_cast<u32>(book_side) <= 1U);
+    LOB_PRE(static_cast<u32>(tif) <= 1U);
+    LOB_PRE(qty >= 1);
+    LOB_PRE(price >= levels_per_book || tif != time_in_force::rest ||
+            qty <= std::numeric_limits<u32>::max() -
+                       own_level_total(instrument, book_side, price));
+    LOB_CAPTURE(level_before, contract_add_level(instrument, book_side, price));
+    LOB_CAPTURE(before, contract_state(level_before));
+    LOB_WATCH_FILLS(watched_fill, fill_tally, fill);
+    const result outcome = add_unchecked(instrument, book_side, price, qty,
+                                         owner, watched_fill, tif);
+    LOB_CONTRACT_CALL(contract_check_add(level_before, before, qty, tif,
+                                         outcome, fill_tally, instrument));
+    return outcome;
+  }
+
+ private:
+  template <class Fill>
+  [[gnu::always_inline]] result add_unchecked(u32 instrument, side book_side,
+                                              u32 price, u32 qty,
+                                              owner_id owner, Fill& fill,
+                                              time_in_force tif) noexcept {
     if constexpr (collect_stats) {
       ++(tif == time_in_force::rest ? stats_.requests_add
                                     : stats_.requests_ioc);
@@ -335,6 +389,17 @@ class rt16_engine {
                     handle{});
   }
 
+ public:
+  // Requires: nothing of the handle: any 64-bit value is safe (safe is not
+  //   authorised; that is the gateway's job). One thread.
+  // Ensures: true exactly when the handle named a live order; then that
+  //   order's lots left its level and the book, the live count fell by one
+  //   and the handle is dead. false: nothing changed. (A refused cancel
+  //   also leaves the waiting list of nodes to tidy up alone; no contract
+  //   checks that, the directed test RefusalDoesNotAdvanceMergeRing does.) Either way the instrument's best buy stays
+  //   below its best sell and the remembered best prices match the bitmap.
+  // On refusal: false, for a handle that names no live order.
+  //
   // Cancels the live resting order the handle names, a handle from add() or
   // amend(). Returns true if it cancelled the order. Returns false, having
   // changed nothing (not even the waiting list of nodes to tidy up), if the
@@ -344,6 +409,16 @@ class rt16_engine {
   // gained the live check (whole run, results/gen_local: 100.3G instructions
   // without the forced inline, 94.5G with it).
   [[gnu::always_inline]] bool cancel(handle order_handle) noexcept {
+    LOB_CAPTURE(order, contract_order(order_handle));
+    LOB_CAPTURE(before, contract_state(order.level_index));
+    const bool cancelled = cancel_unchecked(order_handle);
+    LOB_CONTRACT_CALL(
+        contract_check_cancel(before, order, cancelled, order_handle));
+    return cancelled;
+  }
+
+ private:
+  [[gnu::always_inline]] bool cancel_unchecked(handle order_handle) noexcept {
     if constexpr (collect_stats) {
       ++stats_.requests_cancel;
     }
@@ -362,6 +437,23 @@ class rt16_engine {
     return true;
   }
 
+ public:
+  // Requires: new_qty >= 1; if the order will be added again (any change but
+  //   a smaller size at the same price), new_qty plus the total of the other
+  //   orders at the destination level fits in 32 bits (the order's own old
+  //   lots leave first when that is its own level); `fill` does not call back
+  //   into the engine and does not throw. The handle may be anything.
+  // Ensures: stale, or rejected with the order still live and untouched
+  //   (resting is its handle), or rejected with the order gone for want of
+  //   room, or done: the order rests under the same handle with new_qty less
+  //   what it traded, or it traded in full and its handle is dead. The lots
+  //   in the book, the live orders and the order's old level change by exactly
+  //   that, the fills add up to `filled`, and the instrument's best buy stays
+  //   below its best sell with its remembered best prices matching the bitmap.
+  // On refusal: result::stale for a handle that names no live order; and
+  //   result::rejected for a price at or above levels_per_book (the order
+  //   stays live) or when the re-add finds no node (the order is gone).
+  //
   // Changes the price or size of the resting order the handle names.
   // Instrument and side come from the resting order.
   //
@@ -386,7 +478,24 @@ class rt16_engine {
     requires std::invocable<Fill&, u32, owner_id, u32, u32, u32>
   result amend(handle order_handle, u32 new_price, u32 new_qty,
                Fill&& fill) noexcept {
-    assert(new_qty >= 1);
+    LOB_PRE(new_qty >= 1);
+    LOB_CAPTURE(order, contract_order(order_handle));
+    LOB_PRE(contract_amend_fits(order, new_price, new_qty));
+    LOB_CAPTURE(before, contract_state(order.level_index));
+    LOB_WATCH_FILLS(watched_fill, fill_tally, fill);
+    const result outcome =
+        amend_unchecked(order_handle, new_price, new_qty, watched_fill);
+    LOB_CONTRACT_CALL(contract_check_amend(before, order, order_handle,
+                                           new_price, new_qty, outcome,
+                                           fill_tally));
+    return outcome;
+  }
+
+ private:
+  template <class Fill>
+  [[gnu::always_inline]] result amend_unchecked(handle order_handle,
+                                                u32 new_price, u32 new_qty,
+                                                Fill& fill) noexcept {
     if constexpr (collect_stats) {
       ++stats_.requests_amend;
     }
@@ -414,13 +523,13 @@ class rt16_engine {
 
     // A wide node holds exactly one order, and its tag is 0.
     const bool wide = node.wide;
-    assert(!wide || tag == 0);
+    LOB_INVARIANT(!wide || tag == 0);
     u32 slot = 0;
     u32 current_qty;
     if (wide) [[unlikely]] {
       current_qty = node.wide_qty();
     } else {
-      assert(node.count >= 1 && node.count <= slots_per_node);
+      LOB_INVARIANT(node.count >= 1 && node.count <= slots_per_node);
       slot = node.find_tag_slot(tag);
       current_qty = node.slot_qty(slot);
     }
@@ -471,6 +580,20 @@ class rt16_engine {
     }
   }
 
+
+ public:
+  // Requires: every request meets the "Requires" of its operation (add,
+  //   cancel or amend) and has a type that is add, cancel or amend: the
+  //   caller's job, checked in debug builds only. The block's memory holds
+  //   block.size() requests, readable until process() returns.
+  // Ensures: each request was applied as its operation would have applied it,
+  //   in order, and done() was called exactly once for each, in order, right
+  //   after it was applied. Every operation's own "Ensures" holds after each
+  //   request.
+  // On refusal: as each operation (a price outside the book, no node, no
+  //   ticket, a stale handle); the request's done() says so and the block goes
+  //   on.
+  //
   // Applies block[0..block_size) strictly in order, each request as add(),
   // cancel() or amend() would handle it. `fill` is add()'s.
   //
@@ -493,22 +616,34 @@ class rt16_engine {
   // refused with result::rejected and nothing changes (an amended order keeps
   // its handle, and `resting` says so). Handles are not trusted: any 64-bit
   // value is safe. Safe is not authorised: whether the sender may touch that
-  // order is the gateway's job. A cancel's or amend's instrument, side and
-  // price are hints for the look-ahead only, and may hold any value.
+  // order is the gateway's job. A cancel's instrument, side and price, and an
+  // amend's instrument and side, are hints for the look-ahead only, and may
+  // hold any value (an amend's price is the new price, trusted as above).
   template <std::ranges::random_access_range Block, class Fill, class Done>
     requires std::ranges::sized_range<Block> &&
              std::same_as<std::ranges::range_value_t<Block>, request> &&
              std::invocable<Fill&, u32, owner_id, u32, u32, u32> &&
              std::invocable<Done&, std::size_t, const result&>
   void process(Block&& block, Fill&& fill, Done&& done) noexcept {
+    LOB_CAPTURE(request_count, std::ranges::size(block));
+    LOB_WATCH_DONE(watched_done, done_calls, done);
+    process_unchecked(block, fill, watched_done);
+    LOB_CONTRACT_CALL(LOB_POST(done_calls == request_count));
+  }
+
+ private:
+  template <class Block, class Fill, class Done>
+  [[gnu::always_inline]] void process_unchecked(Block& block, Fill& fill,
+                                                Done& done) noexcept {
     const std::size_t block_size = std::ranges::size(block);
     if constexpr (collect_stats) {
       if (block_size != 0) {
-        ++stats_.blocks_by_size[block_size == 1   ? 0
-                                : block_size <= 4 ? 1
-                                : block_size <= 8 ? 2
-                                : block_size <= 32 ? 3
-                                                   : 4];
+        constexpr auto& bounds = rt16_block_size_bounds;
+        ++stats_.blocks_by_size[block_size <= bounds[0]   ? 0
+                                : block_size <= bounds[1] ? 1
+                                : block_size <= bounds[2] ? 2
+                                : block_size <= bounds[3] ? 3
+                                                          : 4];
       }
     }
     const auto first = std::ranges::begin(block);
@@ -529,7 +664,7 @@ class rt16_engine {
           done(req_index, amend(handle{req.handle}, req.price, req.qty, fill));
           break;
         default:
-          assert(false && "unknown request type");
+          LOB_PRE(false && "unknown request type");
           break;
       }
     };
@@ -591,8 +726,8 @@ class rt16_engine {
                         (static_cast<std::size_t>(tail_node) * slots_per_node *
                          sizeof(row_entry));
       _mm_prefetch(row, _MM_HINT_T0);
-      if constexpr (sizeof(row_entry) * slots_per_node > 64) {
-        _mm_prefetch(row + 64, _MM_HINT_T0);
+      if constexpr (sizeof(row_entry) * slots_per_node > cache_line_bytes) {
+        _mm_prefetch(row + cache_line_bytes, _MM_HINT_T0);
       }
     };
     // The main loop, then two shorter loops for the end of the block, where
@@ -612,14 +747,18 @@ class rt16_engine {
     }
   }
 
+
+ public:
   // Lots resting across all books.
   [[nodiscard]] u64 resting_lots() const noexcept { return total_lots_; }
-  // Lots resting at one price level. The caller passes an instrument below
-  // the configured count and a price below levels_per_book.
+  // Lots resting at one price level.
+  // Requires: instrument below the configured count, a side that is buy or
+  //   sell, and a price below levels_per_book (checked in debug builds only).
   [[nodiscard]] u64 level_total(u32 instrument, side book_side,
                                 u32 price) const noexcept {
-    assert(instrument < instrument_count_);
-    assert(price < levels_per_book);
+    LOB_PRE(instrument < instrument_count_);
+    LOB_PRE(book_side == side::buy || book_side == side::sell);
+    LOB_PRE(price < levels_per_book);
     return own_level_total(instrument, book_side, price);
   }
   // How many nodes have ever been taken from the never-used part of the pool.
@@ -695,7 +834,10 @@ class rt16_engine {
           ++out.node_fill[static_cast<std::size_t>(position)][node.count - 1U];
         }
         book_nodes += nodes_in_level;
-        ++out.nodes_per_level[std::min<std::size_t>(nodes_in_level, 9) - 1];
+        ++out.nodes_per_level[std::min<std::size_t>(
+                                    nodes_in_level,
+                                    out.nodes_per_level.size()) -
+                                1];
       }
       out.live_nodes += book_nodes;
       out.live_orders += book_orders;
@@ -764,6 +906,9 @@ class rt16_engine {
     u32 ticket;
     owner_id owner;
   };
+  static_assert(sizeof(row_entry) * slots_per_node == 2 * cache_line_bytes,
+                "a node's id row is two cache lines (the 128-byte row the "
+                "comments above and the look-ahead refer to)");
 
   // What resting an order gives back: the new handle, and whether there was
   // room.
@@ -774,6 +919,11 @@ class rt16_engine {
 
   // "No node" in a link, and "empty" in the waiting list for tidy-ups.
   static constexpr u32 nil = std::numeric_limits<u32>::max();
+  // The occupancy map says "no level" with its own constant; the two are
+  // compared with each other, so they must be the same value.
+  static_assert(nil == detail::occupancy<levels_per_book>::none);
+  static_assert(rt16_census_node_sizes == slots_per_node,
+                "the census counts nodes by orders held, one entry per slot");
   // Places in the waiting list for tidy-ups (see pend_).
   static constexpr u32 ring_size = merge_delay;
 
@@ -817,6 +967,9 @@ class rt16_engine {
     u32 head = nil, tail = nil, total = 0;
     u32 cache = 0;
   };
+  static_assert(sizeof(level_entry) == 16,
+                "a level is 16 bytes (four to a cache line), as the policy "
+                "comments say");
 
   [[nodiscard]] u32 own_level_index(u32 instrument, side book_side,
                                     u32 price) const noexcept {
@@ -987,7 +1140,7 @@ class rt16_engine {
       }
       return node_idx;
     }
-    assert(fresh_ < node_capacity);
+    LOB_INVARIANT(fresh_ < node_capacity);
     if constexpr (collect_stats) {
       ++stats_.node_from_fresh;
     }
@@ -1168,7 +1321,7 @@ class rt16_engine {
       return;
     }
     const u32 count = node.count;
-    assert(count >= 1 && count <= slots_per_node);
+    LOB_INVARIANT(count >= 1 && count <= slots_per_node);
     const u32 slot = node.find_tag_slot(tag);
     const u32 qty = node.slot_qty(slot);
     node.remove_totals_slot(slot, qty);
@@ -1247,7 +1400,7 @@ class rt16_engine {
   void merge_node(u32 node_idx, node_type& node, level_entry& level) noexcept {
     // This node is never wide here: a cancel removes a wide node whole, and the
     // tidy-up skips wide nodes.
-    assert(!node.wide);
+    LOB_INVARIANT(!node.wide);
     const u32 count_moving = node.count;
     const u32 last_moving = node.last_total();
     const u32 prev_idx = node.prev;
@@ -1360,7 +1513,7 @@ class rt16_engine {
   // NOLINTNEXTLINE(bugprone-exception-escape): a throwing fill is fatal by design
   u32 match(u32 book, u32 qty, u32 limit_ladder, Fill&& fill) noexcept {
     // clang-format on
-    assert(book < instrument_count_ * 2);
+    LOB_INVARIANT(book < instrument_count_ * 2);
     const side book_side = layout::side_of(book);
     const u32 book_base = layout::book_base(book);
     u32 remaining = qty;
@@ -1410,7 +1563,7 @@ class rt16_engine {
       }
       const auto ids = id_row(node_idx);
       const u32 count = node.count;
-      assert(count >= 1 && count <= slots_per_node);
+      LOB_INVARIANT(count >= 1 && count <= slots_per_node);
       const u32 total = node.last_total();
       // The trade takes the whole node, so no search is needed: fill every
       // order, then free the node.
@@ -1473,8 +1626,13 @@ class rt16_engine {
     if constexpr (collect_stats) {
       if (nodes_read != 0) {
         ++stats_.matches;
-        ++stats_.match_nodes_read[std::min<u32>(nodes_read, 9) - 1];
-        ++stats_.match_levels_swept[std::min<u32>(levels_visited, 4) - 1];
+        ++stats_.match_nodes_read[std::min<u32>(
+            nodes_read, static_cast<u32>(stats_.match_nodes_read.size())) -
+                                1];
+        ++stats_.match_levels_swept[std::min<u32>(
+            levels_visited,
+            static_cast<u32>(stats_.match_levels_swept.size())) -
+                                  1];
         stats_.orders_traded += orders_traded;
       }
     }
@@ -1508,15 +1666,15 @@ class rt16_engine {
                                          u32 price, u32 qty, owner_id owner,
                                          Fill&& fill, time_in_force tif,
                                          handle reuse) noexcept {
-    assert(instrument < instrument_count_);
-    assert(book_side == side::buy || book_side == side::sell);
-    assert(tif == time_in_force::rest ||
-           tif == time_in_force::immediate_or_cancel);
-    assert(price < levels_per_book);
-    assert(qty >= 1);
-    assert(tif == time_in_force::immediate_or_cancel ||
-           qty <= std::numeric_limits<u32>::max() -
-                      own_level_total(instrument, book_side, price));
+    LOB_INVARIANT(instrument < instrument_count_);
+    LOB_INVARIANT(book_side == side::buy || book_side == side::sell);
+    LOB_INVARIANT(tif == time_in_force::rest ||
+                  tif == time_in_force::immediate_or_cancel);
+    LOB_INVARIANT(price < levels_per_book);
+    LOB_INVARIANT(qty >= 1);
+    LOB_INVARIANT(tif == time_in_force::immediate_or_cancel ||
+                  qty <= std::numeric_limits<u32>::max() -
+                             own_level_total(instrument, book_side, price));
     const u32 own_book = layout::book_index(instrument, book_side);
     const side opp_side = opposite(book_side);
     const u32 opp_book = layout::book_index(instrument, opp_side);
@@ -1561,7 +1719,7 @@ class rt16_engine {
           layout::level_index(own_book, own_ladder), remaining, owner, reuse);
       // After a fill, resting the remainder cannot fail: the trade freed a
       // node, and a ticket was checked above (or the order's own is reused).
-      assert(out.ok || filled == 0);
+      LOB_INVARIANT(out.ok || filled == 0);
       if (out.ok) {
         resting = out.order_handle;
       } else {
@@ -1577,6 +1735,150 @@ class rt16_engine {
     }
     return result{resting, filled, remaining, rejected};
   }
+
+  // ------------------------------------------------------------ contracts
+  // What the contracts of the public operations measure. Used only inside
+  // LOB_CAPTURE, LOB_PRE and LOB_CONTRACT_CALL, so a release build never
+  // instantiates them. Every one reads a handful of counters or one level;
+  // none walks a book. The postconditions themselves are written once for
+  // both engines in lob/common/book_contracts.hpp.
+
+  // The level an add at this price would rest at, or nil if the price is
+  // outside the book (the add is refused and touches no level).
+  [[nodiscard]] u32 contract_add_level(u32 instrument, side book_side,
+                                       u32 price) const noexcept {
+    return price >= levels_per_book
+               ? nil
+               : own_level_index(instrument, book_side, price);
+  }
+  // Lots in the book, live orders, and the total of one level (nil: none).
+  [[nodiscard]] detail::book_state contract_state(
+      u32 level_index) const noexcept {
+    return detail::book_state{
+        total_lots_, tickets_.live_count(),
+        level_index == nil ? u64{0} : u64{levels_[level_index].total}};
+  }
+  // The order a handle names, found before an operation acts on it.
+  [[nodiscard]] detail::order_info contract_order(
+      handle order_handle) const noexcept {
+    if (!tickets_.is_live(order_handle)) {
+      return detail::order_info{false, 0, nil, 0};
+    }
+    const auto [node_idx, tag] =
+        resolve(ticket_table_type::ticket_of(order_handle));
+    const node_type& node = nodes_[node_idx];
+    const u32 qty =
+        node.wide ? node.wide_qty() : node.slot_qty(node.find_tag_slot(tag));
+    return detail::order_info{true, qty, node.level,
+                              layout::instrument_of(layout::book_of(node.level))};
+  }
+  // amend()'s precondition on the level total (see amend() "Requires").
+  [[nodiscard]] bool contract_amend_fits(const detail::order_info& order,
+                                         u32 new_price,
+                                         u32 new_qty) const noexcept {
+    if (!order.live || new_price >= levels_per_book) {
+      return true;
+    }
+    const u32 book = layout::book_of(order.level_index);
+    const side book_side = layout::side_of(book);
+    const u32 current_price =
+        layout::ladder_index(book_side, layout::ladder_of(order.level_index));
+    if (new_price == current_price && new_qty <= order.qty) {
+      return true;  // reduced or left as it is: nothing is added again
+    }
+    const u32 target =
+        layout::level_index(book, layout::ladder_index(book_side, new_price));
+    const u64 others = levels_[target].total -
+                       (target == order.level_index ? u64{order.qty} : u64{0});
+    return new_qty <= std::numeric_limits<u32>::max() - others;
+  }
+  // Is the amend's new price the order's own level (a price inside the book)?
+  [[nodiscard]] bool contract_same_level(const detail::order_info& order,
+                                         u32 new_price) const noexcept {
+    if (!order.live || new_price >= levels_per_book) {
+      return false;
+    }
+    const u32 book = layout::book_of(order.level_index);
+    return layout::level_index(
+               book, layout::ladder_index(layout::side_of(book), new_price)) ==
+           order.level_index;
+  }
+  // The invariants of one instrument's two books, between operations: each
+  // book's remembered best level is what the bitmap says and has an order;
+  // and the best buy is below the best sell (the book never stays crossed).
+  [[nodiscard]] bool contract_book_ok(u32 instrument) const noexcept {
+    u32 best[2] = {nil, nil};
+    for (const side book_side : {side::buy, side::sell}) {
+      const u32 book = layout::book_index(instrument, book_side);
+      const u32 remembered = occ_.best_level(book);
+      if (remembered != occ_.recomputed_best(book)) {
+        return false;
+      }
+      if (remembered != nil && levels_[remembered].head == nil) {
+        return false;
+      }
+      best[static_cast<u32>(book_side)] = remembered;
+    }
+    if (best[0] == nil || best[1] == nil) {
+      return true;
+    }
+    return layout::ladder_index(side::buy, layout::ladder_of(best[0])) <
+           layout::ladder_index(side::sell, layout::ladder_of(best[1]));
+  }
+  // Every order a fill emptied (the first few are remembered) is gone from the
+  // ticket table. The one exception: an add's own remainder may take the
+  // ticket that was just freed (tickets are reused most recent first).
+  [[nodiscard]] bool contract_emptied_free(const detail::fill_tally& tally,
+                                           handle resting) const noexcept {
+    const u32 checked = tally.emptied < detail::fill_tally::remembered
+                            ? tally.emptied
+                            : static_cast<u32>(detail::fill_tally::remembered);
+    for (u32 index = 0; index < checked; ++index) {
+      const u32 ticket = tally.emptied_tickets[index];
+      const bool taken_again =
+          resting != handle{} && ticket_table_type::ticket_of(resting) == ticket;
+      if (!tickets_.is_free(ticket) && !taken_again) {
+        return false;
+      }
+    }
+    return true;
+  }
+#ifndef NDEBUG  // the postcondition checks exist only when contracts are on
+  void contract_check_add(u32 level_before, const detail::book_state& before,
+                          u32 qty, time_in_force tif, const result& outcome,
+                          const detail::fill_tally& tally,
+                          u32 instrument) const noexcept {
+    const bool resting_is_live =
+        outcome.resting != handle{} && tickets_.is_live(outcome.resting);
+    detail::check_add(before, contract_state(level_before), qty, tif, outcome,
+                      tally, resting_is_live,
+                      contract_emptied_free(tally, outcome.resting));
+    LOB_INVARIANT(contract_book_ok(instrument));
+  }
+  void contract_check_cancel(const detail::book_state& before,
+                             const detail::order_info& order, bool cancelled,
+                             handle order_handle) const noexcept {
+    detail::check_cancel(before, contract_state(order.level_index), order,
+                         cancelled, tickets_.is_live(order_handle));
+    if (order.live) {
+      LOB_INVARIANT(contract_book_ok(order.instrument));
+    }
+  }
+  void contract_check_amend(const detail::book_state& before,
+                            const detail::order_info& order,
+                            handle order_handle, u32 new_price, u32 new_qty,
+                            const result& outcome,
+                            const detail::fill_tally& tally) const noexcept {
+    detail::check_amend(before, contract_state(order.level_index), order,
+                        order_handle, new_qty, outcome, tally,
+                        tickets_.is_live(order_handle),
+                        contract_emptied_free(tally, handle{}),
+                        contract_same_level(order, new_price));
+    if (order.live) {
+      LOB_INVARIANT(contract_book_ok(order.instrument));
+    }
+  }
+#endif  // NDEBUG
 
   std::pmr::vector<node_type> nodes_;  // the pool of nodes
   std::pmr::vector<row_entry> id_rows_;  // 16 entries per node, same order

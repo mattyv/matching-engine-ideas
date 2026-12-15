@@ -17,11 +17,12 @@
 // Build & run: see CMakeLists.txt and scripts/test_header.sh. In short:
 //   cmake -S . -B build -G Ninja -DFUZZTEST_FUZZING_MODE=on
 //   cmake --build build --target rt16_engine_fuzz_test
-//   build/rt16_engine_fuzz_test --fuzz_for=30s   # all 9 FUZZ_TESTs below
+//   build/rt16_engine_fuzz_test --fuzz_for=30s   # every FUZZ_TEST below
 //   build/rt16_engine_fuzz_test                  # unit-test mode: brief, no
 //                                                 # sanitizer/coverage instr.
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <utility>
 #include <cstdint>
 #include <cstring>
@@ -29,17 +30,31 @@
 #include <iterator>
 #include <map>
 #include <memory_resource>
+#include <random>
 #include <ranges>
 #include <span>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <variant>
 #include <vector>
 
+#include "absl/random/random.h"
 #include "fuzztest/fuzztest.h"
 #include "gtest/gtest.h"
 #include "lob/rt16/engine.hpp"
 #include "rt16_stats_check.hpp"
+
+// This test exists to run the engine's contracts (lob/common/contract.hpp):
+// every request it makes meets the preconditions, and the postconditions are
+// the checks the engine makes on itself. With NDEBUG defined they compile to
+// nothing and the test would pass without checking them (it did, once:
+// RelWithDebInfo defines NDEBUG), so refuse to build that way.
+#ifdef NDEBUG
+#error "rt16_engine_fuzz.cpp must be built without NDEBUG: its job is to run the contracts"
+#endif
+static_assert(lob::detail::contracts_enabled,
+              "contracts must be enabled in the fuzz test");
 
 namespace {
 
@@ -187,6 +202,9 @@ struct add_op {
   std::uint32_t price_sel;
   std::uint32_t qty;
   bool ioc;
+  // 0 for a price inside the book; otherwise the add asks for a price outside
+  // it (see outside_book in run_ops) and must be refused.
+  std::uint32_t price_over = 0;
 };
 struct cancel_op {
   std::uint32_t ref_sel;
@@ -196,6 +214,7 @@ struct amend_op {
   std::uint8_t kind_sel;  // 0 unchanged, 1 qty down, 2 qty up, 3 price+qty
   std::uint32_t qty_sel;
   std::uint32_t price_sel;
+  std::uint32_t price_over = 0;  // as add_op's; only a price-changing amend
 };
 // A cancel or amend whose handle names no live order: kind_sel picks where the
 // handle comes from (run_ops' forge_handle), ref_sel which one.
@@ -234,13 +253,24 @@ auto ioc_domain() {
                          fuzztest::Just(false), fuzztest::Just(false),
                          fuzztest::Just(false), fuzztest::Just(true));
 }
+// Mostly 0 (a price inside the book); now and then a price outside it, just
+// past the top or far beyond (including the largest values).
+auto price_over_domain() {
+  return fuzztest::OneOf(
+      fuzztest::Just<std::uint32_t>(0), fuzztest::Just<std::uint32_t>(0),
+      fuzztest::Just<std::uint32_t>(0), fuzztest::Just<std::uint32_t>(0),
+      fuzztest::Just<std::uint32_t>(0), fuzztest::Just<std::uint32_t>(0),
+      fuzztest::Just<std::uint32_t>(0), fuzztest::Just<std::uint32_t>(0),
+      fuzztest::InRange<std::uint32_t>(1, 300),
+      fuzztest::InRange<std::uint32_t>(0xFFFFFF00U, 0xFFFFFFFFU));
+}
 auto ref_domain() { return fuzztest::Arbitrary<std::uint32_t>(); }
 auto add_op_domain() {
   return fuzztest::StructOf<add_op>(
       fuzztest::InRange<std::uint32_t>(0, k_instrument_sel_max),
       fuzztest::InRange<std::uint8_t>(0, 1),
       fuzztest::InRange<std::uint32_t>(0, k_price_sel_max), qty_domain(),
-      ioc_domain());
+      ioc_domain(), price_over_domain());
 }
 auto cancel_op_domain() { return fuzztest::StructOf<cancel_op>(ref_domain()); }
 auto stale_op_domain() {
@@ -252,7 +282,8 @@ auto stale_op_domain() {
 auto amend_op_domain() {
   return fuzztest::StructOf<amend_op>(
       ref_domain(), fuzztest::InRange<std::uint8_t>(0, 3), qty_domain(),
-      fuzztest::InRange<std::uint32_t>(0, k_price_sel_max));
+      fuzztest::InRange<std::uint32_t>(0, k_price_sel_max),
+      price_over_domain());
 }
 constexpr std::size_t k_max_block = 24;
 auto block_op_domain() {
@@ -300,6 +331,62 @@ TEST(RT16EngineFuzz, HugePageResourceIsSelfEqual) {
   EXPECT_TRUE(lob::huge_page_resource().is_equal(lob::huge_page_resource()));
 }
 
+// The same sequence, with every run of single calls turned into one block for
+// process(), of varying size (1, 2, 3, 5, 8, 13 or 24 requests): process() must
+// give each request the result the model says. Requests whose outcome the model
+// cannot foresee when the pools are nearly full are left out of a block by
+// run_block, so this is not the very same sequence as the single calls. A block
+// op already in the sequence stays as it is.
+std::vector<op> in_blocks(const std::vector<op>& ops) {
+  static constexpr std::size_t k_sizes[] = {1, 2, 3, 5, 8, 13, 24};
+  std::vector<op> out;
+  block_op pending;
+  std::size_t group = 0;
+  const auto flush = [&]() {
+    if (!pending.reqs.empty()) {
+      out.emplace_back(std::move(pending));
+      pending = block_op{};
+      ++group;
+    }
+  };
+  for (const op& one : ops) {
+    if (const auto* block = std::get_if<block_op>(&one)) {
+      flush();
+      out.emplace_back(*block);
+      continue;
+    }
+    pending.reqs.push_back(std::visit(
+        [](const auto& single) -> sub_op {
+          if constexpr (std::is_same_v<std::decay_t<decltype(single)>,
+                                       block_op>) {
+            return sub_op{add_op{}};  // not reached: handled above
+          } else {
+            return sub_op{single};
+          }
+        },
+        one));
+    if (pending.reqs.size() >= k_sizes[group % std::size(k_sizes)]) {
+      flush();
+    }
+  }
+  flush();
+  return out;
+}
+
+// How many requests of each refused kind the engine counted over all the runs
+// in this process, so a test can require that every refusal cause happens.
+struct refusal_totals {
+  std::atomic<std::uint64_t> bad_price{0};
+  std::atomic<std::uint64_t> no_node{0};
+  std::atomic<std::uint64_t> no_ticket{0};
+  std::atomic<std::uint64_t> stale{0};
+};
+refusal_totals g_refusals;
+// The same, counted only across process() calls: the engine's no_node and
+// no_ticket counters, before and after each block. (A block can hold only the
+// refusals run_block can foresee, so this says that blocks do reach them.)
+refusal_totals g_block_refusals;
+
 // Runs `ops` against lob::rt16_engine<Policy> and a reference model built from
 // per-instrument, per-side, per-price FIFO deques, requiring identical
 // observable behaviour at every step. The model also mirrors the ticket table
@@ -308,7 +395,13 @@ TEST(RT16EngineFuzz, HugePageResourceIsSelfEqual) {
 // cancels and amends are sent.
 template <class Policy>
 void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
-             const std::vector<op>& ops) {
+             bool as_blocks, const std::vector<op>& given_ops) {
+  // With as_blocks the requests go through process() in blocks instead of one
+  // call each. Not the very same sequence: a block is built against the model
+  // before it runs, so run_block leaves out the adds and amends whose outcome
+  // under a nearly full pool it cannot foresee (see there). Single calls fuzz
+  // those.
+  const std::vector<op> ops = as_blocks ? in_blocks(given_ops) : given_ops;
   // NOLINTNEXTLINE(readability-identifier-naming): "book" is taken
   using Book = lob::rt16_engine<Policy>;
   using handle_t = typename Book::handle;
@@ -328,6 +421,7 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
   // What this run saw the engine do, tallied at every call, so the engine's
   // own counters can be held against it at the end (rt16_stats_check.hpp).
   rt16_check::Observed seen;
+  seen.counts_fills = true;
   using result_t = typename Book::result;
   const auto note_add = [&](const result_t& res, bool immediate) {
     rt16_check::observe_add<result_t, handle_t>(seen, res, immediate);
@@ -336,13 +430,25 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
     ++seen.cancel_calls;
     seen.cancel_stale += cancelled ? 0U : 1U;
   };
-  const auto note_amend = [&](const result_t& res) {
-    rt16_check::observe_amend<result_t, handle_t>(seen, res);
+  const auto note_amend = [&](const result_t& res, std::uint32_t new_price) {
+    rt16_check::observe_amend<result_t, handle_t>(seen, res,
+                                                  new_price >= levels);
+  };
+  // A price outside the book, from an op's price_over (never 0).
+  const auto outside_book = [&](std::uint32_t over) {
+    return over >= 0xFFFFFF00U ? over : levels - 1U + over;
   };
   const auto do_add = [&](std::uint32_t instrument, side_t side,
                           std::uint32_t price, std::uint32_t qty,
                           std::uint32_t owner, auto&& fill, tif_t tif) {
-    const result_t res = book.add(instrument, side, price, qty, owner, fill, tif);
+    const auto counted_fill = [&](std::uint32_t ticket, std::uint32_t owner_id,
+                                  std::uint32_t fill_qty, std::uint32_t fill_price,
+                                  std::uint32_t leaves) {
+      ++seen.fill_calls;
+      fill(ticket, owner_id, fill_qty, fill_price, leaves);
+    };
+    const result_t res =
+        book.add(instrument, side, price, qty, owner, counted_fill, tif);
     note_add(res, tif == tif_t::immediate_or_cancel);
     return res;
   };
@@ -353,8 +459,14 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
   };
   const auto do_amend = [&](handle_t handle, std::uint32_t price,
                             std::uint32_t qty, auto&& fill) {
-    const result_t res = book.amend(handle, price, qty, fill);
-    note_amend(res);
+    const auto counted_fill = [&](std::uint32_t ticket, std::uint32_t owner_id,
+                                  std::uint32_t fill_qty, std::uint32_t fill_price,
+                                  std::uint32_t leaves) {
+      ++seen.fill_calls;
+      fill(ticket, owner_id, fill_qty, fill_price, leaves);
+    };
+    const result_t res = book.amend(handle, price, qty, counted_fill);
+    note_amend(res, price);
     return res;
   };
 
@@ -594,6 +706,14 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
   // handle from the graveyard, 0, all ones, a live ticket with its generation
   // off by one either way, a ticket never issued (including the first one
   // beyond those issued), a ticket beyond max_live_orders, or noise.
+  // The price a stale amend carries: one time in five a price outside the book.
+  // The engine looks at the handle before the price, so the answer must be
+  // "stale" either way (and never counted as a refused bad price).
+  const auto stale_amend_price = [&](const stale_op& stale) {
+    return stale.qty_sel % 5U == 0U
+               ? outside_book(1U + stale.price_sel % 300U)
+               : cluster_price(stale.price_sel);
+  };
   const auto forge_handle = [&](const stale_op& o) {
     std::uint64_t h = ~std::uint64_t{0};
     switch (o.kind_sel % 8U) {
@@ -693,6 +813,7 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
     std::uint32_t remaining = 0;
     bool in_place = false;
     bool stale = false;
+    bool rejected = false;          // refused: a price outside the book
     std::uint64_t resting_h = 0;    // the handle in the result, 0 for none
     std::uint64_t total_after = 0;  // resting lots once this request is done
   };
@@ -726,21 +847,71 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
         book.free_nodes() >= subs.size() && t_capacity() >= subs.size();
     std::vector<lob::request> reqs;
     std::vector<expected> exps;
+    // True while nothing in this block could have changed the node pool or the
+    // ticket table: only refused requests and stale handles so far.
+    bool pool_untouched = true;
     for (const sub_op& sub : subs) {
       expected e;
       if (const auto* o = std::get_if<add_op>(&sub)) {
         std::uint32_t id32;
-        if (!safe || !alloc_id(id32)) {
+        if (!alloc_id(id32)) {
           continue;
         }
         const std::uint32_t inst = o->instrument_sel % instrument_count;
         const std::uint8_t side_u8 = o->side_sel & 1U;
+        // An add the engine must refuse: nothing changes, the model is not
+        // told, the whole quantity comes back.
+        const auto push_refused_add = [&](std::uint32_t refused_price) {
+          e.kind = request_kind::add;
+          e.rejected = true;
+          e.remaining = o->qty;
+          e.total_after = model_total;
+          reqs.push_back({.handle = 0,
+                          .owner = id32,
+                          .reserved0 = 0,
+                          .instrument = inst,
+                          .price = refused_price,
+                          .qty = o->qty,
+                          .type = static_cast<std::uint8_t>(
+                              lob::request_type::add),
+                          .side = side_u8,
+                          .tif = static_cast<std::uint8_t>(
+                              o->ioc ? tif_t::immediate_or_cancel
+                                     : tif_t::rest),
+                          .flags = 0});
+          exps.push_back(std::move(e));
+          free_ids.push_back(id32);
+        };
+        if (o->price_over != 0) {
+          // Outside the book: refused whatever the pools hold.
+          push_refused_add(outside_book(o->price_over));
+          continue;
+        }
         const std::uint32_t price = cluster_price(o->price_sel);
         if (!o->ioc &&
             o->qty > k_u32_max - model_level_total(inst, side_u8, price)) {
           free_ids.push_back(id32);
           continue;
         }
+        // The two refusals the model can foresee. An order that rests, meets
+        // nothing and finds no ticket left is refused, whatever else holds.
+        // One that meets nothing, goes to an empty level and finds no node
+        // free needs a new node, so it is refused too, provided nothing
+        // earlier in this block could have freed one (a cancel, a fill, a
+        // merge): `pool_untouched` says that. Any other request that might
+        // run short of nodes or tickets is left out of the block, as below.
+        if (!o->ioc && model_first(inst, side_u8, price) == nullptr &&
+            (t_capacity() == 0 ||
+             (pool_untouched && book.free_nodes() == 0 &&
+              model[inst][side_u8][price].empty()))) {
+          push_refused_add(price);
+          continue;
+        }
+        if (!safe) {
+          free_ids.push_back(id32);
+          continue;
+        }
+        pool_untouched = false;
         auto [fills, filled, remaining, resting, h] =
             ref_add(inst, side_u8, price, o->qty, id32, o->ioc, 0);
         e.kind = request_kind::add;
@@ -777,7 +948,7 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
              .reserved0 = 0,
              .instrument = hint_instrument(st->ref_sel >> 5U,
                                            st->ref_sel % instrument_count),
-             .price = st->amend ? cluster_price(st->price_sel)
+             .price = st->amend ? stale_amend_price(*st)
                                 : static_cast<std::uint32_t>(st->price_sel),
              .qty = st->amend ? 1U + (st->qty_sel % k_qty_up_jitter) : 0U,
              .type = static_cast<std::uint8_t>(
@@ -802,6 +973,7 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
           live.erase(live.begin() + static_cast<std::ptrdiff_t>(idx));
           t_release(entry.h);
           free_ids.push_back(entry.id);
+          pool_untouched = false;
           e.kind = request_kind::cancel;
           reqs.push_back(
               {.handle = entry.h,
@@ -823,6 +995,29 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
           }
           const std::size_t idx = pick_live_index(o->ref_sel, live.size());
           const Live entry = live[idx];
+          if (o->kind_sel == 3 && o->price_over != 0) {
+            // A price outside the book: refused, the order stays as it was
+            // and keeps its handle.
+            e.kind = request_kind::amend;
+            e.rejected = true;
+            e.remaining = o->qty_sel;
+            e.resting_h = entry.h;
+            e.total_after = model_total;
+            reqs.push_back(
+                {.handle = entry.h,
+                 .owner = 0,
+                 .reserved0 = 0,
+                 .instrument = entry.instrument,
+                 .price = outside_book(o->price_over),
+                 .qty = o->qty_sel,
+                 .type = static_cast<std::uint8_t>(lob::request_type::amend),
+                 .side = entry.side,
+                 .tif = 0,
+                 .flags = 0});
+            exps.push_back(std::move(e));
+            continue;
+          }
+          pool_untouched = false;
           auto& dq = model[entry.instrument][entry.side][entry.price];
           const auto it = std::find_if(
               dq.begin(), dq.end(),
@@ -902,17 +1097,17 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
     }
 
     std::vector<fill_t> cur;
-    std::size_t calls = 0;
     const auto fill_cb = [&](std::uint32_t rticket, std::uint32_t rowner,
                              std::uint32_t rqty, std::uint32_t rprice,
                              std::uint32_t rleaves) {
+      ++seen.fill_calls;
       cur.push_back({rticket, rowner, rqty, rprice, rleaves});
     };
     const auto done_cb = [&](std::size_t i,
                              const typename Book::result& res) {
-      ASSERT_EQ(i, calls) << "op " << r << " done() out of order";
+      // That done() is called once per request, in order, is process()'s own
+      // postcondition (checked by its contract); only the index is used here.
       ASSERT_LT(i, exps.size());
-      ++calls;
       switch (static_cast<lob::request_type>(reqs[i].type)) {
         case lob::request_type::add:
           note_add(res, static_cast<tif_t>(reqs[i].tif) ==
@@ -922,11 +1117,12 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
           note_cancel(!res.stale);
           break;
         case lob::request_type::amend:
-          note_amend(res);
+          note_amend(res, reqs[i].price);
           break;
       }
       const expected& e = exps[i];
-      ASSERT_FALSE(res.rejected) << "op " << r << " req " << i << " rejected";
+      ASSERT_EQ(res.rejected, e.rejected)
+          << "op " << r << " req " << i << " rejected";
       ASSERT_EQ(res.stale, e.stale) << "op " << r << " req " << i << " stale";
       ASSERT_EQ(res.filled, e.filled) << "op " << r << " req " << i;
       ASSERT_EQ(res.remaining, e.remaining) << "op " << r << " req " << i;
@@ -937,6 +1133,14 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
       ASSERT_EQ(res.resting.value(), e.resting_h)
           << "op " << r << " req " << i << " handle";
     };
+    // What the engine says about refusals, before this block, to count the ones
+    // this block caused.
+    std::uint64_t no_node_before = 0;
+    std::uint64_t no_ticket_before = 0;
+    if constexpr (Policy::collect_stats) {
+      no_node_before = book.stats().requests_rejected_no_node;
+      no_ticket_before = book.stats().requests_rejected_no_ticket;
+    }
     if (as_strided) {
       // 64-byte frames, request 32 bytes in, as behind an Aeron header.
       constexpr std::size_t k_frame = 64;
@@ -952,7 +1156,12 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
     } else {
       book.process(std::span<const lob::request>(reqs), fill_cb, done_cb);
     }
-    ASSERT_EQ(calls, reqs.size()) << "op " << r << " done() call count";
+    if constexpr (Policy::collect_stats) {
+      g_block_refusals.no_node +=
+          book.stats().requests_rejected_no_node - no_node_before;
+      g_block_refusals.no_ticket +=
+          book.stats().requests_rejected_no_ticket - no_ticket_before;
+    }
     if (!reqs.empty()) {
       ++seen.blocks_by_size[rt16_check::block_class(reqs.size())];
     }
@@ -964,19 +1173,21 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
       if (alloc_id(id32)) {
         const std::uint32_t inst = o->instrument_sel % instrument_count;
         const std::uint8_t side_u8 = o->side_sel & 1U;
-        const std::uint32_t price = cluster_price(o->price_sel);
+        const bool off_book = o->price_over != 0;
+        const std::uint32_t price =
+            off_book ? outside_book(o->price_over) : cluster_price(o->price_sel);
         const std::uint32_t qty = o->qty;
         const bool ioc = o->ioc;
-        // add()'s precondition (when it may rest): the level's total after
-        // the add must not exceed 0xFFFFFFFF -- checked against the engine's
-        // own live total via the level_total() observer, not a shadow copy.
-        // Pool exhaustion (nodes or tickets) is no longer a precondition to
-        // dodge here: add() reports it via result::rejected.
-        if (ioc ||
-            qty <= k_u32_max - book.level_total(
-                                   inst, static_cast<side_t>(side_u8), price)) {
+        // add()'s precondition (when it may rest, inside the book): the
+        // level's total after the add must not exceed 0xFFFFFFFF, checked
+        // against the model's own total. A price outside the book is not a
+        // precondition: it is refused. Pool exhaustion (nodes or tickets) is
+        // refused too, via result::rejected.
+        if (ioc || off_book ||
+            qty <= k_u32_max - model_level_total(inst, side_u8, price)) {
           std::vector<fill_t> actual_fills;
-          const model_order* first = model_first(inst, side_u8, price);
+          const model_order* first =
+              off_book ? nullptr : model_first(inst, side_u8, price);
           const bool crosses = first != nullptr;
           const bool no_ticket = t_capacity() == 0;
           // The rule: a resting order that trades is refused iff no ticket is
@@ -989,7 +1200,7 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
               t_gen[static_cast<std::uint32_t>(first->h)] >= k_gen_max;
           // A reject changes nothing, whatever the engine did on the way.
           std::vector<std::uint64_t> before;
-          if (no_ticket || book.free_nodes() == 0) {
+          if (no_ticket || book.free_nodes() == 0 || off_book) {
             before = snapshot();
           }
           const auto res = do_add(
@@ -1001,10 +1212,12 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
                     {rticket, rowner, rqty, rprice, rleaves});
               },
               ioc ? tif_t::immediate_or_cancel : tif_t::rest);
-          ASSERT_TRUE(!res.rejected || !ioc)
+          ASSERT_TRUE(!res.rejected || !ioc || off_book)
               << "op " << r
               << " add() rejected an immediate_or_cancel order, which never "
                  "rests";
+          ASSERT_EQ(res.rejected && off_book, off_book)
+              << "op " << r << " add() at a price outside the book not refused";
           ASSERT_FALSE(res.stale) << "op " << r << " add() reported stale";
           if (crosses) {
             ASSERT_EQ(res.rejected, must_reject)
@@ -1013,16 +1226,15 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
           if (res.rejected) {
             // Atomic: no fills, the whole quantity left, nothing changed. The
             // model is not touched (ref_add would trade).
-            ASSERT_EQ(res.filled, 0U) << "op " << r << " rejected add filled";
+            // (That nothing was filled or rested is the add's own
+            // postcondition.)
             ASSERT_EQ(res.remaining, qty) << "op " << r << " rejected add";
-            ASSERT_EQ(res.resting, handle_t{});
-            ASSERT_TRUE(actual_fills.empty())
-                << "op " << r << " rejected add called fill";
             ASSERT_EQ(snapshot(), before)
                 << "op " << r << " a rejected add changed the engine";
             // A passive order is rejected only for want of a ticket or node
             // (a marketable one is covered by the rule above).
-            ASSERT_TRUE(crosses || no_ticket || book.free_nodes() == 0)
+            ASSERT_TRUE(off_book || crosses || no_ticket ||
+                        book.free_nodes() == 0)
                 << "op " << r << " add() rejected with room left";
             free_ids.push_back(id32);
           } else {
@@ -1066,7 +1278,7 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
       const std::vector<std::uint64_t> before = snapshot();
       if (st->amend) {
         const auto res = do_amend(
-            handle_t{h}, cluster_price(st->price_sel),
+            handle_t{h}, stale_amend_price(*st),
             1U + (st->qty_sel % k_qty_up_jitter),
             [&](std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
                 std::uint32_t) { ADD_FAILURE() << "a stale amend filled"; });
@@ -1081,6 +1293,25 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
       }
       ASSERT_EQ(snapshot(), before)
           << "op " << r << " a refused request changed the engine";
+    } else if (const auto* off = std::get_if<amend_op>(&ops[r]);
+               off != nullptr && off->kind_sel == 3 && off->price_over != 0) {
+      // An amend to a price outside the book: refused, the order stays as it
+      // was and keeps its handle.
+      if (!live.empty()) {
+        const Live entry = live[pick_live_index(off->ref_sel, live.size())];
+        const std::vector<std::uint64_t> before = snapshot();
+        const auto res = do_amend(
+            handle_t{entry.h}, outside_book(off->price_over), off->qty_sel,
+            [&](std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
+                std::uint32_t) { ADD_FAILURE() << "a refused amend filled"; });
+        ASSERT_TRUE(res.rejected) << "op " << r << " bad-price amend accepted";
+        ASSERT_FALSE(res.stale);
+        ASSERT_EQ(res.resting.value(), entry.h)
+            << "op " << r << " refused amend lost the order's handle";
+        ASSERT_EQ(res.remaining, off->qty_sel);
+        ASSERT_EQ(snapshot(), before)
+            << "op " << r << " a refused amend changed the engine";
+      }
     } else if (const auto* o = std::get_if<amend_op>(&ops[r])) {
       if (!live.empty()) {
         const std::size_t idx = pick_live_index(o->ref_sel, live.size());
@@ -1101,14 +1332,13 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
           new_qty = o->qty_sel;
         }
         bool want_in_place = new_price == entry.price && new_qty <= qty_cur;
-        // Mirrors add()'s own overflow precondition at the destination
-        // level (checked against the engine's own live total, not a shadow
-        // copy); avoid tripping it rather than risk UB. Pool exhaustion,
-        // unlike this, is not a precondition any more -- amend() reports it
-        // via result::rejected, exercised below instead of dodged.
+        // Mirrors add()'s own overflow precondition at the destination level
+        // (checked against the model's total); stay inside it. Pool
+        // exhaustion, unlike this, is refused: amend() reports it via
+        // result::rejected, exercised below instead of dodged.
         if (!want_in_place) {
-          const std::uint64_t dest_total = book.level_total(
-              entry.instrument, static_cast<side_t>(entry.side), new_price);
+          const std::uint64_t dest_total =
+              model_level_total(entry.instrument, entry.side, new_price);
           if (new_qty > k_u32_max - dest_total) {
             new_price = entry.price;
             new_qty = qty_cur;
@@ -1235,6 +1465,10 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
   if constexpr (Policy::collect_stats) {
     EXPECT_TRUE(rt16_check::counters_consistent(book, seen, true,
                                                 instrument_count, "fuzz run"));
+    g_refusals.bad_price += book.stats().requests_rejected_bad_price;
+    g_refusals.no_node += book.stats().requests_rejected_no_node;
+    g_refusals.no_ticket += book.stats().requests_rejected_no_ticket;
+    g_refusals.stale += book.stats().requests_stale;
   }
 }
 
@@ -1243,11 +1477,13 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
 // the alternative is ten near-identical copy-pasted blocks.
 #define RT16_ENGINE_FUZZ_TEST(ConfigType, Name)                     \
   void Name(std::uint32_t instrument_count_sel, bool reverse_drain, \
-            const std::vector<op>& ops) {                           \
-    run_ops<ConfigType>(instrument_count_sel, reverse_drain, ops);  \
+            bool as_blocks, const std::vector<op>& ops) {           \
+    run_ops<ConfigType>(instrument_count_sel, reverse_drain,        \
+                        as_blocks, ops);                            \
   }                                                                 \
   FUZZ_TEST(RT16EngineFuzz, Name)                                   \
       .WithDomains(fuzztest::InRange<std::uint32_t>(0, 2),          \
+                   fuzztest::Arbitrary<bool>(),                     \
                    fuzztest::Arbitrary<bool>(), ops_domain())
 
 RT16_ENGINE_FUZZ_TEST(cfg_default, run_default);
@@ -1262,6 +1498,59 @@ RT16_ENGINE_FUZZ_TEST(cfg_big_levels, run_big_levels);
 RT16_ENGINE_FUZZ_TEST(cfg_stats, run_stats);
 
 #undef RT16_ENGINE_FUZZ_TEST
+
+// A pool small enough that random sequences fill it.
+struct cfg_tight_pool : lob::rt16_default_policy {
+  static constexpr std::size_t node_capacity = 6;
+  static constexpr std::size_t max_live_orders = 40;
+  static constexpr bool collect_stats = true;
+};
+
+// The other way round: nodes to spare, few tickets.
+struct cfg_few_tickets : lob::rt16_default_policy {
+  static constexpr std::size_t node_capacity = 64;
+  static constexpr std::size_t max_live_orders = 12;
+  static constexpr bool collect_stats = true;
+};
+
+// The generated sequences must actually reach every way the engine can refuse
+// a request: a price outside the book, no node, no ticket, a stale handle.
+// Run random inputs from the same domain, as single calls and (some of them)
+// as blocks, and require that the engine's own counters saw each cause, and
+// that blocks saw the two pool refusals. (If a change to the
+// domain or the configs stopped one from ever happening, the fuzz tests would
+// go on passing while no longer testing it; this fails instead.)
+TEST(RT16EngineFuzz, EveryRefusalCauseIsGenerated) {
+  g_refusals.bad_price = 0;
+  g_refusals.no_node = 0;
+  g_refusals.no_ticket = 0;
+  g_refusals.stale = 0;
+  g_block_refusals.no_node = 0;
+  g_block_refusals.no_ticket = 0;
+  std::mt19937_64 prng(20261215);  // fixed, so every run draws the same inputs
+  auto domain = ops_domain();
+  for (int input = 0; input < 60; ++input) {
+    // One drawn vector is short; chain a few so the pools actually fill.
+    std::vector<op> ops;
+    for (int piece = 0; piece < 25; ++piece) {
+      const std::vector<op> drawn = domain.GetRandomValue(prng);
+      ops.insert(ops.end(), drawn.begin(), drawn.end());
+    }
+    run_ops<cfg_tight_pool>(static_cast<std::uint32_t>(input), (input & 1) != 0,
+                            (input & 2) != 0, ops);
+    run_ops<cfg_few_tickets>(static_cast<std::uint32_t>(input), false,
+                             (input & 1) != 0, ops);
+  }
+  EXPECT_GT(g_refusals.bad_price.load(), 0U) << "no price outside the book";
+  EXPECT_GT(g_refusals.no_node.load(), 0U) << "no request found the node pool full";
+  EXPECT_GT(g_refusals.no_ticket.load(), 0U) << "no request found the tickets used up";
+  EXPECT_GT(g_refusals.stale.load(), 0U) << "no stale handle";
+  // And through process(): the blocks the model can foresee.
+  EXPECT_GT(g_block_refusals.no_node.load(), 0U)
+      << "no process() block found the node pool full";
+  EXPECT_GT(g_block_refusals.no_ticket.load(), 0U)
+      << "no process() block found the tickets used up";
+}
 
 // A queue of ordinary orders several nodes long at one price, then cancels:
 // the shape that makes nodes merge. Coverage showed 20 seconds of fuzzing per
@@ -1280,14 +1569,22 @@ TEST(RT16EngineFuzz, QueueThenCancelsMergesNodes) {
     ops.emplace_back(cancel_op{k_pick_spread | (i * k_cancel_stride)});
   }
   for (const bool reverse_drain : {false, true}) {
-    run_default(0, reverse_drain, ops);
-    run_merge_delay1(0, reverse_drain, ops);
-    run_merge_delay64(0, reverse_drain, ops);
-    run_gen3(0, reverse_drain, ops);
-    run_gen2_small(0, reverse_drain, ops);
-    run_tiny_lookahead(0, reverse_drain, ops);
-    run_small_levels(0, reverse_drain, ops);
-    run_big_levels(0, reverse_drain, ops);
+    run_default(0, reverse_drain, false, ops);
+    run_default(0, reverse_drain, true, ops);
+    run_merge_delay1(0, reverse_drain, false, ops);
+    run_merge_delay1(0, reverse_drain, true, ops);
+    run_merge_delay64(0, reverse_drain, false, ops);
+    run_merge_delay64(0, reverse_drain, true, ops);
+    run_gen3(0, reverse_drain, false, ops);
+    run_gen3(0, reverse_drain, true, ops);
+    run_gen2_small(0, reverse_drain, false, ops);
+    run_gen2_small(0, reverse_drain, true, ops);
+    run_tiny_lookahead(0, reverse_drain, false, ops);
+    run_tiny_lookahead(0, reverse_drain, true, ops);
+    run_small_levels(0, reverse_drain, false, ops);
+    run_small_levels(0, reverse_drain, true, ops);
+    run_big_levels(0, reverse_drain, false, ops);
+    run_big_levels(0, reverse_drain, true, ops);
   }
 }
 
@@ -1304,7 +1601,8 @@ TEST(RT16EngineFuzz, Gen1MarketableSweepWithRetiredTicketsRefused) {
   ops.emplace_back(add_op{0, 0, 0, 1, false});    // inside the first order
   ops.emplace_back(add_op{0, 0, 0, 100, true});   // IOC: fills
   for (const bool reverse_drain : {false, true}) {
-    run_gen1(0, reverse_drain, ops);
+    run_gen1(0, reverse_drain, false, ops);
+    run_gen1(0, reverse_drain, true, ops);
   }
 }
 
@@ -1554,7 +1852,8 @@ TEST(RT16EngineFuzz, Gen2SmallMarketableAddWithReusableTickets) {
   ops.emplace_back(add_op{0, 1, 0, 5, false});
   ops.emplace_back(add_op{0, 0, 0, 1, false});
   for (const bool reverse_drain : {false, true}) {
-    run_gen2_small(0, reverse_drain, ops);
+    run_gen2_small(0, reverse_drain, false, ops);
+    run_gen2_small(0, reverse_drain, true, ops);
   }
 }
 
@@ -1728,15 +2027,24 @@ TEST(RT16EngineFuzz, ProcessBlockSizes) {
     ops.emplace_back(cancels);
     ops.emplace_back(mixed);
     ops.emplace_back(cancels);
-    run_default(0, false, ops);
-    run_default(1, true, ops);
-    run_merge_delay1(0, false, ops);
-    run_merge_delay64(0, true, ops);
-    run_gen3(0, false, ops);
-    run_gen1(0, true, ops);
-    run_tiny_lookahead(0, true, ops);
-    run_small_levels(0, false, ops);
-    run_big_levels(0, true, ops);
+    run_default(0, false, false, ops);
+    run_default(0, false, true, ops);
+    run_default(1, true, false, ops);
+    run_default(1, true, true, ops);
+    run_merge_delay1(0, false, false, ops);
+    run_merge_delay1(0, false, true, ops);
+    run_merge_delay64(0, true, false, ops);
+    run_merge_delay64(0, true, true, ops);
+    run_gen3(0, false, false, ops);
+    run_gen3(0, false, true, ops);
+    run_gen1(0, true, false, ops);
+    run_gen1(0, true, true, ops);
+    run_tiny_lookahead(0, true, false, ops);
+    run_tiny_lookahead(0, true, true, ops);
+    run_small_levels(0, false, false, ops);
+    run_small_levels(0, false, true, ops);
+    run_big_levels(0, true, false, ops);
+    run_big_levels(0, true, true, ops);
   }
 }
 
@@ -1802,8 +2110,10 @@ TEST(RT16EngineFuzz, AmendDownAtTailRefreshesTailCache) {
              .qty = 10,
              .ioc = false},
   };
-  run_default(0, false, ops1);
-  run_default(0, true, ops1);
+  run_default(0, false, false, ops1);
+  run_default(0, false, true, ops1);
+  run_default(0, true, false, ops1);
+  run_default(0, true, true, ops1);
 
   std::vector<op> ops2;
   for (std::uint32_t i = 0; i < 17; ++i) {
@@ -1822,8 +2132,10 @@ TEST(RT16EngineFuzz, AmendDownAtTailRefreshesTailCache) {
                         .price_sel = k_price,
                         .qty = 3,
                         .ioc = false});
-  run_default(0, false, ops2);
-  run_default(0, true, ops2);
+  run_default(0, false, false, ops2);
+  run_default(0, false, true, ops2);
+  run_default(0, true, false, ops2);
+  run_default(0, true, true, ops2);
 }
 
 // T2: dropping a level's tail node must refresh the cache from the new
@@ -1851,8 +2163,10 @@ TEST(RT16EngineFuzz, DropOfTailNodeRefreshesCache) {
                        .price_sel = k_price,
                        .qty = 1,
                        .ioc = false});
-  run_default(0, false, ops);
-  run_default(0, true, ops);
+  run_default(0, false, false, ops);
+  run_default(0, false, true, ops);
+  run_default(0, true, false, ops);
+  run_default(0, true, true, ops);
 }
 
 // T3: cancel_located()'s branch-free tail-cache update after a node survives
@@ -1880,8 +2194,10 @@ TEST(RT16EngineFuzz, CancelAtTailRefreshesCache) {
              .qty = 9,
              .ioc = false},
   };
-  run_default(0, false, ops);
-  run_default(0, true, ops);
+  run_default(0, false, false, ops);
+  run_default(0, false, true, ops);
+  run_default(0, true, false, ops);
+  run_default(0, true, true, ops);
 }
 
 // T4: match()'s multi-order sweep loop and its per-slot fill quantity
@@ -1913,8 +2229,10 @@ TEST(RT16EngineFuzz, PartialSweepFillsInOrder) {
              .qty = 9,
              .ioc = true},
   };
-  run_default(0, false, ops);
-  run_default(0, true, ops);
+  run_default(0, false, false, ops);
+  run_default(0, false, true, ops);
+  run_default(0, true, false, ops);
+  run_default(0, true, true, ops);
 }
 
 // T5: the u16 running-total boundary in rest_order() (max_node_total ==
@@ -4053,6 +4371,116 @@ TEST(RT16EngineFuzz, BestPriceSearchThroughThreeLayers) {
   }
   EXPECT_EQ(prices, (std::vector<std::uint32_t>{3000, 4500}));
   EXPECT_EQ(book.resting_lots(), std::uint64_t{0});
+}
+
+}  // namespace
+
+// Explicit instantiation of the engine, its ticket table and its occupancy
+// map, for cfg_stats. (Not for the default policy: with the counters off a few
+// private members, such as record_merge_failure(), name counters that policy does
+// not have, and are never compiled unless called, so they cannot be
+// instantiated in full.) llvm-cov gives no count to a
+// member of a class template that no test calls (the member is never
+// compiled), so the coverage gate (scripts/coverage_gate.py) would not see it
+// as unexecuted. Instantiating every member here makes a member no test calls
+// show up as a never-executed line, which the gate then reports.
+template class lob::rt16_engine<cfg_stats>;
+template class lob::detail::ticket_table<cfg_stats::max_live_orders,
+                                         cfg_stats::generation_bits>;
+template class lob::detail::occupancy<cfg_stats::levels_per_book>;
+
+namespace {
+
+// reset_stats() zeroes every counter and nothing else.
+TEST(RT16EngineFuzz, ResetStatsZeroesCounters) {
+  lob::rt16_engine<cfg_stats> book(1);
+  const auto ignore = [](std::uint32_t, std::uint32_t, std::uint32_t,
+                         std::uint32_t, std::uint32_t) {};
+  const auto resting = book.add(0, lob::side::sell, 10, 5, 1, ignore).resting;
+  book.add(0, lob::side::buy, 10, 2, 2, ignore);
+  ASSERT_GT(book.stats().requests_add, 0U);
+  ASSERT_GT(book.stats().matches, 0U);
+  book.reset_stats();
+  EXPECT_EQ(book.stats().requests_add, 0U);
+  EXPECT_EQ(book.stats().matches, 0U);
+  EXPECT_EQ(book.stats().requests_cancel, 0U);
+  // The book itself is untouched: 3 lots of the sell still rest.
+  EXPECT_EQ(book.resting_lots(), std::uint64_t{3});
+  EXPECT_TRUE(book.cancel(resting));
+  EXPECT_EQ(book.stats().requests_cancel, 1U);
+}
+
+}  // namespace
+
+namespace {
+
+// The slot-number rows of the AVX2 node operations are built by
+// counting_row() when the program is compiled, so the line coverage of that
+// function would show it as never run. Run it here as an ordinary call too (a
+// function pointer, so the compiler cannot fold it) and hold it to the plain
+// 0, 1, 2, ... it must give.
+TEST(RT16EngineFuzz, CountingRowCountsUp) {
+  using lob::detail::rt16_slots_per_node;
+  // Called through a volatile pointer so the compiler cannot fold the call into a
+  // compile-time constant: the point is that the table builder runs, so that the
+  // coverage gate sees its lines executed.
+  auto* volatile build_u16 =
+      &lob::detail::node_ops_avx2::counting_row<std::uint16_t,
+                                                rt16_slots_per_node>;
+  auto row = build_u16();
+  for (std::size_t position = 0; position < row.size(); ++position) {
+    EXPECT_EQ(row[position], position);
+  }
+  EXPECT_EQ(row.size(), rt16_slots_per_node);
+}
+
+// amend() requires that the level total stays within 32 bits (the caller's
+// duty, see amend() "Requires"), and with contracts on the engine checks it.
+// The random tests never break it, so these tests do: one amend that would
+// overflow the level it moves into, one that would overflow its own level, and
+// the two amends that fit exactly up to the last lot, which must not be refused.
+// Each pair of quantities below adds up to just over, or exactly, 0xFFFFFFFF.
+TEST(RT16EngineContractDeathTest, AmendMoveIntoFullLevelIsCaught) {
+  using Engine = lob::rt16_engine<cfg_default>;
+  const auto overflow_by_moving = [] {
+    Engine book(1);
+    book.add(0, Engine::side::sell, 10, 0xFFFFFFF0U, 1, k_no_fills);
+    const auto mover =
+        book.add(0, Engine::side::sell, 11, 0xFFFFFFF0U, 2, k_no_fills).resting;
+    // Smaller than before (so the "reduced in place" shortcut must not apply to a
+    // move), but 0xFFFFFFF0 + 0x10 is one more than a level can hold.
+    book.amend(mover, 10, 0x10U, k_no_fills);
+  };
+  EXPECT_DEATH(overflow_by_moving(), "precondition: contract_amend_fits");
+}
+
+TEST(RT16EngineContractDeathTest, AmendGrowInPlaceOverflowIsCaught) {
+  using Engine = lob::rt16_engine<cfg_default>;
+  const auto overflow_by_growing = [] {
+    Engine book(1);
+    book.add(0, Engine::side::sell, 10, 0x7FFFFFF0U, 1, k_no_fills);
+    const auto grower =
+        book.add(0, Engine::side::sell, 10, 0x80000000U, 2, k_no_fills).resting;
+    // The level holds 0xFFFFFFF0; growing the second order by 0x20 passes 32 bits.
+    book.amend(grower, 10, 0x80000020U, k_no_fills);
+  };
+  EXPECT_DEATH(overflow_by_growing(), "precondition: contract_amend_fits");
+}
+
+TEST(RT16EngineContractDeathTest, AmendThatFillsLevelToTheLastLotIsAccepted) {
+  using Engine = lob::rt16_engine<cfg_default>;
+  Engine book(1);
+  book.add(0, Engine::side::sell, 10, 0x7FFFFFF0U, 1, k_no_fills);
+  const auto grower =
+      book.add(0, Engine::side::sell, 10, 0x80000000U, 2, k_no_fills).resting;
+  // Own quantity counts once, not twice: 0x7FFFFFF0 + 0x8000000F = 0xFFFFFFFF.
+  EXPECT_FALSE(book.amend(grower, 10, 0x8000000FU, k_no_fills).stale);
+  EXPECT_EQ(book.level_total(0, Engine::side::sell, 10), 0xFFFFFFFFU);
+  // And a move into an empty level of an order as large as the level can hold.
+  const auto mover =
+      book.add(0, Engine::side::sell, 11, 5, 3, k_no_fills).resting;
+  EXPECT_FALSE(book.amend(mover, 12, 0xFFFFFFFFU, k_no_fills).stale);
+  EXPECT_EQ(book.level_total(0, Engine::side::sell, 12), 0xFFFFFFFFU);
 }
 
 }  // namespace

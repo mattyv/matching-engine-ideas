@@ -166,6 +166,11 @@ class occupancy {
     }
     return none;
   }
+  // The best level found afresh from the bitmap. Here that is what
+  // best_level() does anyway, so a contract comparing the two cannot fail.
+  [[nodiscard]] u32 recomputed_best(u32 book) const noexcept {
+    return best_level(book);
+  }
 
  private:
   std::vector<u64> words_;
@@ -175,10 +180,20 @@ class occupancy {
   // run of words. words_in_layer[0] is words_per_book; each next layer has one
   // bit per word of the one below, so ceil(that / 64) words; the last layer
   // is one word.
+  // The most layers a book can have, so the arrays below never overflow (the
+  // shape is built at compile time, so an overflow would be a compile error).
+  // Layer 0 has one bit per level, and each layer above has one bit per word
+  // of the layer below, so each is bits_per_word (64) times smaller: a book of
+  // up to 2^32 levels needs ceil(32 / 6) = 6 layers. The arrays have two more
+  // entries than that: the search reads first_word one past the last layer,
+  // and finds a 0 there.
+  static constexpr u32 max_layers =
+      (std::numeric_limits<u32>::digits + std::countr_zero(bits_per_word) - 1) /
+      std::countr_zero(bits_per_word);
   struct shape_type {
     u32 layers;
-    std::array<u32, 8> words_in_layer;
-    std::array<u32, 8> first_word;  // offset within the book's words
+    std::array<u32, max_layers + 2> words_in_layer;
+    std::array<u32, max_layers + 2> first_word;  // offset within the book's words
     u32 words_per_book_total;
   };
   static constexpr shape_type make_shape() {
@@ -249,6 +264,12 @@ class occupancy {
   // call.
   [[nodiscard, gnu::always_inline]] u32 best_level(u32 book) const noexcept {
     return best_[book];
+  }
+  // The best level found afresh from the layers, ignoring the remembered
+  // value. A contract compares the two after every operation: if the
+  // remembered best ever drifts from the bitmap, they differ.
+  [[nodiscard]] u32 recomputed_best(u32 book) const noexcept {
+    return search(book);
   }
 
  private:

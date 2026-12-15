@@ -1,7 +1,9 @@
 # Accepted Mull survivors
 
-One line each, with the reason. Line numbers are include/lob/rt16/engine.hpp as of 9 Dec 2026
-(after the exact-fill fix to the ticket refusal rule); a later header edit shifts them. Renumbered by content on 9 Dec 2026
+One line each, with the reason. **The line numbers in this top half are from 9 Dec 2026 and no longer
+point at the right lines** (the headers were split and edited since); find each survivor by the code
+quoted in its entry. Only the 15 Dec sections below carry current numbers, and a later edit shifts
+those too. Renumbered by content on 9 Dec 2026
 after the merge trigger was cut to half only (no entry pointed at the removed quarter and eighth
 trigger code; the 1167 and 1171 guards are the half trigger's prefetches, now under a single
 `node.count == merge_trigger_half` test). Mull has not been re-run on this version. Mull
@@ -69,7 +71,10 @@ rt16/engine.hpp as the normal build (10 old, 71 counter-only). The three extra m
 rt16/node.hpp's AVX2 operations; none survived there. Both builds killed every mutant in the node
 operations. Report: results/header_check/mull_avx2/mull_runner.txt (the SQLite file is left out).
 
-## 15 Dec, stage 6 (counters checked in the fuzz test): 13 survivors of 303, 96%
+## 15 Dec, stage 6 (counters checked in the fuzz test): 13 survivors of 366, 96%
+
+(An earlier version of this heading said 303, the mutant count of the run before stage 6. The
+stage 6 runner output, saved as mull_normal_after_s6b/mull_runner.txt, says 13 of 366.)
 
 Before: 73% (81 survivors). The counters are now checked by the random tests
 (`bench/rt16_stats_check.hpp`, run at the end of every sequence) and by exact
@@ -86,6 +91,68 @@ of these kinds, none of them a behaviour a caller can see:
   `remaining < order_qty ? remaining : order_qty` (1392; equal values); `level_index < best_[book]`
   (223; setting the same level again); `layer < layers` in `occupancy::clear` (234; the extra
   round only clears bit 0 of word 0 when the book is already empty).
-- `ticket_table.hpp` 248 `ticket < fresh_tickets_` to `<=`: reads the first never-issued entry,
-  which is never free-and-retired. `++` to `--` there: with one ticket the loop ends either way; the
-  directed test now uses two tickets, which kills it (not yet re-run at the time of writing).
+- `ticket_table.hpp` 248 `ticket < fresh_tickets_` to `<=` (in `retired()`): the result is the same,
+  because the extra entry it reads is never a free-and-retired one. But when every ticket has been
+  issued that extra entry is one past the end of the table, an out-of-bounds read that ASan does
+  not report here (the table lives in memory ASan does not track). So this survivor is harmless to
+  the result, not to memory safety; it is in `retired()` only, which is for reports.
+- `ticket_table.hpp` 248 `++` to `--` (the loop counter in `retired()`): with only ticket 0
+  examined the loop ends either way, so the engine is unaffected, but `census().tickets_retired`
+  would be wrong for a table with two or more tickets issued and no test notices. A two-ticket
+  directed test was written to kill it; the 15 Dec run below confirms it is killed (it no longer survives).
+
+## 15 Dec 2026: contracts in the mutation build
+
+The fuzz test (and so the mutation build) now runs with the contracts on: `RelWithDebInfo` defines
+`NDEBUG`, which made every contract compile to nothing until `CMakeLists.txt` added `-UNDEBUG` to
+the test target. Earlier mutation runs therefore ran with asserts and contracts off, as the 9 Dec
+paragraph above says. The mutants of `contract_*` helpers in the engines are new in the next run.
+
+## 15 Dec 2026 run: contracts on, one mutation run (normal build, AVX-512)
+
+`make mutate`, 35 minutes (the build of the one test file is most of it): **93%, 28 survivors of 405**
+(the Mull runner took 7m36s). Before: 13 of 366. Line numbers are for rt16/engine.hpp,
+common/price_ladder.hpp and common/ticket_table.hpp as of this run.
+
+Still accepted (13 mutants, reasons in the sections above, one new): rt16/engine.hpp 541
+(`new_qty < current_qty`), 716 (`tail != nil ? tail : 0U`, prefetch address), 723 x2 (`*`,
+prefetch address), 733 (look-ahead loop bound), 1335 (`count > 1`), 1361 and 1365
+(`node.next`/`node.prev != nil`, prefetch guards), 1543 (`remaining < order_qty ? ...`);
+common/price_ladder.hpp 238 (`level_index < best_[book]`) and 249 (`layer < layers`);
+common/ticket_table.hpp 292 (`retired()`, the `<` to `<=` on `fresh_tickets_`, see the 248 entry
+above: the extra entry is never a free-and-retired one). The `++` to `--` survivor of `retired()`
+is gone (killed by the two-ticket test). New: ticket_table.hpp 222 (`is_free()`, contracts only,
+the same `<` to `<=` bound): the entry one past the issued tickets has no free bit, so the answer
+is the same, and it is a read past the table only when every ticket has been issued.
+
+New, and what was done:
+
+- **Fixed (5 mutants)**: the amend precondition helper `contract_amend_fits` (rt16/engine.hpp
+  1782 `==` to `!=` and `<=` to `>`, 1788 `==` to `!=`, 1789 `<=` to `<` and `-` to `+`). The
+  random tests never break the precondition, so nothing noticed the check being weaker. New
+  `RT16EngineContractDeathTest` tests: an amend that moves into a level it would overflow and an
+  amend that grows past 32 bits in place (both must die with "precondition: contract_amend_fits",
+  not with the later invariant in rest_order(), which would catch the same overflow), and two amends
+  that fit exactly to 0xFFFFFFFF (must be accepted). Checked by planting each of the five mutants in
+  a scratch copy and running the same three scenarios: all five fail the tests (a Mull re-run was not
+  done, so the Mull count above still lists them).
+- **Equivalent**: 1782 `<=` to `<` (same price, equal quantity: the check falls through to the
+  total test, which also passes), 1818 `<` to `<=` (`tally.emptied < remembered`: a min of equal
+  operands).
+- **Contract helpers that only change the answer when the engine has a bug (2)**: 1810
+  (`best buy < best sell` to `<=`: a book with equal best prices is crossed, which the engine
+  cannot reach) and 1821 (`++index` to `--index`: checks only the first emptied order; needs a
+  sweep that leaves a later filled order's ticket live). The planted-bug runs (p1 to p5) are what
+  exercise these checks; a test of the check itself would need a deliberately broken engine.
+- **Compile-time only (5)**: common/price_ladder.hpp 207 to 211, `make_shape()`. The layer table is
+  computed by the compiler (`static constexpr shape = make_shape()`), so the mutated copy of the
+  function in the object file is never called. A wrong shape would show at once in every test, but
+  as a different compile-time constant, not through the mutant. The same reason the coverage gate
+  accepts these lines.
+
+- **The 28th survivor, rt16/engine.hpp 1539** (`++orders_traded` to `--` in match()'s wide-node branch),
+  was missing from the list above (13 + 5 + 2 + 2 + 5 = 27). The only check then was
+  `orders_traded >= matches` (`bench/rt16_stats_check.hpp`), which a random input kills or not by
+  luck, so the score was not reproducible. The fuzz test now counts every fill callback in
+  `Observed` and the check requires `stats.orders_traded` to equal it exactly. Killing the mutant is
+  checked by planting it in a scratch copy (see the 15 Dec review run), not by a Mull re-run.

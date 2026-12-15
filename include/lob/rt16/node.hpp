@@ -6,7 +6,7 @@
 // type and the operations on its rows, and needs nothing else of the engine,
 // so it can be included and tested on its own (bench/node_ops_check.cpp).
 //
-// Needs AVX-512 (BW, VL and VBMI2) or AVX2, and C++23 or later.
+// Needs AVX-512 (BW, VL and VBMI2) or AVX2, and C++26.
 //
 // How a price level is stored. The orders at one price sit in a list of
 // nodes. A node is a 64-byte block, exactly one CPU cache line, holding up to
@@ -35,7 +35,8 @@
 // compare of the whole row against 6 shows that the first entry of at least 6
 // is the second (8). So order 1 fills, order 2 fills 1 of its 3, and the node
 // is left holding orders of 2 and 10. A cancel is one subtract from every
-// later entry. Neither loops over the orders. (Each is a few instructions, with AVX-512 or AVX2.)
+// later entry. Neither loops over the orders. (Each is a few instructions,
+// with AVX-512 or AVX2.)
 //
 //   trade 6 lots:
 //
@@ -70,9 +71,10 @@
 // Why keep them. Measured 9 Dec 2026 (results/wide_local), 500 books:
 // with no wide orders, a build with the wide checks compiled out showed no
 // difference that held across all five seeds. The flag sits on a line
-// already loaded, and the branch always goes the same way. With 1% of orders and matches at 65,536 to
-// 262,143 lots (lob_bench wide=0.01), throughput was unchanged, matches
-// stayed about 1.8x faster than classic, and memory rose 89 to 102 MB.
+// already loaded, and the branch always goes the same way. With 1% of orders
+// and matches at 65,536 to 262,143 lots (lob_bench wide=0.01), throughput was
+// unchanged, matches stayed about 1.8x faster than classic, and memory rose
+// 89 to 102 MB.
 //
 //
 // Two builds of the node operations. The row operations on a node (close a
@@ -105,10 +107,11 @@
 
 #include <array>
 #include <bit>
-#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+
+#include "lob/common/contract.hpp"
 
 namespace lob::detail {
 
@@ -122,8 +125,23 @@ inline constexpr std::size_t rt16_max_nodes =
     std::size_t{1} << (std::numeric_limits<std::uint32_t>::digits - 1 -
                        static_cast<std::uint32_t>(
                            std::countr_zero(rt16_slots_per_node)));
-// A node is exactly one cache line.
+// A node is exactly one cache line (std::hardware_destructive_interference_size
+// is not used: it varies with compiler flags and warns when used in a header).
 inline constexpr std::size_t rt16_node_bytes = 64;
+// The mask with one bit per slot set: 0xFFFF for 16 slots.
+inline constexpr std::uint32_t rt16_all_slots_mask =
+    (std::uint32_t{1} << rt16_slots_per_node) - 1;
+// A node keeps one u16 running total and one u8 tag per slot, and every row
+// operation loads or stores a whole row as one register: the totals row is a
+// 256-bit register, the tags row a 128-bit one.
+inline constexpr std::size_t rt16_totals_row_bytes =
+    rt16_slots_per_node * sizeof(std::uint16_t);
+inline constexpr std::size_t rt16_tags_row_bytes =
+    rt16_slots_per_node * sizeof(std::uint8_t);
+static_assert(rt16_totals_row_bytes == sizeof(__m256i),
+              "a totals row must fill one 256-bit register");
+static_assert(rt16_tags_row_bytes == sizeof(__m128i),
+              "a tags row must fill one 128-bit register");
 
 // The node's row operations, in two versions that give byte-identical nodes.
 //
@@ -143,15 +161,48 @@ inline constexpr std::size_t rt16_node_bytes = 64;
 // node_ops, which names one of them.
 namespace node_ops_avx2 {
 
+// The numbers 0, 1, 2, ... in `Count` lanes of type `Lane`. Built when the
+// program is compiled, from the node's slot count, so a node of another size
+// cannot leave a hand-written row behind.
+template <class Lane, std::size_t Count>
+constexpr std::array<Lane, Count> counting_row() noexcept {
+  std::array<Lane, Count> row{};
+  for (std::size_t position = 0; position < Count; ++position) {
+    row[position] = static_cast<Lane>(position);
+  }
+  return row;
+}
+// How many u16 totals share a 32-bit lane, and so how many such lanes a
+// totals row has.
+inline constexpr std::size_t totals_per_pair = sizeof(std::uint32_t) / sizeof(std::uint16_t);
+inline constexpr std::size_t pairs_per_node = rt16_slots_per_node / totals_per_pair;
+
+alignas(rt16_totals_row_bytes) inline constexpr auto slot_number_row_u16 =
+    counting_row<std::uint16_t, rt16_slots_per_node>();
+alignas(rt16_tags_row_bytes) inline constexpr auto slot_number_row_u8 =
+    counting_row<std::uint8_t, rt16_slots_per_node>();
+alignas(rt16_totals_row_bytes) inline constexpr auto pair_number_row_u32 =
+    counting_row<std::uint32_t, pairs_per_node>();
+
 // Slot numbers 0..15 as 16 u16, the base of every AVX2 mask below.
 [[gnu::always_inline]] inline __m256i slot_numbers_u16() noexcept {
-  return _mm256_setr_epi16(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
-                           15);
+  return _mm256_load_si256(
+      reinterpret_cast<const __m256i*>(slot_number_row_u16.data()));
 }
 // Slot numbers 0..15 as 16 u8.
 [[gnu::always_inline]] inline __m128i slot_numbers_u8() noexcept {
-  return _mm_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+  return _mm_load_si128(
+      reinterpret_cast<const __m128i*>(slot_number_row_u8.data()));
 }
+// The control byte of the 256-bit permute below: bits 0-1 pick the low half
+// of the result from the second source's high half (1), and bit 7 of the high
+// nibble zeroes the high half.
+inline constexpr int permute_high_half_into_low_and_zero_high = 0x81;
+// What a byte shuffle control byte with its top bit set writes: zero.
+inline constexpr std::uint8_t shuffle_writes_zero = 0x80;
+// One u16 entry, in bytes: the distance a 256-bit alignr slides a row to move
+// every entry one place.
+inline constexpr int bytes_per_total = sizeof(std::uint16_t);
 // All 16 u16 of a row moved one place towards slot 0, with 0 shifted in at
 // the end: entry i of the result is entry i + 1 of the row.
 //
@@ -159,8 +210,9 @@ namespace node_ops_avx2 {
 // each 128-bit half, so the high half's first entry is first copied beside the
 // low half (permute2x128), which lets one alignr carry it across.
 [[gnu::always_inline]] inline __m256i shift_down_one_u16(__m256i row) noexcept {
-  const __m256i high_half_then_zero = _mm256_permute2x128_si256(row, row, 0x81);
-  return _mm256_alignr_epi8(high_half_then_zero, row, 2);
+  const __m256i high_half_then_zero = _mm256_permute2x128_si256(
+      row, row, permute_high_half_into_low_and_zero_high);
+  return _mm256_alignr_epi8(high_half_then_zero, row, bytes_per_total);
 }
 // The entries at slot and later, as an all-ones/all-zero mask per u16.
 [[gnu::always_inline]] inline __m256i slots_from_u16(std::uint32_t slot) noexcept {
@@ -255,11 +307,13 @@ namespace node_ops_avx2 {
   const __m256i qty_row = _mm256_set1_epi16(static_cast<short>(qty));
   const __m256i at_or_below =
       _mm256_cmpeq_epi16(_mm256_min_epu16(row, qty_row), row);
-  const std::uint64_t two_bits_per_slot = (std::uint64_t{1} << (2 * count)) - 1;
+  const std::uint64_t movemask_bits_per_total = bytes_per_total;  // one bit per byte
+  const std::uint64_t all_bits_of_the_counted_totals =
+      (std::uint64_t{1} << (movemask_bits_per_total * count)) - 1;
   return static_cast<std::uint32_t>(std::popcount(
              static_cast<std::uint32_t>(_mm256_movemask_epi8(at_or_below)) &
-             static_cast<std::uint32_t>(two_bits_per_slot))) >>
-         1;
+             static_cast<std::uint32_t>(all_bits_of_the_counted_totals))) /
+         bytes_per_total;
 }
 // After a trade of `qty` lots that stops part way through the node: removes
 // the `whole_slots` slots that filled whole and takes qty off the totals that
@@ -291,11 +345,13 @@ namespace node_ops_avx2 {
     // Slide down by whole pairs: entry pair p takes pair p + whole_slots / 2,
     // or 0 when that is past the end (permutevar8x32 only reads the low three
     // bits of each control, so the past-the-end pairs are masked afterwards).
-    const __m256i pair_numbers = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+    const __m256i pair_numbers = _mm256_load_si256(
+        reinterpret_cast<const __m256i*>(pair_number_row_u32.data()));
     const __m256i source_pair = _mm256_add_epi32(
-        pair_numbers, _mm256_set1_epi32(static_cast<int>(whole_slots >> 1)));
+        pair_numbers, _mm256_set1_epi32(static_cast<int>(whole_slots / totals_per_pair)));
     const __m256i in_range =
-        _mm256_cmpgt_epi32(_mm256_set1_epi32(8), source_pair);
+        _mm256_cmpgt_epi32(
+            _mm256_set1_epi32(static_cast<int>(pairs_per_node)), source_pair);
     const __m256i by_pairs = _mm256_and_si256(
         _mm256_permutevar8x32_epi32(row, source_pair), in_range);
     // One more entry when whole_slots is odd.
@@ -304,14 +360,23 @@ namespace node_ops_avx2 {
     row = _mm256_blendv_epi8(by_pairs, shift_down_one_u16(by_pairs), is_odd);
     _mm256_storeu_si256(reinterpret_cast<__m256i*>(totals), row);
 
-    alignas(32) static constexpr std::uint8_t tag_shuffle[32] = {
-        0,    1,    2,    3,    4,    5,    6,    7,    8,    9,    10,
-        11,   12,   13,   14,   15,   0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
-        0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80};
+    // Control bytes 0..15 (keep the byte at that position), then as many
+    // "write zero" bytes: starting at whole_slots (up to 16) reads
+    // 16 - whole_slots kept bytes and zero-fills the rest.
+    alignas(2 * rt16_tags_row_bytes) static constexpr auto tag_shuffle = [] {
+      std::array<std::uint8_t, 2 * rt16_slots_per_node> control{};
+      for (std::size_t position = 0; position < control.size(); ++position) {
+        control[position] = position < rt16_slots_per_node
+                                ? static_cast<std::uint8_t>(position)
+                                : shuffle_writes_zero;
+      }
+      return control;
+    }();
+    LOB_INVARIANT(whole_slots <= rt16_slots_per_node);
     const __m128i tag_row =
         _mm_loadu_si128(reinterpret_cast<const __m128i*>(tags));
     const __m128i control = _mm_loadu_si128(
-        reinterpret_cast<const __m128i*>(tag_shuffle + whole_slots));
+        reinterpret_cast<const __m128i*>(tag_shuffle.data() + whole_slots));
     _mm_storeu_si128(reinterpret_cast<__m128i*>(tags),
                      _mm_shuffle_epi8(tag_row, control));
   } else {
@@ -349,7 +414,7 @@ namespace node_ops_avx512 {
                                                       std::uint32_t qty) noexcept {
   __m256i row = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(totals));
   row = _mm256_mask_sub_epi16(
-      row, static_cast<__mmask16>(std::uint32_t{0xFFFF} << (slot + 1)), row,
+      row, static_cast<__mmask16>(rt16_all_slots_mask << (slot + 1)), row,
       _mm256_set1_epi16(static_cast<short>(qty)));
   _mm256_storeu_si256(
       reinterpret_cast<__m256i*>(totals),
@@ -370,7 +435,7 @@ namespace node_ops_avx512 {
                                                       std::uint32_t diff) noexcept {
   __m256i row = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(totals));
   row = _mm256_mask_sub_epi16(
-      row, static_cast<__mmask16>(std::uint32_t{0xFFFF} << slot), row,
+      row, static_cast<__mmask16>(rt16_all_slots_mask << slot), row,
       _mm256_set1_epi16(static_cast<short>(diff)));
   _mm256_storeu_si256(reinterpret_cast<__m256i*>(totals), row);
 }
@@ -435,7 +500,7 @@ namespace node_ops_avx512 {
   row = _mm256_subs_epu16(row, _mm256_set1_epi16(static_cast<short>(qty)));
   if (whole_slots != 0) {
     const auto keep =
-        static_cast<__mmask16>(std::uint32_t{0xFFFF} << whole_slots);
+        static_cast<__mmask16>(rt16_all_slots_mask << whole_slots);
     _mm256_storeu_si256(reinterpret_cast<__m256i*>(totals),
                         _mm256_maskz_compress_epi16(keep, row));
     const __m128i tag_row =
@@ -511,7 +576,7 @@ struct alignas(rt16_node_bytes) rt16_node {
                          tag_row, _mm_set1_epi8(static_cast<char>(tag))))) &
                      ((1U << count) - 1);
     // The caller looked up a live ticket, so its tag is here.
-    assert(hits != 0);
+    LOB_INVARIANT(hits != 0);
     return static_cast<u32>(std::countr_zero(hits));
   }
   // Takes the order in `slot` out of the running totals: every later total
@@ -568,6 +633,10 @@ static_assert(alignof(rt16_node) == rt16_node_bytes,
               "rt16_node: node must be cache-line aligned");
 static_assert(std::has_single_bit(rt16_slots_per_node),
               "rt16_node: slots per node must be a power of two");
+static_assert(sizeof(rt16_node::totals) == rt16_totals_row_bytes &&
+                  sizeof(rt16_node::tags) == rt16_tags_row_bytes,
+              "rt16_node: its two rows must be what the row operations load "
+              "and store as one register each");
 static_assert(rt16_slots_per_node ==
                   static_cast<std::size_t>(std::numeric_limits<std::uint16_t>::digits),
               "rt16_node: slots per node must equal the free-tag mask's "

@@ -36,7 +36,9 @@ fuzztest_setup_fuzzing_flags()
 
 add_executable(rt16_engine_fuzz_test tests/rt16_engine_fuzz.cpp)
 target_include_directories(rt16_engine_fuzz_test PRIVATE include bench)
-target_compile_options(rt16_engine_fuzz_test PRIVATE -march=native -Wall -Wextra)
+# RelWithDebInfo defines NDEBUG, which would switch every contract (lob/common/contract.hpp) off; the
+# fuzz test exists to run them, so NDEBUG is undefined again here, after the build type's flags.
+target_compile_options(rt16_engine_fuzz_test PRIVATE -march=native -Wall -Wextra -UNDEBUG)
 if(LOB_SANITIZE)
   target_compile_options(rt16_engine_fuzz_test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
   target_link_options(rt16_engine_fuzz_test PRIVATE -fsanitize=address,undefined)

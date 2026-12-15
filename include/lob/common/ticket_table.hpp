@@ -4,12 +4,14 @@
 // classic_engine use it. Needs C++20 or later.
 #pragma once
 
-#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <type_traits>
 #include <memory_resource>
 #include <vector>
+
+#include "lob/common/contract.hpp"
 
 namespace lob {
 
@@ -28,6 +30,20 @@ namespace lob {
 // generation it would cancel B.
 //
 // Generations start at 1, so a default handle (0) never names a live order.
+//
+// The sizes behind that layout, named once for the engines and the table. The
+// ticket is the low 32 bits of a handle and the generation the high 32. A
+// ticket itself is 31 bits: the top bit of its table entry marks it free (the
+// engines also keep a node's location in the low bits of the same entry), and
+// the all-ones value below that bit ends the free list, so there can be at
+// most 2^31 - 1 of them.
+inline constexpr unsigned handle_ticket_bits = 32;
+inline constexpr unsigned ticket_index_bits = 31;
+inline constexpr std::size_t max_tickets =
+    (std::size_t{1} << ticket_index_bits) - 1;
+// The most generation bits a policy may ask for: they must fit the high half.
+inline constexpr std::uint32_t max_generation_bits = 32;
+
 class handle {
  public:
   constexpr handle() noexcept = default;
@@ -93,10 +109,10 @@ class ticket_table {
     return static_cast<u32>(order_handle.value());
   }
   [[nodiscard]] static u32 gen_of(handle order_handle) noexcept {
-    return static_cast<u32>(order_handle.value() >> 32);
+    return static_cast<u32>(order_handle.value() >> handle_ticket_bits);
   }
   [[nodiscard]] static handle make(u32 ticket, u32 gen) noexcept {
-    return handle{(static_cast<u64>(gen) << 32) | ticket};
+    return handle{(static_cast<u64>(gen) << handle_ticket_bits) | ticket};
   }
 
   // Hands out a ticket for a new order and reports its generation. Returns
@@ -131,6 +147,7 @@ class ticket_table {
         loc_[free_ticket].gen = last_gen + 1;
         ticket = free_ticket;
         gen = last_gen + 1;
+        count_live(1);
         return true;
       }
     }
@@ -139,6 +156,7 @@ class ticket_table {
       loc_[fresh_ticket].gen = 1;
       ticket = fresh_ticket;
       gen = 1;
+      count_live(1);
       return true;
     }
     return false;
@@ -178,6 +196,7 @@ class ticket_table {
   void release(u32 ticket) noexcept {
     loc_[ticket].location = free_bit | ticket_free_head_;
     ticket_free_head_ = ticket;
+    count_live(-1);
   }
 
   // Says whether the handle names a live order. Safe for any 64-bit value a
@@ -195,10 +214,28 @@ class ticket_table {
     return (location & free_bit) == 0 && gen == gen_of(order_handle);
   }
 
+  // Says whether the ticket has been handed out before and is free now. Only
+  // in builds that check contracts, like live_count().
+  [[nodiscard]] bool is_free(u32 ticket) const noexcept
+    requires(detail::contracts_enabled)
+  {
+    return static_cast<std::size_t>(ticket) < fresh_tickets_ &&
+           (loc_[ticket].location & free_bit) != 0;
+  }
+  // How many tickets are in use: handed out and not yet released. Kept only
+  // in builds that check contracts (no -DNDEBUG), so that a postcondition can
+  // say "one more order is live now" without a walk over the books. The
+  // release table has no such member and no such store.
+  [[nodiscard]] std::size_t live_count() const noexcept
+    requires(detail::contracts_enabled)
+  {
+    return live_;
+  }
+
   // Where a live ticket's order sits, as the engine last stored it.
   [[nodiscard]] u32 location(u32 ticket) const noexcept {
     const u32 packed = loc_[static_cast<std::size_t>(ticket)].location;
-    assert((packed & free_bit) == 0);
+    LOB_INVARIANT((packed & free_bit) == 0);
     return packed;
   }
   // Records where the ticket's order now sits. Leaves the generation alone:
@@ -273,14 +310,28 @@ class ticket_table {
     u32 location;
     u32 gen;
   };
-  static constexpr u32 free_bit = u32{1} << 31;
+  static constexpr u32 free_bit = u32{1} << ticket_index_bits;
   static constexpr u32 link_mask = free_bit - 1;
   static constexpr u32 list_end = link_mask;
   static constexpr u32 gen_max =
       GenerationBits >= 32 ? std::numeric_limits<u32>::max()
                            : (u32{1} << GenerationBits) - 1;
 
+  // Adds `change` to the count of tickets in use. Does nothing, and costs
+  // nothing, when contracts are not checked.
+  void count_live([[maybe_unused]] int change) noexcept {
+    if constexpr (detail::contracts_enabled) {
+      live_ = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(live_) +
+                                       change);
+    }
+  }
+
+  struct no_count {};
+
   std::pmr::vector<ticket_entry> loc_;
+  [[no_unique_address]] std::conditional_t<detail::contracts_enabled,
+                                           std::size_t, no_count>
+      live_{};
   u32 ticket_free_head_ = list_end;  // the most recently freed ticket
   std::size_t fresh_tickets_ = 0;  // tickets ever issued: entries 0 up to here
 };

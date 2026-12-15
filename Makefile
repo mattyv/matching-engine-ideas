@@ -38,7 +38,7 @@ E2E_CXXFLAGS := -O2 -march=native -std=c++26 -DNDEBUG -DLOB_NO_MAIN \
                 -Iinclude -Ibuild/aeron/include
 E2E_LIBS     := build/aeron/lib/libaeron_static.a -lpthread -ldl -lm -lrt
 
-HDRS         := include/lob/rt16/engine.hpp include/lob/rt16/node.hpp include/lob/rt16/stats.hpp include/lob/classic/engine.hpp include/lob/common/request.hpp include/lob/common/ticket_table.hpp include/lob/common/price_ladder.hpp
+HDRS         := include/lob/rt16/engine.hpp include/lob/rt16/node.hpp include/lob/rt16/stats.hpp include/lob/classic/engine.hpp include/lob/common/request.hpp include/lob/common/ticket_table.hpp include/lob/common/price_ladder.hpp include/lob/common/contract.hpp include/lob/common/book_contracts.hpp
 CXX_BENCH    ?= g++-16
 BENCH_FLAGS  := -O2 -march=native -std=c++26 -DNDEBUG -Iinclude
 
@@ -92,7 +92,7 @@ check: build/rt16_engine_check build/classic_engine_check build/node_ops_check b
 #   scan        the older best-price search (-DLOB_LADDER_SEARCH_SCAN: walk the
 #               bitmap from position 0, nothing remembered)
 #   avx2-scan, v3-scan   both
-# check-NAME builds a variant and runs both header checks plus a short lob_bench
+# check-NAME builds a variant and runs the four header checks plus a short lob_bench
 # correctness run (not a timing). check-all runs every variant.
 V3_FLAGS := -O2 -march=x86-64-v3 -mtune=znver5 -std=c++26 -DNDEBUG -Iinclude
 define variant
@@ -105,12 +105,16 @@ build/$(1)/classic_engine_check: bench/classic_engine_check.cpp $$(HDRS)
 build/$(1)/lob_bench: bench/lob_bench.cpp $$(HDRS)
 	@mkdir -p build/$(1)
 	$$(CXX_BENCH) $(2) bench/lob_bench.cpp -o $$@
+build/$(1)/node_ops_check: bench/node_ops_check.cpp include/lob/rt16/node.hpp
+	@mkdir -p build/$(1)
+	$$(CXX_BENCH) $(2) bench/node_ops_check.cpp -o $$@
 build/$(1)/price_ladder_check: bench/price_ladder_check.cpp include/lob/common/price_ladder.hpp
 	@mkdir -p build/$(1)
 	$$(CXX_BENCH) $(2) bench/price_ladder_check.cpp -o $$@
-check-$(1): build/$(1)/rt16_engine_check build/$(1)/classic_engine_check build/$(1)/lob_bench build/$(1)/price_ladder_check
+check-$(1): build/$(1)/rt16_engine_check build/$(1)/classic_engine_check build/$(1)/node_ops_check build/$(1)/lob_bench build/$(1)/price_ladder_check
 	build/$(1)/rt16_engine_check
 	build/$(1)/classic_engine_check
+	build/$(1)/node_ops_check
 	build/$(1)/price_ladder_check
 	build/$(1)/lob_bench 20 amend=0.2 seed=0 > build/$(1)/lob_bench.out
 	@grep -E "OK|MISMATCH" build/$(1)/lob_bench.out

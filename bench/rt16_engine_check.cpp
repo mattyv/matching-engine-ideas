@@ -796,7 +796,8 @@ bool bad_price_counted() {
   const auto no_fills = [](std::uint32_t, std::uint32_t, std::uint32_t,
                            std::uint32_t, std::uint32_t) {};
   Book book(1);
-  const Book::handle resting = book.add(0, Side::sell, 5, 4, 7, no_fills).resting;
+  const Book::result first_add = book.add(0, Side::sell, 5, 4, 7, no_fills);
+  const Book::handle resting = first_add.resting;
   const Book::result bad_add = book.add(0, Side::buy, 8, 1, 7, no_fills);
   const Book::result bad_ioc =
       book.add(0, Side::sell, 0xFFFFFFFFu, 1, 7, no_fills,
@@ -810,13 +811,13 @@ bool bad_price_counted() {
         stats.requests_rejected_no_ticket == 0 && stats.requests_add == 2 &&
         stats.requests_ioc == 1 && stats.requests_amend == 1 &&
         stats.amend_rejected == 0 && stats.amend_requeued == 0;
+  // Tallied by the same functions every other check uses, so a bad-price amend
+  // is held to what counters_consistent expects of it.
   Observed seen;
-  seen.add_calls = 2;
-  seen.ioc_calls = 1;
-  seen.add_resting = 1;
-  seen.amend_calls = 1;
-  seen.amend_bad_price = 1;
-  seen.rejected = 3;
+  observe_add<Book::result, Book::handle>(seen, first_add, false);
+  observe_add<Book::result, Book::handle>(seen, bad_add, false);
+  observe_add<Book::result, Book::handle>(seen, bad_ioc, true);
+  observe_amend<Book::result, Book::handle>(seen, bad_amend, true);
   ok &= counters_consistent(book, seen, false, 1, "bad price counters");
   ok &= book.cancel(resting) && book.resting_lots() == 0;  // handle was live
   std::printf("%-28s %s\n", "bad price counted", ok ? "OK" : "MISMATCH");

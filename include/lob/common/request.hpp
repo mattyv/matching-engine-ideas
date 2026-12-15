@@ -1,7 +1,7 @@
 // lob/common/request.hpp -- what both engines (rt16_engine, classic_engine) share:
 // the 32-byte request a client sends, a view over requests lying in memory
 // the caller owns, and the default memory resource, which uses huge pages.
-// Needs C++23 or later (std::start_lifetime_as).
+// Needs C++26 (the project standard; std::start_lifetime_as alone needs C++23).
 #pragma once
 
 #include <cstddef>
@@ -97,7 +97,14 @@ struct request {
   std::uint8_t tif;
   std::uint8_t flags;  // reserved, 0
 };
-static_assert(sizeof(request) == 32 && alignof(request) == 8);
+// The record's size and alignment, named. Aeron frames and the producers rely
+// on them, and "two to a cache line" below is checked, not assumed.
+inline constexpr std::size_t request_bytes = 32;
+inline constexpr std::size_t request_alignment = 8;
+static_assert(sizeof(request) == request_bytes &&
+              alignof(request) == request_alignment);
+static_assert(2 * request_bytes == 64,
+              "two requests are meant to fill one 64-byte cache line");
 static_assert(std::is_trivially_copyable_v<request> &&
               std::is_standard_layout_v<request>);
 

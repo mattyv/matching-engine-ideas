@@ -42,6 +42,11 @@ struct Observed {
   std::uint64_t add_resting = 0;    // adds that returned a resting handle
   std::uint64_t amend_resting = 0;  // amends that returned a resting handle
   std::array<std::uint64_t, 5> blocks_by_size{};  // process() calls
+  // Fill callbacks called, over every call. The engine counts one order traded
+  // per fill callback, exactly, so a caller that counts its callbacks sets
+  // `counts_fills` and has `orders_traded` held to this number.
+  bool counts_fills = false;
+  std::uint64_t fill_calls = 0;
 };
 
 // The size classes of process() blocks, written out again here rather than
@@ -63,11 +68,21 @@ void observe_add(Observed& seen, const Result& result, bool immediate) {
     seen.add_resting += static_cast<std::uint64_t>(result.resting != Handle{});
   }
 }
+// `bad_price`: the caller asked for a price outside the book. Such an amend is
+// refused before it looks at the order, so it is neither a stale amend nor one
+// of the live amends' outcomes (and the order still rests under its own handle,
+// which is not a new placement). The handle is looked at first, though: a stale
+// amend is stale whatever its price, so `stale` is tested before `bad_price`.
 template <class Result, class Handle>
-void observe_amend(Observed& seen, const Result& result) {
+void observe_amend(Observed& seen, const Result& result, bool bad_price = false) {
   ++seen.amend_calls;
   if (result.stale) {
     ++seen.amend_stale;
+    return;
+  }
+  if (bad_price) {
+    ++seen.amend_bad_price;
+    seen.rejected += static_cast<std::uint64_t>(result.rejected);
     return;
   }
   seen.rejected += static_cast<std::uint64_t>(result.rejected);
@@ -164,6 +179,10 @@ bool counters_consistent(const Book& book, const Observed& seen,
              seen.rejected,
          "rejected != rejected results seen");
   expect(stats.matches == seen.traded, "matches != adds and amends that traded");
+  if (seen.counts_fills) {
+    expect(stats.orders_traded == seen.fill_calls,
+           "orders traded != fill callbacks seen");
+  }
   if (counted_process_blocks) {
     expect(stats.blocks_by_size == seen.blocks_by_size,
            "block sizes != blocks seen");

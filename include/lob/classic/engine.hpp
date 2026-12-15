@@ -32,7 +32,9 @@
 //    64-byte nodes.
 // The occupancy bitmap, the crossing check, the shape of the matching loop,
 // the amend and cancel rules, and process()'s look-ahead are the same as
-// rt16_engine's. One thread only. Checks are plain assert.
+// rt16_engine's. One thread only. Each public operation states what it
+// requires and ensures as contracts (lob/common/contract.hpp), checked in
+// builds without -DNDEBUG; the rest of the checks are LOB_INVARIANT.
 #pragma once
 
 #include <immintrin.h>
@@ -48,6 +50,8 @@
 #include <type_traits>
 #include <vector>
 
+#include "lob/common/book_contracts.hpp"
+#include "lob/common/contract.hpp"
 #include "lob/common/price_ladder.hpp"
 #include "lob/common/request.hpp"
 #include "lob/common/ticket_table.hpp"
@@ -68,10 +72,11 @@ concept classic_policy =
     } && Policy::levels_per_book > 0 && Policy::lookahead_node > 0 &&
     Policy::lookahead_table > Policy::lookahead_node &&
     Policy::node_capacity > 0 &&
-    Policy::node_capacity <= (std::size_t{1} << 31) - 1 &&
+    Policy::node_capacity <= max_tickets &&
     Policy::max_live_orders > 0 &&
-    Policy::max_live_orders <= (std::size_t{1} << 31) - 1 &&
-    Policy::generation_bits >= 1 && Policy::generation_bits <= 32;
+    Policy::max_live_orders <= max_tickets &&
+    Policy::generation_bits >= 1 &&
+    Policy::generation_bits <= max_generation_bits;
 
 // The engine's settings. They are fixed at compile time, because nobody
 // changes them at startup and constants let the compiler fold arithmetic.
@@ -121,6 +126,11 @@ class classic_engine {
   using handle = lob::handle;
   using result = lob::result;
 
+  // Requires: 0 < instrument_count <= 2^32 / 2 / levels_per_book, so that
+  //   every level has a u32 index.
+  // Ensures: every book is empty and every order slot is free.
+  // On refusal: there is none; a caller that breaks the first line has a bug.
+  //
   // instrument_count: how many instruments to serve, each with a buy book and
   // a sell book. The pool sizes come from the policy. `memory` supplies the
   // pools; the default asks for huge pages.
@@ -131,12 +141,13 @@ class classic_engine {
         tickets_(memory),
         occ_(instrument_count * 2),
         instrument_count_(instrument_count) {
-    assert(instrument_count > 0);
-    assert(instrument_count <=
-           std::numeric_limits<u32>::max() / 2 / levels_per_book);
+    LOB_PRE(instrument_count > 0);
+    LOB_PRE(instrument_count <=
+            std::numeric_limits<u32>::max() / 2 / levels_per_book);
     const u32 book_count = instrument_count * 2;
     levels_.assign(static_cast<std::size_t>(book_count) * levels_per_book,
                    level_entry{});
+    LOB_POST(total_lots_ == 0 && free_nodes() == node_capacity);
   }
 
   // Not copyable or movable: the engine's counters and free lists point into
@@ -174,6 +185,29 @@ class classic_engine {
     requires std::invocable<Fill&, u32, owner_id, u32, u32, u32>
   result add(u32 instrument, side book_side, u32 price, u32 qty, owner_id owner,
              Fill&& fill, time_in_force tif = time_in_force::rest) noexcept {
+    LOB_PRE(instrument < instrument_count_);
+    LOB_PRE(static_cast<u32>(book_side) <= 1U);
+    LOB_PRE(static_cast<u32>(tif) <= 1U);
+    LOB_PRE(qty >= 1);
+    LOB_PRE(price >= levels_per_book || tif != time_in_force::rest ||
+            qty <= std::numeric_limits<u32>::max() -
+                       own_level_total(instrument, book_side, price));
+    LOB_CAPTURE(level_before, contract_add_level(instrument, book_side, price));
+    LOB_CAPTURE(before, contract_state(level_before));
+    LOB_WATCH_FILLS(watched_fill, fill_tally, fill);
+    const result outcome = add_unchecked(instrument, book_side, price, qty,
+                                         owner, watched_fill, tif);
+    LOB_CONTRACT_CALL(contract_check_add(level_before, before, qty, tif,
+                                         outcome, fill_tally, instrument));
+    return outcome;
+  }
+
+ private:
+  template <class Fill>
+  [[gnu::always_inline]] result add_unchecked(u32 instrument, side book_side,
+                                              u32 price, u32 qty,
+                                              owner_id owner, Fill& fill,
+                                              time_in_force tif) noexcept {
     if (price >= levels_per_book) [[unlikely]] {
       return result{handle{}, 0, qty, true};  // outside the book: refused
     }
@@ -181,11 +215,31 @@ class classic_engine {
                     handle{});
   }
 
+ public:
+  // Requires: nothing of the handle: any 64-bit value is safe (safe is not
+  //   authorised; that is the gateway's job). One thread.
+  // Ensures: true exactly when the handle named a live order; then that
+  //   order's lots left its level and the book, the live count fell by one
+  //   and the handle is dead. false: nothing changed. Either way the
+  //   instrument's best buy stays below its best sell and the remembered best
+  //   prices match the bitmap.
+  // On refusal: false, for a handle that names no live order.
+  //
   // Cancels the live resting order the handle names, a handle from add() or
   // amend(). Returns true if it cancelled the order. Returns false, having
   // changed nothing, if the handle names no live order. Any 64-bit value may
   // be passed.
   bool cancel(handle order_handle) noexcept {
+    LOB_CAPTURE(order, contract_order(order_handle));
+    LOB_CAPTURE(before, contract_state(order.level_index));
+    const bool cancelled = cancel_unchecked(order_handle);
+    LOB_CONTRACT_CALL(
+        contract_check_cancel(before, order, cancelled, order_handle));
+    return cancelled;
+  }
+
+ private:
+  [[gnu::always_inline]] bool cancel_unchecked(handle order_handle) noexcept {
     if (!tickets_.is_live(order_handle)) [[unlikely]] {
       return false;
     }
@@ -195,6 +249,23 @@ class classic_engine {
     return true;
   }
 
+ public:
+  // Requires: new_qty >= 1; if the order will be added again (any change but
+  //   a smaller size at the same price), new_qty plus the total of the other
+  //   orders at the destination level fits in 32 bits (the order's own old
+  //   lots leave first when that is its own level); `fill` does not call back
+  //   into the engine and does not throw. The handle may be anything.
+  // Ensures: stale, or rejected with the order still live and untouched
+  //   (resting is its handle), or rejected with the order gone for want of
+  //   room, or done: the order rests under the same handle with new_qty less
+  //   what it traded, or it traded in full and its handle is dead. The lots
+  //   in the book, the live orders and the order's old level change by exactly
+  //   that, the fills add up to `filled`, and the instrument's best buy stays
+  //   below its best sell with its remembered best prices matching the bitmap.
+  // On refusal: result::stale for a handle that names no live order; and
+  //   result::rejected for a price at or above levels_per_book (the order
+  //   stays live) or when the re-add finds no order slot (the order is gone).
+  //
   // Changes the price or size of the resting order the handle names.
   // Instrument and side come from the resting order.
   //
@@ -219,7 +290,24 @@ class classic_engine {
     requires std::invocable<Fill&, u32, owner_id, u32, u32, u32>
   result amend(handle order_handle, u32 new_price, u32 new_qty,
                Fill&& fill) noexcept {
-    assert(new_qty >= 1);
+    LOB_PRE(new_qty >= 1);
+    LOB_CAPTURE(order, contract_order(order_handle));
+    LOB_PRE(contract_amend_fits(order, new_price, new_qty));
+    LOB_CAPTURE(before, contract_state(order.level_index));
+    LOB_WATCH_FILLS(watched_fill, fill_tally, fill);
+    const result outcome =
+        amend_unchecked(order_handle, new_price, new_qty, watched_fill);
+    LOB_CONTRACT_CALL(contract_check_amend(before, order, order_handle,
+                                           new_price, new_qty, outcome,
+                                           fill_tally));
+    return outcome;
+  }
+
+ private:
+  template <class Fill>
+  [[gnu::always_inline]] result amend_unchecked(handle order_handle,
+                                                u32 new_price, u32 new_qty,
+                                                Fill& fill) noexcept {
     if (!tickets_.is_live(order_handle)) [[unlikely]] {
       return result{handle{}, 0, 0, false, true};
     }
@@ -256,6 +344,20 @@ class classic_engine {
                     time_in_force::rest, order_handle);
   }
 
+
+ public:
+  // Requires: every request meets the "Requires" of its operation (add,
+  //   cancel or amend) and has a type that is add, cancel or amend: the
+  //   caller's job, checked in debug builds only. The block's memory holds
+  //   block.size() requests, readable until process() returns.
+  // Ensures: each request was applied as its operation would have applied it,
+  //   in order, and done() was called exactly once for each, in order, right
+  //   after it was applied. Every operation's own "Ensures" holds after each
+  //   request.
+  // On refusal: as each operation (a price outside the book, no order slot, no
+  //   ticket, a stale handle); the request's done() says so and the block goes
+  //   on.
+  //
   // Applies block[0..block_size) strictly in order, each request as add(),
   // cancel() or amend() would handle it. `fill` is add()'s.
   //
@@ -278,14 +380,25 @@ class classic_engine {
   // refused with result::rejected and nothing changes (an amended order keeps
   // its handle, and `resting` says so). Handles are not trusted: any 64-bit
   // value is safe. Safe is not authorised: whether the sender may touch that
-  // order is the gateway's job. A cancel's or amend's instrument, side and
-  // price are hints for the look-ahead only, and may hold any value.
+  // order is the gateway's job. A cancel's instrument, side and price, and an
+  // amend's instrument and side, are hints for the look-ahead only, and may
+  // hold any value (an amend's price is the new price, trusted as above).
   template <std::ranges::random_access_range Block, class Fill, class Done>
     requires std::ranges::sized_range<Block> &&
              std::same_as<std::ranges::range_value_t<Block>, request> &&
              std::invocable<Fill&, u32, owner_id, u32, u32, u32> &&
              std::invocable<Done&, std::size_t, const result&>
   void process(Block&& block, Fill&& fill, Done&& done) noexcept {
+    LOB_CAPTURE(request_count, std::ranges::size(block));
+    LOB_WATCH_DONE(watched_done, done_calls, done);
+    process_unchecked(block, fill, watched_done);
+    LOB_CONTRACT_CALL(LOB_POST(done_calls == request_count));
+  }
+
+ private:
+  template <class Block, class Fill, class Done>
+  [[gnu::always_inline]] void process_unchecked(Block& block, Fill& fill,
+                                                Done& done) noexcept {
     const std::size_t block_size = std::ranges::size(block);
     const auto first = std::ranges::begin(block);
     const auto apply = [&](std::size_t req_index) noexcept {
@@ -305,7 +418,7 @@ class classic_engine {
           done(req_index, amend(handle{req.handle}, req.price, req.qty, fill));
           break;
         default:
-          assert(false && "unknown request type");
+          LOB_PRE(false && "unknown request type");
           break;
       }
     };
@@ -380,14 +493,18 @@ class classic_engine {
     }
   }
 
+
+ public:
   // Lots resting across all books.
   [[nodiscard]] u64 resting_lots() const noexcept { return total_lots_; }
-  // Lots resting at one price level. The caller passes an instrument below
-  // the configured count and a price below levels_per_book.
+  // Lots resting at one price level.
+  // Requires: instrument below the configured count, a side that is buy or
+  //   sell, and a price below levels_per_book (checked in debug builds only).
   [[nodiscard]] u64 level_total(u32 instrument, side book_side,
                                 u32 price) const noexcept {
-    assert(instrument < instrument_count_);
-    assert(price < levels_per_book);
+    LOB_PRE(instrument < instrument_count_);
+    LOB_PRE(book_side == side::buy || book_side == side::sell);
+    LOB_PRE(price < levels_per_book);
     return own_level_total(instrument, book_side, price);
   }
   // How many orders have ever been taken from the never-used part of the
@@ -413,21 +530,28 @@ class classic_engine {
   // One order: 32 bytes, aligned to 32, so it never straddles a cache line
   // and a fill reads one line. `level` is the level it rests in; next and prev
   // link it to its neighbours there. With a u32 owner, 8 bytes are spare.
-  struct alignas(32) order_type {
+  static constexpr std::size_t order_bytes = 32;
+  // A level: 16 bytes aligned to 16 (as rt16_engine's level entry).
+  static constexpr std::size_t level_bytes = 16;
+  struct alignas(order_bytes) order_type {
     u32 next, prev, qty, level;
     u32 ticket;
     owner_id owner;
   };
 
-  static_assert(sizeof(order_type) == 32 && alignof(order_type) == 32,
+  static_assert(sizeof(order_type) == order_bytes &&
+                    alignof(order_type) == order_bytes,
                 "classic_engine: order must be exactly 32 bytes");
 
   // One price level: its first and last order, and the lots resting there.
   // 16 bytes aligned to 16 (as rt16_engine's level entry), so a level never
   // straddles a cache line.
-  struct alignas(16) level_entry {
+  struct alignas(level_bytes) level_entry {
     u32 head = nil, tail = nil, total = 0;
   };
+  static_assert(sizeof(level_entry) == level_bytes,
+                "classic_engine: level must be exactly 16 bytes");
+  static_assert(nil == detail::occupancy<levels_per_book>::none);
 
   [[nodiscard]] u32 own_level_index(u32 instrument, side book_side,
                                     u32 price) const noexcept {
@@ -476,7 +600,7 @@ class classic_engine {
       --free_count_;
       return idx;
     }
-    assert(fresh_ < node_capacity);
+    LOB_INVARIANT(fresh_ < node_capacity);
     return static_cast<u32>(fresh_++);
   }
   void free_order(u32 idx) noexcept {
@@ -569,7 +693,7 @@ class classic_engine {
   // NOLINTNEXTLINE(bugprone-exception-escape): a throwing fill is fatal by design
   u32 match(u32 book, u32 qty, u32 limit_ladder, Fill&& fill) noexcept {
     // clang-format on
-    assert(book < instrument_count_ * 2);
+    LOB_INVARIANT(book < instrument_count_ * 2);
     const side book_side = layout::side_of(book);
     const u32 book_base = layout::book_base(book);
     u32 remaining = qty;
@@ -622,15 +746,15 @@ class classic_engine {
                                          u32 price, u32 qty, owner_id owner,
                                          Fill&& fill, time_in_force tif,
                                          handle reuse) noexcept {
-    assert(instrument < instrument_count_);
-    assert(book_side == side::buy || book_side == side::sell);
-    assert(tif == time_in_force::rest ||
-           tif == time_in_force::immediate_or_cancel);
-    assert(price < levels_per_book);
-    assert(qty >= 1);
-    assert(tif == time_in_force::immediate_or_cancel ||
-           qty <= std::numeric_limits<u32>::max() -
-                      own_level_total(instrument, book_side, price));
+    LOB_INVARIANT(instrument < instrument_count_);
+    LOB_INVARIANT(book_side == side::buy || book_side == side::sell);
+    LOB_INVARIANT(tif == time_in_force::rest ||
+                  tif == time_in_force::immediate_or_cancel);
+    LOB_INVARIANT(price < levels_per_book);
+    LOB_INVARIANT(qty >= 1);
+    LOB_INVARIANT(tif == time_in_force::immediate_or_cancel ||
+                  qty <= std::numeric_limits<u32>::max() -
+                             own_level_total(instrument, book_side, price));
     const u32 own_book = layout::book_index(instrument, book_side);
     const side opp_side = opposite(book_side);
     const u32 opp_book = layout::book_index(instrument, opp_side);
@@ -672,7 +796,7 @@ class classic_engine {
           layout::level_index(own_book, own_ladder), remaining, owner, reuse);
       // After a fill, resting the remainder cannot fail: the trade freed an
       // order, and a ticket was checked above (or the order's own is reused).
-      assert(out.ok || filled == 0);
+      LOB_INVARIANT(out.ok || filled == 0);
       if (out.ok) {
         resting = out.order_handle;
       } else {
@@ -688,6 +812,134 @@ class classic_engine {
     }
     return result{resting, filled, remaining, rejected};
   }
+
+  // ------------------------------------------------------------ contracts
+  // What the contracts of the public operations measure; see the same block
+  // in rt16/engine.hpp. Used only inside LOB_CAPTURE, LOB_PRE and
+  // LOB_CONTRACT_CALL, so a release build never instantiates them.
+
+  [[nodiscard]] u32 contract_add_level(u32 instrument, side book_side,
+                                       u32 price) const noexcept {
+    return price >= levels_per_book
+               ? nil
+               : own_level_index(instrument, book_side, price);
+  }
+  [[nodiscard]] detail::book_state contract_state(
+      u32 level_index) const noexcept {
+    return detail::book_state{
+        total_lots_, tickets_.live_count(),
+        level_index == nil ? u64{0} : u64{levels_[level_index].total}};
+  }
+  [[nodiscard]] detail::order_info contract_order(
+      handle order_handle) const noexcept {
+    if (!tickets_.is_live(order_handle)) {
+      return detail::order_info{false, 0, nil, 0};
+    }
+    const order_type& order = orders_[tickets_.location(
+        ticket_table_type::ticket_of(order_handle))];
+    return detail::order_info{true, order.qty, order.level,
+                              layout::instrument_of(layout::book_of(order.level))};
+  }
+  [[nodiscard]] bool contract_amend_fits(const detail::order_info& order,
+                                         u32 new_price,
+                                         u32 new_qty) const noexcept {
+    if (!order.live || new_price >= levels_per_book) {
+      return true;
+    }
+    const u32 book = layout::book_of(order.level_index);
+    const side book_side = layout::side_of(book);
+    const u32 current_price =
+        layout::ladder_index(book_side, layout::ladder_of(order.level_index));
+    if (new_price == current_price && new_qty <= order.qty) {
+      return true;
+    }
+    const u32 target =
+        layout::level_index(book, layout::ladder_index(book_side, new_price));
+    const u64 others = levels_[target].total -
+                       (target == order.level_index ? u64{order.qty} : u64{0});
+    return new_qty <= std::numeric_limits<u32>::max() - others;
+  }
+  // Is the amend's new price the order's own level (a price inside the book)?
+  [[nodiscard]] bool contract_same_level(const detail::order_info& order,
+                                         u32 new_price) const noexcept {
+    if (!order.live || new_price >= levels_per_book) {
+      return false;
+    }
+    const u32 book = layout::book_of(order.level_index);
+    return layout::level_index(
+               book, layout::ladder_index(layout::side_of(book), new_price)) ==
+           order.level_index;
+  }
+  [[nodiscard]] bool contract_book_ok(u32 instrument) const noexcept {
+    u32 best[2] = {nil, nil};
+    for (const side book_side : {side::buy, side::sell}) {
+      const u32 book = layout::book_index(instrument, book_side);
+      const u32 remembered = occ_.best_level(book);
+      if (remembered != occ_.recomputed_best(book)) {
+        return false;
+      }
+      if (remembered != nil && levels_[remembered].head == nil) {
+        return false;
+      }
+      best[static_cast<u32>(book_side)] = remembered;
+    }
+    if (best[0] == nil || best[1] == nil) {
+      return true;
+    }
+    return layout::ladder_index(side::buy, layout::ladder_of(best[0])) <
+           layout::ladder_index(side::sell, layout::ladder_of(best[1]));
+  }
+  [[nodiscard]] bool contract_emptied_free(const detail::fill_tally& tally,
+                                           handle resting) const noexcept {
+    const u32 checked = tally.emptied < detail::fill_tally::remembered
+                            ? tally.emptied
+                            : static_cast<u32>(detail::fill_tally::remembered);
+    for (u32 index = 0; index < checked; ++index) {
+      const u32 ticket = tally.emptied_tickets[index];
+      const bool taken_again =
+          resting != handle{} && ticket_table_type::ticket_of(resting) == ticket;
+      if (!tickets_.is_free(ticket) && !taken_again) {
+        return false;
+      }
+    }
+    return true;
+  }
+#ifndef NDEBUG  // the postcondition checks exist only when contracts are on
+  void contract_check_add(u32 level_before, const detail::book_state& before,
+                          u32 qty, time_in_force tif, const result& outcome,
+                          const detail::fill_tally& tally,
+                          u32 instrument) const noexcept {
+    const bool resting_is_live =
+        outcome.resting != handle{} && tickets_.is_live(outcome.resting);
+    detail::check_add(before, contract_state(level_before), qty, tif, outcome,
+                      tally, resting_is_live,
+                      contract_emptied_free(tally, outcome.resting));
+    LOB_INVARIANT(contract_book_ok(instrument));
+  }
+  void contract_check_cancel(const detail::book_state& before,
+                             const detail::order_info& order, bool cancelled,
+                             handle order_handle) const noexcept {
+    detail::check_cancel(before, contract_state(order.level_index), order,
+                         cancelled, tickets_.is_live(order_handle));
+    if (order.live) {
+      LOB_INVARIANT(contract_book_ok(order.instrument));
+    }
+  }
+  void contract_check_amend(const detail::book_state& before,
+                            const detail::order_info& order,
+                            handle order_handle, u32 new_price, u32 new_qty,
+                            const result& outcome,
+                            const detail::fill_tally& tally) const noexcept {
+    detail::check_amend(before, contract_state(order.level_index), order,
+                        order_handle, new_qty, outcome, tally,
+                        tickets_.is_live(order_handle),
+                        contract_emptied_free(tally, handle{}),
+                        contract_same_level(order, new_price));
+    if (order.live) {
+      LOB_INVARIANT(contract_book_ok(order.instrument));
+    }
+  }
+#endif  // NDEBUG
 
   std::pmr::vector<order_type> orders_;  // the pool of orders
   ticket_table_type tickets_;  // ticket -> order's pool position + generation

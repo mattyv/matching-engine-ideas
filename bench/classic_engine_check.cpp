@@ -663,13 +663,13 @@ bool garbage_hints_stale(const char* name) {
 template <class E>
 bool bad_price_refused(const char* name) {
   constexpr u32 levels = 128;
-  E e(2);
+  E engine(2);
   u32 fills = 0;
-  auto count = [&](u32, u32, u32, u32, u32) { ++fills; };
-  auto nf = [](u32, u32, u32, u32, u32) {};
-  const auto sell = e.add(0, E::side::sell, 50, 3, 1, nf).resting;
-  const auto buy = e.add(0, E::side::buy, 40, 2, 2, nf).resting;
-  const u64 lots = e.resting_lots();
+  auto count_fill = [&](u32, u32, u32, u32, u32) { ++fills; };
+  auto no_fill = [](u32, u32, u32, u32, u32) {};
+  const auto sell = engine.add(0, E::side::sell, 50, 3, 1, no_fill).resting;
+  const auto buy = engine.add(0, E::side::buy, 40, 2, 2, no_fill).resting;
+  const u64 lots = engine.resting_lots();
   const u32 bad_prices[] = {levels,     levels + 1, 1000,       65536,
                             0x7FFFFFFFu, 0x80000000u, 0xFFFFFFF0u, 0xFFFFFFFEu,
                             0xFFFFFFFFu};
@@ -678,30 +678,30 @@ bool bad_price_refused(const char* name) {
     for (const auto side : {E::side::buy, E::side::sell}) {
       for (const auto tif : {E::time_in_force::rest,
                              E::time_in_force::immediate_or_cancel}) {
-        const auto r = e.add(0, side, price, 5, 9, count, tif);
-        ok &= r.rejected && r.filled == 0 && r.remaining == 5 &&
-              r.resting == typename E::handle{} && !r.stale;
+        const auto refusal = engine.add(0, side, price, 5, 9, count_fill, tif);
+        ok &= refusal.rejected && refusal.filled == 0 && refusal.remaining == 5 &&
+              refusal.resting == typename E::handle{} && !refusal.stale;
       }
     }
-    const auto a = e.amend(sell, price, 3, count);
-    ok &= a.rejected && a.filled == 0 && a.remaining == 3 && !a.stale &&
-          a.resting == sell;
-    const auto b = e.amend(buy, price, 1, count);  // a smaller size too
-    ok &= b.rejected && b.filled == 0 && !b.stale && b.resting == buy;
+    const auto amended_sell = engine.amend(sell, price, 3, count_fill);
+    ok &= amended_sell.rejected && amended_sell.filled == 0 && amended_sell.remaining == 3 && !amended_sell.stale &&
+          amended_sell.resting == sell;
+    const auto amended_buy = engine.amend(buy, price, 1, count_fill);  // a smaller size too
+    ok &= amended_buy.rejected && amended_buy.filled == 0 && !amended_buy.stale && amended_buy.resting == buy;
   }
-  ok &= fills == 0 && e.resting_lots() == lots &&
-        e.level_total(0, E::side::sell, 50) == 3 &&
-        e.level_total(0, E::side::buy, 40) == 2;
+  ok &= fills == 0 && engine.resting_lots() == lots &&
+        engine.level_total(0, E::side::sell, 50) == 3 &&
+        engine.level_total(0, E::side::buy, 40) == 2;
   // The last price inside the book still works, and the orders can still be
   // amended and cancelled: their handles are live.
-  const auto edge = e.add(0, E::side::sell, levels - 1, 1, 3, nf);
+  const auto edge = engine.add(0, E::side::sell, levels - 1, 1, 3, no_fill);
   ok &= !edge.rejected && edge.resting != typename E::handle{};
-  ok &= e.cancel(edge.resting);
-  const auto same = e.amend(sell, 50, 3, nf);
+  ok &= engine.cancel(edge.resting);
+  const auto same = engine.amend(sell, 50, 3, no_fill);
   ok &= !same.rejected && same.resting == sell;
   // A request block mixing bad and good requests, in order.
   std::vector<lob::request> blk(5);
-  for (auto& r : blk) r = lob::request{};
+  for (auto& slot : blk) slot = lob::request{};
   blk[0].type = 0; blk[0].instrument = 0; blk[0].side = 1;  // add, bad price
   blk[0].price = 0xFFFFFFFFu; blk[0].qty = 4; blk[0].owner = 7;
   blk[1].type = 2; blk[1].handle = sell.value(); blk[1].price = levels;  // amend
@@ -714,17 +714,17 @@ bool bad_price_refused(const char* name) {
   blk[4].side = 1;  // cancel: the amend above must have left it live
   std::array<bool, 5> rejected{};
   std::array<bool, 5> stale{};
-  e.process(blk, nf, [&](std::size_t index, const typename E::result& x) {
-    rejected[index] = x.rejected;
-    stale[index] = x.stale;
+  engine.process(blk, no_fill, [&](std::size_t index, const typename E::result& outcome) {
+    rejected[index] = outcome.rejected;
+    stale[index] = outcome.stale;
   });
   ok &= rejected[0] && rejected[1] && !rejected[2] && rejected[3] &&
         !rejected[4] && !stale[1] && !stale[3] && !stale[4];
-  ok &= e.level_total(0, E::side::sell, 60) == 4 &&
-        e.level_total(0, E::side::sell, 50) == 0 &&
-        e.level_total(0, E::side::buy, 40) == 2;
+  ok &= engine.level_total(0, E::side::sell, 60) == 4 &&
+        engine.level_total(0, E::side::sell, 50) == 0 &&
+        engine.level_total(0, E::side::buy, 40) == 2;
   // A stale handle with a bad price is stale, not rejected.
-  const auto late = e.amend(sell, 0xFFFFFFFFu, 1, nf);
+  const auto late = engine.amend(sell, 0xFFFFFFFFu, 1, no_fill);
   ok &= late.stale && !late.rejected;
   std::printf("%-26s %s\n", name, ok ? "OK" : "FAILED");
   return ok;
