@@ -56,10 +56,21 @@ pattern in the table. Cause not found; see below.
 GCC 16 and by GCC 16.2, 5 passes, order alternated (`stalls_summary.txt`). Stalled at 10M/s: 9 of 60
 and 13 of 60. At 1M/s in bursts of 1000: 12 of 20 and 10 of 20. Both engines stall.
 
-### The code: no sign that it is the cause
+### The code: not settled
 
-`stalls_old_new/`: the 10 Dec code (2d7f4c0) against this one, both with the GCC 16 build of Aeron, 5
-passes, at 10M/s only. Runs with a maximum above 150 us: 1 of 60 with the old code, 2 of 60 with
-the new. The stalls had nearly gone, minutes after the test above. Either the 1M/s runs, left out here,
-set them up, or something else on the machine had stopped. A run that separates the two was still going
-when this was written.
+The 10 Dec code (2d7f4c0) against this one, both with the GCC 16 build of Aeron, order alternated.
+Runs at 10M/s with a maximum above 150 us:
+
+| Test | 10 Dec code | This code | This code, 10M/s only |
+|---|---|---|---|
+| 22:46-22:55, 5 passes, 10M/s only (`stalls_old_new/`) | 1 of 60 | - | 2 of 60 |
+| 22:55-23:14, 4 passes, 1M/s then 10M/s (`stalls_with_1M/`) | 2 of 48 | 5 of 48 | 11 of 48 |
+
+- Running 1M/s first does not set the stalls up: the runs without it stalled most.
+- This code stalled more often, 18 of 156 against 3 of 108 in all, but the 10 Dec code stalls too. With
+  the same load on both sides it is 7 of 108 against 3 of 108, which could be chance.
+- The rate moves a lot with time: 2 of 60, then 11 of 48, for the same program and load. So something
+  outside the program matters, whether or not the code does as well.
+
+Next: record what the matcher, producer and Aeron cores are doing when a stall happens (kernel scheduler
+and interrupt events), instead of comparing more counts.
