@@ -1,0 +1,14 @@
+tsc 1.996 GHz, 10000 orders per book, 2000000 timed messages, amend=0.2
+
+books=500 live=5000000 mix=large  (timed adds 804141, cancels 715460, matches 80017, amends 400382; 26000000 warm-up msgs)
+  rt16blk       thr ns/msg min   39.1 med   40.7 max   42.2 | lat mean  128.8  p50 add    30 cxl   170 match    70 | p99 add   190 cxl   491 match   461 | mean add  44.2 cxl 182.7 match 104.7 |   468924 slots    90.0 MB OK
+                amend p50   190 p99   571 mean 207.1
+
+books=500 live=5000000 mix=mixed  (timed adds 851434, cancels 668077, matches 80417, amends 400072; 26000000 warm-up msgs)
+  rt16blk       thr ns/msg min   47.9 med   55.1 max   58.2 | lat mean  116.7  p50 add    30 cxl   150 match    60 | p99 add   180 cxl   471 match  1082 | mean add  41.8 cxl 170.0 match 116.4 |   468244 slots    89.9 MB OK
+                amend p50   160 p99   511 mean 187.3
+
+noise cpu  n=12  min 1.194  med 1.250  max 1.471 ns/op  (max/min 1.23x)
+noise mem  n=12  min 87.044  med 95.161  max 122.084 ns/op  (max/min 1.40x)
+steal ticks during run: 0
+AnonHugePages:    165888 kB (at exit)

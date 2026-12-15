@@ -1,0 +1,161 @@
+timing_attacks v2: seed=5 orders=3000000 trials=2000 distance_trials=400 merge_blocks=60
+[verify B2] orders moved in folds: case=64 control=0
+[rt16] populating 3000000 background orders + spread fodder...
+[rt16] populated; free_nodes=842238 resting_lots=6144300422
+
+[rt16 / A/A check] must show ~0 delta or the harness is biased
+  case    n=2000 mean=127.2 median=140.3 p99=300.6 max=3035.7 sd=89.5 ns
+  control n=2000 mean=127.4 median=140.3 p99=300.6 max=1092.0 sd=67.4 ns
+  delta mean=-0.25  delta median=0.00 ns
+  probes to distinguish means: no-jitter=1632061.9  +100ns=4234516.3  +1us=261877500.6
+
+[rt16 / A1 PUBLIC-ADD(+ctrl) warming, distance=0] POSITIVE CONTROL: a public add must show a delta, else the method is blind
+  case    n=2000 mean=28.9 median=30.1 p99=40.1 max=50.1 sd=4.8 ns
+  control n=2000 mean=74.8 median=40.1 p99=260.5 max=320.6 sd=55.6 ns
+  delta mean=-45.85  delta median=-10.02 ns
+  probes to distinguish means: no-jitter=11.6  +100ns=86.2  +1us=7470.1
+
+[rt16 / A1 missed-IOC warming, distance=0] no-trace IOC warms level+tail-node+id-row via look-ahead; probe reads them
+  case    n=2000 mean=29.5 median=30.1 p99=40.1 max=50.1 sd=4.2 ns
+  control n=2000 mean=53.0 median=40.1 p99=180.3 max=300.6 sd=38.1 ns
+  delta mean=-23.50  delta median=-10.02 ns
+  probes to distinguish means: no-jitter=20.9  +100ns=304.8  +1us=28416.0
+
+[rt16 / A1 missed-IOC warming, distance=64] no-trace IOC warms level+tail-node+id-row via look-ahead; probe reads them
+  case    n=400 mean=44.0 median=30.1 p99=150.3 max=240.5 sd=30.2 ns
+  control n=400 mean=51.2 median=40.1 p99=160.3 max=280.5 sd=32.0 ns
+  delta mean=-7.21  delta median=-10.02 ns
+  probes to distinguish means: no-jitter=291.7  +100ns=3305.1  +1us=301627.2
+
+[rt16 / A1 missed-IOC warming, distance=1000] no-trace IOC warms level+tail-node+id-row via look-ahead; probe reads them
+  case    n=400 mean=36.5 median=40.1 p99=90.2 max=100.2 sd=9.7 ns
+  control n=400 mean=40.5 median=40.1 p99=60.1 max=90.2 sd=7.9 ns
+  delta mean=-3.93  delta median=0.00 ns
+  probes to distinguish means: no-jitter=79.7  +100ns=10219.6  +1us=1014075.0
+
+[rt16 / A1 missed-IOC warming, distance=10000] no-trace IOC warms level+tail-node+id-row via look-ahead; probe reads them
+  case    n=400 mean=45.7 median=40.1 p99=100.2 max=250.5 sd=17.0 ns
+  control n=400 mean=46.5 median=40.1 p99=120.2 max=180.3 sd=14.5 ns
+  delta mean=-0.85  delta median=0.00 ns
+  probes to distinguish means: no-jitter=5390.7  +100ns=221601.5  +1us=21626473.6
+
+[rt16 / A1 missed-IOC warming, distance=30000] no-trace IOC warms level+tail-node+id-row via look-ahead; probe reads them
+  case    n=400 mean=43.9 median=40.1 p99=60.1 max=80.2 sd=6.9 ns
+  control n=400 mean=45.3 median=40.1 p99=60.1 max=110.2 sd=8.2 ns
+  delta mean=-1.43  delta median=0.00 ns
+  probes to distinguish means: no-jitter=441.5  +100ns=77369.7  +1us=7693261.4
+
+[rt16 / B2 merge tax (warm neighbour)] ~39 attacker msgs per armed slot; 19200 total; sustaining is throttle-bound
+  case    n=480 mean=44.0 median=40.1 p99=50.1 max=140.3 sd=6.6 ns
+  control n=480 mean=33.2 median=30.1 p99=40.1 max=290.5 sd=12.6 ns
+  delta mean=10.83  delta median=10.02 ns
+  probes to distinguish means: no-jitter=13.5  +100ns=1349.7  +1us=133630.9
+
+[rt16 / B2 merge tax (cold neighbour)] ~39 attacker msgs per armed slot; 19200 total; sustaining is throttle-bound
+  case    n=480 mean=431.4 median=400.8 p99=811.5 max=2594.9 sd=144.2 ns
+  control n=480 mean=53.0 median=30.1 p99=310.6 max=420.8 sd=62.3 ns
+  delta mean=378.42  delta median=370.70 ns
+  probes to distinguish means: no-jitter=1.4  +100ns=2.4  +1us=110.8
+
+[rt16 / B3 free-list scatter, depth=10000] spread tickets span the 32MB table; depth<=live-order limit; 3 logins for 30k
+  case    n=20000 mean=32.1 median=30.1 p99=150.3 max=1222.3 sd=25.9 ns
+  control n=20000 mean=28.3 median=30.1 p99=30.1 max=3105.8 sd=23.5 ns
+  delta mean=3.82  delta median=0.00 ns
+  probes to distinguish means: no-jitter=659.2  +100ns=11412.0  +1us=1075943.8
+
+[rt16 / B3 free-list scatter, depth=30000] spread tickets span the 32MB table; depth<=live-order limit; 3 logins for 30k
+  case    n=30000 mean=32.9 median=30.1 p99=130.2 max=4899.2 sd=37.3 ns
+  control n=30000 mean=30.8 median=30.1 p99=130.2 max=2665.0 sd=24.3 ns
+  delta mean=2.14  delta median=0.00 ns
+  probes to distinguish means: no-jitter=3395.3  +100ns=37730.1  +1us=3436867.9
+
+[rt16 / B4 sweep collateral cache eviction] 100 ordinary requests on a warm rival book, after a legal 4095 sweep vs harmless
+  case    n=2000 mean=28.8 median=30.1 p99=40.1 max=50.1 sd=3.8 ns
+  control n=2000 mean=29.3 median=30.1 p99=40.1 max=210.4 sd=7.2 ns
+  delta mean=-0.52  delta median=0.00 ns
+  probes to distinguish means: no-jitter=1919.9  +100ns=579628.2  +1us=57772750.0
+
+[rt16 / B1] single-request stall = the wait of the request behind it
+  size    self warm med/max      self cold med/max      baseline cold med/max   (legal<=4095)
+    100         110/120              2194/3086             2324/4759     
+   1000         822/932              3527/4018             3577/4218     
+   4095        3617/3777             6041/6452             5901/8616     
+  10000*       8436/9017            13455/16902           13606/13916    
+  30000*      78898/130645         325020/353092         328105/364644   
+  three-login legal block (3x4095 = 12285 fills, cold): median=45616 max=53651 ns
+  (* = illegal under the 4,095 quantity limit, shown for comparison only)
+[classic] populating 3000000 background orders + spread fodder...
+[classic] populated; free_nodes=1164304 resting_lots=6144300422
+[classic] B2 skipped: classic has no deferred merge
+
+[classic / A/A check] must show ~0 delta or the harness is biased
+  case    n=2000 mean=130.1 median=140.3 p99=280.5 max=841.6 sd=51.0 ns
+  control n=2000 mean=129.6 median=140.3 p99=280.5 max=1132.1 sd=52.8 ns
+  delta mean=0.48  delta median=0.00 ns
+  probes to distinguish means: no-jitter=186636.9  +100ns=878990.6  +1us=69422004.6
+
+[classic / A1 PUBLIC-ADD(+ctrl) warming, distance=0] POSITIVE CONTROL: a public add must show a delta, else the method is blind
+  case    n=2000 mean=26.5 median=30.1 p99=30.1 max=40.1 sd=4.9 ns
+  control n=2000 mean=65.7 median=40.1 p99=220.4 max=350.7 sd=52.6 ns
+  delta mean=-39.18  delta median=-10.02 ns
+  probes to distinguish means: no-jitter=14.2  +100ns=116.4  +1us=10229.5
+
+[classic / A1 missed-IOC warming, distance=0] no-trace IOC warms level+tail-node+id-row via look-ahead; probe reads them
+  case    n=2000 mean=27.7 median=30.1 p99=30.1 max=40.1 sd=4.4 ns
+  control n=2000 mean=46.1 median=40.1 p99=190.4 max=340.6 sd=34.9 ns
+  delta mean=-18.44  delta median=-10.02 ns
+  probes to distinguish means: no-jitter=28.5  +100ns=489.7  +1us=46143.7
+
+[classic / A1 missed-IOC warming, distance=64] no-trace IOC warms level+tail-node+id-row via look-ahead; probe reads them
+  case    n=400 mean=63.1 median=30.1 p99=220.4 max=260.5 sd=47.0 ns
+  control n=400 mean=66.6 median=40.1 p99=210.4 max=300.6 sd=42.7 ns
+  delta mean=-3.51  delta median=-10.02 ns
+  probes to distinguish means: no-jitter=2569.8  +100ns=15321.8  +1us=1277772.2
+
+[classic / A1 missed-IOC warming, distance=1000] no-trace IOC warms level+tail-node+id-row via look-ahead; probe reads them
+  case    n=400 mean=32.3 median=30.1 p99=40.1 max=60.1 sd=4.8 ns
+  control n=400 mean=36.4 median=40.1 p99=50.1 max=50.1 sd=5.8 ns
+  delta mean=-4.08  delta median=-10.02 ns
+  probes to distinguish means: no-jitter=26.6  +100ns=9433.8  +1us=940745.8
+
+[classic / A1 missed-IOC warming, distance=10000] no-trace IOC warms level+tail-node+id-row via look-ahead; probe reads them
+  case    n=400 mean=38.8 median=40.1 p99=60.1 max=100.2 sd=8.4 ns
+  control n=400 mean=41.1 median=40.1 p99=60.1 max=60.1 sd=8.2 ns
+  delta mean=-2.28  delta median=0.00 ns
+  probes to distinguish means: no-jitter=206.7  +100ns=30389.0  +1us=3018437.3
+
+[classic / A1 missed-IOC warming, distance=30000] no-trace IOC warms level+tail-node+id-row via look-ahead; probe reads them
+  case    n=400 mean=41.7 median=40.1 p99=60.1 max=60.1 sd=7.3 ns
+  control n=400 mean=41.4 median=40.1 p99=60.1 max=60.1 sd=6.3 ns
+  delta mean=0.38  delta median=0.00 ns
+  probes to distinguish means: no-jitter=5136.5  +100ns=1115979.5  +1us=111089437.6
+
+[classic / B3 free-list scatter, depth=10000] spread tickets span the 32MB table; depth<=live-order limit; 3 logins for 30k
+  case    n=20000 mean=27.7 median=30.1 p99=30.1 max=2524.7 sd=20.7 ns
+  control n=20000 mean=27.3 median=30.1 p99=30.1 max=701.3 sd=7.9 ns
+  delta mean=0.39  delta median=0.00 ns
+  probes to distinguish means: no-jitter=25206.0  +100ns=1057530.0  +1us=103257605.0
+
+[classic / B3 free-list scatter, depth=30000] spread tickets span the 32MB table; depth<=live-order limit; 3 logins for 30k
+  case    n=30000 mean=26.9 median=30.1 p99=30.1 max=3266.1 sd=21.2 ns
+  control n=30000 mean=47.8 median=30.1 p99=250.5 max=971.8 sd=52.4 ns
+  delta mean=-20.87  delta median=0.00 ns
+  probes to distinguish means: no-jitter=57.6  +100ns=417.6  +1us=36065.0
+
+[classic / B4 sweep collateral cache eviction] 100 ordinary requests on a warm rival book, after a legal 4095 sweep vs harmless
+  case    n=2000 mean=27.4 median=30.1 p99=30.1 max=50.1 sd=4.5 ns
+  control n=2000 mean=28.3 median=30.1 p99=60.1 max=160.3 sd=8.4 ns
+  delta mean=-0.87  delta median=0.00 ns
+  probes to distinguish means: no-jitter=949.9  +100ns=209727.0  +1us=20878666.9
+
+[classic / B1] single-request stall = the wait of the request behind it
+  size    self warm med/max      self cold med/max      baseline cold med/max   (legal<=4095)
+    100         160/180              2535/2865             2585/4789     
+   1000        2064/2605            12784/16311           12614/24937    
+   4095        8266/8917            48441/58339           46748/52098    
+  10000*      32932/64090          111499/259477         108243/196028   
+  30000*     110046/602300         305844/923683         252684/632907   
+  three-login legal block (3x4095 = 12285 fills, cold): median=231134 max=991269 ns
+  (* = illegal under the 4,095 quantity limit, shown for comparison only)
+
+CSV written to /tmp/claude-1000/s/036148300217/scratchpad/security_review/poc/attack_5.csv
