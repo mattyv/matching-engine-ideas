@@ -1,4 +1,5 @@
 #!/bin/bash
+# Copyright (c) 2026 Matt Varendorff. All rights reserved.
 # The market-data replay run set: real ES order flow through rt16blk, classicblk
 # and the no-book floor, at several speeds, in three parts of the day. Usage:
 #
@@ -51,6 +52,7 @@ TRIM=${TRIM:-0}
 
 cd "$REPO" || exit 1
 . scripts/toolchain.sh || exit 1  # the compilers (toolchain.mk)
+. scripts/power_state.sh  # power_state: profile, mains, boost and clock, logged around each timed run
 REAL_BIN=build/replay_bench
 
 # name day from to
@@ -87,6 +89,17 @@ FAILED_RUNS=0
 log_line() {
   if [ "$DRY_RUN" = 1 ]; then echo "LOG: $*"; else echo "$*" >> "$OUT_DIR/run.log"; fi
 }
+# The power state around every timed run (scripts/power_state.sh): the line goes in
+# run.log, before the run starts and after it ends, never during it. Usage:
+# log_power LABEL CPU (the CPU the timed code runs on).
+log_power() {
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "DRY: power_state $1 $2 >> run.log"
+  else
+    power_state "$1" "$2" >> "$OUT_DIR/run.log"
+  fi
+}
+
 # Every harness exit code goes in run.log; a non-zero one marks the run FAILED.
 log_exit_code() {
   local code=$1 name=$2
@@ -237,9 +250,11 @@ for pass in $(seq 1 $PASSES); do
       [ "$gap" = "-" ] || gap_arg=(max_gap=$gap)
       for variant in $order; do
         stem="$OUT_DIR/P${pass}_${window_name}_${speed_name}_${variant}"
+        log_power "before $(basename "$stem")" 2
         run_to "$stem.txt" \
           taskset -c 2 "$BIN" "$DATA_DIR/es_$day" variants=$variant from=$from_time to=$to_time \
           speed=$speed "${gap_arg[@]}" hist=1 csv="$stem.csv" $REPLAY_EXTRA
+        log_power "after $(basename "$stem")" 2
       done
     done
   done

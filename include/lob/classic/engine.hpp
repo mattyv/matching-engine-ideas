@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Matt Varendorff. All rights reserved.
+//
 // lob/classic/engine.hpp -- classic_engine: the baseline order book. It is the
 // textbook layout (a ladder of price levels, and at each price a linked list
 // of orders) given exactly the same contract as rt16_engine, so that

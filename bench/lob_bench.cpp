@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Matt Varendorff. All rights reserved.
+//
 // lob_bench.cpp - harness for the header engines (include/lob/*.hpp).
 // Generates a seeded workload over many books, checks every variant's fills and
 // resting lots against a reference model (OK / MISMATCH), then measures
@@ -13,6 +15,9 @@
 //   rt16blk     lob::rt16_engine, driven through process() in blocks (default)
 //   classicblk  lob::classic_engine, driven the same way          (default)
 //   rt16hdr     lob::rt16_engine, one add/cancel/amend call per message
+//   rt32blk     lob::rt32_engine (32-bit running totals, 8 orders to a node, no wide
+//               nodes), driven like rt16blk. An experiment, not in the default list:
+//               only=rt32blk or only=rt16blk,rt32blk,classicblk
 //   noop        the harness floor: no book at all (default under load=)
 //   noopblk     the same floor for the block variants: the block loop, no book
 //
@@ -21,8 +26,11 @@
 //   churn=X warm-up churn as a multiple of the default (2.0; raise it to age
 //   every book), amend=F fraction of steps that amend an order (0),
 //   wide=F fraction of adds and of match sizes drawn from 65536-262143 lots
+//   widerest=0 with wide=F: only the match sizes (IOC) are drawn that big, never
+//         a resting add (the default under -DLOB_RT16_NO_WIDE_ORDERS)
 //   instead of the size mix (0): orders too big for 16-bit running totals,
-//   which rt16 holds in a node of their own. wide=0 draws nothing extra.
+//   which rt16 holds in a node of their own (rt32 shares nodes). wide=0 draws
+//   nothing extra.
 //   blk=N cap on a process() block (64),
 //   stats=1 turns on the rt16 engine's counters (Policy::collect_stats) and
 //   prints them with a census of the books after each workload's header line,
@@ -218,6 +226,16 @@ struct Cfg {
   u64 seed;
   double amend = 0;  // amend=F: fraction of warm-up and timed steps that amend
   double wide = 0;   // wide=F: fraction of adds and matches sized 65536-262143
+  // Whether wide= also applies to resting adds. False: only matches (immediate-or-
+  // cancel) are drawn that big, which an engine that takes no wide resting orders
+  // (policy allow_wide_orders = false) accepts. widerest=0 on the command line, and
+  // the default when built with -DLOB_RT16_NO_WIDE_ORDERS.
+  bool wideRest =
+#ifdef LOB_RT16_NO_WIDE_ORDERS
+      false;
+#else
+      true;
+#endif
 };
 
 static u32 draw_qty(Rng& r, int mix) {
@@ -304,7 +322,7 @@ static Workload generate(const Cfg& c) {
     u32 price = (u32)(P * u * u);
     if (price >= P) price = P - 1;
     u32 g = book * P + price, qty = draw_qty(r, c.mix), e = (u32)o.size();
-    if (c.wide > 0 && r.uni() < c.wide) qty = draw_wide(r);
+    if (c.wide > 0 && c.wideRest && r.uni() < c.wide) qty = draw_wide(r);
     o.push_back({g, qty, true, nextSeq});
     q[g].push_back({e, nextSeq++});
     tot[g] += qty;
@@ -991,9 +1009,24 @@ static const u32 CHASE_N = 1u << 23;
 struct RT16HdrPolicy : lob::rt16_default_policy {
   static constexpr std::size_t node_capacity = 10'100'000;
   static constexpr std::size_t max_live_orders = 5'100'000;
+#ifdef LOB_RT16_NO_WIDE_ORDERS
+  // Build with -DLOB_RT16_NO_WIDE_ORDERS to time rt16 with wide nodes compiled out.
+  // Orders that rest must then be at most 65,535 lots (the generator keeps to it).
+  static constexpr bool allow_wide_orders = false;
+#endif
 };
 // The same, with the engine's counters on (stats=1).
 struct RT16HdrStatsPolicy : RT16HdrPolicy {
+  static constexpr bool collect_stats = true;
+};
+// The same pools with 32-bit running totals (rt32blk). A node holds 8 orders, so
+// the same node_capacity serves the same live orders (every node holds at least
+// one).
+struct RT32HdrPolicy : lob::rt32_default_policy {
+  static constexpr std::size_t node_capacity = RT16HdrPolicy::node_capacity;
+  static constexpr std::size_t max_live_orders = RT16HdrPolicy::max_live_orders;
+};
+struct RT32HdrStatsPolicy : RT32HdrPolicy {
   static constexpr bool collect_stats = true;
 };
 // classic_engine's node_capacity counts 32-byte orders.
@@ -1044,7 +1077,9 @@ struct RT16HdrBase {
   using Book = lob::rt16_engine<Policy>;
   using Handle = typename Book::handle;
   static constexpr bool COUNTS_STATS = Policy::collect_stats;
-  static const char* name() { return "rt16hdr"; }
+  static const char* name() {
+    return Policy::total_bits == 32 ? "rt32hdr" : "rt16hdr";
+  }
   Book b;
   u64 cks = 0;
   // capacity is the harness's generic per-phase sizing hint (2 * liveTarget
@@ -1106,7 +1141,9 @@ struct RT16BlkBase : RT16HdrBase<Policy> {
   using Book = typename Base::Book;
   using Base::b;
   using Base::cks;
-  static const char* name() { return "rt16blk"; }
+  static const char* name() {
+    return Policy::total_bits == 32 ? "rt32blk" : "rt16blk";
+  }
   static constexpr bool BLOCK = true;
   std::vector<lob::request> reqs;  // reqs[k] is timed message timedFrom + k
   // h[i] is message i's recorded handle, hb[i] its book (the look-ahead hint).
@@ -1133,6 +1170,9 @@ using RT16BlkT = RT16BlkBase<RT16HdrPolicy>;
 // stats=1 swaps these in for the two above.
 using RT16HdrStatsT = RT16HdrBase<RT16HdrStatsPolicy>;
 using RT16BlkStatsT = RT16BlkBase<RT16HdrStatsPolicy>;
+// rt32blk, and with the counters on.
+using RT32BlkT = RT16BlkBase<RT32HdrPolicy>;
+using RT32BlkStatsT = RT16BlkBase<RT32HdrStatsPolicy>;
 
 // noopblk: the floor for the block variants. It runs the same block loop as
 // rt16blk and classicblk (requests built before the clock, taken a block at a
@@ -1308,6 +1348,8 @@ int main(int argc, char** argv) {
   const char* csvName = "results.csv";
   std::string only;
   double churn = 2.0, amendFrac = 0, wideFrac = 0;
+  Cfg defaults{};
+  bool wideRest = defaults.wideRest;
   u64 seedOff = 0;  // seed=N: a different workload draw; 0 = the historical one
   std::vector<double> loadRates;
   std::vector<u32> burstSizes{1};
@@ -1353,6 +1395,8 @@ int main(int argc, char** argv) {
       amendFrac = atof(a.c_str() + 6);
     else if (a.rfind("wide=", 0) == 0)
       wideFrac = atof(a.c_str() + 5);
+    else if (a.rfind("widerest=", 0) == 0)
+      wideRest = atoi(a.c_str() + 9) != 0;
     else if (a.rfind("seed=", 0) == 0)
       seedOff = strtoull(a.c_str() + 5, nullptr, 10);
     else if (a.rfind("stats=", 0) == 0)
@@ -1435,7 +1479,7 @@ int main(int argc, char** argv) {
     // mixi at 0.
     for (int mixi = 2; mixi < 4; ++mixi) {
       Cfg c{nb, perBook, mixi, 0.5, timed, churn, 99 + nb * 7 + mixi + seedOff * 1000,
-            amendFrac, wideFrac};
+            amendFrac, wideFrac, wideRest};
       Workload w = generate(c);
       Variant v[MAXV];
       int NV = 0;
@@ -1454,6 +1498,10 @@ int main(int argc, char** argv) {
       if (want("rt16blk", true)) {
         if (g_stats) bind<RT16BlkStatsT>(v[NV++]);
         else bind<RT16BlkT>(v[NV++]);
+      }
+      if (want("rt32blk", false)) {
+        if (g_stats) bind<RT32BlkStatsT>(v[NV++]);
+        else bind<RT32BlkT>(v[NV++]);
       }
       if (want("classicblk", true)) bind<ClassicBlkT>(v[NV++]);
       if (NV == 0) {

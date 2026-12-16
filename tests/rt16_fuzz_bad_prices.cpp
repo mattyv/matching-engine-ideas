@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Matt Varendorff. All rights reserved.
+//
 // tests/rt16_fuzz_bad_prices.cpp - prices outside the book (fuzzed and directed), and the policy limits.
 // Part of the rt16 engine fuzz test; shared models and helpers are in
 // rt16_fuzz_common.hpp (which also refuses to build with NDEBUG).

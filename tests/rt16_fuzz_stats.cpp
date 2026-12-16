@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Matt Varendorff. All rights reserved.
+//
 // tests/rt16_fuzz_stats.cpp - directed tests of the counters and of the census, with exact expected values.
 // Part of the rt16 engine fuzz test; shared models and helpers are in
 // rt16_fuzz_common.hpp (which also refuses to build with NDEBUG).

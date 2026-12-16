@@ -1,4 +1,7 @@
-// Differential test: lob::classic_engine against lob::rt16_engine.
+// Copyright (c) 2026 Matt Varendorff. All rights reserved.
+//
+// Differential test: lob::classic_engine against lob::rt16_engine, with 16-bit
+// running totals (rt16) and with 32-bit ones (rt32, lob::rt32_engine).
 //
 // Identical random two-sided request streams go through both engines and
 // every observable must be identical: each fill (ticket, owner, qty, price,
@@ -81,6 +84,15 @@ struct Config {
   bool pool_limited;  // classic limit is node_capacity (else the tickets)
   u32 big_qty_pct;    // percent of adds with a large size (rt16 wide nodes)
   u32 price_span;     // adds use prices in [mid - span, mid + span]
+  // Percent of adds with a huge size, 2^28 to 2^30 lots, so that a level's
+  // total passes 2^31 and reaches the limit of 0xFFFFFFFF (see
+  // keep_level_total_in_range()).
+  u32 huge_qty_pct = 0;
+  // For policies with allow_wide_orders off: orders that rest (a resting add,
+  // an amend) are cut down to 65,535 lots, the most a node's total holds, while
+  // immediate-or-cancel orders keep their size, however big. Both engines see
+  // the same, cut, requests.
+  bool resting_fits_node = false;
 };
 
 template <class Policy>
@@ -88,9 +100,12 @@ struct EngineOf;
 
 // Policies are built from the config's compile-time knobs.
 template <u32 LPB, std::size_t LIVE, std::size_t CLASSIC_POOL,
-          std::size_t CLASSIC_TICKETS, u32 GenBits, u32 LaT, u32 LaN, u32 Delay>
+          std::size_t CLASSIC_TICKETS, u32 GenBits, u32 LaT, u32 LaN, u32 Delay,
+          u32 TotalBits = 16, bool AllowWide = true>
 struct Pol {
   struct rt : lob::rt16_default_policy {
+    static constexpr u32 total_bits = TotalBits;
+    static constexpr bool allow_wide_orders = AllowWide;
     static constexpr u32 generation_bits = GenBits;
     static constexpr u32 levels_per_book = LPB;
     static constexpr u32 merge_delay = Delay;
@@ -137,10 +152,12 @@ struct Runner {
   bool gen_used = false;  // process() mode drives the generator engine
   u64 op_count = 0;
   u64 target_id = 0;  // the order gen_op() chose to cancel or amend
+  bool amend_target_live = false;  // gen_op() chose an amend of a live order
   // coverage counters
   u64 n_add = 0, n_ioc = 0, n_cancel = 0, n_amend_in = 0, n_amend_re = 0,
       n_amend_same = 0, n_cross = 0, n_partial_rest = 0, n_fills = 0,
       n_reject = 0, n_amend_reject = 0, n_big = 0, n_stale = 0, n_bad_price = 0;
+  u64 top_level_total = 0;  // the most lots seen at one price level
 
   Runner(const Config& c, u64 seed)
       : cfg(c), rng(seed), rt(c.instruments), gen(c.instruments),
@@ -236,6 +253,10 @@ struct Runner {
       ++n_big;
       return 60000 + rnd(80000);  // crosses u16 range: wide nodes in rt16
     }
+    if (rnd(100) < cfg.huge_qty_pct) {
+      ++n_big;
+      return 0x10000000U + rnd(0x30000000U);
+    }
     const u32 k = rnd(10);
     return k < 6 ? 1 + rnd(6) : (k < 9 ? 1 + rnd(40) : 1 + rnd(400));
   }
@@ -252,8 +273,63 @@ struct Runner {
   u32 cancel_pct() const { return (op_count / 2000) % 2 == 0 ? 4 : 30; }
   u32 amend_pct() const { return (op_count / 2000) % 2 == 0 ? 4 : 20; }
 
+  // The engines' precondition on a level's lots: the total at one price, with
+  // an order that rests there, fits in 32 bits. The huge sizes would break it,
+  // so an order that would not fit is cut down to what does, which makes some
+  // levels reach exactly 0xFFFFFFFF; one that has no room at all is made
+  // immediate-or-cancel (an add) or left as it is (an amend).
+  void keep_level_total_in_range(lob::request& request) {
+    if (cfg.huge_qty_pct == 0 || request.price >= LPB) return;
+    const RT& view = gen_used ? gen : rt;
+    const auto type = static_cast<lob::request_type>(request.type);
+    if (type == lob::request_type::add) {
+      const u64 room = u64{0xFFFFFFFFU} -
+          view.level_total(request.instrument, static_cast<typename RT::side>(request.side), request.price);
+      if (request.qty > room) {
+        if (room == 0) {
+          request.tif = 1;
+        } else {
+          request.qty = static_cast<u32>(room);
+        }
+      }
+    } else if (type == lob::request_type::amend && amend_target_live) {
+      const Live& resting = live.at(target_id);
+      u64 others =
+          view.level_total(resting.inst, static_cast<typename RT::side>(resting.side), request.price);
+      if (request.price == resting.price) others -= resting.qty;
+      const u64 room = u64{0xFFFFFFFFU} - others;
+      if (request.qty > room) {
+        if (room == 0) {
+          request.price = resting.price;
+          request.qty = resting.qty;
+        } else {
+          request.qty = static_cast<u32>(room);
+        }
+      }
+    }
+  }
+
+  // With resting_fits_node: no order that may rest is above 65,535 lots (an add
+  // that rests, any amend), which is the precondition of an engine without
+  // wide orders. An immediate-or-cancel add is left alone.
+  static void cut_resting_to_node_total(lob::request& request) {
+    constexpr u32 largest_total = 65535;
+    const auto type = static_cast<lob::request_type>(request.type);
+    const bool rests = type == lob::request_type::add && request.tif == 0;
+    if ((rests || type == lob::request_type::amend) && request.qty > largest_total) {
+      request.qty = largest_total;
+    }
+  }
+
   // One generated op, as a request (handles/ids valid right now).
   lob::request gen_op() {
+    amend_target_live = false;
+    lob::request r = gen_op_unclamped();
+    keep_level_total_in_range(r);
+    if (cfg.resting_fits_node) cut_resting_to_node_total(r);
+    return r;
+  }
+  lob::request gen_op_unclamped() {
     lob::request r{};
     const u32 k = rnd(100);
     ++op_count;
@@ -276,6 +352,7 @@ struct Runner {
       const u64 id = ids[rnd(static_cast<u32>(ids.size()))];
       const Live& l = live.at(id);
       target_id = id;
+      amend_target_live = true;
       r.type = static_cast<std::uint8_t>(lob::request_type::amend);
       r.instrument = l.inst;
       r.handle = l.handle;
@@ -289,7 +366,7 @@ struct Runner {
         r.qty = l.qty;
       } else if (m < 5) {  // same price, larger size: re-add
         r.price = l.price;
-        r.qty = l.qty + 1 + rnd(8);
+        r.qty = static_cast<u32>(std::min<u64>(u64{l.qty} + 1 + rnd(8), 0xFFFFFFFFU));
       } else {  // new price (may cross, may equal), any size
         r.price = pick_price(l.side);
         r.qty = pick_qty();
@@ -420,10 +497,12 @@ struct Runner {
            (unsigned long long)cl.resting_lots());
     for (u32 i = 0; i < cfg.instruments; ++i)
       for (u32 p = 0; p < LPB; ++p)
-        for (int s = 0; s < 2; ++s)
-          EXPECT(rt.level_total(i, static_cast<typename RT::side>(s), p) ==
-                     cl.level_total(i, static_cast<typename CL::side>(s), p),
+        for (int s = 0; s < 2; ++s) {
+          const u64 total = rt.level_total(i, static_cast<typename RT::side>(s), p);
+          EXPECT(total == cl.level_total(i, static_cast<typename CL::side>(s), p),
                  "%s: level total inst %u side %d price %u", where, i, s, p);
+          top_level_total = std::max(top_level_total, total);
+        }
   }
 
   // Direct calls.
@@ -556,10 +635,15 @@ bool run_config(const Config& cfg, u64 seed, size_t ops, bool blocks) {
     else
       r.run_direct(ops / 4);
     r.drain();
+    // A config built for huge sizes (a quarter or more of the adds, on a few
+    // levels) must have taken a level past 2^31 lots.
+    EXPECT(cfg.huge_qty_pct < 25 || r.top_level_total > (u64{1} << 31),
+           "huge sizes never took a level past 2^31 (top %llu)",
+           (unsigned long long)r.top_level_total);
     std::printf(
         "%-26s %-7s seed %llu OK  (adds %llu ioc %llu cancels %llu amend: "
         "in-place %llu re-add %llu same %llu; crossing %llu, part-fill+rest "
-        "%llu, fills %llu, rejects %llu (amend %llu), big %llu, stale %llu, bad price %llu)\n",
+        "%llu, fills %llu, rejects %llu (amend %llu), big %llu, stale %llu, bad price %llu, top level %llu)\n",
         cfg.name, blocks ? "process" : "direct", (unsigned long long)seed,
         (unsigned long long)r.n_add, (unsigned long long)r.n_ioc,
         (unsigned long long)r.n_cancel, (unsigned long long)r.n_amend_in,
@@ -567,7 +651,8 @@ bool run_config(const Config& cfg, u64 seed, size_t ops, bool blocks) {
         (unsigned long long)r.n_cross, (unsigned long long)r.n_partial_rest,
         (unsigned long long)r.n_fills, (unsigned long long)r.n_reject,
         (unsigned long long)r.n_amend_reject, (unsigned long long)r.n_big,
-        (unsigned long long)r.n_stale, (unsigned long long)r.n_bad_price);
+        (unsigned long long)r.n_stale, (unsigned long long)r.n_bad_price,
+        (unsigned long long)r.top_level_total);
     return true;
   } catch (int) {
     std::printf("%-26s %-7s seed %llu FAILED\n", cfg.name,
@@ -591,6 +676,24 @@ using P7 = Pol<256, 100000, 100000, 100000, 32, 8, 4, 8>;
 // 3-bit generations: tickets wrap, retire, and the table runs dry
 using P8 = Pol<32, 2000, 5000, 2000, 3, 8, 4, 4>;
 using P9 = Pol<64, 40, 40, 40, 1, 6, 2, 2>;  // 1 bit: fast exhaustion
+// The same shapes with 32-bit totals (8 orders to a node), where sizes above
+// 65,535 lots share nodes, and huge sizes drive level totals to 0xFFFFFFFF.
+using P1x32 = Pol<16, 64, 64, 4096, 32, 8, 4, 8, 32>;
+using P3x32 = Pol<128, 1500, 1500, 5000, 32, 8, 4, 64, 32>;
+using P4x32 = Pol<200, 40, 40, 5000, 32, 12, 3, 1, 32>;
+using P5x32 = Pol<32, 30, 5000, 30, 32, 8, 4, 4, 32>;
+using P6x32 = Pol<48, 3, 3, 3, 32, 5, 4, 8, 32>;
+using P8x32 = Pol<32, 2000, 5000, 2000, 3, 8, 4, 4, 32>;
+using P9x32 = Pol<64, 40, 40, 40, 1, 6, 2, 2, 32>;
+// Huge sizes on a few levels, so level totals pass 2^31 and reach 0xFFFFFFFF.
+using P10x32 = Pol<64, 300, 300, 300, 32, 8, 4, 8, 32>;
+using P11x32 = Pol<16, 40, 40, 5000, 32, 2, 1, 1, 32>;
+// 16-bit totals with wide orders off: big orders (60,000 to 140,000 lots) are
+// immediate-or-cancel only, and the ones that rest are cut to 65,535.
+using P1nw = Pol<16, 64, 64, 4096, 32, 8, 4, 8, 16, false>;
+using P3nw = Pol<128, 1500, 1500, 5000, 32, 8, 4, 64, 16, false>;
+using P4nw = Pol<200, 40, 40, 5000, 32, 12, 3, 1, 16, false>;
+using P8nw = Pol<32, 2000, 5000, 2000, 3, 8, 4, 4, 16, false>;
 
 }  // namespace
 
@@ -739,6 +842,11 @@ struct AtomicRt : lob::rt16_default_policy {
   static constexpr std::size_t max_live_orders = 4;
   static constexpr std::uint32_t generation_bits = 1;
 };
+struct AtomicRt32 : lob::rt32_default_policy {
+  static constexpr std::size_t node_capacity = 16;
+  static constexpr std::size_t max_live_orders = 4;
+  static constexpr std::uint32_t generation_bits = 1;
+};
 struct AtomicCl : lob::classic_default_policy {
   static constexpr std::size_t node_capacity = 16;
   static constexpr std::size_t max_live_orders = 4;
@@ -801,6 +909,10 @@ struct FullRt : lob::rt16_default_policy {
   static constexpr std::size_t node_capacity = 16;
   static constexpr std::size_t max_live_orders = 3;
 };
+struct FullRt32 : lob::rt32_default_policy {
+  static constexpr std::size_t node_capacity = 16;
+  static constexpr std::size_t max_live_orders = 3;
+};
 struct FullCl : lob::classic_default_policy {
   static constexpr std::size_t node_capacity = 16;
   static constexpr std::size_t max_live_orders = 3;
@@ -831,12 +943,16 @@ int main(int argc, char** argv) {
   bool ok = true;
   ok &= full_table_accepts<lob::classic_engine<FullCl>>("classic full table");
   ok &= full_table_accepts<lob::rt16_engine<FullRt>>("rt16 full table");
+  ok &= full_table_accepts<lob::rt32_engine<FullRt32>>("rt32 full table");
   ok &= atomic_reject<lob::classic_engine<AtomicCl>>("classic atomic reject");
   ok &= atomic_reject<lob::rt16_engine<AtomicRt>>("rt16 atomic reject");
+  ok &= atomic_reject<lob::rt32_engine<AtomicRt32>>("rt32 atomic reject");
   ok &= bad_price_refused<lob::classic_engine<>>("classic bad prices");
   ok &= bad_price_refused<lob::rt16_engine<>>("rt16 bad prices");
+  ok &= bad_price_refused<lob::rt32_engine<>>("rt32 bad prices");
   ok &= garbage_hints_stale<lob::classic_engine<>>("classic garbage hints");
   ok &= garbage_hints_stale<lob::rt16_engine<>>("rt16 garbage hints");
+  ok &= garbage_hints_stale<lob::rt32_engine<>>("rt32 garbage hints");
   ok &= high_water_bytes_exact();
   const u64 seeds[] = {1, 2, 3, 0xC0FFEE};
   const size_t N = quick ? 10000 : 40000;
@@ -861,6 +977,32 @@ int main(int argc, char** argv) {
                            seed, N, blocks);
       ok &= run_config<P9>({"lpb64 1-bit generations", 1, 40, false, 0, 6},
                            seed, N, blocks);
+      ok &= run_config<P1x32>({"rt32 lpb16 live64 merge", 2, 64, false, 3, 6, 2},
+                              seed, N, blocks);
+      ok &= run_config<P3x32>({"rt32 lpb128 3inst", 3, 1500, false, 1, 20, 1},
+                              seed, N, blocks);
+      ok &= run_config<P4x32>({"rt32 lpb200 classic-pool=40", 2, 40, true, 4, 30, 2},
+                              seed, N, blocks);
+      ok &= run_config<P5x32>({"rt32 lpb32 tickets=30", 2, 30, false, 5, 8, 2},
+                              seed, N, blocks);
+      ok &= run_config<P6x32>({"rt32 lpb48 live=3 tiny", 1, 3, true, 0, 5, 3},
+                              seed, N, blocks);
+      ok &= run_config<P8x32>({"rt32 lpb32 3-bit generations", 2, 2000, false, 2, 8, 1},
+                              seed, N, blocks);
+      ok &= run_config<P9x32>({"rt32 lpb64 1-bit generations", 1, 40, false, 0, 6, 2},
+                              seed, N, blocks);
+      ok &= run_config<P1nw>({"no wide orders lpb16", 2, 64, false, 30, 6, 0, true},
+                             seed, N, blocks);
+      ok &= run_config<P3nw>({"no wide orders lpb128", 3, 1500, false, 20, 20, 0, true},
+                             seed, N, blocks);
+      ok &= run_config<P4nw>({"no wide orders pool=40", 2, 40, true, 30, 30, 0, true},
+                             seed, N, blocks);
+      ok &= run_config<P8nw>({"no wide orders 3-bit gens", 2, 2000, false, 20, 8, 0, true},
+                             seed, N, blocks);
+      ok &= run_config<P10x32>({"rt32 huge sizes", 1, 300, false, 5, 3, 30},
+                               seed, N, blocks);
+      ok &= run_config<P11x32>({"rt32 huge sizes, tiny", 2, 40, true, 3, 3, 40},
+                               seed, N, blocks);
     }
   }
   std::printf(ok && g_failures == 0 ? "ALL OK\n" : "FAILED\n");

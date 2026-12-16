@@ -16,6 +16,15 @@
 // engine is measured against lob/classic/engine.hpp, which has the same
 // contract.
 //
+// Two widths of running total, one engine. Policy::total_bits is 16 (rt16, the
+// default and the primary configuration: 16 orders to a node) or 32 (rt32, an
+// experiment for markets whose order sizes pass 65,535 lots: 8 orders to a
+// node, no wide nodes). The matching, ticket and price-ladder code is shared;
+// everything that depends on the width (slots, tag bits, the free-tags and
+// tail-cache types, the id row, the merge trigger, the node-count limit) is
+// derived from it. rt32_engine<> names the 32-bit configuration. The text in
+// this file describes the 16-bit engine and says where 32 bits differs.
+//
 // Needs AVX-512 (BW, VL and VBMI2) or AVX2, and C++26. Background:
 // archive/docs/design.md section 3; archive/docs/findings.md runs 9, 10, 12, 14.
 //
@@ -124,6 +133,8 @@ concept rt16_policy =
       { Policy::node_capacity } -> std::convertible_to<std::size_t>;
       { Policy::max_live_orders } -> std::convertible_to<std::size_t>;
       { Policy::generation_bits } -> std::convertible_to<std::uint32_t>;
+      { Policy::total_bits } -> std::convertible_to<std::uint32_t>;
+      { Policy::allow_wide_orders } -> std::convertible_to<bool>;
       // Required so that a policy that forgets it fails here, with this
       // name, rather than deep inside the engine at the first counter.
       { Policy::collect_stats } -> std::convertible_to<bool>;
@@ -135,9 +146,14 @@ concept rt16_policy =
     // been asked for earlier still.
     Policy::lookahead_node > 0 &&
     Policy::lookahead_table > Policy::lookahead_node &&
-    // A location packs (node << 4) | tag into 31 bits.
+    // A running total is 16 or 32 bits wide.
+    (Policy::total_bits == 16 || Policy::total_bits == 32) &&
+    // A location packs (node << tag bits) | tag into 31 bits: 2^27 nodes of 16
+    // slots, 2^28 of 8.
     Policy::node_capacity > 0 &&
-    Policy::node_capacity <= detail::rt16_max_nodes &&
+    Policy::node_capacity <=
+        detail::rt_max_nodes<detail::rt_total_type<static_cast<std::uint32_t>(
+            Policy::total_bits)>> &&
     // Tickets are 31 bits, with one value kept to end the free list.
     Policy::max_live_orders > 0 &&
     Policy::max_live_orders <= detail::rt16_max_tickets &&
@@ -160,7 +176,8 @@ struct rt16_default_policy {
   //
   // Raising it widens the range of prices a book can hold. Cost: 16 bytes
   // per level for each side of each instrument (500 instruments at 128
-  // levels is 2 MB) plus one bit per level for the occupancy bitmap, a few
+  // levels is 2 MB; 32 bytes at 32-bit totals, see level_entry) plus one bit
+  // per level for the occupancy bitmap, a few
   // bits per 64 levels above that, and a remembered best level per book.
   // Finding the next best price when a level empties takes one step per
   // 64-fold of width (see occupancy in lob/common/price_ladder.hpp), so a wide
@@ -205,10 +222,11 @@ struct rt16_default_policy {
   static constexpr std::uint32_t lookahead_table = 8;
   static constexpr std::uint32_t lookahead_node = 4;
 
-  // The number of 64-byte nodes in the shared pool. Each node also has a
-  // 128-byte id row, so memory is 192 bytes per node (2^20 nodes is
-  // 192 MB). Nodes hold 5 to 9 live orders on average, not 16, because
-  // cancels leave gaps; size for that. When the pool is empty an add that
+  // The number of 64-byte nodes in the shared pool. Each node also has an
+  // id row of 8 bytes per slot (128 bytes at 16 slots, 64 at 8), so memory is
+  // 192 bytes per node (2^20 nodes is 192 MB), or 128 at 32-bit totals. Nodes
+  // hold 5 to 9 live orders on average, not 16, because cancels leave gaps;
+  // size for that. When the pool is empty an add that
   // needs a new node gets result::rejected, with nothing changed.
   static constexpr std::size_t node_capacity = std::size_t{1} << 20;
 
@@ -242,11 +260,52 @@ struct rt16_default_policy {
   // on the hot paths; measure before leaving it on in production.
   // engine.census() does not depend on this setting.
   static constexpr bool collect_stats = false;
+
+  // The width of a node's running totals in bits: 16 (rt16) or 32 (rt32).
+  //
+  // 16 is the primary configuration. A node holds 16 orders, and an order
+  // above 65,535 lots gets a node to itself (a wide node).
+  //
+  // 32 holds 8 orders per node, so a long sweep reads about twice the nodes,
+  // but there are no wide nodes: an order is a u32 and every u32 fits in a
+  // total. Running totals still overflow a node (two orders of 3,000,000,000),
+  // so an order that does not fit opens a new node, as at 16 bits. Costs: the level
+  // array doubles (32-byte entries) and the tail cache is a u64. See
+  // rt32_default_policy.
+  static constexpr std::uint32_t total_bits = 16;
+
+  // Whether an order above 65,535 lots may rest in a 16-bit book (as a wide
+  // node of its own, see total_bits). True, the default, is the engine as it
+  // has always been. False compiles every wide-node path out, which makes the
+  // book smaller and a little faster, and in return makes this a rule for the
+  // caller: with it off, an order that may rest (an add with time in force
+  // rest, and an amend's new quantity) must be at most 65,535 lots. That is a
+  // precondition, checked by LOB_PRE in debug builds only. It is NOT checked in
+  // a release build, which given an oversized resting order stores a wrong
+  // size (the low 16 bits of it) and will then report and trade the wrong
+  // quantity. The gateway must enforce the limit (docs/gateway.md).
+  //
+  // An immediate-or-cancel order may be any size when this is off, because it
+  // never rests: it trades against resting orders, each of which fits, and
+  // whatever is left is dropped.
+  //
+  // At 32 bits there are never wide nodes, so this setting has no effect there
+  // (every u32 order size fits a total).
+  static constexpr bool allow_wide_orders = true;
 };
 static_assert(rt16_policy<rt16_default_policy>);
 
+// The same settings with 32-bit running totals (see total_bits above), for
+// markets whose order sizes pass 65,535 lots. An experiment, slower than 16 bits
+// when orders are small (docs/next-steps.md, "rt32").
+struct rt32_default_policy : rt16_default_policy {
+  static constexpr std::uint32_t total_bits = 32;
+};
+static_assert(rt16_policy<rt32_default_policy>);
+
 // The order book. The header comments of this file and of lob/rt16/node.hpp
-// say how orders are stored.
+// say how orders are stored. Policy::total_bits chooses the width of the
+// running totals; rt32_engine (below the class) names the 32-bit engine.
 template <rt16_policy Policy = rt16_default_policy>
 class rt16_engine {
  private:
@@ -254,6 +313,27 @@ class rt16_engine {
   using u16 = std::uint16_t;
   using u32 = std::uint32_t;
   using u64 = std::uint64_t;
+  // The type of a running total, and the node built from it.
+  using total_type =
+      detail::rt_total_type<static_cast<std::uint32_t>(Policy::total_bits)>;
+  using node_type = detail::rt_node<total_type>;
+  // Is the running total 16 bits wide? Everything that follows from the width
+  // (the tail cache's type, the level entry's size, the id row's size) is
+  // chosen by this, never by has_wide_nodes.
+  static constexpr bool narrow_totals = sizeof(total_type) == sizeof(u16);
+  // Whether this book has wide nodes (one order above the largest total, alone
+  // in a node). Only 16 bits does, and only if the policy allows wide orders:
+  // at 32 bits every u32 order size fits in a total, so no order needs a node
+  // to itself. The code that reads or writes a wide node sits inside
+  // `if constexpr (has_wide_nodes)`, so without wide nodes it is not compiled.
+  // A node's running total can still overflow at 32 bits (two orders of
+  // 3,000,000,000 sharing a node), so an order that does not fit opens a new
+  // node, as at 16 bits.
+  static constexpr bool has_wide_nodes = narrow_totals && Policy::allow_wide_orders;
+  // True when any size a resting order may have fits a node's total, so the
+  // caller has no size limit to keep: wide nodes take the big orders at 16
+  // bits, and at 32 bits every u32 fits.
+  static constexpr bool any_resting_size_fits = has_wide_nodes || !narrow_totals;
 
  public:
   using policy = Policy;
@@ -265,11 +345,16 @@ class rt16_engine {
   static constexpr std::size_t node_capacity = Policy::node_capacity;
   static constexpr std::size_t max_live_orders = Policy::max_live_orders;
   static constexpr u32 generation_bits = Policy::generation_bits;
-  static_assert(node_capacity <= detail::rt16_max_nodes,
+  static constexpr u32 total_bits = Policy::total_bits;
+  // Whether this book can hold an order above 65,535 lots (as a wide node): true
+  // for 16 bits with Policy::allow_wide_orders, never at 32 bits (where no order
+  // needs one), and false when the policy turns wide orders off.
+  static constexpr bool supports_wide_orders = has_wide_nodes;
+  static_assert(node_capacity <= detail::rt_max_nodes<total_type>,
                 "rt16_engine: a packed location needs its top bit clear");
   static_assert(max_live_orders <= detail::rt16_max_tickets,
                 "rt16_engine: tickets are 31 bits");
-  static constexpr std::size_t slots_per_node = detail::rt16_slots_per_node;
+  static constexpr std::size_t slots_per_node = node_type::slots;
   using side = lob::side;
   using time_in_force = lob::time_in_force;
 
@@ -362,6 +447,12 @@ class rt16_engine {
     LOB_PRE(price >= levels_per_book || tif != time_in_force::rest ||
             qty <= std::numeric_limits<u32>::max() -
                        own_level_total(instrument, book_side, price));
+    // With wide orders off (Policy::allow_wide_orders), an order that may rest
+    // must fit a node's total. An immediate-or-cancel order may be any size.
+    // The limit holds even for an order the engine would refuse anyway (a price
+    // outside the book here, a stale handle in amend()).
+    LOB_PRE(any_resting_size_fits || tif != time_in_force::rest ||
+            qty <= max_node_total);
     LOB_CAPTURE(level_before, contract_add_level(instrument, book_side, price));
     LOB_CAPTURE(before, contract_state(level_before));
     LOB_WATCH_FILLS(watched_fill, fill_tally, fill);
@@ -479,6 +570,8 @@ class rt16_engine {
   result amend(handle order_handle, u32 new_price, u32 new_qty,
                Fill&& fill) noexcept {
     LOB_PRE(new_qty >= 1);
+    // With wide orders off, the amended order rests (or may) at its new size.
+    LOB_PRE(any_resting_size_fits || new_qty <= max_node_total);
     LOB_CAPTURE(order, contract_order(order_handle));
     LOB_PRE(contract_amend_fits(order, new_price, new_qty));
     LOB_CAPTURE(before, contract_state(order.level_index));
@@ -522,12 +615,14 @@ class rt16_engine {
     const u32 current_price = layout::ladder_index(book_side, ladder);
 
     // A wide node holds exactly one order, and its tag is 0.
-    const bool wide = node.wide;
+    const bool wide = is_wide(node);
     LOB_INVARIANT(!wide || tag == 0);
     u32 slot = 0;
     u32 current_qty;
     if (wide) [[unlikely]] {
-      current_qty = node.wide_qty();
+      if constexpr (has_wide_nodes) {
+        current_qty = node.wide_qty();
+      }
     } else {
       LOB_INVARIANT(node.count >= 1 && node.count <= slots_per_node);
       slot = node.find_tag_slot(tag);
@@ -549,18 +644,20 @@ class rt16_engine {
         level.total -= diff;
         total_lots_ -= diff;
         if (wide) [[unlikely]] {
-          node.set_wide_qty(new_qty);
+          if constexpr (has_wide_nodes) {
+            node.set_wide_qty(new_qty);
+          }
           return result{order_handle, 0, new_qty};
         }
         node.reduce_totals_slot(slot, diff);
         // Update the tail cache without a branch, as a cancel does. Here the
         // node keeps all its orders, so the special case for a node that has
         // just emptied does not arise.
-        const u32 is_tail = static_cast<u32>(level.tail == node_idx);
-        const u32 updated = pack_tail_cache(
+        const cache_type is_tail = static_cast<cache_type>(level.tail == node_idx);
+        const cache_type updated = pack_tail_cache(
             unpack_tail_total(level.cache) - diff, node.free_tags);
-        level.cache =
-            (level.cache & (is_tail - 1)) | (updated & (0U - is_tail));
+        level.cache = (level.cache & (is_tail - 1)) |
+                      (updated & (cache_type{0} - is_tail));
         return result{order_handle, 0, new_qty};
       }
     }
@@ -826,9 +923,11 @@ class rt16_engine {
           const node_type& node = nodes_[node_idx];
           ++nodes_in_level;
           book_orders += node.count;
-          if (node.wide) {
-            ++out.wide_nodes;
-            continue;
+          if constexpr (has_wide_nodes) {
+            if (node.wide) {
+              ++out.wide_nodes;
+              continue;
+            }
           }
           const auto position = position_of(node);
           ++out.node_fill[static_cast<std::size_t>(position)][node.count - 1U];
@@ -863,20 +962,30 @@ class rt16_engine {
   static constexpr u32 tag_bits =
       static_cast<u32>(std::countr_zero(slots_per_node));
   static constexpr u32 tag_mask = static_cast<u32>(slots_per_node) - 1;
-  static constexpr u32 max_node_total = std::numeric_limits<u16>::max();
+  // The largest running total a node can hold. At 32 bits it is the largest
+  // u32. The caller keeps a level's lots within a u32 (a debug-build contract),
+  // but a release build must still not wrap a node's total if it does not, so
+  // the checks below are written as subtractions at 32 bits ("qty <= max -
+  // last_total"): "last_total + qty <= max" would itself wrap in a u32.
+  static constexpr u32 max_node_total = std::numeric_limits<total_type>::max();
   // A node's free_tags has one bit per tag, set while no order holds that
   // tag. A new node's first order takes tag 0.
-  static constexpr u16 all_tags_free =
-      static_cast<u16>((u32{1} << slots_per_node) - 1);
-  static constexpr u16 all_tags_free_except_0 =
-      static_cast<u16>(all_tags_free & ~u16{1});
-  // The tail cache (see level_entry) is one u32: the last total in the top 16
-  // bits, the free tags in the bottom 16.
-  static constexpr u32 tail_cache_shift = std::numeric_limits<u16>::digits;
+  using free_tags_type = typename node_type::free_tags_type;
+  static constexpr free_tags_type all_tags_free =
+      static_cast<free_tags_type>((u32{1} << slots_per_node) - 1);
+  static constexpr free_tags_type all_tags_free_except_0 =
+      static_cast<free_tags_type>(all_tags_free & ~free_tags_type{1});
+  // The tail cache (see level_entry) holds the last total in its top half and
+  // the free tags in its bottom half: one u32 at 16 bits (16 + 16), one u64 at
+  // 32 bits (32 + 32; 8 free-tag bits would leave the rest of the low half
+  // empty, but a 32-bit total needs the whole top half).
+  using cache_type = std::conditional_t<narrow_totals, u32, u64>;
+  static constexpr u32 tail_cache_shift = std::numeric_limits<total_type>::digits;
   using layout = detail::book_layout<levels_per_book>;
   using ticket_table_type =
       detail::ticket_table<max_live_orders, generation_bits>;
-  // A cancel that leaves a node exactly half full (8 orders of 16) asks for
+  // A cancel that leaves a node exactly half full (8 orders of 16, or 4 of 8
+  // at 32 bits) asks for
   // a tidy-up of that node (see merge_waiting_node()). It is an equality
   // test, so a node asks once as it shrinks past half, not on every cancel
   // below it. Only half is a trigger: a node that could not fold at 8
@@ -890,15 +999,25 @@ class rt16_engine {
       static_cast<u32>(slots_per_node) / 2;
 
   static constexpr std::size_t cache_line_bytes = detail::rt16_node_bytes;
-  // A node: see detail::rt16_node in lob/rt16/node.hpp.
-  using node_type = detail::rt16_node;
+  // A node: see detail::rt_node in lob/rt16/node.hpp (node_type is declared at
+  // the top of the class).
 
+  // Is this a wide node? Always false at 32 bits, which has none.
+  [[nodiscard, gnu::always_inline]] static bool is_wide(
+      const node_type& node) noexcept {
+    if constexpr (has_wide_nodes) {
+      return node.wide != 0;
+    } else {
+      return false;
+    }
+  }
   // Why a neighbour refused a fold (merge_node), kept only for the counters.
   enum class refusal : u8 { none, no_neighbour, wide, too_full, overflow };
 
 
   // One entry of an id row: an order's ticket and owner, side by side. A node
-  // has a row of 16 entries (128 bytes), indexed by tag. A fill reads both
+  // has a row of 16 entries (128 bytes; 8 entries and 64 bytes at 32 bits),
+  // indexed by tag. A fill reads both
   // numbers from here, one cache miss per order filled, where reading the
   // owner elsewhere would cost a second (sweeps of 8+ orders went 735 ->
   // 485 ns).
@@ -906,9 +1025,11 @@ class rt16_engine {
     u32 ticket;
     owner_id owner;
   };
-  static_assert(sizeof(row_entry) * slots_per_node == 2 * cache_line_bytes,
-                "a node's id row is two cache lines (the 128-byte row the "
-                "comments above and the look-ahead refer to)");
+  static_assert(sizeof(row_entry) * slots_per_node ==
+                    (narrow_totals ? 2 * cache_line_bytes : cache_line_bytes),
+                "a node's id row is two cache lines at 16 slots (the 128-byte "
+                "row the comments above and the look-ahead refer to) and one "
+                "at 8");
 
   // What resting an order gives back: the new handle, and whether there was
   // room.
@@ -922,8 +1043,9 @@ class rt16_engine {
   // The occupancy map says "no level" with its own constant; the two are
   // compared with each other, so they must be the same value.
   static_assert(nil == detail::occupancy<levels_per_book>::none);
-  static_assert(rt16_census_node_sizes == slots_per_node,
-                "the census counts nodes by orders held, one entry per slot");
+  static_assert(slots_per_node <= rt16_census_node_sizes,
+                "the census counts nodes by orders held, one entry per slot "
+                "(a node of fewer slots uses the first entries)");
   // Places in the waiting list for tidy-ups (see pend_).
   static constexpr u32 ring_size = merge_delay;
 
@@ -963,13 +1085,23 @@ class rt16_engine {
   // it stalls.
   //
   // A wide last node caches zero free tags, so nothing ever fits behind it.
-  struct level_entry {
+  //
+  // At 32 bits the cache is a u64 (a 32-bit last total and the free tags), so
+  // the entry would be 24 bytes and some would straddle two cache lines. It is
+  // padded to 32 bytes and aligned to 32, so an entry never does. This doubles
+  // the level array's memory (500 instruments at 128 levels: 2 MB to 4 MB).
+  static constexpr std::size_t level_entry_bytes = narrow_totals ? 16 : 32;
+  static constexpr std::size_t level_entry_alignment =
+      narrow_totals ? alignof(u32) : level_entry_bytes;
+  struct alignas(level_entry_alignment) level_entry {
     u32 head = nil, tail = nil, total = 0;
-    u32 cache = 0;
+    cache_type cache = 0;
   };
-  static_assert(sizeof(level_entry) == 16,
+  static_assert(sizeof(level_entry) == level_entry_bytes,
                 "a level is 16 bytes (four to a cache line), as the policy "
-                "comments say");
+                "comments say, or 32 bytes (two to a cache line) at 32 bits");
+  static_assert(cache_line_bytes % sizeof(level_entry) == 0,
+                "a level entry must not straddle two cache lines");
 
   [[nodiscard]] u32 own_level_index(u32 instrument, side book_side,
                                     u32 price) const noexcept {
@@ -981,8 +1113,9 @@ class rt16_engine {
     return levels_[own_level_index(instrument, book_side, price)].total;
   }
 
-  // Packing helpers. A location is (node number << 4) | tag. A tail cache is
-  // (last total << 16) | free tags. They are a few instructions each, used
+  // Packing helpers. A location is (node number << tag bits) | tag (tag bits
+  // are 4 at 16 slots, 3 at 8). A tail cache is (last total << total bits) |
+  // free tags. They are a few instructions each, used
   // inside add, cancel and match, and forced inline so none can become a call
   // on those paths. Leaving the attribute off was not measured.
   [[gnu::always_inline]] static u32 pack_location(u32 node_idx,
@@ -995,18 +1128,20 @@ class rt16_engine {
   [[gnu::always_inline]] static u32 unpack_tag(u32 packed) noexcept {
     return packed & tag_mask;
   }
-  [[gnu::always_inline]] static u32 pack_tail_cache(u32 last_total,
-                                                    u32 free_tags) noexcept {
-    return (last_total << tail_cache_shift) | free_tags;
+  [[gnu::always_inline]] static cache_type pack_tail_cache(
+      u32 last_total, u32 free_tags) noexcept {
+    return static_cast<cache_type>(
+        (static_cast<cache_type>(last_total) << tail_cache_shift) | free_tags);
   }
-  [[gnu::always_inline]] static u32 unpack_tail_total(u32 cache) noexcept {
-    return cache >> tail_cache_shift;
+  [[gnu::always_inline]] static u32 unpack_tail_total(cache_type cache) noexcept {
+    return static_cast<u32>(cache >> tail_cache_shift);
   }
-  [[gnu::always_inline]] static u32 unpack_tail_free_tags(u32 cache) noexcept {
-    return cache & all_tags_free;
+  [[gnu::always_inline]] static u32 unpack_tail_free_tags(
+      cache_type cache) noexcept {
+    return static_cast<u32>(cache & all_tags_free);
   }
 
-  // The id row of a node: 16 entries of {ticket, owner}, indexed by tag.
+  // The id row of a node: one entry of {ticket, owner} per slot, indexed by tag.
   [[nodiscard]] std::span<row_entry, slots_per_node> id_row(
       u32 node_idx) noexcept {
     return std::span<row_entry, slots_per_node>(
@@ -1035,10 +1170,12 @@ class rt16_engine {
     }
     const u32 node_idx = levels_[level].head;
     const node_type& node = nodes_[node_idx];
-    u32 first;
+    u32 first = 0;  // stays 0 only where is_wide() is always false (32 bits)
     u32 tag = 0;
-    if (node.wide) [[unlikely]] {
-      first = node.wide_qty();
+    if (is_wide(node)) [[unlikely]] {
+      if constexpr (has_wide_nodes) {
+        first = node.wide_qty();
+      }
     } else {
       first = node.totals[0];
       tag = node.tags[0];
@@ -1108,13 +1245,13 @@ class rt16_engine {
       // further cancels may have emptied it more, so the test is "at most
       // half full". The trigger is fixed at half; make it a policy setting
       // if another is measured.
-      if (due_node.count != 0 && !due_node.wide &&
+      if (due_node.count != 0 && !is_wide(due_node) &&
           due_node.count <= merge_trigger_half) {
         merge_node(due, due_node, levels_[due_node.level]);
       } else if constexpr (collect_stats) {
         // A freed node has count 0 and a stale wide flag: it is "other", as
         // is a node that is now wide.
-        if (due_node.count == 0 || due_node.wide) {
+        if (due_node.count == 0 || is_wide(due_node)) {
           ++stats_.skipped_other;
         } else {
           ++stats_.skipped_refilled;
@@ -1193,7 +1330,8 @@ class rt16_engine {
   // The input must pass the checks add() asserts: valid instrument, side and
   // tif, price in range, quantity at least 1, level total not overflowing. A
   // level's total is 32 bits; widen it if quantities become base units rather
-  // than lots.
+  // than lots. (A node's total is checked separately: an order that would
+  // overflow it opens a new node.)
   [[nodiscard]] rest_outcome rest_order(u32 level_index, u32 qty,
                                         owner_id owner,
                                         handle reuse) noexcept {
@@ -1206,13 +1344,15 @@ class rt16_engine {
     u32 last_total = 0;
     u32 free_tags = 0;
     bool fits_tail = false;
-    if (qty <= max_node_total && node_idx != nil) {
+    if ((!has_wide_nodes || qty <= max_node_total) && node_idx != nil) {
       // A wide last node caches no free tags, so it counts as full.
       free_tags = unpack_tail_free_tags(level.cache);
       last_total = unpack_tail_total(level.cache);
       count = static_cast<u32>(slots_per_node) -
               static_cast<u32>(std::popcount(free_tags));
-      fits_tail = count < slots_per_node && last_total + qty <= max_node_total;
+      fits_tail = count < slots_per_node &&
+                  (has_wide_nodes ? last_total + qty <= max_node_total
+                                  : qty <= max_node_total - last_total);
     }
 
     // Check for room before changing anything, so a refusal leaves no trace.
@@ -1239,14 +1379,15 @@ class rt16_engine {
     if constexpr (collect_stats) {
       // Why a new node was needed, in order: the order is too big for a shared
       // node; the level is empty; the last node is wide; the last node has no
-      // free slot; or the totals would pass 65,535.
+      // free slot; or the totals would pass the largest a total can hold
+      // (65,535 at 16 bits, 4,294,967,295 at 32).
       if (fits_tail) {
         ++stats_.add_joined_tail;
-      } else if (qty > max_node_total) {
+      } else if (has_wide_nodes && qty > max_node_total) {
         ++stats_.add_wide_order;
       } else if (node_idx == nil) {
         ++stats_.add_new_level;
-      } else if (nodes_[node_idx].wide) {
+      } else if (is_wide(nodes_[node_idx])) {
         // Read from the node itself: the level's cache is refilled from a
         // wide node's first total when the node after it is dropped, so it is
         // not always 0 for a wide tail.
@@ -1262,10 +1403,10 @@ class rt16_engine {
       node_type& node = nodes_[node_idx];
       const u32 tag = static_cast<u32>(std::countr_zero(free_tags));
       free_tags &= free_tags - 1;
-      node.totals[count] = static_cast<u16>(last_total + qty);
+      node.totals[count] = static_cast<total_type>(last_total + qty);
       node.tags[count] = static_cast<u8>(tag);
       node.count = static_cast<u8>(count + 1);
-      node.free_tags = static_cast<u16>(free_tags);
+      node.free_tags = static_cast<free_tags_type>(free_tags);
       id_row(node_idx)[tag] = row_entry{ticket, owner};
       level.cache = pack_tail_cache(last_total + qty, free_tags);
       return {make_handle(node_idx, tag, ticket, gen), true};
@@ -1275,16 +1416,18 @@ class rt16_engine {
     node.level = level_index;
     node.next = nil;
     node.prev = node_idx;
-    if (qty > max_node_total) [[unlikely]] {
+    if (has_wide_nodes && qty > max_node_total) [[unlikely]] {
       // Too big for a 16-bit total: the order gets a wide node to itself.
-      node.wide = 1;
-      node.count = 1;
-      node.tags[0] = 0;
-      node.free_tags = 0;
-      node.set_wide_qty(qty);
+      if constexpr (has_wide_nodes) {
+        node.wide = 1;
+        node.count = 1;
+        node.tags[0] = 0;
+        node.free_tags = 0;
+        node.set_wide_qty(qty);
+      }
     } else {
       node.wide = 0;
-      node.totals[0] = static_cast<u16>(qty);
+      node.totals[0] = static_cast<total_type>(qty);
       node.tags[0] = 0;
       node.count = 1;
       node.free_tags = all_tags_free_except_0;
@@ -1297,8 +1440,9 @@ class rt16_engine {
     }
     level.tail = new_node_idx;
     id_row(new_node_idx)[0] = row_entry{ticket, owner};
-    level.cache =
-        node.wide ? 0U : pack_tail_cache(qty, all_tags_free_except_0);
+    level.cache = is_wide(node)
+                      ? cache_type{0}
+                      : pack_tail_cache(qty, all_tags_free_except_0);
     return {make_handle(new_node_idx, 0, ticket, gen), true};
   }
 
@@ -1308,17 +1452,19 @@ class rt16_engine {
   void cancel_located(u32 node_idx, u32 tag) noexcept {
     node_type& node = nodes_[node_idx];
     level_entry& level = levels_[node.level];
-    if (node.wide) [[unlikely]] {
-      // A wide node holds one order, so the whole node goes.
-      const u32 qty = node.wide_qty();
-      level.total -= qty;
-      total_lots_ -= qty;
-      drop_node(node_idx, node, level);
-      if constexpr (collect_stats) {
-        stats_.levels_emptied_by_cancel += static_cast<u64>(level.head == nil);
+    if constexpr (has_wide_nodes) {
+      if (node.wide) [[unlikely]] {
+        // A wide node holds one order, so the whole node goes.
+        const u32 qty = node.wide_qty();
+        level.total -= qty;
+        total_lots_ -= qty;
+        drop_node(node_idx, node, level);
+        if constexpr (collect_stats) {
+          stats_.levels_emptied_by_cancel += static_cast<u64>(level.head == nil);
+        }
+        ++pend_cursor_;
+        return;
       }
-      ++pend_cursor_;
-      return;
     }
     const u32 count = node.count;
     LOB_INVARIANT(count >= 1 && count <= slots_per_node);
@@ -1327,7 +1473,7 @@ class rt16_engine {
     node.remove_totals_slot(slot, qty);
     node.remove_tag_slot(slot);
     node.count = static_cast<u8>(count - 1);
-    node.free_tags = static_cast<u16>(node.free_tags | (1U << tag));
+    node.free_tags = static_cast<free_tags_type>(node.free_tags | (1U << tag));
     level.total -= qty;
     total_lots_ -= qty;
 
@@ -1335,11 +1481,12 @@ class rt16_engine {
     // node" is wrong about half the time. `count > 1` is in the mask because
     // when the node's only order leaves, the node is freed and the cache is
     // refilled from the node before it instead.
-    const u32 is_tail = static_cast<u32>(level.tail == node_idx) &
-                        static_cast<u32>(count > 1);
-    const u32 updated =
+    const cache_type is_tail = static_cast<cache_type>(level.tail == node_idx) &
+                               static_cast<cache_type>(count > 1);
+    const cache_type updated =
         pack_tail_cache(unpack_tail_total(level.cache) - qty, node.free_tags);
-    level.cache = (level.cache & (is_tail - 1)) | (updated & (0U - is_tail));
+    level.cache = (level.cache & (is_tail - 1)) |
+                  (updated & (cache_type{0} - is_tail));
 
     if (count == 1) {
       drop_node(node_idx, node, level);
@@ -1380,8 +1527,9 @@ class rt16_engine {
   // Folds this sparse node into a neighbour, then frees it.
   //
   // Where its orders go. Into the node before it if that has room, otherwise
-  // into the node after it. Room means the orders fit in 16 slots and the
-  // totals fit in 16 bits; a wide neighbour never has room. If neither has
+  // into the node after it. Room means the orders fit in the node's slots (16,
+  // or 8 at 32 bits) and the totals fit in a running total (16 or 32 bits); a
+  // wide neighbour never has room. If neither has
   // room, nothing changes.
   //
   // What moves. Each moved order takes a fresh tag in the target, so its
@@ -1400,21 +1548,22 @@ class rt16_engine {
   void merge_node(u32 node_idx, node_type& node, level_entry& level) noexcept {
     // This node is never wide here: a cancel removes a wide node whole, and the
     // tidy-up skips wide nodes.
-    LOB_INVARIANT(!node.wide);
+    LOB_INVARIANT(!is_wide(node));
     const u32 count_moving = node.count;
     const u32 last_moving = node.last_total();
     const u32 prev_idx = node.prev;
     // Why the node before refused (counters only).
     [[maybe_unused]] refusal before_refusal = refusal::none;
-    if (prev_idx != nil && !nodes_[prev_idx].wide) {
+    if (prev_idx != nil && !is_wide(nodes_[prev_idx])) {
       node_type& prev_node = nodes_[prev_idx];
       const u32 count_prev = prev_node.count;
       const u32 last_prev = prev_node.last_total();
       if (count_prev + count_moving <= slots_per_node &&
-          last_prev + last_moving <= max_node_total) {
+          (has_wide_nodes ? last_prev + last_moving <= max_node_total
+                          : last_moving <= max_node_total - last_prev)) {
         for (u32 slot = 0; slot < count_moving; ++slot) {
           prev_node.totals[count_prev + slot] =
-              static_cast<u16>(node.totals[slot] + last_prev);
+              static_cast<total_type>(node.totals[slot] + last_prev);
           const u32 new_tag = static_cast<u32>(
               std::countr_zero(static_cast<unsigned>(prev_node.free_tags)));
           prev_node.free_tags &= prev_node.free_tags - 1;
@@ -1444,15 +1593,16 @@ class rt16_engine {
           prev_idx == nil ? refusal::no_neighbour : refusal::wide;
     }
     const u32 next_idx = node.next;
-    if (next_idx != nil && !nodes_[next_idx].wide) {
+    if (next_idx != nil && !is_wide(nodes_[next_idx])) {
       node_type& next_node = nodes_[next_idx];
       const u32 count_next = next_node.count;
       const u32 last_next = next_node.last_total();
       if (count_next + count_moving <= slots_per_node &&
-          last_next + last_moving <= max_node_total) {
+          (has_wide_nodes ? last_next + last_moving <= max_node_total
+                          : last_moving <= max_node_total - last_next)) {
         for (u32 slot = count_next; slot-- > 0;) {
           next_node.totals[slot + count_moving] =
-              static_cast<u16>(next_node.totals[slot] + last_moving);
+              static_cast<total_type>(next_node.totals[slot] + last_moving);
         }
         std::copy_backward(next_node.tags, next_node.tags + count_next,
                            next_node.tags + count_next + count_moving);
@@ -1537,29 +1687,31 @@ class rt16_engine {
           last_level = best_level;
         }
       }
-      if (node.wide) [[unlikely]] {
-        // A wide node holds one order, so trade against it directly.
-        if constexpr (collect_stats) {
-          ++orders_traded;
-        }
-        const auto ids = id_row(node_idx);
-        const u32 order_qty = node.wide_qty();
-        const u32 taken = remaining < order_qty ? remaining : order_qty;
-        fill(ids[0].ticket, ids[0].owner, taken, price, order_qty - taken);
-        level.total -= taken;
-        total_lots_ -= taken;
-        remaining -= taken;
-        if (taken == order_qty) {
-          release_filled(ids[0]);
-          drop_node(node_idx, node, level);
+      if constexpr (has_wide_nodes) {
+        if (node.wide) [[unlikely]] {
+          // A wide node holds one order, so trade against it directly.
           if constexpr (collect_stats) {
-            stats_.levels_emptied_by_match += static_cast<u64>(level.head == nil);
+            ++orders_traded;
           }
-        } else {
-          // Stays wide even though what is left fits 16 bits.
-          node.set_wide_qty(order_qty - taken);
+          const auto ids = id_row(node_idx);
+          const u32 order_qty = node.wide_qty();
+          const u32 taken = remaining < order_qty ? remaining : order_qty;
+          fill(ids[0].ticket, ids[0].owner, taken, price, order_qty - taken);
+          level.total -= taken;
+          total_lots_ -= taken;
+          remaining -= taken;
+          if (taken == order_qty) {
+            release_filled(ids[0]);
+            drop_node(node_idx, node, level);
+            if constexpr (collect_stats) {
+              stats_.levels_emptied_by_match += static_cast<u64>(level.head == nil);
+            }
+          } else {
+            // Stays wide even though what is left fits 16 bits.
+            node.set_wide_qty(order_qty - taken);
+          }
+          continue;
         }
-        continue;
       }
       const auto ids = id_row(node_idx);
       const u32 count = node.count;
@@ -1596,8 +1748,8 @@ class rt16_engine {
           fill(ids[node.tags[slot]].ticket, ids[node.tags[slot]].owner,
                running_total - prev, price, 0);
           release_filled(ids[node.tags[slot]]);
-          node.free_tags =
-              static_cast<u16>(node.free_tags | (1U << node.tags[slot]));
+          node.free_tags = static_cast<free_tags_type>(
+              node.free_tags | (1U << node.tags[slot]));
           prev = running_total;
         }
         const u32 partial_qty = remaining - prev;
@@ -1767,8 +1919,13 @@ class rt16_engine {
     const auto [node_idx, tag] =
         resolve(ticket_table_type::ticket_of(order_handle));
     const node_type& node = nodes_[node_idx];
-    const u32 qty =
-        node.wide ? node.wide_qty() : node.slot_qty(node.find_tag_slot(tag));
+    u32 qty = 0;
+    if constexpr (has_wide_nodes) {
+      qty = node.wide ? node.wide_qty()
+                      : node.slot_qty(node.find_tag_slot(tag));
+    } else {
+      qty = node.slot_qty(node.find_tag_slot(tag));
+    }
     return detail::order_info{true, qty, node.level,
                               layout::instrument_of(layout::book_of(node.level))};
   }
@@ -1881,7 +2038,7 @@ class rt16_engine {
 #endif  // NDEBUG
 
   std::pmr::vector<node_type> nodes_;  // the pool of nodes
-  std::pmr::vector<row_entry> id_rows_;  // 16 entries per node, same order
+  std::pmr::vector<row_entry> id_rows_;  // one entry per slot, same order
   ticket_table_type tickets_;
   std::vector<level_entry> levels_;  // every level of every book
   detail::occupancy<levels_per_book> occ_;
@@ -1908,5 +2065,12 @@ class rt16_engine {
                                            rt16_no_stats>
       stats_{};
 };
+
+// The engine with 32-bit running totals (8 orders per node, no wide nodes): the
+// same class, with a policy whose total_bits is 32. An experiment for markets
+// whose order sizes pass 65,535 lots; docs/next-steps.md, "rt32".
+template <rt16_policy Policy = rt32_default_policy>
+  requires(Policy::total_bits == 32)
+using rt32_engine = rt16_engine<Policy>;
 
 }  // namespace lob

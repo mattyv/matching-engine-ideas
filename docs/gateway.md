@@ -18,6 +18,13 @@ the gateway.
    When the pool is full, an rt16 price amend can lose its order. The limit also caps the work one
    request can cause: it can fill at most as many orders as it has lots, so 4,095. Crypto, with much finer lots,
    needs its own number and a larger pool.
+
+   **If the engine is built with `allow_wide_orders = false`** (16-bit totals, wide nodes compiled
+   out), the maximum is a hard rule, not a tuning choice: no order that may rest (an add that is not
+   immediate-or-cancel, and an amend's new quantity) may be above 65,535 lots. The engine checks it
+   in debug builds only. A release build given an oversized resting order stores the wrong size
+   (the low 16 bits of it), then reports and trades that wrong quantity. An immediate-or-cancel order
+   may be any size, since it never rests. At 32 bits the setting has no effect.
 4. **Live-order limit per login.** A message throttle slows a build-up of resting orders but does
    not stop it. This limit also bounds how many of one trader's own orders a single request can
    sweep.

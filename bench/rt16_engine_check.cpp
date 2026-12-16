@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Matt Varendorff. All rights reserved.
+//
 // rt16_engine_check.cpp - proves include/lob/rt16/engine.hpp matches
 // lob_bench.cpp's reference model.
 //
@@ -117,6 +119,72 @@ struct StatsFewTickets : lob::rt16_default_policy {
 };
 // For the hand-built scenario: a tidy-up runs on the very next cancel.
 struct StatsPinned : lob::rt16_default_policy {
+  static constexpr std::uint32_t levels_per_book = 8;
+  static constexpr std::uint32_t merge_delay = 1;
+  static constexpr std::size_t node_capacity = 16;
+  static constexpr std::size_t max_live_orders = 256;
+  static constexpr bool collect_stats = true;
+};
+
+// 16-bit totals with wide orders switched off (allow_wide_orders = false): no
+// wide-node code is compiled in, so every order that rests must be at most
+// 65,535 lots, and only an immediate-or-cancel order may be bigger.
+struct NoWideDefault : lob::rt16_default_policy {
+  static constexpr std::size_t node_capacity = kCheckNodeCapacity;
+  static constexpr std::size_t max_live_orders = kCheckMaxLiveOrders;
+  static constexpr bool allow_wide_orders = false;
+};
+struct NoWideStatsOn : NoWideDefault {
+  static constexpr bool collect_stats = true;
+};
+struct NoWidePinned : lob::rt16_default_policy {
+  static constexpr std::uint32_t levels_per_book = 8;
+  static constexpr std::uint32_t merge_delay = 1;
+  static constexpr std::size_t node_capacity = 16;
+  static constexpr std::size_t max_live_orders = 256;
+  static constexpr bool collect_stats = true;
+  static constexpr bool allow_wide_orders = false;
+};
+
+// The 32-bit-total engine (rt32: 8 orders to a node, no wide nodes), in the
+// same shapes as the 16-bit ones above. It must give the same fills and totals
+// as the reference model, including for orders above 65,535 lots, which at 32
+// bits share nodes like any other.
+struct Rt32Default : lob::rt32_default_policy {
+  static constexpr std::size_t node_capacity = kCheckNodeCapacity;
+  static constexpr std::size_t max_live_orders = kCheckMaxLiveOrders;
+};
+struct Rt32MergeDelay1 : lob::rt32_default_policy {
+  static constexpr std::uint32_t merge_delay = 1;
+  static constexpr std::size_t node_capacity = kCheckNodeCapacity;
+  static constexpr std::size_t max_live_orders = kCheckMaxLiveOrders;
+};
+struct Rt32WideBook : lob::rt32_default_policy {
+  static constexpr std::uint32_t levels_per_book = 200;
+  static constexpr std::size_t node_capacity = kCheckNodeCapacity;
+  static constexpr std::size_t max_live_orders = kCheckMaxLiveOrders;
+};
+struct Rt32StatsOn : lob::rt32_default_policy {
+  static constexpr std::size_t node_capacity = kCheckNodeCapacity;
+  static constexpr std::size_t max_live_orders = kCheckMaxLiveOrders;
+  static constexpr bool collect_stats = true;
+};
+struct Rt32StatsFewNodes : lob::rt32_default_policy {
+  static constexpr std::uint32_t levels_per_book = 8;
+  static constexpr std::size_t node_capacity = 48;
+  static constexpr std::size_t max_live_orders = 400;
+  static constexpr bool collect_stats = true;
+};
+struct Rt32StatsFewTickets : lob::rt32_default_policy {
+  static constexpr std::uint32_t levels_per_book = 8;
+  static constexpr std::size_t node_capacity = 400;
+  static constexpr std::size_t max_live_orders = 60;
+  static constexpr std::uint32_t generation_bits = 8;
+  static constexpr bool collect_stats = true;
+};
+// For the hand-built 32-bit scenarios: a tidy-up runs on the very next cancel,
+// and a few levels and nodes are all that is needed.
+struct Rt32Pinned : lob::rt32_default_policy {
   static constexpr std::uint32_t levels_per_book = 8;
   static constexpr std::uint32_t merge_delay = 1;
   static constexpr std::size_t node_capacity = 16;
@@ -318,12 +386,39 @@ bool replay(const Workload& workload, std::vector<std::uint64_t>* recorded,
   bool ok = cks == workload.refCks && book.resting_lots() == workload.refLots;
   if constexpr (BookConfig::collect_stats) {
     ok &= counters_consistent(book, seen, use_process, workload.nBooks, label);
+    if constexpr (BookConfig::total_bits == 32 || !BookConfig::allow_wide_orders) {
+      // No wide nodes at 32 bits, or with allow_wide_orders off: nothing is
+      // placed as wide, and (these workloads' orders being small) no add is
+      // turned away for a total that would overflow.
+      const lob::rt16_stats& narrow_stats = book.stats();
+      const lob::rt16_census narrow_census = book.census();
+      if (narrow_stats.add_wide_order != 0 || narrow_census.wide_nodes != 0 ||
+          narrow_stats.add_new_node_tail_wide != 0 ||
+          narrow_stats.add_new_node_totals_overflow != 0 ||
+          narrow_stats.failed_before.overflow + narrow_stats.failed_before.wide +
+                  narrow_stats.failed_after.overflow +
+                  narrow_stats.failed_after.wide !=
+              0) {
+        std::fprintf(stderr, "  %-28s an engine without wide nodes reported them (or overflows)\n", label);
+        ok = false;
+      }
+      for (const auto& position_counts : narrow_census.node_fill) {
+        for (std::size_t held = Book::slots_per_node;
+             held < position_counts.size(); ++held) {
+          if (position_counts[held] != 0) {
+            std::fprintf(stderr, "  %-28s census: a node holds more than %zu orders\n",
+                         label, Book::slots_per_node);
+            ok = false;
+          }
+        }
+      }
+    }
     // Against the reference model.
     const lob::rt16_stats& stats = book.stats();
     const lob::rt16_census census = book.census();
     if (stats.orders_traded != workload.refTraded ||
         census.live_orders != workload.refOrders ||
-        (expect_wide && stats.add_wide_order == 0) ||
+        (BookConfig::total_bits == 16 && expect_wide && stats.add_wide_order == 0) ||
         !books_match_reference(census, workload) ||
         seen.rejected != 0 || seen.cancel_stale + seen.amend_stale != 0) {
       std::fprintf(stderr,
@@ -509,8 +604,12 @@ bool stream_check(const char* label, std::uint64_t seed, bool use_process,
          "ticket retired in a config that cannot retire any");
   expect(stats.matches > 0, "stream too tame: no match");
   expect(!expect_no_node ||
-             (stats.merges_due > 0 && stats.add_wide_order > 0),
+             (stats.merges_due > 0 &&
+              (BookConfig::total_bits == 32 || stats.add_wide_order > 0)),
          "stream too tame: no tidy-up or wide order");
+  expect(BookConfig::total_bits == 16 ||
+             (stats.add_wide_order == 0 && census.wide_nodes == 0),
+         "wide order placed by a 32-bit engine");
   // Most adds must get through, so that the stream stays busy.
   expect(seen.rejected * 2 < seen.add_calls + seen.ioc_calls + seen.amend_calls,
          "stream mostly rejected");
@@ -955,9 +1054,390 @@ bool pinned_sweep_and_census() {
   return ok;
 }
 
+
+// The 32-bit engine at the top of the u32 range, where a signed compare or a
+// 16-bit total would go wrong. One price level is filled with the given order
+// sizes (its total may reach 0xFFFFFFFF, the most a level may hold), then swept
+// by immediate-or-cancel buys; after each sweep the fills (quantity, what is
+// left, ticket) and the level's total are held against a plain model. The
+// totals pass 2^31 here, and a node's total is never more than its level's.
+bool rt32_extremes() {
+  using Book = lob::rt32_engine<Rt32Pinned>;
+  using Handle = Book::handle;
+  using Side = Book::side;
+  struct Resting {
+    Handle handle;
+    std::uint32_t qty;
+  };
+  struct Fill {
+    std::uint32_t ticket, qty, leaves;
+  };
+  bool ok = true;
+  const auto expect = [&](std::uint64_t actual, std::uint64_t wanted,
+                          const char* scenario, const char* what) {
+    if (actual != wanted) {
+      std::fprintf(stderr, "  rt32 extremes (%s): %s is %llu, wanted %llu\n",
+                   scenario, what, (unsigned long long)actual,
+                   (unsigned long long)wanted);
+      ok = false;
+    }
+  };
+  const auto run = [&](const char* scenario,
+                       const std::vector<std::uint32_t>& sizes,
+                       const std::vector<std::uint32_t>& sweeps,
+                       bool amend_and_cancel) {
+    Book book(1);
+    std::vector<Resting> model;  // price 3, oldest first
+    std::vector<Fill> seen;
+    const auto record = [&](std::uint32_t ticket, std::uint32_t, std::uint32_t qty,
+                            std::uint32_t, std::uint32_t leaves) {
+      seen.push_back(Fill{ticket, qty, leaves});
+    };
+    const auto no_fills = [](std::uint32_t, std::uint32_t, std::uint32_t,
+                             std::uint32_t, std::uint32_t) {};
+    const auto model_total = [&] {
+      std::uint64_t sum = 0;
+      for (const Resting& order : model) sum += order.qty;
+      return sum;
+    };
+    const auto check_totals = [&](const char* when) {
+      expect(book.level_total(0, Side::sell, 3), model_total(), scenario, when);
+      expect(book.resting_lots(), model_total(), scenario, when);
+      expect(book.census().wide_nodes, 0, scenario, "wide nodes");
+      expect(book.census().live_orders, model.size(), scenario, "live orders");
+    };
+    for (const std::uint32_t qty : sizes) {
+      const Handle handle = book.add(0, Side::sell, 3, qty, 7, no_fills).resting;
+      model.push_back(Resting{handle, qty});
+    }
+    check_totals("level total after the adds");
+    expect(book.census().live_nodes, (sizes.size() + 7) / 8, scenario, "nodes");
+    const auto sweep = [&](std::uint32_t qty) {
+      seen.clear();
+      const auto outcome = book.add(0, Side::buy, 3, qty, 9, record,
+                                    Book::time_in_force::immediate_or_cancel);
+      std::vector<Fill> wanted;
+      std::uint64_t left = qty;
+      while (left != 0 && !model.empty()) {
+        Resting& oldest = model.front();
+        const std::uint32_t taken =
+            static_cast<std::uint32_t>(std::min<std::uint64_t>(left, oldest.qty));
+        wanted.push_back(Fill{static_cast<std::uint32_t>(oldest.handle.value()),
+                              taken, oldest.qty - taken});
+        left -= taken;
+        oldest.qty -= taken;
+        if (oldest.qty == 0) model.erase(model.begin());
+      }
+      expect(outcome.filled, qty - left, scenario, "lots filled");
+      expect(seen.size(), wanted.size(), scenario, "number of fills");
+      for (std::size_t index = 0; index < std::min(seen.size(), wanted.size()); ++index) {
+        expect(seen[index].qty, wanted[index].qty, scenario, "fill quantity");
+        expect(seen[index].leaves, wanted[index].leaves, scenario, "fill leaves");
+        expect(seen[index].ticket, wanted[index].ticket, scenario, "fill ticket");
+      }
+      check_totals("level total after a sweep");
+    };
+    if (amend_and_cancel) {
+      // Shrink one order in place, move one to the back with a bigger size,
+      // and cancel one, with totals past 2^31 in the node.
+      const auto shrunk = book.amend(model[1].handle, 3, model[1].qty / 2, no_fills);
+      expect(shrunk.resting == model[1].handle ? 1 : 0, 1, scenario, "shrink keeps the handle");
+      model[1].qty /= 2;
+      check_totals("level total after a shrink");
+      // Chosen so the level's total ends at exactly 0xFFFFFFFF, the most a
+      // level may hold (the amend's precondition).
+      const std::uint32_t bigger = 0x2FFFFFFFU;
+      const auto moved = book.amend(model[2].handle, 3, bigger, no_fills);
+      expect(moved.resting == model[2].handle ? 1 : 0, 1, scenario, "re-add keeps the handle");
+      const Resting requeued{model[2].handle, bigger};
+      model.erase(model.begin() + 2);
+      model.push_back(requeued);
+      check_totals("level total after a re-add");
+      expect(book.cancel(model[0].handle) ? 1 : 0, 1, scenario, "cancel");
+      model.erase(model.begin());
+      check_totals("level total after a cancel");
+    }
+    for (const std::uint32_t qty : sweeps) sweep(qty);
+  };
+  const std::uint32_t eighth_of_the_u32_range = 0x1FFFFFFFU;
+  std::vector<std::uint32_t> eight_big(8, eighth_of_the_u32_range);
+  run("two orders summing to 0xFFFFFFFF", {0x80000000U, 0x7FFFFFFFU},
+      {0x7FFFFFFFU, 0x80000000U}, false);
+  run("one order of 0xFFFFFFFF", {0xFFFFFFFFU}, {0xFFFFFFFEU, 1U}, false);
+  run("sweep stops at exactly the first order", {0x90000000U, 0x6FFFFFFFU},
+      {0x90000000U, 0x6FFFFFFFU}, false);
+  run("sweep one lot past the first order", {0x90000000U, 0x6FFFFFFFU},
+      {0x90000001U, 0x6FFFFFFEU}, false);
+  std::vector<std::uint32_t> nine_big = eight_big;
+  nine_big.push_back(7);  // the 9th order opens a second node: total 0xFFFFFFFF
+  run("eight big orders and a ninth", nine_big, {0x90000000U, 0x40000000U, 0xFFFFFFFFU},
+      false);
+  run("amend and cancel past 2^31", nine_big, {0x10000000U, 0xFFFFFFFFU}, true);
+  std::printf("%-28s %s\n", "rt32 extremes", ok ? "OK" : "MISMATCH");
+  return ok;
+}
+
+#ifdef NDEBUG  // see the call in main()
+// A 32-bit node's running total must not wrap. A caller's level may not hold
+// more than 0xFFFFFFFF lots (a debug-build contract, so this check, built with
+// NDEBUG like the rest, is the only place that breaks it, on purpose): two
+// orders of 3,000,000,000 lots in one node would wrap a u32 total, so the engine
+// must open a new node for the second, and a tidy-up that would fold such a
+// pair into one node must refuse and say why (counted as an "overflow" refusal).
+// Nothing here reads a level's total, which is past 2^32 and so means nothing.
+bool rt32_overflow_checks() {
+  using Book = lob::rt32_engine<Rt32Pinned>;
+  using Handle = Book::handle;
+  using Side = Book::side;
+  struct Fill {
+    std::uint32_t ticket, qty, leaves;
+  };
+  bool ok = true;
+  const auto expect = [&](std::uint64_t actual, std::uint64_t wanted,
+                          const char* scenario, const char* what) {
+    if (actual != wanted) {
+      std::fprintf(stderr, "  rt32 overflow (%s): %s is %llu, wanted %llu\n",
+                   scenario, what, (unsigned long long)actual,
+                   (unsigned long long)wanted);
+      ok = false;
+    }
+  };
+  const auto no_fills = [](std::uint32_t, std::uint32_t, std::uint32_t,
+                           std::uint32_t, std::uint32_t) {};
+  const std::uint32_t three_billion = 3000000000U;
+  const auto add_sell = [&](Book& book, std::uint32_t qty) {
+    return book.add(0, Side::sell, 3, qty, 7, no_fills).resting;
+  };
+  const auto ticket_of = [](Handle handle) {
+    return static_cast<std::uint32_t>(handle.value());
+  };
+  // Buys `qty` (immediate-or-cancel) at price 3 and compares every fill with the
+  // wanted list: ticket, lots taken and lots the resting order has left. A node
+  // whose total had wrapped would show here, as a wrong size or a wrong order.
+  const auto sweep_and_compare = [&](Book& book, std::uint32_t qty,
+                                     const std::vector<Fill>& wanted,
+                                     const char* scenario) {
+    std::vector<Fill> seen;
+    const auto outcome = book.add(
+        0, Side::buy, 3, qty, 9,
+        [&](std::uint32_t ticket, std::uint32_t, std::uint32_t taken,
+            std::uint32_t, std::uint32_t leaves) {
+          seen.push_back(Fill{ticket, taken, leaves});
+        },
+        Book::time_in_force::immediate_or_cancel);
+    std::uint64_t wanted_lots = 0;
+    for (const Fill& fill : wanted) wanted_lots += fill.qty;
+    expect(outcome.filled, wanted_lots, scenario, "lots filled");
+    expect(seen.size(), wanted.size(), scenario, "number of fills");
+    for (std::size_t index = 0; index < std::min(seen.size(), wanted.size()); ++index) {
+      expect(seen[index].ticket, wanted[index].ticket, scenario, "fill ticket");
+      expect(seen[index].qty, wanted[index].qty, scenario, "fill quantity");
+      expect(seen[index].leaves, wanted[index].leaves, scenario, "fill leaves");
+    }
+  };
+  {
+    const char* scenario = "second big order opens a new node";
+    Book book(1);
+    const Handle first = add_sell(book, three_billion);
+    const Handle second = add_sell(book, three_billion);
+    expect(book.census().live_nodes, 2, scenario, "nodes");
+    expect(book.stats().add_new_node_totals_overflow, 1, scenario,
+           "new node because of overflow");
+    expect(book.stats().add_joined_tail, 0, scenario, "joined the tail");
+    sweep_and_compare(book, three_billion, {{ticket_of(first), three_billion, 0}},
+                      scenario);
+    sweep_and_compare(book, three_billion, {{ticket_of(second), three_billion, 0}},
+                      scenario);
+    expect(book.census().live_nodes, 0, scenario, "nodes after the sweeps");
+  }
+  {
+    // Node A holds one big order. Node B holds another and then five small
+    // ones. The cancel that takes B to four orders asks for a tidy-up; it
+    // would fold B into A (slots are no problem: five of eight) and must be
+    // refused because the totals would pass 2^32.
+    const char* scenario = "fold into the node before is refused";
+    Book book(1);
+    const Handle big_a = add_sell(book, three_billion);
+    const Handle big_b = add_sell(book, three_billion);
+    std::vector<Handle> small;
+    for (int count = 0; count < 4; ++count) small.push_back(add_sell(book, 1));
+    small.push_back(add_sell(book, 1));  // five small orders in B: six of its eight slots
+    (void)book.cancel(small[0]);
+    (void)book.cancel(small[1]);  // B is down to four orders: queued
+    (void)book.cancel(small[2]);  // the tidy-up of B runs first
+    expect(book.stats().merges_due, 1, scenario, "tidy-ups due");
+    expect(book.stats().failed_before.overflow, 1, scenario, "before: overflow");
+    expect(book.stats().failed_before.too_full, 0, scenario, "before: too full");
+    expect(book.stats().folded_before + book.stats().folded_after, 0, scenario,
+           "folds");
+    expect(book.census().live_nodes, 2, scenario, "nodes");
+    // A: the big order. B: the big order, then what is left of the small ones.
+    sweep_and_compare(book, three_billion, {{ticket_of(big_a), three_billion, 0}},
+                      scenario);
+    sweep_and_compare(book, three_billion + 2,
+                      {{ticket_of(big_b), three_billion, 0},
+                       {ticket_of(small[3]), 1, 0},
+                       {ticket_of(small[4]), 1, 0}},
+                      scenario);
+    expect(book.resting_lots(), 0, scenario, "lots left");
+  }
+  {
+    // The same, folding forward: node A (a big order and seven small ones,
+    // full) is followed by node B (one big order).
+    const char* scenario = "fold into the node after is refused";
+    Book book(1);
+    const Handle big_a = add_sell(book, three_billion);
+    std::vector<Handle> small;
+    for (int count = 0; count < 7; ++count) small.push_back(add_sell(book, 1));
+    const Handle big_b = add_sell(book, three_billion);
+    expect(book.census().live_nodes, 2, scenario, "nodes before the cancels");
+    (void)book.cancel(small[0]);
+    (void)book.cancel(small[1]);
+    (void)book.cancel(small[2]);
+    (void)book.cancel(small[3]);  // A has four orders: queued as the head
+    (void)book.cancel(small[4]);  // the tidy-up of A runs first
+    expect(book.stats().merges_due, 1, scenario, "tidy-ups due");
+    expect(book.stats().failed_after.overflow, 1, scenario, "after: overflow");
+    expect(book.stats().failed_after.too_full, 0, scenario, "after: too full");
+    expect(book.stats().failed_before.no_neighbour, 1, scenario,
+           "before: no neighbour");
+    expect(book.stats().folded_before + book.stats().folded_after, 0, scenario,
+           "folds");
+    expect(book.census().live_nodes, 2, scenario, "nodes");
+    // A is now the big order and two small ones (small[5], small[6]); B the big one.
+    sweep_and_compare(book, three_billion + 2,
+                      {{ticket_of(big_a), three_billion, 0},
+                       {ticket_of(small[5]), 1, 0},
+                       {ticket_of(small[6]), 1, 0}},
+                      scenario);
+    sweep_and_compare(book, three_billion, {{ticket_of(big_b), three_billion, 0}},
+                      scenario);
+    expect(book.resting_lots(), 0, scenario, "lots left");
+  }
+  std::printf("%-28s %s\n", "rt32 node overflow", ok ? "OK" : "MISMATCH");
+  return ok;
+}
+#endif  // NDEBUG
+
+// 16-bit totals with allow_wide_orders off. Orders that rest are at most 65,535
+// lots (the largest a total holds); an immediate-or-cancel order is any size and
+// must trade correctly against them, with whatever it cannot fill dropped.
+// Price 3 holds, as four nodes (each order that would pass a node's 65,535 opens
+// the next): A 65,535, B 1, C 65,535, D 2. An immediate-or-cancel buy of 140,000
+// takes all four (131,073 lots) and drops the rest. Then two orders of 65,535
+// and a buy of 100,000: the first fills whole, the second 34,465 (leaves
+// 31,070). Then an order of 10 amended up to 65,535 (it moves to the back) and
+// a buy of exactly 65,535 takes it whole. No counter ever mentions a wide node.
+bool no_wide_orders() {
+  using Book = lob::rt16_engine<NoWidePinned>;
+  using Handle = Book::handle;
+  using Side = Book::side;
+  struct Fill {
+    std::uint32_t ticket, qty, leaves;
+  };
+  bool ok = true;
+  const auto expect = [&](std::uint64_t actual, std::uint64_t wanted,
+                          const char* scenario, const char* what) {
+    if (actual != wanted) {
+      std::fprintf(stderr, "  no wide orders (%s): %s is %llu, wanted %llu\n",
+                   scenario, what, (unsigned long long)actual,
+                   (unsigned long long)wanted);
+      ok = false;
+    }
+  };
+  const auto no_fills = [](std::uint32_t, std::uint32_t, std::uint32_t,
+                           std::uint32_t, std::uint32_t) {};
+  Book book(1);
+  std::vector<Fill> seen;
+  const auto record = [&](std::uint32_t ticket, std::uint32_t, std::uint32_t qty,
+                          std::uint32_t, std::uint32_t leaves) {
+    seen.push_back(Fill{ticket, qty, leaves});
+  };
+  const auto add_sell = [&](std::uint32_t qty) {
+    return book.add(0, Side::sell, 3, qty, 7, no_fills).resting;
+  };
+  const auto buy = [&](std::uint32_t qty) {
+    seen.clear();
+    return book.add(0, Side::buy, 3, qty, 9, record,
+                    Book::time_in_force::immediate_or_cancel);
+  };
+  const auto ticket_of = [](Handle handle) {
+    return static_cast<std::uint32_t>(handle.value());
+  };
+  {
+    const char* scenario = "four nodes, a bigger IOC";
+    const Handle a = add_sell(65535), b = add_sell(1), c = add_sell(65535), d = add_sell(2);
+    expect(book.census().live_nodes, 4, scenario, "nodes");
+    expect(book.stats().add_new_node_totals_overflow, 3, scenario, "overflow openings");
+    expect(book.level_total(0, Side::sell, 3), 131073, scenario, "level total");
+    const auto outcome = buy(140000);
+    expect(outcome.filled, 131073, scenario, "lots filled");
+    expect(seen.size(), 4, scenario, "fills");
+    const Handle handles[] = {a, b, c, d};
+    const std::uint32_t sizes[] = {65535, 1, 65535, 2};
+    for (std::size_t index = 0; index < std::min<std::size_t>(seen.size(), 4); ++index) {
+      expect(seen[index].ticket, ticket_of(handles[index]), scenario, "fill ticket");
+      expect(seen[index].qty, sizes[index], scenario, "fill quantity");
+      expect(seen[index].leaves, 0, scenario, "fill leaves");
+    }
+    expect(book.resting_lots(), 0, scenario, "resting lots");
+    expect(book.census().live_nodes, 0, scenario, "nodes after");
+  }
+  {
+    const char* scenario = "a partial fill past 65,535";
+    const Handle first = add_sell(65535), second = add_sell(65535);
+    const auto outcome = buy(100000);
+    expect(outcome.filled, 100000, scenario, "lots filled");
+    expect(seen.size(), 2, scenario, "fills");
+    if (seen.size() == 2) {
+      expect(seen[0].ticket, ticket_of(first), scenario, "first ticket");
+      expect(seen[0].qty, 65535, scenario, "first quantity");
+      expect(seen[0].leaves, 0, scenario, "first leaves");
+      expect(seen[1].ticket, ticket_of(second), scenario, "second ticket");
+      expect(seen[1].qty, 34465, scenario, "second quantity");
+      expect(seen[1].leaves, 31070, scenario, "second leaves");
+    }
+    expect(book.level_total(0, Side::sell, 3), 31070, scenario, "level total after");
+    expect(buy(31070).filled, 31070, scenario, "rest of the second");
+    expect(book.resting_lots(), 0, scenario, "resting lots");
+  }
+  {
+    const char* scenario = "amend up to 65,535";
+    const Handle small = add_sell(10);
+    const Handle moved = book.amend(small, 3, 65535, no_fills).resting;
+    expect(moved == small ? 1 : 0, 1, scenario, "handle kept");
+    expect(book.level_total(0, Side::sell, 3), 65535, scenario, "level total");
+    expect(buy(65535).filled, 65535, scenario, "lots filled");
+    expect(seen.size(), 1, scenario, "fills");
+    if (!seen.empty()) {
+      expect(seen[0].qty, 65535, scenario, "fill quantity");
+      expect(seen[0].leaves, 0, scenario, "fill leaves");
+    }
+  }
+  expect(book.stats().add_wide_order, 0, "counters", "wide orders placed");
+  expect(book.stats().add_new_node_tail_wide, 0, "counters", "tail wide");
+  expect(book.stats().failed_before.wide + book.stats().failed_after.wide, 0,
+         "counters", "wide refusals");
+  expect(book.census().wide_nodes, 0, "counters", "wide nodes");
+  std::printf("%-28s %s\n", "no wide orders", ok ? "OK" : "MISMATCH");
+  return ok;
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  // "rt32-overflow" runs only rt32_overflow_checks (scripts/test_header.sh runs it
+  // under the sanitizers, built with NDEBUG, which no other build of it does).
+  if (argc > 1 && std::strcmp(argv[1], "rt32-overflow") == 0) {
+#ifdef NDEBUG
+    const bool only_ok = rt32_overflow_checks();
+    std::printf("%s\n", only_ok ? "ALL OK" : "SOME MISMATCHED");
+    return only_ok ? 0 : 1;
+#else
+    std::fprintf(stderr, "rt32-overflow needs a build with NDEBUG\n");
+    return 2;
+#endif
+  }
   bool allOk = true;
   static const char* mixName[4] = {"1-lots", "small", "large", "mixed"};
   for (u32 book_count : {1u, 100u}) {
@@ -985,6 +1465,11 @@ int main() {
       allOk &= both(TinyLookahead{}, "lookahead 2/1");
       allOk &= both(WideBook{}, "levels_per_book=200");
       allOk &= both(StatsOn{}, "collect_stats=true");
+      // The same workloads on 32-bit totals (8 orders to a node).
+      allOk &= both(Rt32Default{}, "rt32 default");
+      allOk &= both(Rt32MergeDelay1{}, "rt32 merge_delay=1");
+      allOk &= both(Rt32WideBook{}, "rt32 levels_per_book=200");
+      allOk &= both(Rt32StatsOn{}, "rt32 collect_stats=true");
     }
   }
   // Workloads with amends and with orders too big for a shared node. The
@@ -1002,6 +1487,31 @@ int main() {
     allOk &= replay<StatsOn>(workload, &recorded, true,
                              "amend+wide, stats on via process()", book_count, 3,
                              true);
+    // 16-bit totals with wide orders off: the same stream, but only the
+    // immediate-or-cancel orders are above 65,535 lots (nothing that rests is).
+    {
+      Workload resting_small = generate(Cfg{book_count, 10000, 3, 0.5, 2000000, 2.0,
+                                            991 + (u64)book_count * 7, 0.2, 0.01, false});
+      allOk &= replay<NoWideDefault>(resting_small, &recorded, false, "no wide orders",
+                                     book_count, 3);
+      allOk &= replay<NoWideDefault>(resting_small, &recorded, true,
+                                     "no wide orders via process()", book_count, 3);
+      allOk &= replay<NoWideStatsOn>(resting_small, &recorded, false,
+                                     "no wide orders, stats on", book_count, 3);
+      allOk &= replay<NoWideStatsOn>(resting_small, &recorded, true,
+                                     "no wide orders, stats on via process()",
+                                     book_count, 3);
+    }
+    // 32-bit totals: the same orders above 65,535 lots share nodes, none wide.
+    allOk &= replay<Rt32Default>(workload, &recorded, false, "rt32 amend+wide",
+                                 book_count, 3);
+    allOk &= replay<Rt32Default>(workload, &recorded, true,
+                                 "rt32 amend+wide via process()", book_count, 3);
+    allOk &= replay<Rt32StatsOn>(workload, &recorded, false,
+                                 "rt32 amend+wide, stats on", book_count, 3);
+    allOk &= replay<Rt32StatsOn>(workload, &recorded, true,
+                                 "rt32 amend+wide, stats on via process()",
+                                 book_count, 3);
   }
   std::printf("-- random streams on tiny pools --\n");
   for (std::uint64_t seed : {1ULL, 2ULL, 3ULL}) {
@@ -1011,12 +1521,26 @@ int main() {
       allOk &= stream_check<StatsFewTickets>("few tickets, 8-bit gens", seed,
                                              use_process, 180000, 30, 50, false,
                                              true, true);
+      allOk &= stream_check<Rt32StatsFewNodes>("rt32 few nodes", seed, use_process,
+                                               300000, 45, 30, true, false, false);
+      allOk &= stream_check<Rt32StatsFewTickets>("rt32 few tickets, 8-bit gens", seed,
+                                                 use_process, 180000, 30, 50, false,
+                                                 true, true);
     }
   }
   allOk &= pinned_scenario();
   allOk &= pinned_edge_cases();
   allOk &= bad_price_counted();
   allOk &= pinned_sweep_and_census();
+  allOk &= rt32_extremes();
+  allOk &= no_wide_orders();
+#ifdef NDEBUG
+  allOk &= rt32_overflow_checks();
+#else
+  // It breaks the level-total precondition on purpose, which a build with
+  // contracts on (the sanitizer run) would rightly stop.
+  std::printf("%-28s %s\n", "rt32 node overflow", "skipped (needs NDEBUG)");
+#endif
   std::printf("%s\n", allOk ? "ALL OK" : "SOME MISMATCHED");
   return allOk ? 0 : 1;
 }

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Matt Varendorff. All rights reserved.
+#
 # The one place the compilers are named. The Makefile includes this file, and
 # scripts/toolchain.sh reads the same values from it (make -s -f toolchain.mk
 # shell-env), so make and the scripts cannot disagree.

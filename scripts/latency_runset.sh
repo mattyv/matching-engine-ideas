@@ -1,4 +1,5 @@
 #!/bin/bash
+# Copyright (c) 2026 Matt Varendorff. All rights reserved.
 # The standard latency run set. Usage:
 #
 #   scripts/latency_runset.sh OUT_DIR                 # all sets, timing runs
@@ -47,6 +48,7 @@ cd "$REPO" || exit 1
 # The compilers (toolchain.mk). E2E_CXX=g++-16 selects the end-to-end build made by that
 # compiler; its media driver is in the Aeron build of the same compilers.
 . scripts/toolchain.sh || exit 1
+. scripts/power_state.sh  # power_state: profile, mains, boost and clock, logged around each timed run
 REAL_BIN_LOB=build/lob_bench
 REAL_BIN_E2E=$E2E_BIN
 REAL_BIN_DRIVER=$AERON_PREFIX/bin/aeronmd
@@ -94,6 +96,17 @@ log_line() {
     echo "LOG: $*"
   else
     echo "$*" >> "$OUT_DIR/run.log"
+  fi
+}
+
+# The power state around every timed run (scripts/power_state.sh): the line goes in
+# run.log, before the run starts and after it ends, never during it. Usage:
+# log_power LABEL CPU (the CPU the timed code runs on).
+log_power() {
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "DRY: power_state $1 $2 >> run.log"
+  else
+    power_state "$1" "$2" >> "$OUT_DIR/run.log"
   fi
 }
 
@@ -257,9 +270,11 @@ if want_set A || want_set B; then
       order=$(order_for "$pass" noop)
       log_line "A seed $pass order $order $(date +%T)"
       for variant in $order; do
+        log_power "before A_seed${pass}_${variant}" 2
         run_to "$OUT_DIR/A_seed${pass}_${variant}.txt" \
           taskset -c 2 "$LOB" $BOOKS amend=$AMEND seed=$pass hist=1 only=$variant \
           csv="$OUT_DIR/A_seed${pass}_${variant}.csv" $BENCH_EXTRA
+        log_power "after A_seed${pass}_${variant}" 2
       done
     done
     log_line "A done $(date +%T)"
@@ -270,10 +285,12 @@ if want_set A || want_set B; then
       order=$(order_for "$((pass - 1))" noopblk)
       log_line "B pass $pass order $order $(date +%T)"
       for variant in $order; do
+        log_power "before B_p${pass}_${variant}" 2
         run_to "$OUT_DIR/B_p${pass}_${variant}.txt" \
           taskset -c 2 "$LOB" $BOOKS amend=$AMEND seed=$pass hist=1 only=$variant \
           load=1M,2M,5M,10M,15M,20M burst=1,100 \
           csv="$OUT_DIR/B_p${pass}_${variant}.csv" $BENCH_EXTRA
+        log_power "after B_p${pass}_${variant}" 2
       done
     done
     log_line "B done $(date +%T)"
@@ -309,13 +326,17 @@ if want_set C; then
       fi
     fi
     # The e2e process pins its own threads: matcher 2, producer 3, conductors 6/7, parent 8.
+    # The power state is read for the matcher's CPU (2), before the run and after it.
+    log_power "before C_p${pass}" 2
     if [ "$DRY_RUN" = 1 ]; then
       echo "DRY: AERON_DIR=$aeron_dir taskset -c 0-23 $E2E $BOOKS load=1M,10M burst=1,100,1000 amend=$AMEND seed=$pass hist=1 only=$only_list csv=$OUT_DIR/C_p${pass}.csv $BENCH_EXTRA > $OUT_DIR/C_p${pass}.txt 2>&1"
+      log_power "after C_p${pass}" 2
     else
       AERON_DIR=$aeron_dir taskset -c 0-23 "$E2E" $BOOKS load=1M,10M burst=1,100,1000 \
         amend=$AMEND seed=$pass hist=1 only=$only_list \
         csv="$OUT_DIR/C_p${pass}.csv" $BENCH_EXTRA > "$OUT_DIR/C_p${pass}.txt" 2>&1
       log_exit_code $? "$OUT_DIR/C_p${pass}.txt"
+      log_power "after C_p${pass}" 2
       kill "$driver_pid" 2> /dev/null
       wait "$driver_pid" 2> /dev/null
       rm -rf "$aeron_dir"

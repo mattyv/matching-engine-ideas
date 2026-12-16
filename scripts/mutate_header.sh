@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Matt Varendorff. All rights reserved.
 # Mutation-tests include/lob/rt16/engine.hpp (and rt16/node.hpp, rt16/stats.hpp, via mull.yml) with Mull: builds the fuzz test in FuzzTest's
 # unit-test mode with Mull's Clang plugin and ASan+UBSan (so a mutant that only reads out of
 # bounds is killed, not survived), then runs mull-runner (mull.yml limits mutants to

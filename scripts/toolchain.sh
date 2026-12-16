@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Matt Varendorff. All rights reserved.
 # Sourced by the scripts that build or test: gives them the compilers named in
 # toolchain.mk (the one place they are defined; read from it with make so the
 # scripts and the Makefile cannot disagree). It sets GXX (GCC 16.2's g++),

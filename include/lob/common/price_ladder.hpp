@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Matt Varendorff. All rights reserved.
+//
 // lob/common/price_ladder.hpp -- how the engines number their price books and price
 // levels, and the bitmap that records which levels hold orders. Both
 // rt16_engine and classic_engine use it.

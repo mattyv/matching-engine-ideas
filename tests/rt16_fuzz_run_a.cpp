@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Matt Varendorff. All rights reserved.
+//
 // tests/rt16_fuzz_run_a.cpp - the FUZZ_TESTs for config(s) cfg_default, cfg_merge_delay1: each runs run_ops<Config> on generated
 // operation sequences.
 // Part of the rt16 engine fuzz test; shared models and helpers are in

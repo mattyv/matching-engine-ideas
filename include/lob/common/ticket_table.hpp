@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Matt Varendorff. All rights reserved.
+//
 // lob/common/ticket_table.hpp -- what a client holds to name its order (`handle`),
 // what an add or amend reports back (`result`), and the table that tells a
 // live order from a dead one (`ticket_table`). Both rt16_engine and

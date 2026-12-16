@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Matt Varendorff. All rights reserved.
+//
 // tests/rt16_fuzz_refusals.cpp - directed tests that run the generated sequences or the fuzzed configs
 // directly: every refusal cause is generated, queues that merge, retired tickets.
 // Part of the rt16 engine fuzz test; shared models and helpers are in

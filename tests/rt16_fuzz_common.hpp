@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Matt Varendorff. All rights reserved.
+//
 // tests/rt16_fuzz_common.hpp - what every translation unit of the rt16 engine
 // fuzz test shares: the engine configs, the typed FuzzTest domains for a
 // sequence of operations, and run_ops<Policy>, which drives the engine and a
@@ -67,6 +69,11 @@ namespace rt16_fuzz {
 // counter updates on the merge, reject and block paths run under the directed
 // tests and the fuzzer's checks, not only under cfg_stats; the counters must
 // never change what the engine does.
+// The configs from cfg_default to cfg_stats, and every directed test in the
+// other files that names an rt16 config, are 16-bit (16 orders to a node, wide
+// nodes above 65,535 lots). Their 32-bit counterparts are the cfg32_ configs
+// below, fuzzed by rt16_fuzz_run_f.cpp, and the directed tests in
+// rt16_fuzz_rt32.cpp.
 // node_capacity and max_live_orders are compile-time now (Policy, not a
 // constructor argument), so each fuzzed config fixes its own small pool
 // instead of a runtime node_cap_sel -- spread across a few sizes so pool
@@ -154,6 +161,61 @@ struct cfg_stats : lob::rt16_default_policy {
   static constexpr std::size_t node_capacity = 8;
   static constexpr std::size_t max_live_orders = 96;
   static constexpr bool collect_stats = true;
+};
+
+// ---------------------------------------------- 32-bit running totals (rt32)
+// The same engine with Policy::total_bits = 32: 8 orders to a node, no wide
+// nodes, a u64 tail cache. The fuzzed sequences are the same ones (the domain
+// already reaches quantities up to 3,000,000,000, and the model keeps every
+// level's lots within a u32), so levels here reach totals past 2^31. The
+// directed tests of what differs are in rt16_fuzz_rt32.cpp.
+//
+// A pool of 16 nodes holds 128 orders, as cfg_default's 8 nodes of 16 hold 128.
+struct cfg32_default : lob::rt32_default_policy {
+  static constexpr std::size_t node_capacity = 16;
+  static constexpr std::size_t max_live_orders = 96;
+  static constexpr bool collect_stats = true;
+};
+// A small node pool: an add that needs a third node is refused, and a trade or
+// a cancel that frees one makes room again.
+struct cfg32_small_pool : lob::rt32_default_policy {
+  static constexpr std::size_t node_capacity = 3;
+  static constexpr std::size_t max_live_orders = 64;
+  static constexpr bool collect_stats = true;
+};
+// A tidy-up on the very next cancel or amend, to fold nodes of 4 orders (half
+// of 8) into their neighbours all the time.
+struct cfg32_merge_delay1 : lob::rt32_default_policy {
+  static constexpr std::uint32_t merge_delay = 1;
+  static constexpr std::size_t node_capacity = 64;
+  static constexpr std::size_t max_live_orders = 512;
+  static constexpr bool collect_stats = true;
+};
+// 3-bit generations: tickets retire after 7 uses, with 8-slot nodes.
+struct cfg32_gen3 : lob::rt32_default_policy {
+  static constexpr std::size_t node_capacity = 32;
+  static constexpr std::size_t max_live_orders = 256;
+  static constexpr std::uint32_t generation_bits = 3;
+  static constexpr bool collect_stats = true;
+};
+
+// 16-bit totals with wide orders switched off (allow_wide_orders = false): no
+// wide-node code exists in this engine. run_ops cuts every order that may rest
+// (an add that is not immediate-or-cancel, an amend's new quantity) to 65,535
+// lots, the engine's precondition; immediate-or-cancel orders keep their size, up
+// to 3,000,000,000, and must trade correctly against the smaller resting ones.
+struct cfg_no_wide : lob::rt16_default_policy {
+  static constexpr std::size_t node_capacity = 8;
+  static constexpr std::size_t max_live_orders = 128;
+  static constexpr bool collect_stats = true;
+  static constexpr bool allow_wide_orders = false;
+};
+// The same with a tidy-up on every cancel, so that nodes of 65,535-lot orders
+// (one to a node) fold, or refuse to, all the time.
+struct cfg_no_wide_merge_delay1 : cfg_no_wide {
+  static constexpr std::uint32_t merge_delay = 1;
+  static constexpr std::size_t node_capacity = 32;
+  static constexpr std::size_t max_live_orders = 256;
 };
 
 // A handle is generation << 32 | ticket.
@@ -386,6 +448,37 @@ inline refusal_totals g_refusals;
 // refusals run_block can foresee, so this says that blocks do reach them.)
 inline refusal_totals g_block_refusals;
 
+// The most lots a 16-bit running total holds, so the largest order an engine
+// without wide orders accepts (allow_wide_orders = false).
+inline constexpr std::uint32_t k_largest_16_bit_total = 65535;
+
+// For a policy without wide orders: a copy of `ops` in which every order that may
+// rest is at most 65,535 lots (an add that is not immediate-or-cancel, and the
+// new quantity of an amend that picks one). Quantities that an amend derives
+// from the resting order's size are cut where they are derived (in run_ops).
+inline std::vector<op> cut_resting_sizes(std::vector<op> ops) {
+  const auto cut = [](std::uint32_t qty) {
+    return qty > k_largest_16_bit_total ? k_largest_16_bit_total : qty;
+  };
+  const auto cut_sub = [&](sub_op& sub) {
+    if (auto* add = std::get_if<add_op>(&sub)) {
+      if (!add->ioc) add->qty = cut(add->qty);
+    } else if (auto* amend = std::get_if<amend_op>(&sub)) {
+      amend->qty_sel = cut(amend->qty_sel);
+    }
+  };
+  for (op& one : ops) {
+    if (auto* block = std::get_if<block_op>(&one)) {
+      for (sub_op& sub : block->reqs) cut_sub(sub);
+    } else if (auto* add = std::get_if<add_op>(&one)) {
+      if (!add->ioc) add->qty = cut(add->qty);
+    } else if (auto* amend = std::get_if<amend_op>(&one)) {
+      amend->qty_sel = cut(amend->qty_sel);
+    }
+  }
+  return ops;
+}
+
 // Runs `ops` against lob::rt16_engine<Policy> and a reference model built from
 // per-instrument, per-side, per-price FIFO deques, requiring identical
 // observable behaviour at every step. The model also mirrors the ticket table
@@ -400,7 +493,20 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
   // before it runs, so run_block leaves out the adds and amends whose outcome
   // under a nearly full pool it cannot foresee (see there). Single calls fuzz
   // those.
-  const std::vector<op> ops = as_blocks ? in_blocks(given_ops) : given_ops;
+  // Without wide orders (16 bits, allow_wide_orders off) an order that may rest
+  // must be at most 65,535 lots: cut the generated ones to it. Whatever else the
+  // test derives from a resting size is cut where it is derived (fit_resting).
+  constexpr bool k_cut_resting =
+      Policy::total_bits == 16 && !Policy::allow_wide_orders;
+  const auto fit_resting = [](std::uint32_t qty) {
+    if constexpr (k_cut_resting) {
+      return qty > k_largest_16_bit_total ? k_largest_16_bit_total : qty;
+    } else {
+      return qty;
+    }
+  };
+  std::vector<op> ops = as_blocks ? in_blocks(given_ops) : given_ops;
+  if constexpr (k_cut_resting) ops = cut_resting_sizes(std::move(ops));
   // NOLINTNEXTLINE(readability-identifier-naming): "book" is taken
   using Book = lob::rt16_engine<Policy>;
   using handle_t = typename Book::handle;
@@ -1032,6 +1138,7 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
             new_price = cluster_price(o->price_sel);
             new_qty = o->qty_sel;
           }
+          new_qty = fit_resting(new_qty);
           bool want_in_place = new_price == entry.price && new_qty <= qty_cur;
           if (!want_in_place &&
               new_qty > k_u32_max - model_level_total(entry.instrument,
@@ -1330,6 +1437,7 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
           new_price = cluster_price(o->price_sel);
           new_qty = o->qty_sel;
         }
+        new_qty = fit_resting(new_qty);
         bool want_in_place = new_price == entry.price && new_qty <= qty_cur;
         // Mirrors add()'s own overflow precondition at the destination level
         // (checked against the model's total); stay inside it. Pool
@@ -1570,6 +1678,18 @@ void run_small_levels(std::uint32_t instrument_count_sel, bool reverse_drain, bo
 void run_big_levels(std::uint32_t instrument_count_sel, bool reverse_drain, bool as_blocks,
          const std::vector<op>& ops);
 void run_stats(std::uint32_t instrument_count_sel, bool reverse_drain, bool as_blocks,
+         const std::vector<op>& ops);
+void run_no_wide(std::uint32_t instrument_count_sel, bool reverse_drain, bool as_blocks,
+         const std::vector<op>& ops);
+void run_no_wide_merge_delay1(std::uint32_t instrument_count_sel, bool reverse_drain,
+         bool as_blocks, const std::vector<op>& ops);
+void run32_default(std::uint32_t instrument_count_sel, bool reverse_drain, bool as_blocks,
+         const std::vector<op>& ops);
+void run32_small_pool(std::uint32_t instrument_count_sel, bool reverse_drain, bool as_blocks,
+         const std::vector<op>& ops);
+void run32_merge_delay1(std::uint32_t instrument_count_sel, bool reverse_drain, bool as_blocks,
+         const std::vector<op>& ops);
+void run32_gen3(std::uint32_t instrument_count_sel, bool reverse_drain, bool as_blocks,
          const std::vector<op>& ops);
 
 }  // namespace rt16_fuzz

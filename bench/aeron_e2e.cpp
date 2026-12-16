@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Matt Varendorff. All rights reserved.
+//
 // aeron_e2e.cpp - end-to-end inbound latency through a real Aeron IPC stream.
 //
 // The in-process load test (lob_bench.cpp, load= / burst=) gives every timed
@@ -17,7 +19,8 @@
 // write FILE.hist.csv, the whole latency histogram of each run; see lob_bench.cpp).
 //
 // Variants (only=LIST, default rt16blk,classicblk; engines take turns in the
-// order listed): rt16blk, classicblk, and
+// order listed): rt16blk, classicblk, rt32blk (32-bit running totals, 8 orders to a node,
+// an experiment: not in the default list), and
 // noop, which drains the same blocks through the same stream but keeps no book:
 // it only reads each request and stamps its completion. Whatever latency noop
 // shows is Aeron, the producer and the machine; the engines' extra over noop is
@@ -558,6 +561,7 @@ int main(int argc, char** argv) {
             from, comma == std::string::npos ? std::string::npos : comma - from);
         if (name == "noop") add_engine(std::type_identity<NoopBook>{});
         else if (name == "rt16blk") add_engine(std::type_identity<RT16BlkT>{});
+        else if (name == "rt32blk") add_engine(std::type_identity<RT32BlkT>{});
         else if (name == "classicblk") add_engine(std::type_identity<ClassicBlkT>{});
         else if (!name.empty()) {
           fprintf(stderr, "unknown variant %s in only=\n", name.c_str());

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Matt Varendorff. All rights reserved.
+//
 // tests/rt16_fuzz_run_d.cpp - the FUZZ_TESTs for config(s) cfg_tiny_lookahead, cfg_small_levels: each runs run_ops<Config> on generated
 // operation sequences.
 // Part of the rt16 engine fuzz test; shared models and helpers are in

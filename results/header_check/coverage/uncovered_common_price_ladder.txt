@@ -1,17 +1,17 @@
-199: static constexpr shape_type make_shape() {
-200: shape_type shape{};
-201: u32 words = words_per_book;
-202: u32 total = 0;
-203: for (;;) {
-204: shape.words_in_layer[shape.layers] = words;
-205: shape.first_word[shape.layers] = total;
-206: total += words;
-207: ++shape.layers;
-208: if (words == 1) {
-209: break;
-210: }
-211: words = (words + bits_per_word - 1) / bits_per_word;
+201: static constexpr shape_type make_shape() {
+202: shape_type shape{};
+203: u32 words = words_per_book;
+204: u32 total = 0;
+205: for (;;) {
+206: shape.words_in_layer[shape.layers] = words;
+207: shape.first_word[shape.layers] = total;
+208: total += words;
+209: ++shape.layers;
+210: if (words == 1) {
+211: break;
 212: }
-213: shape.words_per_book_total = total;
-214: return shape;
-215: }
+213: words = (words + bits_per_word - 1) / bits_per_word;
+214: }
+215: shape.words_per_book_total = total;
+216: return shape;
+217: }

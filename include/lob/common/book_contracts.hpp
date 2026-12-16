@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Matt Varendorff. All rights reserved.
+//
 // lob/common/book_contracts.hpp -- the postconditions that both engines make
 // about add, cancel, amend and process, written once. rt16_engine and
 // classic_engine each measure the book around an operation with their own

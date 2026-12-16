@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Matt Varendorff. All rights reserved.
 # clang-tidy over the header, and over the fuzz test files when scripts/test_header.sh has configured
 # its fuzz build (build/test_header-<compilers>/fuzz; its compile_commands.json names the fetched FuzzTest/gtest includes).
 # Needs clang-tidy-22 (not installed by default: sudo apt install clang-tidy-22).

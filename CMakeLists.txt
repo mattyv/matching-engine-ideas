@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Matt Varendorff. All rights reserved.
+#
 # Builds the tests/rt16_fuzz_*.cpp files, linked into one test binary, against Google FuzzTest.
 # This file exists only because FuzzTest's own build is CMake-based; everything else in the repo
 # (the release/-Werror checks, bench/rt16_engine_check.cpp) stays a direct compiler invocation from
@@ -42,6 +44,9 @@ add_executable(rt16_engine_fuzz_test
   tests/rt16_fuzz_run_c.cpp
   tests/rt16_fuzz_run_d.cpp
   tests/rt16_fuzz_run_e.cpp
+  tests/rt16_fuzz_run_f.cpp
+  tests/rt16_fuzz_rt32.cpp
+  tests/rt16_fuzz_nowide.cpp
   tests/rt16_fuzz_refusals.cpp
   tests/rt16_fuzz_capacity.cpp
   tests/rt16_fuzz_generations.cpp

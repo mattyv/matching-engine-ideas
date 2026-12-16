@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Matt Varendorff. All rights reserved.
 """Report on a latency run set (see scripts/latency_runset.sh).
 
     .venv/bin/python scripts/report.py RESULTS_DIR [--replay REPLAY_DIR]

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Matt Varendorff. All rights reserved.
 # Tests include/lob/rt16/engine.hpp (and the rt16/node.hpp and rt16/stats.hpp it includes):
 #   1. The directed tests (once, in unit-test mode) and FuzzTest fuzzing mode (Clang, ASan+UBSan, asserts on) -- every FUZZ_TEST in
 #      tests/rt16_fuzz_*.cpp (one test binary, built from several files in parallel), each for $1 seconds, plus bench/rt16_engine_check.cpp under the
@@ -33,6 +34,26 @@ SECONDS_PER_TEST=${1:-5}
 OUT=out/test_header
 BUILD=build/test_header-$CLANG_TAG
 mkdir -p "$OUT"
+
+# Memory cap. Each Clang compile of the FuzzTest sources takes a lot of memory. Phase 1 runs three
+# ninja builds at once (the fuzz build and the two coverage builds), plus one sanitizer compile
+# and one release compile, so ninja gets BUILD_JOBS compiles each (default 1, instead of one per
+# CPU plus two): at most 3 x BUILD_JOBS + 2 = 5 compiles at a time. Raise LOB_BUILD_JOBS only if
+# 3 x jobs + 2 stays within what the machine can hold. A sampler writes the lowest MemAvailable
+# seen (in MB) to $OUT/memavailable_min_mb.txt. It only records: it kills nothing.
+BUILD_JOBS=${LOB_BUILD_JOBS:-1}
+(
+  lowest=
+  while sleep 2; do
+    available=$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo)
+    if [ -z "$lowest" ] || [ "$available" -lt "$lowest" ]; then
+      lowest=$available
+      echo "$lowest" > "$OUT/memavailable_min_mb.txt"
+    fi
+  done
+) &
+MEM_SAMPLER=$!
+trap 'kill $MEM_SAMPLER 2>/dev/null' EXIT
 FAIL=0
 pass() { echo "PASS: $1"; }
 fail() { echo "FAIL: $1"; FAIL=1; }
@@ -127,7 +148,7 @@ configure_build() {  # configure_build BUILD_DIR LOG CMAKE_ARGUMENT...
 
 # ---------------------------------------------------------------------------- the jobs
 job_build_fuzz() {
-  if cmake --build "$BUILD/fuzz" --target rt16_engine_fuzz_test >> "$OUT/cmake_fuzz.log" 2>&1; then
+  if cmake --build "$BUILD/fuzz" --target rt16_engine_fuzz_test -- -j "$BUILD_JOBS" >> "$OUT/cmake_fuzz.log" 2>&1; then
     pass "step 1 build"
   else
     fail "step 1 build (see $OUT/cmake_fuzz.log)"
@@ -145,6 +166,19 @@ job_sanitizer_check() {
     pass "step 1 check program run"
   else
     fail "step 1 check program run (see $OUT/check_san.txt, $OUT/check_san.err)"
+  fi
+  # The rt32 node-overflow scenarios break the level-total precondition on purpose (two orders of
+  # 3,000,000,000 lots in one level), so they run only with contracts off: build the check with
+  # -DNDEBUG and the sanitizers, and run just that scenario.
+  if $CLANGXX $CLANG_GCC $sanitizer_flags -DNDEBUG $LINK_RPATH bench/rt16_engine_check.cpp -o "$OUT/check_san_ndebug" 2> "$OUT/build_check_san_ndebug.log"; then
+    pass "step 1 rt32 overflow check build (sanitizers, NDEBUG)"
+  else
+    fail "step 1 rt32 overflow check build (see $OUT/build_check_san_ndebug.log)"
+  fi
+  if [ -x "$OUT/check_san_ndebug" ] && "$OUT/check_san_ndebug" rt32-overflow > "$OUT/check_san_ndebug.txt" 2> "$OUT/check_san_ndebug.err"; then
+    pass "step 1 rt32 overflow check run (sanitizers, NDEBUG)"
+  else
+    fail "step 1 rt32 overflow check run (see $OUT/check_san_ndebug.txt, $OUT/check_san_ndebug.err)"
   fi
   # The classic engine has the same contracts and no other build runs them (the Makefile checks
   # are NDEBUG), so run its check here too, with contracts on.
@@ -188,7 +222,7 @@ COV_MODES="normal avx2"
 
 job_cov_build() {  # job_cov_build MODE
   local mode=$1
-  if cmake --build "$BUILD/cov_$mode" --target rt16_engine_fuzz_test >> "$OUT/cov_$mode/cmake.log" 2>&1; then
+  if cmake --build "$BUILD/cov_$mode" --target rt16_engine_fuzz_test -- -j "$BUILD_JOBS" >> "$OUT/cov_$mode/cmake.log" 2>&1; then
     pass "step 3 build ($mode)"
   else
     fail "step 3 build ($mode) (see $OUT/cov_$mode/cmake.log)"

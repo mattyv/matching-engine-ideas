@@ -1,0 +1,147 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 890" width="960" font-family="Helvetica, Arial, sans-serif"><title>How the rt32 experiment stores orders</title><defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L8 4 L0 8 z" fill="#5F5E5A"/></marker></defs><rect width="960" height="890" fill="#FFFFFF"/>
+<text x="20" y="26" font-size="13" text-anchor="start" font-weight="400" fill="#5F5E5A" dominant-baseline="central">32-bit version (rt32): an experiment for markets with very large orders. The standard engine is 16-bit.</text>
+<text x="20" y="62" font-size="15" text-anchor="start" font-weight="600" fill="#2C2C2A" dominant-baseline="central">1. A price level is a chain of 64-byte nodes, up to 8 orders in each</text>
+<rect x="20" y="82" width="200" height="92" rx="3" fill="#CECBF6" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="120" y="96" font-size="13" text-anchor="middle" font-weight="600" fill="#2C2C2A" dominant-baseline="central">price level</text>
+<text x="120" y="114" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">first node 4, last node 9</text>
+<text x="120" y="130" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">2,500,000 lots resting</text>
+<text x="120" y="146" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">copy of node 9: total 400,000,</text>
+<text x="120" y="162" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">tags 5 to 7 free</text>
+<rect x="280" y="100" width="170" height="52" rx="3" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="365" y="118" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">node 4</text>
+<text x="365" y="134" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">8 orders, 1,200,000 lots</text>
+<rect x="500" y="100" width="170" height="52" rx="3" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="585" y="118" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">node 17</text>
+<text x="585" y="134" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">8 orders, 900,000 lots</text>
+<rect x="720" y="100" width="170" height="52" rx="3" fill="#C9E8D2" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="805" y="118" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">node 9</text>
+<text x="805" y="134" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">5 orders, 400,000 lots</text>
+<path d="M220 126 H274" fill="none" stroke="#5F5E5A" stroke-width="1.4" marker-end="url(#tip)"/>
+<path d="M450 126 H494" fill="none" stroke="#5F5E5A" stroke-width="1.4" marker-end="url(#tip)"/>
+<path d="M670 126 H714" fill="none" stroke="#5F5E5A" stroke-width="1.4" marker-end="url(#tip)"/>
+<text x="20" y="192" font-size="12" text-anchor="start" font-weight="400" fill="#5F5E5A" dominant-baseline="central">The copy of the last node needs more room at this width, so a price level takes 32 bytes instead of 16.</text>
+<text x="20" y="234" font-size="15" text-anchor="start" font-weight="600" fill="#2C2C2A" dominant-baseline="central">2. One node, drawn to scale: still 64 bytes, one cache line</text>
+<rect x="20" y="254" width="56" height="40" rx="3" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="48" y="267" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">next</text>
+<text x="48" y="283" font-size="12" text-anchor="middle" font-weight="400" fill="#5F5E5A" dominant-baseline="central">4 bytes</text>
+<rect x="76" y="254" width="56" height="40" rx="3" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="104" y="267" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">prev</text>
+<text x="104" y="283" font-size="12" text-anchor="middle" font-weight="400" fill="#5F5E5A" dominant-baseline="central">4 bytes</text>
+<rect x="132" y="254" width="56" height="40" rx="3" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="160" y="267" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">level</text>
+<text x="160" y="283" font-size="12" text-anchor="middle" font-weight="400" fill="#5F5E5A" dominant-baseline="central">4 bytes</text>
+<rect x="188" y="254" width="14" height="40" rx="3" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.8"/>
+<rect x="202" y="254" width="14" height="40" rx="3" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.8"/>
+<rect x="216" y="254" width="14" height="40" rx="3" fill="#FFFFFF" stroke="#5F5E5A" stroke-width="0.8"/>
+<rect x="230" y="254" width="14" height="40" rx="3" fill="#FFFFFF" stroke="#5F5E5A" stroke-width="0.8"/>
+<rect x="244" y="254" width="448" height="40" rx="3" fill="#CECBF6" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="468" y="267" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">8 running totals, 4 bytes each</text>
+<text x="468" y="283" font-size="12" text-anchor="middle" font-weight="400" fill="#5F5E5A" dominant-baseline="central">32 bytes</text>
+<rect x="692" y="254" width="112" height="40" rx="3" fill="#F9DFAE" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="748" y="267" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">8 tags</text>
+<text x="748" y="283" font-size="12" text-anchor="middle" font-weight="400" fill="#5F5E5A" dominant-baseline="central">8 bytes</text>
+<rect x="804" y="254" width="112" height="40" rx="3" fill="#FFFFFF" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="860" y="267" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">unused</text>
+<text x="860" y="283" font-size="12" text-anchor="middle" font-weight="400" fill="#5F5E5A" dominant-baseline="central">8 bytes</text>
+<text x="188" y="310" font-size="12" text-anchor="start" font-weight="400" fill="#5F5E5A" dominant-baseline="central">The four small fields are 1 byte each: free tags, order count, then two unused (white).</text>
+<text x="20" y="352" font-size="15" text-anchor="start" font-weight="600" fill="#2C2C2A" dominant-baseline="central">3. Node 9 stores running totals, not sizes</text>
+<text x="20" y="385" font-size="13" text-anchor="start" font-weight="400" fill="#2C2C2A" dominant-baseline="central">slot</text>
+<rect x="190" y="372" width="76" height="26" rx="3" fill="#FFFFFF" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="228" y="385" font-size="13" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">0</text>
+<rect x="270" y="372" width="76" height="26" rx="3" fill="#FFFFFF" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="308" y="385" font-size="13" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">1</text>
+<rect x="350" y="372" width="76" height="26" rx="3" fill="#FFFFFF" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="388" y="385" font-size="13" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">2</text>
+<rect x="430" y="372" width="76" height="26" rx="3" fill="#FFFFFF" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="468" y="385" font-size="13" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">3</text>
+<rect x="510" y="372" width="76" height="26" rx="3" fill="#FFFFFF" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="548" y="385" font-size="13" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">4</text>
+<text x="20" y="415" font-size="13" text-anchor="start" font-weight="400" fill="#2C2C2A" dominant-baseline="central">sizes (not stored)</text>
+<rect x="190" y="402" width="76" height="26" rx="3" fill="#FFFFFF" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="228" y="415" font-size="13" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">100,000</text>
+<rect x="270" y="402" width="76" height="26" rx="3" fill="#FFFFFF" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="308" y="415" font-size="13" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">5,000</text>
+<rect x="350" y="402" width="76" height="26" rx="3" fill="#FFFFFF" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="388" y="415" font-size="13" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">70,000</text>
+<rect x="430" y="402" width="76" height="26" rx="3" fill="#FFFFFF" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="468" y="415" font-size="13" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">200,000</text>
+<rect x="510" y="402" width="76" height="26" rx="3" fill="#FFFFFF" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="548" y="415" font-size="13" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">25,000</text>
+<text x="20" y="445" font-size="13" text-anchor="start" font-weight="400" fill="#2C2C2A" dominant-baseline="central">totals</text>
+<rect x="190" y="432" width="76" height="26" rx="3" fill="#C9E8D2" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="228" y="445" font-size="13" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">100,000</text>
+<rect x="270" y="432" width="76" height="26" rx="3" fill="#C9E8D2" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="308" y="445" font-size="13" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">105,000</text>
+<rect x="350" y="432" width="76" height="26" rx="3" fill="#C9E8D2" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="388" y="445" font-size="13" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">175,000</text>
+<rect x="430" y="432" width="76" height="26" rx="3" fill="#CECBF6" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="468" y="445" font-size="13" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">375,000</text>
+<rect x="510" y="432" width="76" height="26" rx="3" fill="#CECBF6" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="548" y="445" font-size="13" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">400,000</text>
+<text x="20" y="475" font-size="13" text-anchor="start" font-weight="400" fill="#2C2C2A" dominant-baseline="central">tags</text>
+<rect x="190" y="462" width="76" height="26" rx="3" fill="#F9DFAE" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="228" y="475" font-size="13" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">3</text>
+<rect x="270" y="462" width="76" height="26" rx="3" fill="#F9DFAE" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="308" y="475" font-size="13" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">0</text>
+<rect x="350" y="462" width="76" height="26" rx="3" fill="#F9DFAE" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="388" y="475" font-size="13" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">4</text>
+<rect x="430" y="462" width="76" height="26" rx="3" fill="#F9DFAE" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="468" y="475" font-size="13" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">1</text>
+<rect x="510" y="462" width="76" height="26" rx="3" fill="#F9DFAE" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="548" y="475" font-size="13" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">2</text>
+<text x="620" y="411" font-size="13" text-anchor="start" font-weight="400" fill="#2C2C2A" dominant-baseline="central">A trade reaches node 9 with 180,000 lots left.</text>
+<text x="620" y="429" font-size="13" text-anchor="start" font-weight="400" fill="#2C2C2A" dominant-baseline="central">One compare finds the totals at or below</text>
+<text x="620" y="447" font-size="13" text-anchor="start" font-weight="400" fill="#2C2C2A" dominant-baseline="central">180,000 (green), so three orders fill. The</text>
+<text x="620" y="465" font-size="13" text-anchor="start" font-weight="400" fill="#2C2C2A" dominant-baseline="central">fourth fills 5,000 of its 200,000.</text>
+<text x="20" y="506" font-size="13" text-anchor="start" font-weight="600" fill="#2C2C2A" dominant-baseline="central">after the trade</text>
+<text x="20" y="535" font-size="13" text-anchor="start" font-weight="400" fill="#2C2C2A" dominant-baseline="central">totals</text>
+<rect x="190" y="522" width="76" height="26" rx="3" fill="#CECBF6" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="228" y="535" font-size="13" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">195,000</text>
+<rect x="270" y="522" width="76" height="26" rx="3" fill="#CECBF6" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="308" y="535" font-size="13" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">220,000</text>
+<text x="20" y="565" font-size="13" text-anchor="start" font-weight="400" fill="#2C2C2A" dominant-baseline="central">tags</text>
+<rect x="190" y="552" width="76" height="26" rx="3" fill="#F9DFAE" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="228" y="565" font-size="13" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">1</text>
+<rect x="270" y="552" width="76" height="26" rx="3" fill="#F9DFAE" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="308" y="565" font-size="13" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">2</text>
+<text x="380" y="535" font-size="13" text-anchor="start" font-weight="400" fill="#2C2C2A" dominant-baseline="central">180,000 comes off each total and the filled orders drop out.</text>
+<text x="380" y="565" font-size="13" text-anchor="start" font-weight="400" fill="#2C2C2A" dominant-baseline="central">The rest move down, but each keeps its tag.</text>
+<text x="20" y="612" font-size="15" text-anchor="start" font-weight="600" fill="#2C2C2A" dominant-baseline="central">4. Finding an order from its handle (before the trade above)</text>
+<rect x="20" y="634" width="190" height="52" rx="3" fill="#CECBF6" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="115" y="652" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">handle</text>
+<text x="115" y="668" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">generation 3, ticket 41</text>
+<rect x="270" y="634" width="210" height="52" rx="3" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="375" y="652" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">ticket table, entry 41</text>
+<text x="375" y="668" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">generation 3, node 9, tag 4</text>
+<rect x="540" y="634" width="160" height="52" rx="3" fill="#F9DFAE" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="620" y="652" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">node 9</text>
+<text x="620" y="668" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">tag 4 is in slot 2</text>
+<rect x="760" y="634" width="180" height="52" rx="3" fill="#C9E8D2" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="850" y="652" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">id row of node 9, entry 4</text>
+<text x="850" y="668" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">ticket 41, owner 600</text>
+<path d="M210 660 H264" fill="none" stroke="#5F5E5A" stroke-width="1.4" marker-end="url(#tip)"/>
+<path d="M480 660 H534" fill="none" stroke="#5F5E5A" stroke-width="1.4" marker-end="url(#tip)"/>
+<path d="M700 660 H754" fill="none" stroke="#5F5E5A" stroke-width="1.4" marker-end="url(#tip)"/>
+<text x="20" y="704" font-size="12" text-anchor="start" font-weight="400" fill="#5F5E5A" dominant-baseline="central">Works as in the 16-bit engine, but the id row has 8 entries, so it fits in one cache line instead of two.</text>
+<text x="20" y="746" font-size="15" text-anchor="start" font-weight="600" fill="#2C2C2A" dominant-baseline="central">5. Why bother: the same five orders at each width</text>
+<text x="20" y="779" font-size="13" text-anchor="start" font-weight="400" fill="#2C2C2A" dominant-baseline="central">16-bit: 5 nodes</text>
+<rect x="190" y="766" width="130" height="26" rx="3" fill="#F9DFAE" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="255" y="779" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">100,000 (wide)</text>
+<rect x="340" y="766" width="130" height="26" rx="3" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="405" y="779" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">5,000</text>
+<rect x="490" y="766" width="130" height="26" rx="3" fill="#F9DFAE" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="555" y="779" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">70,000 (wide)</text>
+<rect x="640" y="766" width="130" height="26" rx="3" fill="#F9DFAE" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="705" y="779" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">200,000 (wide)</text>
+<rect x="790" y="766" width="130" height="26" rx="3" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="855" y="779" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">25,000</text>
+<path d="M320 779 H334" fill="none" stroke="#5F5E5A" stroke-width="1.4" marker-end="url(#tip)"/>
+<path d="M470 779 H484" fill="none" stroke="#5F5E5A" stroke-width="1.4" marker-end="url(#tip)"/>
+<path d="M620 779 H634" fill="none" stroke="#5F5E5A" stroke-width="1.4" marker-end="url(#tip)"/>
+<path d="M770 779 H784" fill="none" stroke="#5F5E5A" stroke-width="1.4" marker-end="url(#tip)"/>
+<text x="20" y="815" font-size="13" text-anchor="start" font-weight="400" fill="#2C2C2A" dominant-baseline="central">32-bit: 1 node</text>
+<rect x="190" y="802" width="730" height="26" rx="3" fill="#C9E8D2" stroke="#5F5E5A" stroke-width="0.8"/>
+<text x="555" y="815" font-size="12" text-anchor="middle" font-weight="400" fill="#2C2C2A" dominant-baseline="central">100,000  |  5,000  |  70,000  |  200,000  |  25,000</text>
+<text x="20" y="848" font-size="12" text-anchor="start" font-weight="400" fill="#5F5E5A" dominant-baseline="central">With small orders it goes the other way: 16 fit in a 16-bit node and only 8 in this one, so long trades read about twice as many nodes.</text>
+<text x="20" y="868" font-size="12" text-anchor="start" font-weight="400" fill="#5F5E5A" dominant-baseline="central">A node&#x27;s total stops at 4,294,967,295 lots. An order that would pass that starts a new node.</text>
+</svg>

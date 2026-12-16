@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Matt Varendorff. All rights reserved.
+#
 # Third-party builds. Everything lands under build/, which git ignores.
 #
 #   make aeron        fetch and build the Aeron C client and media driver (with the e2e compiler)

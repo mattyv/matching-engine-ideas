@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Matt Varendorff. All rights reserved.
 """Merges the line coverage of several runs of the header tests and gates it.
 
 Input: for each mode (a build of the fuzz test, such as normal or forced AVX2) a directory holding

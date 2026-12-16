@@ -17,7 +17,18 @@ line the add writes); prefetch the next free node in `rest_order`; the Aeron p99
 
 ## Later experiments
 
-### `rt32`: running totals in 32 bits (added 15 Dec 2026, not built)
+### `rt32`: running totals in 32 bits (added 15 Dec 2026; built and first timed 16 Dec 2026)
+
+**Built.** `total_bits` in the policy (16 or 32), `rt32_default_policy`, and the alias
+`rt32_engine<>`; `rt32blk` in `lob_bench`, `replay_bench` and `aeron_e2e` (correctness runs only). At 32
+bits a node holds 8 orders (8 u32 totals, 8 u8 tags, still 64 bytes), its id row is 64 bytes, a
+tidy-up is asked for at 4 orders, the tail cache is a u64 and the level entry is 32 bytes (the level
+array doubles). There are no wide nodes, but a node's total can still overflow (two orders of
+3,000,000,000), so an order that does not fit opens a new node, as at 16 bits; this is checked as a
+subtraction. The `rt16` release disassembly matches HEAD for AVX-512 and `x86-64-v3`. First timing
+(`results/rt32_local`, in process): on ES `rt32` is slower than `rt16` in every pass; with 95% of orders
+above 65,535 lots its matches take about half `rt16`'s time (99 against 187 ns, mixed sizes) and an eighth
+of the memory, but `classic` still has the best throughput there. Still to do: Aeron, and real BTC data.
 
 **Question:** does a node with 32-bit totals beat `rt16` when most orders are too large for 16 bits?
 

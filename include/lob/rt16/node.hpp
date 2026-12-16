@@ -8,6 +8,14 @@
 //
 // Needs AVX-512 (BW, VL and VBMI2) or AVX2, and C++26.
 //
+// Two widths. The running totals are 16 bits wide (rt16, the default and the
+// primary configuration) or 32 bits wide (rt32, an experiment for markets whose
+// order sizes pass 65,535 lots). The totals row is 256 bits either way, so a
+// 16-bit node holds 16 orders and a 32-bit node holds 8. The node is a template
+// on the total's type (rt_node<Total>); rt16_node and rt32_node name the two.
+// The text below describes the 16-bit node; "Width" further down says what
+// changes at 32 bits.
+//
 // How a price level is stored. The orders at one price sit in a list of
 // nodes. A node is a 64-byte block, exactly one CPU cache line, holding up to
 // 16 orders. An order's position inside its node is its slot (1st, 2nd, ...).
@@ -68,6 +76,23 @@
 // the node's wide flag first, because the running-total arithmetic would
 // misread that number as two 16-bit totals.
 //
+// Width. A 32-bit node (rt32_node) is the same 64 bytes with eight orders:
+//
+//   +------+------+-------+------+-------+------+-----+-------------+----------+---------+
+//   | next | prev | level | free | count | wide | pad | totals x 8  | tags x 8 | padding |
+//   |      |      |       | tags |       |      |     |             |          |         |
+//   |  4   |  4   |   4   |  1   |   1   |  1   |  1  |  32 bytes   | 8 bytes  | 8 bytes |
+//   +------+------+-------+------+-------+------+-----+-------------+----------+---------+
+//
+// Eight 32-bit totals fill the same 256-bit register as sixteen 16-bit ones,
+// and the tag row is 8 bytes (loaded and stored as 64 bits, so an operation
+// never touches the padding after it). Slots, tag bits, the free-tags mask, the
+// half-full merge trigger and the largest node count all follow from the width.
+// A 32-bit node has no wide nodes: every size a caller may pass (a u32) fits in
+// a total. Its total can still overflow, though (two orders of 3,000,000,000
+// in one node), so the engine opens a new node for an order that would
+// overflow it, as at 16 bits. The `wide` byte is unused (always 0) at 32 bits.
+//
 // Why keep them. Measured 9 Dec 2026 (results/wide_local), 500 books:
 // with no wide orders, a build with the wide checks compiled out showed no
 // difference that held across all five seeds. The flag sits on a line
@@ -110,43 +135,77 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <type_traits>
 
 #include "lob/common/contract.hpp"
 
 namespace lob::detail {
 
-// A node holds up to 16 orders.
+// A node's totals row is one 256-bit register whatever the width, so the number
+// of orders a node holds follows from the size of one total: 16 for u16, 8 for
+// u32.
 //
-// An order's location is stored as one u32: (node number << 4) | tag. The top
-// bit must stay clear, because the ticket table uses it to mark a free
-// ticket. That caps the node count at 2^27.
-inline constexpr std::size_t rt16_slots_per_node = 16;
-inline constexpr std::size_t rt16_max_nodes =
+// An order's location is stored as one u32: (node number << tag bits) | tag.
+// The top bit must stay clear, because the ticket table uses it to mark a free
+// ticket. That caps the node count at 2^27 for 16 slots (4 tag bits) and 2^28
+// for 8 slots (3 tag bits).
+template <class Total>
+inline constexpr std::size_t rt_slots_per_node = sizeof(__m256i) / sizeof(Total);
+template <class Total>
+inline constexpr std::size_t rt_max_nodes =
     std::size_t{1} << (std::numeric_limits<std::uint32_t>::digits - 1 -
                        static_cast<std::uint32_t>(
-                           std::countr_zero(rt16_slots_per_node)));
+                           std::countr_zero(rt_slots_per_node<Total>)));
+// The type of a running total for a policy's `total_bits` (16 or 32).
+template <std::uint32_t Bits>
+using rt_total_type =
+    std::conditional_t<Bits == 16, std::uint16_t, std::uint32_t>;
 // A node is exactly one cache line (std::hardware_destructive_interference_size
 // is not used: it varies with compiler flags and warns when used in a header).
 inline constexpr std::size_t rt16_node_bytes = 64;
-// The mask with one bit per slot set: 0xFFFF for 16 slots.
-inline constexpr std::uint32_t rt16_all_slots_mask =
-    (std::uint32_t{1} << rt16_slots_per_node) - 1;
-// A node keeps one u16 running total and one u8 tag per slot, and every row
+// The mask with one bit per slot set: 0xFFFF for 16 slots, 0xFF for 8.
+template <class Total>
+inline constexpr std::uint32_t rt_all_slots_mask =
+    (std::uint32_t{1} << rt_slots_per_node<Total>) - 1;
+// A node keeps one running total and one u8 tag per slot, and every row
 // operation loads or stores a whole row as one register: the totals row is a
-// 256-bit register, the tags row a 128-bit one.
-inline constexpr std::size_t rt16_totals_row_bytes =
-    rt16_slots_per_node * sizeof(std::uint16_t);
-inline constexpr std::size_t rt16_tags_row_bytes =
-    rt16_slots_per_node * sizeof(std::uint8_t);
-static_assert(rt16_totals_row_bytes == sizeof(__m256i),
+// 256-bit register, the tags row a 128-bit one (16 slots) or its low 64 bits
+// (8 slots).
+template <class Total>
+inline constexpr std::size_t rt_totals_row_bytes =
+    rt_slots_per_node<Total> * sizeof(Total);
+template <class Total>
+inline constexpr std::size_t rt_tags_row_bytes =
+    rt_slots_per_node<Total> * sizeof(std::uint8_t);
+static_assert(rt_totals_row_bytes<std::uint16_t> == sizeof(__m256i) &&
+                  rt_totals_row_bytes<std::uint32_t> == sizeof(__m256i),
               "a totals row must fill one 256-bit register");
-static_assert(rt16_tags_row_bytes == sizeof(__m128i),
-              "a tags row must fill one 128-bit register");
+static_assert(rt_tags_row_bytes<std::uint16_t> == sizeof(__m128i),
+              "a 16-bit node's tags row must fill one 128-bit register");
+static_assert(rt_tags_row_bytes<std::uint32_t> == sizeof(std::uint64_t),
+              "a 32-bit node's tags row is loaded and stored as 64 bits");
+
+// The names of the 16-bit node's numbers, kept for the code and tests that use
+// them.
+inline constexpr std::size_t rt16_slots_per_node =
+    rt_slots_per_node<std::uint16_t>;
+inline constexpr std::size_t rt16_max_nodes = rt_max_nodes<std::uint16_t>;
+inline constexpr std::uint32_t rt16_all_slots_mask =
+    rt_all_slots_mask<std::uint16_t>;
+inline constexpr std::size_t rt16_totals_row_bytes =
+    rt_totals_row_bytes<std::uint16_t>;
+inline constexpr std::size_t rt16_tags_row_bytes =
+    rt_tags_row_bytes<std::uint16_t>;
+// And the 32-bit node's.
+inline constexpr std::size_t rt32_slots_per_node =
+    rt_slots_per_node<std::uint32_t>;
+inline constexpr std::uint32_t rt32_all_slots_mask =
+    rt_all_slots_mask<std::uint32_t>;
 
 // The node's row operations, in two versions that give byte-identical nodes.
 //
-// A node keeps its running totals as 16 u16 (one 32-byte row) and its tags as
-// 16 u8 (one 16-byte row). Every operation here works on those two rows in
+// A node keeps its running totals as 16 u16 or 8 u32 (one 32-byte row) and its
+// tags as 16 or 8 u8. Every operation here works on those two rows in
 // registers and writes them back: no loop over the orders. Entries past the
 // node's count are junk that nothing reads, but both versions treat them the
 // same way, so a test can compare whole nodes.
@@ -159,6 +218,10 @@ static_assert(rt16_tags_row_bytes == sizeof(__m128i),
 // Both versions are always defined where the compiler allows, so the check
 // bench/node_ops_check.cpp can run them side by side; the engine uses
 // node_ops, which names one of them.
+//
+// The 16-bit functions come first. The 32-bit ones follow, with the same names
+// (overloads on the pointer to the totals; remove_tag_slot is a template on
+// the total's type, because it takes no totals).
 namespace node_ops_avx2 {
 
 // The numbers 0, 1, 2, ... in `Count` lanes of type `Lane`. Built when the
@@ -183,6 +246,10 @@ alignas(rt16_tags_row_bytes) inline constexpr auto slot_number_row_u8 =
     counting_row<std::uint8_t, rt16_slots_per_node>();
 alignas(rt16_totals_row_bytes) inline constexpr auto pair_number_row_u32 =
     counting_row<std::uint32_t, pairs_per_node>();
+// Slot numbers 0..7 as 8 u32, for 32-bit totals.
+alignas(rt_totals_row_bytes<std::uint32_t>) inline constexpr auto
+    slot_number_row_u32 =
+        counting_row<std::uint32_t, rt32_slots_per_node>();
 
 // Slot numbers 0..15 as 16 u16, the base of every AVX2 mask below.
 [[gnu::always_inline]] inline __m256i slot_numbers_u16() noexcept {
@@ -191,8 +258,12 @@ alignas(rt16_totals_row_bytes) inline constexpr auto pair_number_row_u32 =
 }
 // Slot numbers 0..15 as 16 u8.
 [[gnu::always_inline]] inline __m128i slot_numbers_u8() noexcept {
-  return _mm_load_si128(
-      reinterpret_cast<const __m128i*>(slot_number_row_u8.data()));
+  return _mm_load_si128(reinterpret_cast<const __m128i*>(slot_number_row_u8.data()));
+}
+// Slot numbers 0..7 as 8 u32.
+[[gnu::always_inline]] inline __m256i slot_numbers_u32() noexcept {
+  return _mm256_load_si256(
+      reinterpret_cast<const __m256i*>(slot_number_row_u32.data()));
 }
 // The control byte of the 256-bit permute below: bits 0-1 pick the low half
 // of the result from the second source's high half (1), and bit 7 of the high
@@ -203,6 +274,8 @@ inline constexpr std::uint8_t shuffle_writes_zero = 0x80;
 // One u16 entry, in bytes: the distance a 256-bit alignr slides a row to move
 // every entry one place.
 inline constexpr int bytes_per_total = sizeof(std::uint16_t);
+// The same for a u32 entry.
+inline constexpr int bytes_per_total_u32 = sizeof(std::uint32_t);
 // All 16 u16 of a row moved one place towards slot 0, with 0 shifted in at
 // the end: entry i of the result is entry i + 1 of the row.
 //
@@ -214,11 +287,25 @@ inline constexpr int bytes_per_total = sizeof(std::uint16_t);
       row, row, permute_high_half_into_low_and_zero_high);
   return _mm256_alignr_epi8(high_half_then_zero, row, bytes_per_total);
 }
+// The same for the 8 u32 of a 32-bit row: entry i of the result is entry i + 1,
+// and the last entry is 0.
+[[gnu::always_inline]] inline __m256i shift_down_one_u32(__m256i row) noexcept {
+  const __m256i high_half_then_zero = _mm256_permute2x128_si256(
+      row, row, permute_high_half_into_low_and_zero_high);
+  return _mm256_alignr_epi8(high_half_then_zero, row, bytes_per_total_u32);
+}
 // The entries at slot and later, as an all-ones/all-zero mask per u16.
 [[gnu::always_inline]] inline __m256i slots_from_u16(std::uint32_t slot) noexcept {
   return _mm256_cmpgt_epi16(
       slot_numbers_u16(),
       _mm256_set1_epi16(static_cast<short>(static_cast<int>(slot) - 1)));
+}
+// The entries at slot and later, as an all-ones/all-zero mask per u32. Slot
+// numbers are small, so the signed compare is exact.
+[[gnu::always_inline]] inline __m256i slots_from_u32(std::uint32_t slot) noexcept {
+  return _mm256_cmpgt_epi32(
+      slot_numbers_u32(),
+      _mm256_set1_epi32(static_cast<int>(slot) - 1));
 }
 
 // Takes the order in `slot` out of the running totals: every later total
@@ -250,6 +337,20 @@ inline constexpr int bytes_per_total = sizeof(std::uint16_t);
       _mm256_blendv_epi8(row, shift_down_one_u16(row), slots_from_u16(slot));
   _mm256_storeu_si256(reinterpret_cast<__m256i*>(totals), closed);
 }
+// The same for 32-bit totals (8 slots): same two steps, 32-bit lanes.
+[[gnu::always_inline]] inline void remove_totals_slot(std::uint32_t* totals,
+                                                      std::uint32_t slot,
+                                                      std::uint32_t qty) noexcept {
+  __m256i row = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(totals));
+  const __m256i after_slot = _mm256_cmpgt_epi32(
+      slot_numbers_u32(), _mm256_set1_epi32(static_cast<int>(slot)));
+  row = _mm256_sub_epi32(
+      row, _mm256_and_si256(after_slot,
+                            _mm256_set1_epi32(static_cast<int>(qty))));
+  const __m256i closed =
+      _mm256_blendv_epi8(row, shift_down_one_u32(row), slots_from_u32(slot));
+  _mm256_storeu_si256(reinterpret_cast<__m256i*>(totals), closed);
+}
 // Makes the order in `slot` smaller by `diff`: subtracts it from that slot's
 // total and every later total.
 //
@@ -270,6 +371,16 @@ inline constexpr int bytes_per_total = sizeof(std::uint16_t);
                             _mm256_set1_epi16(static_cast<short>(diff))));
   _mm256_storeu_si256(reinterpret_cast<__m256i*>(totals), row);
 }
+// The same for 32-bit totals.
+[[gnu::always_inline]] inline void reduce_totals_slot(std::uint32_t* totals,
+                                                      std::uint32_t slot,
+                                                      std::uint32_t diff) noexcept {
+  __m256i row = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(totals));
+  row = _mm256_sub_epi32(
+      row, _mm256_and_si256(slots_from_u32(slot),
+                            _mm256_set1_epi32(static_cast<int>(diff))));
+  _mm256_storeu_si256(reinterpret_cast<__m256i*>(totals), row);
+}
 // Closes the gap that removing `slot` leaves in the tag row.
 //
 // Example: remove slot 1.
@@ -278,15 +389,33 @@ inline constexpr int bytes_per_total = sizeof(std::uint16_t);
 //
 // How: slide the row down one byte and keep the slid byte from `slot` on, the
 // original before it. The byte that slid in at the end is 0.
+//
+// `Total` is the type of the node's totals, which says how many tags the row
+// has: 16 tags (a 128-bit register) for u16, 8 tags (the low 64 bits, loaded
+// and stored as 64 bits so that nothing after the row is touched) for u32.
+template <class Total>
 [[gnu::always_inline]] inline void remove_tag_slot(std::uint8_t* tags,
                                                    std::uint32_t slot) noexcept {
-  const __m128i tag_row = _mm_loadu_si128(reinterpret_cast<const __m128i*>(tags));
-  const __m128i from_slot = _mm_cmpgt_epi8(
-      slot_numbers_u8(),
-      _mm_set1_epi8(static_cast<char>(static_cast<int>(slot) - 1)));
-  _mm_storeu_si128(reinterpret_cast<__m128i*>(tags),
-                   _mm_blendv_epi8(tag_row, _mm_srli_si128(tag_row, 1),
-                                   from_slot));
+  if constexpr (sizeof(Total) == sizeof(std::uint16_t)) {
+    const __m128i tag_row = _mm_loadu_si128(reinterpret_cast<const __m128i*>(tags));
+    const __m128i from_slot = _mm_cmpgt_epi8(
+        slot_numbers_u8(),
+        _mm_set1_epi8(static_cast<char>(static_cast<int>(slot) - 1)));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(tags),
+                     _mm_blendv_epi8(tag_row, _mm_srli_si128(tag_row, 1),
+                                     from_slot));
+  } else {
+    // Bytes 8..15 of the register are 0 (the load zeroes them), and the byte
+    // that slides into position 7 is the first of those, so 0 as before.
+    const __m128i tag_row =
+        _mm_loadl_epi64(reinterpret_cast<const __m128i*>(tags));
+    const __m128i from_slot = _mm_cmpgt_epi8(
+        slot_numbers_u8(),
+        _mm_set1_epi8(static_cast<char>(static_cast<int>(slot) - 1)));
+    _mm_storel_epi64(reinterpret_cast<__m128i*>(tags),
+                     _mm_blendv_epi8(tag_row, _mm_srli_si128(tag_row, 1),
+                                     from_slot));
+  }
 }
 // How many whole orders a trade of `qty` lots fills: the number of the first
 // `count` totals that are at or below qty.
@@ -314,6 +443,22 @@ inline constexpr int bytes_per_total = sizeof(std::uint16_t);
              static_cast<std::uint32_t>(_mm256_movemask_epi8(at_or_below)) &
              static_cast<std::uint32_t>(all_bits_of_the_counted_totals))) /
          bytes_per_total;
+}
+// The same for 32-bit totals (count up to 8). A signed compare would call a
+// total above 2^31 negative, so this too is "min(total, qty) == total" with the
+// unsigned min. The float movemask takes the top bit of each 32-bit lane, so it
+// has one bit per entry and needs no halving.
+[[nodiscard, gnu::always_inline]] inline std::uint32_t count_at_or_below(
+    const std::uint32_t* totals, std::uint32_t count,
+    std::uint32_t qty) noexcept {
+  const __m256i row = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(totals));
+  const __m256i qty_row = _mm256_set1_epi32(static_cast<int>(qty));
+  const __m256i at_or_below =
+      _mm256_cmpeq_epi32(_mm256_min_epu32(row, qty_row), row);
+  const std::uint32_t one_bit_per_entry = static_cast<std::uint32_t>(
+      _mm256_movemask_ps(_mm256_castsi256_ps(at_or_below)));
+  return static_cast<std::uint32_t>(
+      std::popcount(one_bit_per_entry & ((std::uint32_t{1} << count) - 1)));
 }
 // After a trade of `qty` lots that stops part way through the node: removes
 // the `whole_slots` slots that filled whole and takes qty off the totals that
@@ -383,6 +528,56 @@ inline constexpr int bytes_per_total = sizeof(std::uint16_t);
     _mm256_storeu_si256(reinterpret_cast<__m256i*>(totals), row);
   }
 }
+// The same for 32-bit totals (whole_slots 0..8).
+//
+// Step 1 has no saturating subtract for u32, so it is max(total, qty) - qty,
+// which is total - qty when total is above qty and 0 otherwise. Step 2 is
+// simpler than at 16 bits: entry i takes entry i + whole_slots, or 0 when that
+// is past the end, in one 32-bit permute. (A shift by the whole width does not
+// arise: whole_slots is added to a lane number, and a result that is 8 or more
+// is masked to 0, so dropping all 8 slots gives an all-zero row.) The 8 tags
+// slide down by one byte shuffle, as at 16 bits, and are loaded and stored as
+// 64 bits.
+[[gnu::always_inline]] inline void drop_first_k_slots(std::uint32_t* totals,
+                                                      std::uint8_t* tags,
+                                                      std::uint32_t whole_slots,
+                                                      std::uint32_t qty) noexcept {
+  __m256i row = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(totals));
+  const __m256i qty_row = _mm256_set1_epi32(static_cast<int>(qty));
+  row = _mm256_sub_epi32(_mm256_max_epu32(row, qty_row), qty_row);
+  if (whole_slots != 0) {
+    const __m256i source_slot = _mm256_add_epi32(
+        slot_numbers_u32(), _mm256_set1_epi32(static_cast<int>(whole_slots)));
+    const __m256i in_range = _mm256_cmpgt_epi32(
+        _mm256_set1_epi32(static_cast<int>(rt32_slots_per_node)), source_slot);
+    row = _mm256_and_si256(_mm256_permutevar8x32_epi32(row, source_slot),
+                           in_range);
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(totals), row);
+
+    // Control bytes 0..7 (keep the byte at that position), then as many "write
+    // zero" bytes: starting at whole_slots (up to 8) reads 8 - whole_slots kept
+    // bytes and zero-fills the rest of the 8 that are stored.
+    alignas(2 * rt_tags_row_bytes<std::uint32_t>) static constexpr auto
+        tag_shuffle = [] {
+          std::array<std::uint8_t, 2 * rt32_slots_per_node> control{};
+          for (std::size_t position = 0; position < control.size(); ++position) {
+            control[position] = position < rt32_slots_per_node
+                                    ? static_cast<std::uint8_t>(position)
+                                    : shuffle_writes_zero;
+          }
+          return control;
+        }();
+    LOB_INVARIANT(whole_slots <= rt32_slots_per_node);
+    const __m128i tag_row =
+        _mm_loadl_epi64(reinterpret_cast<const __m128i*>(tags));
+    const __m128i control = _mm_loadl_epi64(
+        reinterpret_cast<const __m128i*>(tag_shuffle.data() + whole_slots));
+    _mm_storel_epi64(reinterpret_cast<__m128i*>(tags),
+                     _mm_shuffle_epi8(tag_row, control));
+  } else {
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(totals), row);
+  }
+}
 
 }  // namespace node_ops_avx2
 
@@ -420,6 +615,18 @@ namespace node_ops_avx512 {
       reinterpret_cast<__m256i*>(totals),
       _mm256_maskz_compress_epi16(static_cast<__mmask16>(~(1U << slot)), row));
 }
+// The same for 32-bit totals (8 slots, masks of 8 bits).
+[[gnu::always_inline]] inline void remove_totals_slot(std::uint32_t* totals,
+                                                      std::uint32_t slot,
+                                                      std::uint32_t qty) noexcept {
+  __m256i row = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(totals));
+  row = _mm256_mask_sub_epi32(
+      row, static_cast<__mmask8>(rt32_all_slots_mask << (slot + 1)), row,
+      _mm256_set1_epi32(static_cast<int>(qty)));
+  _mm256_storeu_si256(
+      reinterpret_cast<__m256i*>(totals),
+      _mm256_maskz_compress_epi32(static_cast<__mmask8>(~(1U << slot)), row));
+}
 // Makes the order in `slot` smaller by `diff`: subtracts it from that
 // slot's total and every later total. No gap to close. This is amend()'s
 // in-place size reduction, which keeps the order's place in the queue.
@@ -439,18 +646,40 @@ namespace node_ops_avx512 {
       _mm256_set1_epi16(static_cast<short>(diff)));
   _mm256_storeu_si256(reinterpret_cast<__m256i*>(totals), row);
 }
+// The same for 32-bit totals.
+[[gnu::always_inline]] inline void reduce_totals_slot(std::uint32_t* totals,
+                                                      std::uint32_t slot,
+                                                      std::uint32_t diff) noexcept {
+  __m256i row = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(totals));
+  row = _mm256_mask_sub_epi32(
+      row, static_cast<__mmask8>(rt32_all_slots_mask << slot), row,
+      _mm256_set1_epi32(static_cast<int>(diff)));
+  _mm256_storeu_si256(reinterpret_cast<__m256i*>(totals), row);
+}
 // Closes the gap that removing `slot` leaves in the tag row, the same
-// compress as step 2 of remove_totals_slot but on 16 bytes.
+// compress as step 2 of remove_totals_slot but on bytes: 16 of them for u16
+// totals, the low 8 (loaded and stored as 64 bits) for u32 totals.
 //
 // Example: remove slot 1.
 //
 //   tags     2  0  7  5    ->    2  7  5  0
+template <class Total>
 [[gnu::always_inline]] inline void remove_tag_slot(std::uint8_t* tags,
                                                    std::uint32_t slot) noexcept {
-  const __m128i tag_row = _mm_loadu_si128(reinterpret_cast<const __m128i*>(tags));
-  _mm_storeu_si128(
-      reinterpret_cast<__m128i*>(tags),
-      _mm_maskz_compress_epi8(static_cast<__mmask16>(~(1U << slot)), tag_row));
+  if constexpr (sizeof(Total) == sizeof(std::uint16_t)) {
+    const __m128i tag_row = _mm_loadu_si128(reinterpret_cast<const __m128i*>(tags));
+    _mm_storeu_si128(
+        reinterpret_cast<__m128i*>(tags),
+        _mm_maskz_compress_epi8(static_cast<__mmask16>(~(1U << slot)), tag_row));
+  } else {
+    // The mask keeps the upper 8 lanes (0 after the 64-bit load) behind the
+    // kept tags, so the byte compressed into position 7 is 0, as at 16 bits.
+    const __m128i tag_row =
+        _mm_loadl_epi64(reinterpret_cast<const __m128i*>(tags));
+    _mm_storel_epi64(
+        reinterpret_cast<__m128i*>(tags),
+        _mm_maskz_compress_epi8(static_cast<__mmask16>(~(1U << slot)), tag_row));
+  }
 }
 // How many whole orders a trade of `qty` lots fills. Because the totals
 // run upwards, the orders it fills whole are exactly those whose total
@@ -472,6 +701,16 @@ namespace node_ops_avx512 {
   const __m256i qty_row = _mm256_set1_epi16(static_cast<short>(qty));
   return static_cast<std::uint32_t>(std::popcount(
       static_cast<std::uint32_t>(_mm256_cmple_epu16_mask(row, qty_row)) &
+      ((1U << count) - 1)));
+}
+// The same for 32-bit totals (count up to 8); the compare is unsigned.
+[[nodiscard, gnu::always_inline]] inline std::uint32_t count_at_or_below(
+    const std::uint32_t* totals, std::uint32_t count,
+    std::uint32_t qty) noexcept {
+  const __m256i row = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(totals));
+  const __m256i qty_row = _mm256_set1_epi32(static_cast<int>(qty));
+  return static_cast<std::uint32_t>(std::popcount(
+      static_cast<std::uint32_t>(_mm256_cmple_epu32_mask(row, qty_row)) &
       ((1U << count) - 1)));
 }
 // After a trade of `qty` lots that stops part way through the node:
@@ -511,6 +750,32 @@ namespace node_ops_avx512 {
     _mm256_storeu_si256(reinterpret_cast<__m256i*>(totals), row);
   }
 }
+// The same for 32-bit totals (whole_slots 0..8). There is no saturating u32
+// subtract, so step 1 is max(total, qty) - qty (the same as the AVX2 version,
+// which is what keeps the junk entries identical). `keep` has only the 8 slot
+// bits: 0xFF << 8 is 0, so dropping all 8 slots keeps nothing.
+[[gnu::always_inline]] inline void drop_first_k_slots(std::uint32_t* totals,
+                                                      std::uint8_t* tags,
+                                                      std::uint32_t whole_slots,
+                                                      std::uint32_t qty) noexcept {
+  __m256i row = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(totals));
+  const __m256i qty_row = _mm256_set1_epi32(static_cast<int>(qty));
+  row = _mm256_sub_epi32(_mm256_max_epu32(row, qty_row), qty_row);
+  if (whole_slots != 0) {
+    const std::uint32_t keep =
+        (rt32_all_slots_mask << whole_slots) & rt32_all_slots_mask;
+    _mm256_storeu_si256(
+        reinterpret_cast<__m256i*>(totals),
+        _mm256_maskz_compress_epi32(static_cast<__mmask8>(keep), row));
+    const __m128i tag_row =
+        _mm_loadl_epi64(reinterpret_cast<const __m128i*>(tags));
+    _mm_storel_epi64(
+        reinterpret_cast<__m128i*>(tags),
+        _mm_maskz_compress_epi8(static_cast<__mmask16>(keep), tag_row));
+  } else {
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(totals), row);
+  }
+}
 
 }  // namespace node_ops_avx512
 #endif  // LOB_RT16_HAVE_AVX512
@@ -521,8 +786,9 @@ namespace node_ops = node_ops_avx512;
 namespace node_ops = node_ops_avx2;
 #endif
 
-// A node: up to 16 orders at one price, in exactly one cache line, so the
-// totals, tags and counts of a run of orders arrive together in one read.
+// A node: up to 16 orders (8 at 32 bits) at one price, in exactly one cache
+// line, so the totals, tags and counts of a run of orders arrive together in
+// one read. `Total` is the type of a running total: u16 or u32.
 //  - next, prev: the neighbouring nodes in this price level's list.
 //  - level: the level this node belongs to.
 //  - count: how many orders it holds.
@@ -530,22 +796,32 @@ namespace node_ops = node_ops_avx2;
 //  - tags[slot]: the tag of the order in that slot.
 //  - free_tags: one bit per tag, set while no order holds that tag.
 //  - wide: 1 if this is a wide node, which keeps its one order's size as a
-//    single u32 across totals[0] and totals[1].
+//    single u32 across totals[0] and totals[1]. Only 16-bit nodes have wide
+//    nodes (see "Width" at the top): at 32 bits it is always 0 and unread.
 // Example: orders of 5, 3 and 10 give count 3 and totals 5, 8, 18.
 //
 // The member functions that touch a row are a few instructions each, used
 // inside add, cancel and match. They are forced inline so that none can
 // become a call on those paths. Leaving the attribute off was not measured.
-struct alignas(rt16_node_bytes) rt16_node {
+template <class Total>
+struct alignas(rt16_node_bytes) rt_node {
+  static_assert(std::is_same_v<Total, std::uint16_t> ||
+                    std::is_same_v<Total, std::uint32_t>,
+                "rt_node: a running total is 16 or 32 bits");
   using u8 = std::uint8_t;
   using u16 = std::uint16_t;
   using u32 = std::uint32_t;
+  using total_type = Total;
+
+  static constexpr std::size_t slots = rt_slots_per_node<Total>;
+  // One bit per slot: u16 for 16 slots, u8 for 8.
+  using free_tags_type = std::conditional_t<(slots > 8), u16, u8>;
 
   u32 next, prev, level;
-  u16 free_tags;
+  free_tags_type free_tags;
   u8 count, wide;
-  u16 totals[rt16_slots_per_node];
-  u8 tags[rt16_slots_per_node];
+  Total totals[slots];
+  u8 tags[slots];
 
   // The running total of the last order, which is the size of the whole
   // node.
@@ -559,7 +835,7 @@ struct alignas(rt16_node_bytes) rt16_node {
   // by its tag, not its slot, so every cancel and amend looks the slot up
   // here.
   //
-  // How: compare all 16 tags with `tag` at once, one bit per slot that
+  // How: compare all the row's tags (16, or 8 at 32 bits) with `tag` at once, one bit per slot that
   // matches, and take the lowest. Example, looking for tag 7 with count 4:
   //
   //   slot     0  1  2  3 | 4  5 ...
@@ -569,9 +845,15 @@ struct alignas(rt16_node_bytes) rt16_node {
   //   answer   slot 2
   //
   // Without the count mask a stale 7 in an empty slot could be found first.
+  // At 32 bits the row is 8 tags, loaded as 64 bits: the register's other
+  // 8 bytes are 0, which can match tag 0 but sit past any count.
   [[gnu::always_inline]] u32 find_tag_slot(u32 tag) const noexcept {
-    const __m128i tag_row =
-        _mm_loadu_si128(reinterpret_cast<const __m128i*>(tags));
+    __m128i tag_row;
+    if constexpr (slots == 16) {
+      tag_row = _mm_loadu_si128(reinterpret_cast<const __m128i*>(tags));
+    } else {
+      tag_row = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(tags));
+    }
     const u32 hits = static_cast<u32>(_mm_movemask_epi8(_mm_cmpeq_epi8(
                          tag_row, _mm_set1_epi8(static_cast<char>(tag))))) &
                      ((1U << count) - 1);
@@ -594,10 +876,10 @@ struct alignas(rt16_node_bytes) rt16_node {
     node_ops::reduce_totals_slot(totals, slot, diff);
   }
   // Closes the gap that removing `slot` leaves in the tag row, the same
-  // close as remove_totals_slot's on 16 bytes. Example: removing slot 1
+  // close as remove_totals_slot's on bytes. Example: removing slot 1
   // turns tags 2 0 7 5 into 2 7 5 0.
   [[gnu::always_inline]] void remove_tag_slot(u32 slot) noexcept {
-    node_ops::remove_tag_slot(tags, slot);
+    node_ops::remove_tag_slot<Total>(tags, slot);
   }
   // How many whole orders a trade of `qty` lots fills. Because the totals
   // run upwards, the orders it fills whole are exactly those whose total
@@ -616,30 +898,43 @@ struct alignas(rt16_node_bytes) rt16_node {
     node_ops::drop_first_k_slots(totals, tags, whole_slots, qty);
   }
   // A wide node holds one order, whose size is one u32 stored across totals[0]
-  // and totals[1].
-  [[nodiscard]] u32 wide_qty() const noexcept {
+  // and totals[1]. 16-bit nodes only.
+  [[nodiscard]] u32 wide_qty() const noexcept
+    requires(sizeof(Total) == sizeof(u16))
+  {
     return std::bit_cast<u32>(std::array<u16, 2>{totals[0], totals[1]});
   }
-  void set_wide_qty(u32 qty) noexcept {
+  void set_wide_qty(u32 qty) noexcept
+    requires(sizeof(Total) == sizeof(u16))
+  {
     const auto halves = std::bit_cast<std::array<u16, 2>>(qty);
     totals[0] = halves[0];
     totals[1] = halves[1];
   }
 };
 
-static_assert(sizeof(rt16_node) == rt16_node_bytes,
-              "rt16_node: node must be exactly one 64-byte cache line");
-static_assert(alignof(rt16_node) == rt16_node_bytes,
-              "rt16_node: node must be cache-line aligned");
-static_assert(std::has_single_bit(rt16_slots_per_node),
-              "rt16_node: slots per node must be a power of two");
-static_assert(sizeof(rt16_node::totals) == rt16_totals_row_bytes &&
-                  sizeof(rt16_node::tags) == rt16_tags_row_bytes,
-              "rt16_node: its two rows must be what the row operations load "
-              "and store as one register each");
-static_assert(rt16_slots_per_node ==
-                  static_cast<std::size_t>(std::numeric_limits<std::uint16_t>::digits),
-              "rt16_node: slots per node must equal the free-tag mask's "
-              "bit width (u16 free_tags, one bit per slot)");
+// The 16-bit node, rt16's.
+using rt16_node = rt_node<std::uint16_t>;
+// The 32-bit node, rt32's: 8 orders, no wide nodes.
+using rt32_node = rt_node<std::uint32_t>;
+
+namespace node_checks {
+// What a node must satisfy, for each width (a concept, not a function, so the
+// coverage gate has no never-run lines to account for): exactly one 64-byte,
+// cache-line-aligned block; a power-of-two slot count; two rows that are one
+// register each for the row operations; and one free-tag bit per slot.
+template <class Node>
+concept well_formed_node =
+    sizeof(Node) == rt16_node_bytes && alignof(Node) == rt16_node_bytes &&
+    std::has_single_bit(Node::slots) &&
+    sizeof(Node::totals) == rt_totals_row_bytes<typename Node::total_type> &&
+    sizeof(Node::tags) == rt_tags_row_bytes<typename Node::total_type> &&
+    Node::slots == static_cast<std::size_t>(
+                       std::numeric_limits<typename Node::free_tags_type>::digits);
+static_assert(well_formed_node<rt16_node>, "rt16_node is not one 64-byte line of 16 slots");
+static_assert(well_formed_node<rt32_node>, "rt32_node is not one 64-byte line of 8 slots");
+static_assert(rt_node<std::uint16_t>::slots == rt16_slots_per_node &&
+              rt_node<std::uint32_t>::slots == rt32_slots_per_node);
+}  // namespace node_checks
 
 }  // namespace lob::detail

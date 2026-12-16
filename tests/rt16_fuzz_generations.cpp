@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Matt Varendorff. All rights reserved.
+//
 // tests/rt16_fuzz_generations.cpp - directed tests of handles and generations (stale handles), and the
 // contract death tests for the level-total limit.
 // Part of the rt16 engine fuzz test; shared models and helpers are in

@@ -1,7 +1,9 @@
+// Copyright (c) 2026 Matt Varendorff. All rights reserved.
+//
 // replay_bench -- real CME E-mini S&P order flow played through rt16_engine and
 // classic_engine at a chosen speed and a chosen part of the day.
 //
-//   build/replay_bench PREFIX [variants=rt16blk,classicblk,noopblk]
+//   build/replay_bench PREFIX [variants=rt16blk,classicblk,noopblk]   (rt32blk too, by name)
 //       [from=HH:MM:SS] [to=HH:MM:SS] [speed=F|max] [max_gap=DURATION]
 //       [csv=FILE] [hist=1] [blk=64] [tolerance=0.01] [keep=N] [show=N]
 //
@@ -197,6 +199,18 @@ u64 parse_clock_seconds(const std::string& text) {
 struct rt16_replay_policy : lob::rt16_default_policy {
   static constexpr std::uint32_t levels_per_book = 4096;
   static constexpr std::size_t node_capacity = std::size_t{1} << 18;
+  static constexpr std::size_t max_live_orders = std::size_t{1} << 20;
+#ifdef LOB_RT16_NO_WIDE_ORDERS
+  // -DLOB_RT16_NO_WIDE_ORDERS: wide nodes compiled out. ES orders are at most 1,000 lots.
+  static constexpr bool allow_wide_orders = false;
+#endif
+};
+// 32-bit running totals (8 orders to a node, no wide nodes): an experiment, run by
+// name (variants=rt32blk), not in the default list. Twice the nodes, since each
+// holds half as many orders.
+struct rt32_replay_policy : lob::rt32_default_policy {
+  static constexpr std::uint32_t levels_per_book = 4096;
+  static constexpr std::size_t node_capacity = std::size_t{1} << 19;
   static constexpr std::size_t max_live_orders = std::size_t{1} << 20;
 };
 struct classic_replay_policy : lob::classic_default_policy {
@@ -965,6 +979,8 @@ int main(int argc, char** argv) {
   for (const std::string& name : variant_names) {
     if (name == "rt16blk") {
       run_variant("rt16blk", std::type_identity<lob::rt16_engine<rt16_replay_policy>>{});
+    } else if (name == "rt32blk") {
+      run_variant("rt32blk", std::type_identity<lob::rt32_engine<rt32_replay_policy>>{});
     } else if (name == "classicblk") {
       run_variant("classicblk", std::type_identity<lob::classic_engine<classic_replay_policy>>{});
     } else if (name == "noopblk") {

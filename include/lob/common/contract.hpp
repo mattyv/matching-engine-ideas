@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Matt Varendorff. All rights reserved.
+//
 // lob/common/contract.hpp -- written contracts for the engines' public
 // operations: LOB_PRE, LOB_POST and LOB_INVARIANT.
 //

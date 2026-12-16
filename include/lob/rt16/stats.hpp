@@ -39,8 +39,9 @@ inline constexpr std::size_t rt16_block_size_buckets =
 inline constexpr std::size_t rt16_nodes_read_buckets = 9;
 inline constexpr std::size_t rt16_levels_swept_buckets = 4;
 inline constexpr std::size_t rt16_nodes_per_level_buckets = 9;
-// Orders in a node, 1 to 16 (rt16_slots_per_node in lob/rt16/node.hpp, which
-// this header does not include; the engine checks they agree).
+// Orders in a node: 1 to 16 at 16 bits, 1 to 8 at 32 (rt_slots_per_node in
+// lob/rt16/node.hpp, which this header does not include; the engine checks the
+// node's slots fit). A 32-bit engine uses the first 8 entries.
 inline constexpr std::size_t rt16_census_node_sizes = 16;
 
 namespace detail {
@@ -69,8 +70,8 @@ struct rt16_stats {
   struct refusals {
     count no_neighbour = 0;  // there is no node on that side
     count wide = 0;          // that node holds one big order and takes no more
-    count too_full = 0;      // the orders would not fit in its 16 slots
-    count overflow = 0;      // slots fit, but the totals would pass 65,535
+    count too_full = 0;      // the orders would not fit in its slots (16, or 8 at 32 bits)
+    count overflow = 0;      // slots fit, but the totals would pass the node's largest (65,535, or 2^32-1)
   };
 
   // Requests, counted when they arrive (a stale cancel is still a cancel).
@@ -104,11 +105,11 @@ struct rt16_stats {
   // How each order that rested was placed. Exclusive; the six add up to the
   // orders resting after an add or an amend's re-add.
   count add_joined_tail = 0;             // fitted in the level's last node
-  count add_new_node_tail_full = 0;      // last node had all 16 slots in use
-  count add_new_node_totals_overflow = 0;  // slots free, but totals would pass 65,535
+  count add_new_node_tail_full = 0;      // last node had all its slots in use (16, or 8 at 32 bits)
+  count add_new_node_totals_overflow = 0;  // slots free, but totals would pass the node's largest (65,535, or 2^32-1)
   count add_new_node_tail_wide = 0;      // last node holds one wide order
   count add_new_level = 0;               // the level had no orders at all
-  count add_wide_order = 0;              // above 65,535 lots: a node of its own
+  count add_wide_order = 0;              // above 65,535 lots: a node of its own (16 bits only; always 0 at 32)
   // Where each new node came from.
   count node_from_free_list = 0;
   count node_from_fresh = 0;

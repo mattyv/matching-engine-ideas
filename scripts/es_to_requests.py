@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Matt Varendorff. All rights reserved.
 """Turn one day of Databento GLBX.MDP3 `mbo` data (one instrument, e.g. ES) into
 a replay file of engine requests plus the fills the venue reported.
 

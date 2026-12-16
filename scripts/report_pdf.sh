@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Matt Varendorff. All rights reserved.
 # Turns the HTML report into one PDF that reads well on a phone.
 #
 # Usage: scripts/report_pdf.sh [REPORT_DIR]   (default results/latency_local/report)

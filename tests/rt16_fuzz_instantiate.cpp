@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Matt Varendorff. All rights reserved.
+//
 // tests/rt16_fuzz_instantiate.cpp - explicit instantiation of the engine for cfg_stats (so the coverage gate
 // sees every member), reset_stats, and counting_row.
 // Part of the rt16 engine fuzz test; shared models and helpers are in
@@ -19,6 +21,11 @@ template class lob::rt16_engine<cfg_stats>;
 template class lob::detail::ticket_table<cfg_stats::max_live_orders,
                                          cfg_stats::generation_bits>;
 template class lob::detail::occupancy<cfg_stats::levels_per_book>;
+// And for the 32-bit-total engine (8 orders to a node, no wide nodes, a u64 tail
+// cache), so that a member no test calls shows there too.
+template class lob::rt16_engine<cfg32_default>;
+// And for 16-bit totals with wide orders off, where every wide-node path is compiled out.
+template class lob::rt16_engine<cfg_no_wide>;
 
 namespace {
 
@@ -63,6 +70,16 @@ TEST(RT16EngineFuzz, CountingRowCountsUp) {
     EXPECT_EQ(row[position], position);
   }
   EXPECT_EQ(row.size(), rt16_slots_per_node);
+  // The same for the 32-bit nodes' rows.
+  using lob::detail::rt32_slots_per_node;
+  auto* volatile build_u32 =
+      &lob::detail::node_ops_avx2::counting_row<std::uint32_t,
+                                                rt32_slots_per_node>;
+  auto row_u32 = build_u32();
+  for (std::size_t position = 0; position < row_u32.size(); ++position) {
+    EXPECT_EQ(row_u32[position], position);
+  }
+  EXPECT_EQ(row_u32.size(), rt32_slots_per_node);
 }
 
 }  // namespace
