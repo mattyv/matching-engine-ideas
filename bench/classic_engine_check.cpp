@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Matt Varendorff. All rights reserved.
 //
-// Differential test: lob::classic_engine against lob::rt16_engine, with 16-bit
+// Differential test: lob::classic_engine against lob::rt_engine, with 16-bit
 // running totals (rt16) and with 32-bit ones (rt32, lob::rt32_engine).
 //
 // Identical random two-sided request streams go through both engines and
@@ -44,7 +44,7 @@
 #include <vector>
 
 #include "lob/classic/engine.hpp"
-#include "lob/rt16/engine.hpp"
+#include "lob/rt/engine.hpp"
 
 namespace {
 
@@ -132,7 +132,7 @@ struct Live {
 
 template <class P>
 struct Runner {
-  using RT = lob::rt16_engine<typename P::rt>;
+  using RT = lob::rt_engine<typename P::rt>;
   using CL = lob::classic_engine<typename P::cl>;
   static constexpr u32 LPB = RT::levels_per_book;
   static_assert(RT::levels_per_book == CL::levels_per_book);
@@ -942,16 +942,16 @@ int main(int argc, char** argv) {
   const bool quick = argc > 1 && std::strcmp(argv[1], "quick") == 0;
   bool ok = true;
   ok &= full_table_accepts<lob::classic_engine<FullCl>>("classic full table");
-  ok &= full_table_accepts<lob::rt16_engine<FullRt>>("rt16 full table");
+  ok &= full_table_accepts<lob::rt_engine<FullRt>>("rt16 full table");
   ok &= full_table_accepts<lob::rt32_engine<FullRt32>>("rt32 full table");
   ok &= atomic_reject<lob::classic_engine<AtomicCl>>("classic atomic reject");
-  ok &= atomic_reject<lob::rt16_engine<AtomicRt>>("rt16 atomic reject");
+  ok &= atomic_reject<lob::rt_engine<AtomicRt>>("rt16 atomic reject");
   ok &= atomic_reject<lob::rt32_engine<AtomicRt32>>("rt32 atomic reject");
   ok &= bad_price_refused<lob::classic_engine<>>("classic bad prices");
-  ok &= bad_price_refused<lob::rt16_engine<>>("rt16 bad prices");
+  ok &= bad_price_refused<lob::rt_engine<>>("rt16 bad prices");
   ok &= bad_price_refused<lob::rt32_engine<>>("rt32 bad prices");
   ok &= garbage_hints_stale<lob::classic_engine<>>("classic garbage hints");
-  ok &= garbage_hints_stale<lob::rt16_engine<>>("rt16 garbage hints");
+  ok &= garbage_hints_stale<lob::rt_engine<>>("rt16 garbage hints");
   ok &= garbage_hints_stale<lob::rt32_engine<>>("rt32 garbage hints");
   ok &= high_water_bytes_exact();
   const u64 seeds[] = {1, 2, 3, 0xC0FFEE};

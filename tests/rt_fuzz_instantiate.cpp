@@ -1,12 +1,12 @@
 // Copyright (c) 2026 Matt Varendorff. All rights reserved.
 //
-// tests/rt16_fuzz_instantiate.cpp - explicit instantiation of the engine for cfg_stats (so the coverage gate
+// tests/rt_fuzz_instantiate.cpp - explicit instantiation of the engine for cfg_stats (so the coverage gate
 // sees every member), reset_stats, and counting_row.
-// Part of the rt16 engine fuzz test; shared models and helpers are in
-// rt16_fuzz_common.hpp (which also refuses to build with NDEBUG).
-#include "rt16_fuzz_common.hpp"
+// Part of the rt engine fuzz test; shared models and helpers are in
+// rt_fuzz_common.hpp (which also refuses to build with NDEBUG).
+#include "rt_fuzz_common.hpp"
 
-using namespace rt16_fuzz;
+using namespace rt_fuzz;
 
 // Explicit instantiation of the engine, its ticket table and its occupancy
 // map, for cfg_stats. (Not for the default policy: with the counters off a few
@@ -17,21 +17,21 @@ using namespace rt16_fuzz;
 // compiled), so the coverage gate (scripts/coverage_gate.py) would not see it
 // as unexecuted. Instantiating every member here makes a member no test calls
 // show up as a never-executed line, which the gate then reports.
-template class lob::rt16_engine<cfg_stats>;
+template class lob::rt_engine<cfg_stats>;
 template class lob::detail::ticket_table<cfg_stats::max_live_orders,
                                          cfg_stats::generation_bits>;
 template class lob::detail::occupancy<cfg_stats::levels_per_book>;
 // And for the 32-bit-total engine (8 orders to a node, no wide nodes, a u64 tail
 // cache), so that a member no test calls shows there too.
-template class lob::rt16_engine<cfg32_default>;
+template class lob::rt_engine<cfg32_default>;
 // And for 16-bit totals with wide orders off, where every wide-node path is compiled out.
-template class lob::rt16_engine<cfg_no_wide>;
+template class lob::rt_engine<cfg_no_wide>;
 
 namespace {
 
 // reset_stats() zeroes every counter and nothing else.
-TEST(RT16EngineFuzz, ResetStatsZeroesCounters) {
-  lob::rt16_engine<cfg_stats> book(1);
+TEST(RTEngineFuzz, ResetStatsZeroesCounters) {
+  lob::rt_engine<cfg_stats> book(1);
   const auto ignore = [](std::uint32_t, std::uint32_t, std::uint32_t,
                          std::uint32_t, std::uint32_t) {};
   const auto resting = book.add(0, lob::side::sell, 10, 5, 1, ignore).resting;
@@ -57,7 +57,7 @@ namespace {
 // function would show it as never run. Run it here as an ordinary call too (a
 // function pointer, so the compiler cannot fold it) and hold it to the plain
 // 0, 1, 2, ... it must give.
-TEST(RT16EngineFuzz, CountingRowCountsUp) {
+TEST(RTEngineFuzz, CountingRowCountsUp) {
   using lob::detail::rt16_slots_per_node;
   // Called through a volatile pointer so the compiler cannot fold the call into a
   // compile-time constant: the point is that the table builder runs, so that the

@@ -1,10 +1,10 @@
 // Copyright (c) 2026 Matt Varendorff. All rights reserved.
 //
-// rt16_engine_check.cpp - proves include/lob/rt16/engine.hpp matches
+// rt_engine_check.cpp - proves include/lob/rt/engine.hpp matches
 // lob_bench.cpp's reference model.
 //
 // Build and run: make check or make quick (GCC 16.2, named in toolchain.mk), make
-// check-clang (Clang 22); the binary is build/rt16_engine_check.
+// check-clang (Clang 22); the binary is build/rt_engine_check.
 //
 // Reuses lob_bench.cpp's generate()/Workload/Msg/mix() (via LOB_NO_MAIN, as
 // lob_gbench.cpp does) so the same reference checksum and lots total that the
@@ -19,7 +19,7 @@
 // aggressive price (levels_per_book - 1), which can only ever trade against
 // those resting sells -- the buy side is never otherwise touched, so it never
 // itself rests or crosses. For each (book count, size mix) this replays the
-// generated workload through lob::rt16_engine<> (default config == "rt16td":
+// generated workload through lob::rt_engine<> (default config == "rt16td":
 // tail cache + ticket table + deferred merging) twice -- once plainly, once
 // driving it through process() in blocks of mixed sizes, which must not change
 // the result -- and through four other configs: three that vary a tuning
@@ -48,11 +48,11 @@
 #include <string>
 #include <vector>
 
-#include "lob/rt16/engine.hpp"
-#include "rt16_stats_check.hpp"
+#include "lob/rt/engine.hpp"
+#include "rt_stats_check.hpp"
 #include "lob_bench.cpp"
 
-using namespace rt16_check;
+using namespace rt_check;
 
 namespace {
 
@@ -196,7 +196,7 @@ struct Rt32Pinned : lob::rt32_default_policy {
 // hold orders, the most orders in one, and which book that is (the first, when
 // several tie). Benchmark book b is instrument b, sell side, so engine book
 // 2 * b + 1.
-inline bool books_match_reference(const lob::rt16_census& census,
+inline bool books_match_reference(const lob::rt_census& census,
                                   const Workload& workload) {
   std::uint64_t books_with_orders = 0;
   std::uint64_t most = 0;
@@ -230,7 +230,7 @@ bool counters_all_zero(const Book& book, const char* label) {
 }
 
 // Replays the whole workload (warm-up churn, then the timed messages) through
-// one lob::rt16_engine<BookConfig>, reproducing the benchmark's checksum
+// one lob::rt_engine<BookConfig>, reproducing the benchmark's checksum
 // formula via the fill callback, and reports whether the final checksum and
 // resting-lots total match the reference model.
 // With `recorded` set and use_process false, calls add/cancel/amend one by one
@@ -244,13 +244,13 @@ template <class BookConfig>
 bool replay(const Workload& workload, std::vector<std::uint64_t>* recorded,
             bool use_process, const char* label, u32 book_count, int mixIdx,
             bool expect_wide = false) {
-  using Book = lob::rt16_engine<BookConfig>;
+  using Book = lob::rt_engine<BookConfig>;
   using Handle = typename Book::handle;
   using Side = typename Book::side;
   using Tif = typename Book::time_in_force;
   using Result = typename Book::result;
   static_assert(Book::levels_per_book >= P,
-                "rt16_engine_check: a BookConfig's levels_per_book must be at "
+                "rt_engine_check: a BookConfig's levels_per_book must be at "
                 "least as wide as the "
                 "workload's own P, or generated prices will not fit");
   // node_capacity and max_live_orders are fixed on BookConfig now, not
@@ -390,8 +390,8 @@ bool replay(const Workload& workload, std::vector<std::uint64_t>* recorded,
       // No wide nodes at 32 bits, or with allow_wide_orders off: nothing is
       // placed as wide, and (these workloads' orders being small) no add is
       // turned away for a total that would overflow.
-      const lob::rt16_stats& narrow_stats = book.stats();
-      const lob::rt16_census narrow_census = book.census();
+      const lob::rt_stats& narrow_stats = book.stats();
+      const lob::rt_census narrow_census = book.census();
       if (narrow_stats.add_wide_order != 0 || narrow_census.wide_nodes != 0 ||
           narrow_stats.add_new_node_tail_wide != 0 ||
           narrow_stats.add_new_node_totals_overflow != 0 ||
@@ -414,8 +414,8 @@ bool replay(const Workload& workload, std::vector<std::uint64_t>* recorded,
       }
     }
     // Against the reference model.
-    const lob::rt16_stats& stats = book.stats();
-    const lob::rt16_census census = book.census();
+    const lob::rt_stats& stats = book.stats();
+    const lob::rt_census census = book.census();
     if (stats.orders_traded != workload.refTraded ||
         census.live_orders != workload.refOrders ||
         (BookConfig::total_bits == 16 && expect_wide && stats.add_wide_order == 0) ||
@@ -463,7 +463,7 @@ bool stream_check(const char* label, std::uint64_t seed, bool use_process,
                   std::size_t step_count, std::uint32_t add_percent, std::uint32_t cancel_percent,
                   bool expect_no_node, bool expect_no_ticket,
                   bool expect_retired) {
-  using Book = lob::rt16_engine<BookConfig>;
+  using Book = lob::rt_engine<BookConfig>;
   using Handle = typename Book::handle;
   using Result = typename Book::result;
   using Side = typename Book::side;
@@ -577,8 +577,8 @@ bool stream_check(const char* label, std::uint64_t seed, bool use_process,
     }
   }
   bool ok = counters_consistent(book, seen, use_process, 2, label);
-  const lob::rt16_stats& stats = book.stats();
-  const lob::rt16_census census = book.census();
+  const lob::rt_stats& stats = book.stats();
+  const lob::rt_census census = book.census();
   const auto expect = [&](bool condition, const char* what) {
     if (!condition) {
       std::fprintf(stderr, "  %-28s stream check failed: %s\n", label, what);
@@ -640,7 +640,7 @@ bool stream_check(const char* label, std::uint64_t seed, bool use_process,
 //  kind (unchanged, shrunk, moved, moved and traded, stale), then three
 //  process() blocks of 1, 3 and 40 requests.
 bool pinned_scenario() {
-  using Book = lob::rt16_engine<StatsPinned>;
+  using Book = lob::rt_engine<StatsPinned>;
   using Handle = Book::handle;
   using Side = Book::side;
   Book book(1);
@@ -699,13 +699,13 @@ bool pinned_scenario() {
   book.process(std::span<const lob::request>(requests.data(), 3), no_fills, ignore);
   book.process(std::span<const lob::request>(requests.data(), 40), no_fills, ignore);
 
-  const lob::rt16_stats& stats = book.stats();
-  const lob::rt16_census census = book.census();
-  const auto at = [](const lob::rt16_stats::by_position& counts,
-                     lob::rt16_node_position position) {
+  const lob::rt_stats& stats = book.stats();
+  const lob::rt_census census = book.census();
+  const auto at = [](const lob::rt_stats::by_position& counts,
+                     lob::rt_node_position position) {
     return counts[static_cast<std::size_t>(position)];
   };
-  using Position = lob::rt16_node_position;
+  using Position = lob::rt_node_position;
   expect(at(stats.merge_triggers, Position::head), 1, "head triggers");
   expect(at(stats.merge_triggers, Position::middle), 1, "middle triggers");
   expect(at(stats.merge_triggers, Position::tail), 2, "tail triggers");
@@ -795,7 +795,7 @@ bool pinned_scenario() {
 //  tickets. Moving one order to another price needs a node, so the amend is
 //  rejected, the order is gone and its handle is dead.
 bool pinned_edge_cases() {
-  using Book = lob::rt16_engine<StatsPinned>;
+  using Book = lob::rt_engine<StatsPinned>;
   using Handle = Book::handle;
   using Side = Book::side;
   const auto no_fills = [](std::uint32_t, std::uint32_t, std::uint32_t,
@@ -817,7 +817,7 @@ bool pinned_edge_cases() {
     (void)book.add(0, Side::sell, 5, 1, 7, no_fills);
     (void)book.add(0, Side::sell, 6, 65535, 7, no_fills);
     (void)book.add(0, Side::sell, 6, 1, 7, no_fills);
-    const lob::rt16_stats& stats = book.stats();
+    const lob::rt_stats& stats = book.stats();
     expect(stats.add_wide_order, 1, "wide orders placed");
     expect(stats.add_new_node_tail_wide, 2, "new node because the tail is wide");
     expect(stats.add_new_node_tail_full, 0, "new node because the tail is full");
@@ -826,7 +826,7 @@ bool pinned_edge_cases() {
     expect(stats.add_joined_tail, 0, "joined the tail");
     expect(stats.levels_created, 2, "levels created");
     expect(stats.nodes_freed_at[static_cast<std::size_t>(
-               lob::rt16_node_position::tail)], 1, "tail nodes freed");
+               lob::rt_node_position::tail)], 1, "tail nodes freed");
     // A sweep of everything: prices 5 (a wide order and 1 lot), 6 (65,535 and
     // 1 lots) and a lone wide order at price 7. Three levels, all emptied by
     // the match; the last goes through the wide-order path.
@@ -864,7 +864,7 @@ bool pinned_edge_cases() {
     const Book::result moved = book.amend(moving, 0, 1, no_fills);
     expect(moved.rejected ? 1 : 0, 1, "amend rejected");
     expect(book.cancel(moving) ? 1 : 0, 0, "cancel of the rejected order's handle");
-    const lob::rt16_stats& stats = book.stats();
+    const lob::rt_stats& stats = book.stats();
     expect(stats.amend_rejected, 1, "amend rejected counter");
     expect(stats.amend_requeued + stats.amend_crossed, 0, "amend requeued or crossed");
     expect(stats.requests_rejected_no_node, 1, "rejected, no node");
@@ -890,7 +890,7 @@ bool pinned_edge_cases() {
 // to a bad price is counted too and leaves the order resting with its handle
 // live, and nothing else moves: no fills, no placements, no amend outcome.
 bool bad_price_counted() {
-  using Book = lob::rt16_engine<StatsPinned>;
+  using Book = lob::rt_engine<StatsPinned>;
   using Side = Book::side;
   const auto no_fills = [](std::uint32_t, std::uint32_t, std::uint32_t,
                            std::uint32_t, std::uint32_t) {};
@@ -904,7 +904,7 @@ bool bad_price_counted() {
   const Book::result bad_amend = book.amend(resting, 9, 4, no_fills);
   bool ok = bad_add.rejected && bad_ioc.rejected && bad_amend.rejected &&
             !bad_amend.stale;
-  const lob::rt16_stats& stats = book.stats();
+  const lob::rt_stats& stats = book.stats();
   ok &= stats.requests_rejected_bad_price == 3 &&
         stats.requests_rejected_no_node == 0 &&
         stats.requests_rejected_no_ticket == 0 && stats.requests_add == 2 &&
@@ -946,7 +946,7 @@ bool bad_price_counted() {
 //  Then one buy order at price 0 and one at price 1 (instrument 0), and one
 //  sell at price 4 on instrument 1, give the census three books to tell apart.
 bool pinned_sweep_and_census() {
-  using Book = lob::rt16_engine<StatsPinned>;
+  using Book = lob::rt_engine<StatsPinned>;
   using Handle = Book::handle;
   using Side = Book::side;
   Book book(2);
@@ -994,10 +994,10 @@ bool pinned_sweep_and_census() {
   (void)add_order(0, Side::buy, 1);
   (void)add_order(1, Side::sell, 4);
 
-  const lob::rt16_stats& stats = book.stats();
-  const lob::rt16_census census = book.census();
-  using Position = lob::rt16_node_position;
-  const auto at = [](const lob::rt16_stats::by_position& counts,
+  const lob::rt_stats& stats = book.stats();
+  const lob::rt_census census = book.census();
+  using Position = lob::rt_node_position;
+  const auto at = [](const lob::rt_stats::by_position& counts,
                      Position position) {
     return counts[static_cast<std::size_t>(position)];
   };
@@ -1026,7 +1026,7 @@ bool pinned_sweep_and_census() {
              at(stats.nodes_freed_at, Position::tail), 0,
          "middle or tail nodes freed");
   // The census of the final state.
-  std::array<std::array<std::uint64_t, 16>, lob::rt16_node_position_count>
+  std::array<std::array<std::uint64_t, 16>, lob::rt_node_position_count>
       fill{};
   fill[static_cast<std::size_t>(Position::head)][15] = 2;    // prices 6 and 7
   fill[static_cast<std::size_t>(Position::middle)][15] = 1;  // price 6
@@ -1329,7 +1329,7 @@ bool rt32_overflow_checks() {
 // 31,070). Then an order of 10 amended up to 65,535 (it moves to the back) and
 // a buy of exactly 65,535 takes it whole. No counter ever mentions a wide node.
 bool no_wide_orders() {
-  using Book = lob::rt16_engine<NoWidePinned>;
+  using Book = lob::rt_engine<NoWidePinned>;
   using Handle = Book::handle;
   using Side = Book::side;
   struct Fill {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Copyright (c) 2026 Matt Varendorff. All rights reserved.
-# Mutation-tests include/lob/rt16/engine.hpp (and rt16/node.hpp, rt16/stats.hpp, via mull.yml) with Mull: builds the fuzz test in FuzzTest's
+# Mutation-tests include/lob/rt/engine.hpp (and rt/node.hpp, rt/stats.hpp, via mull.yml) with Mull: builds the fuzz test in FuzzTest's
 # unit-test mode with Mull's Clang plugin and ASan+UBSan (so a mutant that only reads out of
 # bounds is killed, not survived), then runs mull-runner (mull.yml limits mutants to
 # the header). Report: results/header_check/mull/.
@@ -14,7 +14,7 @@ CORES=${CORES:-4-11,16-23}
 if [ -z "${LOB_PINNED:-}" ]; then LOB_PINNED=1 exec taskset -c "$CORES" "$0" "$@"; fi
 MIN_TIMEOUT_MS=${1:-5000}
 # MULL_OUT picks the report directory; LOB_EXTRA_FLAGS adds compiler flags, for example
-# LOB_EXTRA_FLAGS=-DLOB_RT16_FORCE_AVX2 MULL_OUT=results/header_check/mull_avx2 scripts/mutate_header.sh
+# LOB_EXTRA_FLAGS=-DLOB_RT_FORCE_AVX2 MULL_OUT=results/header_check/mull_avx2 scripts/mutate_header.sh
 OUT=${MULL_OUT:-results/header_check/mull}
 . scripts/toolchain.sh  # GXX, CLANGXX, MULL_RUNNER, MULL_PLUGIN, ... (stops here if GCC 16.2 is missing)
 require_clang "$MULL_RUNNER"
@@ -40,13 +40,13 @@ if CC=$CLANG CXX=$CLANGXX cmake -S . -B "$BUILD" -G Ninja \
       -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_FLAGS="$CLANG_GCC" -DCMAKE_EXE_LINKER_FLAGS="-Wl,-rpath,$GCC_LIBDIR" \
       -DLOB_MULL_PLUGIN="$MULL_PLUGIN" -DLOB_SANITIZE=on -DFETCHCONTENT_BASE_DIR="$PWD/$BUILD/_deps" "${DEP_OVERRIDES[@]}" \
       > "$OUT/cmake.log" 2>&1 &&
-   cmake --build "$BUILD" --target rt16_engine_fuzz_test >> "$OUT/cmake.log" 2>&1; then
+   cmake --build "$BUILD" --target rt_engine_fuzz_test >> "$OUT/cmake.log" 2>&1; then
   pass "build"
 else
   fail "build (see $OUT/cmake.log)"
 fi
 
-BIN="$BUILD/rt16_engine_fuzz_test"
+BIN="$BUILD/rt_engine_fuzz_test"
 if [ -x "$BIN" ]; then
   if "$MULL_RUNNER" --timeout 60000 --minimum-timeout "$MIN_TIMEOUT_MS" --workers "$(nproc)" \
        --report-dir "$OUT" --reporters IDE --reporters SQLite --ide-reporter-show-killed \

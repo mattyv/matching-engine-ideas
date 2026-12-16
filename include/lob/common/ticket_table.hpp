@@ -2,7 +2,7 @@
 //
 // lob/common/ticket_table.hpp -- what a client holds to name its order (`handle`),
 // what an add or amend reports back (`result`), and the table that tells a
-// live order from a dead one (`ticket_table`). Both rt16_engine and
+// live order from a dead one (`ticket_table`). Both rt_engine and
 // classic_engine use it. Needs C++20 or later.
 #pragma once
 

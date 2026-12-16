@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Matt Varendorff. All rights reserved.
 //
-// lob/rt16/node.hpp -- the 64-byte node of rt16_engine and its row operations.
+// lob/rt/node.hpp -- the 64-byte node of rt_engine and its row operations.
 //
-// A node is the unit rt16_engine stores orders in. This header holds the node
+// A node is the unit rt_engine stores orders in. This header holds the node
 // type and the operations on its rows, and needs nothing else of the engine,
 // so it can be included and tested on its own (bench/node_ops_check.cpp).
 //
@@ -106,26 +106,26 @@
 // gap, subtract from the later orders, count the orders a trade fills) are
 // written twice: once with AVX-512 mask and compress instructions, once with
 // AVX2 only. The compiler picks the AVX-512 version when BW, VL and VBMI2 are
-// all on, and the AVX2 version otherwise. Defining LOB_RT16_FORCE_AVX2 picks
+// all on, and the AVX2 version otherwise. Defining LOB_RT_FORCE_AVX2 picks
 // the AVX2 version even where AVX-512 exists, so both can be tested and
 // timed on one machine. Both leave every byte of the node identical.
 #pragma once
 
-// LOB_RT16_HAVE_AVX512: the compiler may emit the AVX-512 forms used below.
-// LOB_RT16_AVX512: the engine uses them (not when LOB_RT16_FORCE_AVX2 is set).
+// LOB_RT_HAVE_AVX512: the compiler may emit the AVX-512 forms used below.
+// LOB_RT_AVX512: the engine uses them (not when LOB_RT_FORCE_AVX2 is set).
 #if defined(__AVX512BW__) && defined(__AVX512VL__) && defined(__AVX512VBMI2__)
-#define LOB_RT16_HAVE_AVX512 1
+#define LOB_RT_HAVE_AVX512 1
 #else
-#define LOB_RT16_HAVE_AVX512 0
+#define LOB_RT_HAVE_AVX512 0
 #endif
-#if LOB_RT16_HAVE_AVX512 && !defined(LOB_RT16_FORCE_AVX2)
-#define LOB_RT16_AVX512 1
+#if LOB_RT_HAVE_AVX512 && !defined(LOB_RT_FORCE_AVX2)
+#define LOB_RT_AVX512 1
 #else
-#define LOB_RT16_AVX512 0
+#define LOB_RT_AVX512 0
 #endif
-#if !LOB_RT16_HAVE_AVX512 && !defined(__AVX2__)
+#if !LOB_RT_HAVE_AVX512 && !defined(__AVX2__)
 #error \
-    "lob/rt16/node.hpp (used by rt16/engine.hpp) needs AVX-512 BW, VL and VBMI2 (-mavx512bw -mavx512vl -mavx512vbmi2, or an -march= that implies them, e.g. icelake-server), or else AVX2 (-mavx2, e.g. -march=x86-64-v3)"
+    "lob/rt/node.hpp (used by rt/engine.hpp) needs AVX-512 BW, VL and VBMI2 (-mavx512bw -mavx512vl -mavx512vbmi2, or an -march= that implies them, e.g. icelake-server), or else AVX2 (-mavx2, e.g. -march=x86-64-v3)"
 #endif
 
 #include <immintrin.h>
@@ -162,7 +162,7 @@ using rt_total_type =
     std::conditional_t<Bits == 16, std::uint16_t, std::uint32_t>;
 // A node is exactly one cache line (std::hardware_destructive_interference_size
 // is not used: it varies with compiler flags and warns when used in a header).
-inline constexpr std::size_t rt16_node_bytes = 64;
+inline constexpr std::size_t rt_node_bytes = 64;
 // The mask with one bit per slot set: 0xFFFF for 16 slots, 0xFF for 8.
 template <class Total>
 inline constexpr std::uint32_t rt_all_slots_mask =
@@ -581,7 +581,7 @@ template <class Total>
 
 }  // namespace node_ops_avx2
 
-#if LOB_RT16_HAVE_AVX512
+#if LOB_RT_HAVE_AVX512
 namespace node_ops_avx512 {
 
 // The same operations with AVX-512 masked subtract and compress. A mask has
@@ -778,9 +778,9 @@ template <class Total>
 }
 
 }  // namespace node_ops_avx512
-#endif  // LOB_RT16_HAVE_AVX512
+#endif  // LOB_RT_HAVE_AVX512
 
-#if LOB_RT16_AVX512
+#if LOB_RT_AVX512
 namespace node_ops = node_ops_avx512;
 #else
 namespace node_ops = node_ops_avx2;
@@ -804,7 +804,7 @@ namespace node_ops = node_ops_avx2;
 // inside add, cancel and match. They are forced inline so that none can
 // become a call on those paths. Leaving the attribute off was not measured.
 template <class Total>
-struct alignas(rt16_node_bytes) rt_node {
+struct alignas(rt_node_bytes) rt_node {
   static_assert(std::is_same_v<Total, std::uint16_t> ||
                     std::is_same_v<Total, std::uint32_t>,
                 "rt_node: a running total is 16 or 32 bits");
@@ -960,7 +960,7 @@ namespace node_checks {
 // register each for the row operations; and one free-tag bit per slot.
 template <class Node>
 concept well_formed_node =
-    sizeof(Node) == rt16_node_bytes && alignof(Node) == rt16_node_bytes &&
+    sizeof(Node) == rt_node_bytes && alignof(Node) == rt_node_bytes &&
     std::has_single_bit(Node::slots) &&
     sizeof(Node::totals) == rt_totals_row_bytes<typename Node::total_type> &&
     sizeof(Node::tags) == rt_tags_row_bytes<typename Node::total_type> &&

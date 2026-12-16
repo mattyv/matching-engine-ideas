@@ -1,17 +1,17 @@
 // Copyright (c) 2026 Matt Varendorff. All rights reserved.
 //
-// tests/rt16_fuzz_nowide.cpp - directed tests of the 16-bit engine with wide orders switched off
+// tests/rt_fuzz_nowide.cpp - directed tests of the 16-bit engine with wide orders switched off
 // (Policy::allow_wide_orders = false): 65,535 lots is the largest order that may rest, an
 // immediate-or-cancel order may be any size, the precondition is caught in debug builds, and no counter ever
-// mentions a wide node. The fuzzed configs are cfg_no_wide and cfg_no_wide_merge_delay1 (rt16_fuzz_run_f.cpp).
-// Part of the rt16 engine fuzz test; shared models and helpers are in
-// rt16_fuzz_common.hpp (which also refuses to build with NDEBUG).
+// mentions a wide node. The fuzzed configs are cfg_no_wide and cfg_no_wide_merge_delay1 (rt_fuzz_run_f.cpp).
+// Part of the rt engine fuzz test; shared models and helpers are in
+// rt_fuzz_common.hpp (which also refuses to build with NDEBUG).
 //
 // Every test here is about the 16-bit engine without wide orders; the 32-bit engine never has wide nodes, and
 // the setting has no effect on it.
-#include "rt16_fuzz_common.hpp"
+#include "rt_fuzz_common.hpp"
 
-using namespace rt16_fuzz;
+using namespace rt_fuzz;
 
 namespace {
 
@@ -24,7 +24,7 @@ struct cfg_no_wide_directed : lob::rt16_default_policy {
   static constexpr bool collect_stats = true;
   static constexpr bool allow_wide_orders = false;
 };
-using engine_t = lob::rt16_engine<cfg_no_wide_directed>;
+using engine_t = lob::rt_engine<cfg_no_wide_directed>;
 
 const auto k_ignore_fills = [](std::uint32_t, std::uint32_t, std::uint32_t,
                                std::uint32_t, std::uint32_t) {};
@@ -66,7 +66,7 @@ void expect_no_wide_nodes(const engine_t& book) {
 // like any other, and any order after it opens a node of its own (the total would pass 65,535).
 // Price 3: a 65,535-lot order, then 1 lot (a new node, counted as an overflow opening). An
 // immediate-or-cancel buy of 200,000 takes both (65,536 lots) and drops the rest.
-TEST(RT16EngineNoWide, ExactlyTheLargestTotalRestsAndTrades) {
+TEST(RTEngineNoWide, ExactlyTheLargestTotalRestsAndTrades) {
   engine_t book(1);
   const auto sell = engine_t::side::sell;
   const auto big = book.add(0, sell, 3, 65535, 1, k_ignore_fills);
@@ -91,7 +91,7 @@ TEST(RT16EngineNoWide, ExactlyTheLargestTotalRestsAndTrades) {
 // fit a 16-bit total, and what it cannot fill is dropped. Price 3 holds two orders of 65,535 lots
 // (two nodes). A buy of 100,000 fills the first and 34,465 of the second (leaves 31,070); a second
 // buy of 100,000 takes the 31,070 left and nothing more.
-TEST(RT16EngineNoWide, BigImmediateOrCancelTradesAcrossNodes) {
+TEST(RTEngineNoWide, BigImmediateOrCancelTradesAcrossNodes) {
   engine_t book(1);
   const auto sell = engine_t::side::sell;
   const auto first = book.add(0, sell, 3, 65535, 1, k_ignore_fills);
@@ -114,7 +114,7 @@ TEST(RT16EngineNoWide, BigImmediateOrCancelTradesAcrossNodes) {
 
 // An amend to exactly 65,535 lots is fine too (the new quantity may rest): an order of 10 grows to
 // 65,535 (it goes to the back, keeping its handle) and then shrinks to 65,534 in place.
-TEST(RT16EngineNoWide, AmendToTheLargestTotal) {
+TEST(RTEngineNoWide, AmendToTheLargestTotal) {
   engine_t book(1);
   const auto sell = engine_t::side::sell;
   const auto order = book.add(0, sell, 3, 10, 1, k_ignore_fills);
@@ -133,7 +133,7 @@ TEST(RT16EngineNoWide, AmendToTheLargestTotal) {
 // An order that may rest must be at most 65,535 lots: a debug build stops one that is not (a release
 // build would store the wrong size, which is why the gateway enforces the limit). An
 // immediate-or-cancel order of any size is accepted.
-TEST(RT16EngineContractDeathTest, OversizedRestingAddIsCaught) {
+TEST(RTEngineContractDeathTest, OversizedRestingAddIsCaught) {
   const auto add_oversized = [] {
     engine_t book(1);
     book.add(0, engine_t::side::sell, 3, 65536, 1, k_ignore_fills);
@@ -141,7 +141,7 @@ TEST(RT16EngineContractDeathTest, OversizedRestingAddIsCaught) {
   EXPECT_DEATH(add_oversized(), "precondition: any_resting_size_fits");
 }
 
-TEST(RT16EngineContractDeathTest, AmendToAnOversizedQuantityIsCaught) {
+TEST(RTEngineContractDeathTest, AmendToAnOversizedQuantityIsCaught) {
   const auto amend_oversized = [] {
     engine_t book(1);
     const auto order = book.add(0, engine_t::side::sell, 3, 5, 1, k_ignore_fills);
@@ -150,7 +150,7 @@ TEST(RT16EngineContractDeathTest, AmendToAnOversizedQuantityIsCaught) {
   EXPECT_DEATH(amend_oversized(), "precondition: any_resting_size_fits");
 }
 
-TEST(RT16EngineContractDeathTest, OversizedImmediateOrCancelIsAccepted) {
+TEST(RTEngineContractDeathTest, OversizedImmediateOrCancelIsAccepted) {
   engine_t book(1);
   book.add(0, engine_t::side::sell, 3, 5, 1, k_ignore_fills);
   EXPECT_EQ(sweep(book, 3, 3000000000U).filled, 5U);
@@ -161,27 +161,27 @@ TEST(RT16EngineContractDeathTest, OversizedImmediateOrCancelIsAccepted) {
 struct cfg_32_no_wide : lob::rt32_default_policy {
   static constexpr bool allow_wide_orders = false;
 };
-TEST(RT16EngineNoWide, HasNoEffectAt32Bits) {
-  lob::rt16_engine<cfg_32_no_wide> book(1);
+TEST(RTEngineNoWide, HasNoEffectAt32Bits) {
+  lob::rt_engine<cfg_32_no_wide> book(1);
   const auto sell = lob::side::sell;
   const auto big = book.add(0, sell, 3, 1000000, 1, k_ignore_fills);
   ASSERT_FALSE(big.rejected);
   EXPECT_EQ(book.level_total(0, sell, 3), 1000000U);
   EXPECT_TRUE(book.cancel(big.resting));
-  static_assert(lob::rt16_engine<cfg_32_no_wide>::slots_per_node == 8);
+  static_assert(lob::rt_engine<cfg_32_no_wide>::slots_per_node == 8);
 }
 
 // What the policy compiles in: wide orders only at 16 bits with allow_wide_orders on.
-static_assert(lob::rt16_engine<lob::rt16_default_policy>::supports_wide_orders);
-static_assert(!lob::rt16_engine<cfg_no_wide_directed>::supports_wide_orders);
-static_assert(!lob::rt16_engine<cfg_32_no_wide>::supports_wide_orders);
+static_assert(lob::rt_engine<lob::rt16_default_policy>::supports_wide_orders);
+static_assert(!lob::rt_engine<cfg_no_wide_directed>::supports_wide_orders);
+static_assert(!lob::rt_engine<cfg_32_no_wide>::supports_wide_orders);
 static_assert(!lob::rt32_engine<>::supports_wide_orders);
 // What follows from the width does not change when wide orders are off.
-static_assert(lob::rt16_engine<cfg_no_wide_directed>::slots_per_node == 16);
+static_assert(lob::rt_engine<cfg_no_wide_directed>::slots_per_node == 16);
 
 // A node is 64 bytes and its id row 128, as with wide orders on (the layout follows the
 // width, not the setting).
-TEST(RT16EngineNoWide, NodeAndIdRowSizesFollowTheWidthNotTheSetting) {
+TEST(RTEngineNoWide, NodeAndIdRowSizesFollowTheWidthNotTheSetting) {
   engine_t book(1);
   const std::size_t before = book.high_water_bytes();
   ASSERT_FALSE(book.add(0, engine_t::side::sell, 1, 1, 1, k_ignore_fills).rejected);

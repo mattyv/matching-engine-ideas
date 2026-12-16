@@ -1,6 +1,6 @@
 # matching-engine-ideas
 
-A header-only exchange matching engine for x86 (`include/lob/rt16/engine.hpp`, C++26): order
+A header-only exchange matching engine for x86 (`include/lob/rt/engine.hpp`, C++26): order
 queues stored as running totals in 64-byte nodes, fed blocks of requests over Aeron IPC.
 `include/lob/classic/engine.hpp` is a linked-list engine with the same contract, kept as the
 baseline.

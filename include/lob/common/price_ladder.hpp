@@ -2,7 +2,7 @@
 //
 // lob/common/price_ladder.hpp -- how the engines number their price books and price
 // levels, and the bitmap that records which levels hold orders. Both
-// rt16_engine and classic_engine use it.
+// rt_engine and classic_engine use it.
 #pragma once
 
 #include <array>

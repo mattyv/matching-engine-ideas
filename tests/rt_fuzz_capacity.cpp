@@ -1,20 +1,20 @@
 // Copyright (c) 2026 Matt Varendorff. All rights reserved.
 //
-// tests/rt16_fuzz_capacity.cpp - directed capacity, tail-cache and merge tests, hand-driven on tiny pools.
-// Part of the rt16 engine fuzz test; shared models and helpers are in
-// rt16_fuzz_common.hpp (which also refuses to build with NDEBUG).
-#include "rt16_fuzz_common.hpp"
+// tests/rt_fuzz_capacity.cpp - directed capacity, tail-cache and merge tests, hand-driven on tiny pools.
+// Part of the rt engine fuzz test; shared models and helpers are in
+// rt_fuzz_common.hpp (which also refuses to build with NDEBUG).
+#include "rt_fuzz_common.hpp"
 
-using namespace rt16_fuzz;
+using namespace rt_fuzz;
 
 namespace {
 
 // Tiny pools, hand-driven rather than fuzzed, so a pool-exhaustion rejection
 // (and recovery once something frees up) is exact and repeatable rather than
-// left to chance. (The configs are in rt16_fuzz_common.hpp.)
+// left to chance. (The configs are in rt_fuzz_common.hpp.)
 
-TEST(RT16EngineFuzz, RejectsWhenNodePoolIsFull) {
-  using engine_t = lob::rt16_engine<cfg_one_node>;
+TEST(RTEngineFuzz, RejectsWhenNodePoolIsFull) {
+  using engine_t = lob::rt_engine<cfg_one_node>;
   engine_t book(1);
   const auto noop_fill = [](std::uint32_t, std::uint32_t, std::uint32_t,
                             std::uint32_t, std::uint32_t) {};
@@ -40,8 +40,8 @@ TEST(RT16EngineFuzz, RejectsWhenNodePoolIsFull) {
   ASSERT_EQ(book.resting_lots(), std::uint64_t{0});
 }
 
-TEST(RT16EngineFuzz, RejectsWhenTicketPoolIsFull) {
-  using engine_t = lob::rt16_engine<cfg_one_ticket>;
+TEST(RTEngineFuzz, RejectsWhenTicketPoolIsFull) {
+  using engine_t = lob::rt_engine<cfg_one_ticket>;
   engine_t book(1);
   const auto noop_fill = [](std::uint32_t, std::uint32_t, std::uint32_t,
                             std::uint32_t, std::uint32_t) {};
@@ -70,8 +70,8 @@ TEST(RT16EngineFuzz, RejectsWhenTicketPoolIsFull) {
 // marketable resting order has no usable ticket. It must be refused before it
 // matches (the tickets its match frees are retired too); the same order as
 // immediate_or_cancel fills.
-TEST(RT16EngineFuzz, MarketableRestingOrderWithNoTicketRejectedBeforeMatching) {
-  using engine_t = lob::rt16_engine<cfg_one_bit_gen>;
+TEST(RTEngineFuzz, MarketableRestingOrderWithNoTicketRejectedBeforeMatching) {
+  using engine_t = lob::rt_engine<cfg_one_bit_gen>;
   engine_t book(1);
   const auto noop_fill = [](std::uint32_t, std::uint32_t, std::uint32_t,
                             std::uint32_t, std::uint32_t) {};
@@ -122,8 +122,8 @@ TEST(RT16EngineFuzz, MarketableRestingOrderWithNoTicketRejectedBeforeMatching) {
 // inside it, and one of exactly its size fills it and rests nothing. Example:
 // against a 100,000-lot head, 200,000 is refused, 99,999 fills (1 lot left),
 // 2 is refused (more than the 1 left) and 1 fills it.
-TEST(RT16EngineFuzz, MarketableAddAgainstWideHeadWithNoTicket) {
-  using engine_t = lob::rt16_engine<cfg_one_bit_gen>;
+TEST(RTEngineFuzz, MarketableAddAgainstWideHeadWithNoTicket) {
+  using engine_t = lob::rt_engine<cfg_one_bit_gen>;
   engine_t book(1);
   const auto noop_fill = [](std::uint32_t, std::uint32_t, std::uint32_t,
                             std::uint32_t, std::uint32_t) {};
@@ -182,8 +182,8 @@ struct cfg_reusable_ticket : lob::rt16_default_policy {
   static constexpr std::uint32_t generation_bits = 2;
 };
 
-TEST(RT16EngineFuzz, MarketableAddWithReusableTicketOnFreeListAccepted) {
-  using engine_t = lob::rt16_engine<cfg_reusable_ticket>;
+TEST(RTEngineFuzz, MarketableAddWithReusableTicketOnFreeListAccepted) {
+  using engine_t = lob::rt_engine<cfg_reusable_ticket>;
   engine_t book(1);
   const auto noop_fill = [](std::uint32_t, std::uint32_t, std::uint32_t,
                             std::uint32_t, std::uint32_t) {};
@@ -219,7 +219,7 @@ TEST(RT16EngineFuzz, MarketableAddWithReusableTicketOnFreeListAccepted) {
 // The same state through the fuzz model with cfg_gen2_small: every ticket
 // issued once, then two cancels leave reusable tickets on the free list, and
 // a marketable add arrives (the model's rule says accept).
-TEST(RT16EngineFuzz, Gen2SmallMarketableAddWithReusableTickets) {
+TEST(RTEngineFuzz, Gen2SmallMarketableAddWithReusableTickets) {
   std::vector<op> ops(12, add_op{.instrument_sel = 0,
                                  .side_sel = 1,
                                  .price_sel = 0,
@@ -244,8 +244,8 @@ TEST(RT16EngineFuzz, Gen2SmallMarketableAddWithReusableTickets) {
 // sweep must report 15, 30 and 7. If the level's note of its last total were
 // wrong (say 75 instead of 45), the new order would be reported with the wrong
 // size (37 lots instead of 7).
-TEST(RT16EngineFuzz, AddAfterPartialFillOfTailNodeRestsBehindWhatIsLeft) {
-  using engine_t = lob::rt16_engine<cfg_default>;
+TEST(RTEngineFuzz, AddAfterPartialFillOfTailNodeRestsBehindWhatIsLeft) {
+  using engine_t = lob::rt_engine<cfg_default>;
   engine_t book(1);
   const auto noop_fill = [](std::uint32_t, std::uint32_t, std::uint32_t,
                             std::uint32_t, std::uint32_t) {};
@@ -293,8 +293,8 @@ TEST(RT16EngineFuzz, AddAfterPartialFillOfTailNodeRestsBehindWhatIsLeft) {
 
 // free_nodes() on a cold pool, after both nodes are touched, and after one
 // empties back onto the free list.
-TEST(RT16EngineFuzz, FreeNodesTracksPoolAndFreeList) {
-  using engine_t = lob::rt16_engine<cfg_two_nodes>;
+TEST(RTEngineFuzz, FreeNodesTracksPoolAndFreeList) {
+  using engine_t = lob::rt_engine<cfg_two_nodes>;
   engine_t book(1);
   EXPECT_EQ(book.free_nodes(), engine_t::node_capacity)
       << "cold pool: nothing allocated yet";
@@ -334,8 +334,8 @@ TEST(RT16EngineFuzz, FreeNodesTracksPoolAndFreeList) {
 // with two orders (so cancelling one leaves it allocated, not freed) and
 // node 1 holds a third, spending the whole 2-node pool. Amending one of
 // node 0's orders to a third price needs a fresh node there is none of.
-TEST(RT16EngineFuzz, AmendRejectsAndReleasesTicketWhenPoolIsFull) {
-  using engine_t = lob::rt16_engine<cfg_two_nodes>;
+TEST(RTEngineFuzz, AmendRejectsAndReleasesTicketWhenPoolIsFull) {
+  using engine_t = lob::rt_engine<cfg_two_nodes>;
   engine_t book(1);
   const auto noop_fill = [](std::uint32_t, std::uint32_t, std::uint32_t,
                             std::uint32_t, std::uint32_t) {};
@@ -374,7 +374,7 @@ TEST(RT16EngineFuzz, AmendRejectsAndReleasesTicketWhenPoolIsFull) {
 // process() prefetches ahead for every request type, including adds (handle
 // 0) and cancels of tickets freed earlier in the same block. Blocks of
 // 0, 1, 2, 5, 9 and 33 requests walk every look-ahead tail under ASan.
-TEST(RT16EngineFuzz, ProcessBlockSizes) {
+TEST(RTEngineFuzz, ProcessBlockSizes) {
   const add_op make_add{.instrument_sel = 0,
                         .side_sel = 1,
                         .price_sel = 0,
@@ -434,7 +434,7 @@ static_assert(std::same_as<std::ranges::range_reference_t<lob::strided_requests>
                            const lob::request&>);
 static_assert(std::ranges::random_access_range<std::span<const lob::request>>);
 
-TEST(RT16EngineFuzz, StridedRequestsWalksFrames) {
+TEST(RTEngineFuzz, StridedRequestsWalksFrames) {
   constexpr std::size_t k_frame = 64;
   std::vector<std::uint64_t> raw(8 * k_frame / 8, 0);
   auto* bytes = reinterpret_cast<std::byte*>(raw.data());
@@ -464,11 +464,11 @@ TEST(RT16EngineFuzz, StridedRequestsWalksFrames) {
 }
 
 // T1: amend()'s in-place reduce refreshes the tail cache with a branch-free
-// select (rt16/engine.hpp:299); both operators there only matter when the
+// select (rt/engine.hpp:299); both operators there only matter when the
 // amended node is the level's tail. Phase 1: the node is the level's only
 // node, so it is the tail. Phase 2: two nodes; the amended order is in the
 // non-tail one, so the cache must be left alone.
-TEST(RT16EngineFuzz, AmendDownAtTailRefreshesTailCache) {
+TEST(RTEngineFuzz, AmendDownAtTailRefreshesTailCache) {
   constexpr std::uint32_t k_price = 0;  // cluster_price(0) is deterministic
   std::vector<op> ops1 = {
       add_op{.instrument_sel = 0,
@@ -518,11 +518,11 @@ TEST(RT16EngineFuzz, AmendDownAtTailRefreshesTailCache) {
 }
 
 // T2: dropping a level's tail node must refresh the cache from the new
-// tail's own last slot, not an off-by-one neighbour (rt16/engine.hpp:649).
+// tail's own last slot, not an off-by-one neighbour (rt/engine.hpp:649).
 // 17 orders fill node A (16) and start node B (1, the tail). Cancelling an
 // early order in A leaves it short of full; cancelling B's lone order drops
 // B and must re-derive the cache from A's current last slot.
-TEST(RT16EngineFuzz, DropOfTailNodeRefreshesCache) {
+TEST(RTEngineFuzz, DropOfTailNodeRefreshesCache) {
   constexpr std::uint32_t k_price = 0;
   std::vector<op> ops;
   for (std::uint32_t i = 0; i < 17; ++i) {
@@ -549,10 +549,10 @@ TEST(RT16EngineFuzz, DropOfTailNodeRefreshesCache) {
 }
 
 // T3: cancel_located()'s branch-free tail-cache update after a node survives
-// a cancel (rt16/engine.hpp:788). Two orders, one node (the level's tail);
+// a cancel (rt/engine.hpp:788). Two orders, one node (the level's tail);
 // cancelling the first leaves the node alive with one order, so the cache
 // must be refreshed from it, not left stale.
-TEST(RT16EngineFuzz, CancelAtTailRefreshesCache) {
+TEST(RTEngineFuzz, CancelAtTailRefreshesCache) {
   constexpr std::uint32_t k_price = 0;
   std::vector<op> ops = {
       add_op{.instrument_sel = 0,
@@ -580,11 +580,11 @@ TEST(RT16EngineFuzz, CancelAtTailRefreshesCache) {
 }
 
 // T4: match()'s multi-order sweep loop and its per-slot fill quantity
-// (rt16/engine.hpp:978, 980). Three resting sells (5, 3, 10) at one price,
+// (rt/engine.hpp:978, 980). Three resting sells (5, 3, 10) at one price,
 // then a crossing IOC buy for 9: must fill 5, then 3, then 1 of the 10,
 // leaving 9 resting. run_ops()'s reference model checks the exact fill
 // sequence.
-TEST(RT16EngineFuzz, PartialSweepFillsInOrder) {
+TEST(RTEngineFuzz, PartialSweepFillsInOrder) {
   constexpr std::uint32_t k_price = 0;  // same cluster_price() for both sides
   std::vector<op> ops = {
       add_op{.instrument_sel = 0,
@@ -616,10 +616,10 @@ TEST(RT16EngineFuzz, PartialSweepFillsInOrder) {
 
 // T5: the u16 running-total boundary in rest_order() (max_node_total ==
 // 65535) -- whether a second add joins the tail node or needs a fresh one
-// (rt16/engine.hpp:677, 691), and whether a lone order right at the limit is
+// (rt/engine.hpp:677, 691), and whether a lone order right at the limit is
 // wrongly classified wide (726).
-TEST(RT16EngineFuzz, QuantityBoundaryAtTailLimit) {
-  using engine_t = lob::rt16_engine<cfg_default>;
+TEST(RTEngineFuzz, QuantityBoundaryAtTailLimit) {
+  using engine_t = lob::rt_engine<cfg_default>;
   const auto noop_fill = [](std::uint32_t, std::uint32_t, std::uint32_t,
                             std::uint32_t, std::uint32_t) {};
 
@@ -676,11 +676,11 @@ TEST(RT16EngineFuzz, QuantityBoundaryAtTailLimit) {
 }
 
 
-// T6: the deferred-merge ring's due check (rt16/engine.hpp:591, both
+// T6: the deferred-merge ring's due check (rt/engine.hpp:591, both
 // operators), its scheduling trigger (800, 801, 802), and that every
 // cancel_located() exit path advances the ring exactly once (766, 794, 822).
-TEST(RT16EngineFuzz, MergeFiresExactlyAtDelay) {
-  using engine_t = lob::rt16_engine<cfg_merge_delay4>;
+TEST(RTEngineFuzz, MergeFiresExactlyAtDelay) {
+  using engine_t = lob::rt_engine<cfg_merge_delay4>;
   const auto noop_fill = [](std::uint32_t, std::uint32_t, std::uint32_t,
                             std::uint32_t, std::uint32_t) {};
 
@@ -783,8 +783,8 @@ TEST(RT16EngineFuzz, MergeFiresExactlyAtDelay) {
 // T7: merge_node()'s count and total boundaries, into prev (838, 839 x3)
 // and into next (861, 862, 863 x3), including a refusal when the sums
 // exceed either cap and a prev that is full so the merge goes to next.
-TEST(RT16EngineFuzz, MergeBoundaries) {
-  using engine_t = lob::rt16_engine<cfg_merge_delay1>;
+TEST(RTEngineFuzz, MergeBoundaries) {
+  using engine_t = lob::rt_engine<cfg_merge_delay1>;
   constexpr std::uint32_t k_price = 10;
 
   // Merge into prev at the exact boundary: counts 8 + 8 == 16, totals
@@ -873,8 +873,8 @@ TEST(RT16EngineFuzz, MergeBoundaries) {
 // price. Cancel 8 of A. A has no node before it and W after it is wide, so
 // the refusal is counted as "no neighbour" before and "wide" after, and
 // nothing moves.
-TEST(RT16EngineFuzz, MergeRefusedWhenOnlyNeighbourIsWide) {
-  using engine_t = lob::rt16_engine<cfg_merge_delay1>;
+TEST(RTEngineFuzz, MergeRefusedWhenOnlyNeighbourIsWide) {
+  using engine_t = lob::rt_engine<cfg_merge_delay1>;
   constexpr std::uint32_t k_price = 10;
   const auto noop_fill = [](std::uint32_t, std::uint32_t, std::uint32_t,
                             std::uint32_t, std::uint32_t) {};
@@ -900,10 +900,10 @@ TEST(RT16EngineFuzz, MergeRefusedWhenOnlyNeighbourIsWide) {
 }
 
 // T8: merging a node into next refreshes the level's tail cache when next
-// is itself the tail (rt16/engine.hpp:884, 885); otherwise a later add uses
+// is itself the tail (rt/engine.hpp:884, 885); otherwise a later add uses
 // a stale cache and corrupts the merged node's tags.
-TEST(RT16EngineFuzz, MergeIntoTailNextRefreshesCache) {
-  using engine_t = lob::rt16_engine<cfg_merge_delay1>;
+TEST(RTEngineFuzz, MergeIntoTailNextRefreshesCache) {
+  using engine_t = lob::rt_engine<cfg_merge_delay1>;
   constexpr std::uint32_t k_price = 10;
   engine_t book(1);
   auto trig = fill_node(book, k_price, 16, 1, 0);   // triggers at count 8
@@ -934,10 +934,10 @@ TEST(RT16EngineFuzz, MergeIntoTailNextRefreshesCache) {
   ASSERT_EQ(book.resting_lots(), std::uint64_t{0});
 }
 
-// T9: own_level_index()'s instrument-to-book multiply (rt16/engine.hpp:425).
+// T9: own_level_index()'s instrument-to-book multiply (rt/engine.hpp:425).
 // An order on instrument 1 must not show up on instrument 0's book.
-TEST(RT16EngineFuzz, LevelTotalIsolatesInstrument) {
-  using engine_t = lob::rt16_engine<cfg_default>;
+TEST(RTEngineFuzz, LevelTotalIsolatesInstrument) {
+  using engine_t = lob::rt_engine<cfg_default>;
   engine_t book(2);
   const auto noop_fill = [](std::uint32_t, std::uint32_t, std::uint32_t,
                             std::uint32_t, std::uint32_t) {};
@@ -953,7 +953,7 @@ TEST(RT16EngineFuzz, LevelTotalIsolatesInstrument) {
 
 // Tail-cache and merge mistakes that cost only an extra node, or a merge
 // that should not happen: invisible to fills, visible in node counts.
-TEST(RT16EngineFuzz, TailCacheAndMergeKeepNodeCounts) {
+TEST(RTEngineFuzz, TailCacheAndMergeKeepNodeCounts) {
   const auto noop_fill = [](std::uint32_t, std::uint32_t, std::uint32_t,
                             std::uint32_t, std::uint32_t) {};
   constexpr std::uint32_t k_price = 10;
@@ -961,7 +961,7 @@ TEST(RT16EngineFuzz, TailCacheAndMergeKeepNodeCounts) {
   // Reducing or cancelling an order in a non-tail node must leave the tail's
   // cache alone, so the next add still fits the tail.
   {
-    using engine_t = lob::rt16_engine<cfg_default>;
+    using engine_t = lob::rt_engine<cfg_default>;
     engine_t book(1);
     constexpr std::uint32_t k_orders = 17;  // a full node, then the tail
     constexpr std::uint32_t k_qty = 2;
@@ -994,7 +994,7 @@ TEST(RT16EngineFuzz, TailCacheAndMergeKeepNodeCounts) {
   // the 10000, and a 20000 add fits (50000), where a raised total (70000)
   // would not.
   {
-    using engine_t = lob::rt16_engine<cfg_default>;
+    using engine_t = lob::rt_engine<cfg_default>;
     engine_t book(1);
     constexpr std::uint32_t k_small = 10000;
     constexpr std::uint32_t k_big = 30000;
@@ -1015,7 +1015,7 @@ TEST(RT16EngineFuzz, TailCacheAndMergeKeepNodeCounts) {
   // A merge into next must respect the total cap: node A (8 orders, total
   // 10000 after cancels) must not merge into node B (one order of 60000).
   {
-    using engine_t = lob::rt16_engine<cfg_merge_delay1>;
+    using engine_t = lob::rt_engine<cfg_merge_delay1>;
     engine_t book(1);
     constexpr std::uint32_t k_full = 16;
     constexpr std::uint32_t k_cancelled = 8;

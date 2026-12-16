@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Matt Varendorff. All rights reserved.
 //
 // lob/common/book_contracts.hpp -- the postconditions that both engines make
-// about add, cancel, amend and process, written once. rt16_engine and
+// about add, cancel, amend and process, written once. rt_engine and
 // classic_engine each measure the book around an operation with their own
 // small accessors and hand the numbers to the checks here. Release builds
 // (-DNDEBUG) never call any of this: see lob/common/contract.hpp.
@@ -106,7 +106,7 @@
 //    for an add, a re-adding amend, IOC and fully filled orders alike.
 //
 // 9. The queue is in arrival order, checked locally after each change.
-//    rt16/rt32 check the node just changed: arrival numbers increase over its
+//    rt (both widths) checks the node just changed: arrival numbers increase over its
 //    slots, above the previous node's last and below the next node's first
 //    (wide nodes and both merge folds included). classic checks an order
 //    against the two it sits between, also after an in-place reduction.
@@ -126,10 +126,10 @@
 //    are checked, the level must be marked occupied in the occupancy map that
 //    every "best price" fact is read from (a level with orders hidden from
 //    that map could never be traded with). A level with no orders has a total
-//    of 0 and is not marked. A level of one node (rt16/rt32) or one order
+//    of 0 and is not marked. A level of one node (rt) or one order
 //    (classic) has a total equal to what that node or order holds.
 //
-// Node checks (rt16 and rt32, after each change to a node):
+// Node checks (rt, both widths, after each change to a node):
 //
 // 12. Running totals strictly increase over the node's first `count` slots,
 //    and a wide node's size is at least 1. Example: sizes 5, 3, 10 give 5, 8,
@@ -157,7 +157,7 @@
 //    is wrong while every node and the global counts are right is not caught.
 //  - The owner in an engine's row against the record, except on a fill
 //    and when an order is placed to rest.
-//  - A cancel in rt16/rt32 removes the named order (only the lot, live-order
+//  - A cancel in rt removes the named order (only the lot, live-order
 //    and node checks apply).
 //
 // An amend that rests again is also an aggressor: its re-add may trade, so

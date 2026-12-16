@@ -1,13 +1,13 @@
 // Copyright (c) 2026 Matt Varendorff. All rights reserved.
 //
-// lob/rt16/stats.hpp -- the counters and the census of rt16_engine.
+// lob/rt/stats.hpp -- the counters and the census of rt_engine.
 //
-// rt16_stats holds the running counts an engine keeps while its policy sets
-// collect_stats (all zero otherwise). rt16_census is a walk of every book on
+// rt_stats holds the running counts an engine keeps while its policy sets
+// collect_stats (all zero otherwise). rt_census is a walk of every book on
 // demand, which does not depend on that setting. Both list their numbers by
 // name through for_each_counter(), so a harness can print them without knowing
 // the fields. They are plain data: the engine fills them in
-// (lob/rt16/engine.hpp), nothing here reads an engine.
+// (lob/rt/engine.hpp), nothing here reads an engine.
 #pragma once
 
 #include <array>
@@ -20,11 +20,11 @@ namespace lob {
 // Where a node sits in its price level's list of nodes. A node that is the
 // only one in its level is `only`, not head or tail.
 // Example: a level with nodes A, B, C has A head, B middle, C tail.
-enum class rt16_node_position : std::uint8_t { head, middle, tail, only };
-inline constexpr std::size_t rt16_node_position_count =
-    static_cast<std::size_t>(rt16_node_position::only) + 1;
-inline constexpr std::array<const char*, rt16_node_position_count>
-    rt16_node_position_names{"head", "middle", "tail", "only"};
+enum class rt_node_position : std::uint8_t { head, middle, tail, only };
+inline constexpr std::size_t rt_node_position_count =
+    static_cast<std::size_t>(rt_node_position::only) + 1;
+inline constexpr std::array<const char*, rt_node_position_count>
+    rt_node_position_names{"head", "middle", "tail", "only"};
 
 // The histograms' bucket counts, named once. A bucket is a range of values and
 // the last one takes everything above.
@@ -33,16 +33,16 @@ inline constexpr std::array<const char*, rt16_node_position_count>
 //  - nodes one match reads: 1 to 8, then 9 or more.
 //  - price levels one match sweeps: 1, 2, 3, then 4 or more.
 //  - nodes per price level (census): 1 to 8, then 9 or more.
-inline constexpr std::array<std::size_t, 4> rt16_block_size_bounds{1, 4, 8, 32};
-inline constexpr std::size_t rt16_block_size_buckets =
-    rt16_block_size_bounds.size() + 1;
-inline constexpr std::size_t rt16_nodes_read_buckets = 9;
-inline constexpr std::size_t rt16_levels_swept_buckets = 4;
-inline constexpr std::size_t rt16_nodes_per_level_buckets = 9;
+inline constexpr std::array<std::size_t, 4> rt_block_size_bounds{1, 4, 8, 32};
+inline constexpr std::size_t rt_block_size_buckets =
+    rt_block_size_bounds.size() + 1;
+inline constexpr std::size_t rt_nodes_read_buckets = 9;
+inline constexpr std::size_t rt_levels_swept_buckets = 4;
+inline constexpr std::size_t rt_nodes_per_level_buckets = 9;
 // Orders in a node: 1 to 16 at 16 bits, 1 to 8 at 32 (rt_slots_per_node in
-// lob/rt16/node.hpp, which this header does not include; the engine checks the
+// lob/rt/node.hpp, which this header does not include; the engine checks the
 // node's slots fit). A 32-bit engine uses the first 8 entries.
-inline constexpr std::size_t rt16_census_node_sizes = 16;
+inline constexpr std::size_t rt_census_node_sizes = 16;
 
 namespace detail {
 
@@ -62,9 +62,9 @@ void visit_counter_array(Callback& callback, const std::string& name,
 // Running counts kept while Policy::collect_stats is true; all zero otherwise.
 // Read them with engine.stats(), clear them with engine.reset_stats(), and
 // list them with for_each_counter().
-struct rt16_stats {
+struct rt_stats {
   using count = std::uint64_t;
-  using by_position = std::array<count, rt16_node_position_count>;
+  using by_position = std::array<count, rt_node_position_count>;
 
   // Why one neighbour could not take a node's orders.
   struct refusals {
@@ -89,7 +89,7 @@ struct rt16_stats {
 
   // process() calls, by how many requests the block held: 1, 2-4, 5-8, 9-32,
   // 33 or more. Example: one block of 40 adds 1 to the last entry.
-  std::array<count, rt16_block_size_buckets> blocks_by_size{};
+  std::array<count, rt_block_size_buckets> blocks_by_size{};
 
   // Amends that found a live order, by what they did. Exclusive.
   count amend_unchanged = 0;        // same price and size: nothing happened
@@ -149,8 +149,8 @@ struct rt16_stats {
   // more), the price levels each swept (1, 2, 3, 4 or more) and the resting
   // orders traded in total (whole or in part).
   count matches = 0;
-  std::array<count, rt16_nodes_read_buckets> match_nodes_read{};
-  std::array<count, rt16_levels_swept_buckets> match_levels_swept{};
+  std::array<count, rt_nodes_read_buckets> match_nodes_read{};
+  std::array<count, rt_levels_swept_buckets> match_levels_swept{};
   count orders_traded = 0;
   // Price levels that gained their first order, and that lost their last,
   // split by what emptied them.
@@ -177,11 +177,11 @@ struct rt16_stats {
       callback(prefix + "_too_full", counts.too_full);
       callback(prefix + "_overflow", counts.overflow);
     };
-    static constexpr std::array<const char*, rt16_nodes_read_buckets> nodes_labels{
+    static constexpr std::array<const char*, rt_nodes_read_buckets> nodes_labels{
         "1", "2", "3", "4", "5", "6", "7", "8", "9_plus"};
-    static constexpr std::array<const char*, rt16_levels_swept_buckets>
+    static constexpr std::array<const char*, rt_levels_swept_buckets>
         levels_labels{"1", "2", "3", "4_plus"};
-    static constexpr std::array<const char*, rt16_block_size_buckets> block_labels{
+    static constexpr std::array<const char*, rt_block_size_buckets> block_labels{
         "1", "2_4", "5_8", "9_32", "33_plus"};
     each("requests_add", requests_add);
     each("requests_ioc", requests_ioc);
@@ -205,16 +205,16 @@ struct rt16_stats {
     each("add_wide_order", add_wide_order);
     each("node_from_free_list", node_from_free_list);
     each("node_from_fresh", node_from_fresh);
-    each_array("nodes_freed_at", nodes_freed_at, rt16_node_position_names);
-    each_array("merge_triggers", merge_triggers, rt16_node_position_names);
+    each_array("nodes_freed_at", nodes_freed_at, rt_node_position_names);
+    each_array("merge_triggers", merge_triggers, rt_node_position_names);
     each("merges_due", merges_due);
     each("folded_before", folded_before);
     each("folded_after", folded_after);
     each("skipped_refilled", skipped_refilled);
     each("skipped_other", skipped_other);
     each("failed", failed);
-    each_array("due_folded_at", due_folded_at, rt16_node_position_names);
-    each_array("due_failed_at", due_failed_at, rt16_node_position_names);
+    each_array("due_folded_at", due_folded_at, rt_node_position_names);
+    each_array("due_failed_at", due_failed_at, rt_node_position_names);
     each_refusal("failed_before", failed_before);
     each_refusal("failed_after", failed_after);
     each("orders_moved_in_folds", orders_moved_in_folds);
@@ -233,7 +233,7 @@ struct rt16_stats {
 //
 // A "book" is one side of one instrument. The per-book figures count only
 // books that hold at least one order.
-struct rt16_census {
+struct rt_census {
   using count = std::uint64_t;
   count live_nodes = 0;
   count live_orders = 0;
@@ -242,11 +242,11 @@ struct rt16_census {
   // Ordinary (not wide) nodes by how many orders they hold, split by the
   // node's place in its level. Index with [position][orders - 1].
   // Example: node_fill[head][15] is the head nodes holding 16 orders.
-  std::array<std::array<count, rt16_census_node_sizes>, rt16_node_position_count>
+  std::array<std::array<count, rt_census_node_sizes>, rt_node_position_count>
       node_fill{};
   // Levels by how many nodes they have: entry 0 is one node, ... entry 7 is
   // eight, entry 8 is nine or more.
-  std::array<count, rt16_nodes_per_level_buckets> nodes_per_level{};
+  std::array<count, rt_nodes_per_level_buckets> nodes_per_level{};
   // Tickets ever handed out (the table's fresh high-water mark) and tickets
   // retired for good because they used every generation.
   count tickets_issued = 0;
@@ -269,11 +269,11 @@ struct rt16_census {
     callback(std::string("live_orders"), live_orders);
     callback(std::string("wide_nodes"), wide_nodes);
     callback(std::string("levels_with_orders"), levels_with_orders);
-    for (std::size_t position = 0; position < rt16_node_position_count;
+    for (std::size_t position = 0; position < rt_node_position_count;
          ++position) {
       for (std::size_t held = 0; held < node_fill[position].size(); ++held) {
         callback(std::string("node_fill_") +
-                     rt16_node_position_names[position] + "_" +
+                     rt_node_position_names[position] + "_" +
                      std::to_string(held + 1),
                  node_fill[position][held]);
       }
@@ -296,7 +296,7 @@ struct rt16_census {
   }
 };
 
-// What a policy with the counters off keeps in place of rt16_stats: nothing.
-struct rt16_no_stats {};
+// What a policy with the counters off keeps in place of rt_stats: nothing.
+struct rt_no_stats {};
 
 }  // namespace lob

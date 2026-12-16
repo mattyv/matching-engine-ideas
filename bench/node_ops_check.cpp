@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Matt Varendorff. All rights reserved.
 //
-// Equivalence test of the node row operations of lob/rt16/node.hpp, for both
+// Equivalence test of the node row operations of lob/rt/node.hpp, for both
 // widths of running total (16-bit nodes of 16 slots, 32-bit nodes of 8 slots):
 // the AVX-512 version (detail::node_ops_avx512) and the AVX2 version
 // (detail::node_ops_avx2) must leave a node's bytes the same, and return the
@@ -36,12 +36,12 @@
 #include <random>
 #include <vector>
 
-#include "lob/rt16/node.hpp"
+#include "lob/rt/node.hpp"
 
 namespace {
 
 namespace avx2 = lob::detail::node_ops_avx2;
-#if LOB_RT16_HAVE_AVX512
+#if LOB_RT_HAVE_AVX512
 namespace avx512 = lob::detail::node_ops_avx512;
 #endif
 
@@ -82,7 +82,7 @@ std::uint64_t below(std::uint64_t limit) { return generator() % limit; }
 
 // Everything from here to the scalar model compares the two vector bodies with
 // each other, so it exists only where both do.
-#if LOB_RT16_HAVE_AVX512
+#if LOB_RT_HAVE_AVX512
 template <class Total>
 bool same(const image<Total>& left, const image<Total>& right) {
   return std::memcmp(&left, &right, sizeof(left)) == 0;
@@ -174,7 +174,7 @@ struct avx2_body {
     return avx2::count_at_or_below(totals, count, qty);
   }
 };
-#if LOB_RT16_HAVE_AVX512
+#if LOB_RT_HAVE_AVX512
 template <class Total>
 struct avx512_body {
   static constexpr const char* name = "avx512";
@@ -427,7 +427,7 @@ int check_edge_totals() {
   return mismatches;
 }
 
-#if LOB_RT16_HAVE_AVX512
+#if LOB_RT_HAVE_AVX512
 // The two bodies against each other on random images (junk included), every
 // slot and count. Returns the number of cases run, or -1 after a mismatch.
 template <class Total>
@@ -482,18 +482,18 @@ int main() {
   int model_mismatches = 0;
   model_mismatches += check_against_model<std::uint16_t, avx2_body<std::uint16_t>>(model_rounds);
   model_mismatches += check_against_model<std::uint32_t, avx2_body<std::uint32_t>>(model_rounds);
-#if LOB_RT16_HAVE_AVX512
+#if LOB_RT_HAVE_AVX512
   model_mismatches += check_against_model<std::uint16_t, avx512_body<std::uint16_t>>(model_rounds);
   model_mismatches += check_against_model<std::uint32_t, avx512_body<std::uint32_t>>(model_rounds);
 #endif
   model_mismatches += check_edge_totals<std::uint16_t, avx2_body<std::uint16_t>>();
   model_mismatches += check_edge_totals<std::uint32_t, avx2_body<std::uint32_t>>();
-#if LOB_RT16_HAVE_AVX512
+#if LOB_RT_HAVE_AVX512
   model_mismatches += check_edge_totals<std::uint16_t, avx512_body<std::uint16_t>>();
   model_mismatches += check_edge_totals<std::uint32_t, avx512_body<std::uint32_t>>();
 #endif
   if (model_mismatches != 0) return 1;
-#if !LOB_RT16_HAVE_AVX512
+#if !LOB_RT_HAVE_AVX512
   std::puts("node_ops_check: AVX2 body against the scalar model, both widths, ALL OK "
             "(no AVX-512 here, so no body-to-body comparison)");
   return 0;

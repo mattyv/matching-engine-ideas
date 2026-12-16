@@ -1,18 +1,18 @@
 // Copyright (c) 2026 Matt Varendorff. All rights reserved.
 //
-// tests/rt16_fuzz_common.hpp - what every translation unit of the rt16 engine
+// tests/rt_fuzz_common.hpp - what every translation unit of the rt engine
 // fuzz test shares: the engine configs, the typed FuzzTest domains for a
 // sequence of operations, and run_ops<Policy>, which drives the engine and a
 // trivially correct reference model with the same sequence and requires
 // identical observable behaviour (fill sequences including leaves,
-// filled/remaining, rejection, resting lots). See the other tests/rt16_*.cpp
+// filled/remaining, rejection, resting lots). See the other tests/rt_fuzz_*.cpp
 // files for the tests; scripts/test_header.sh and CMakeLists.txt build them
 // into one binary, one compile per file, in parallel.
 //
-// Everything here lives in namespace rt16_fuzz, with inline functions and
+// Everything here lives in namespace rt_fuzz, with inline functions and
 // variables, so every file sees the same single definition (no copies per
 // file, no conflicting definitions). Test files say `using namespace
-// rt16_fuzz;`.
+// rt_fuzz;`.
 //
 // The generated tests' design notes:
 //
@@ -47,8 +47,8 @@
 #include "absl/random/random.h"
 #include "fuzztest/fuzztest.h"
 #include "gtest/gtest.h"
-#include "lob/rt16/engine.hpp"
-#include "rt16_stats_check.hpp"
+#include "lob/rt/engine.hpp"
+#include "rt_stats_check.hpp"
 
 // The fuzz test exists to run the engine's contracts (lob/common/contract.hpp):
 // every request it makes meets the preconditions, and the postconditions are
@@ -56,13 +56,13 @@
 // nothing and the test would pass without checking them (it did, once:
 // RelWithDebInfo defines NDEBUG), so refuse to build that way.
 #ifdef NDEBUG
-#error "the rt16 fuzz test files must be built without NDEBUG: their job is to run the contracts"
+#error "the rt fuzz test files must be built without NDEBUG: their job is to run the contracts"
 #endif
 static_assert(lob::detail::contracts_enabled,
               "contracts must be enabled in the fuzz test");
 
 
-namespace rt16_fuzz {
+namespace rt_fuzz {
 
 // -------------------------------------------------------------------- configs
 // Several configs below switch the counters on (collect_stats) so that the
@@ -72,8 +72,8 @@ namespace rt16_fuzz {
 // The configs from cfg_default to cfg_stats, and every directed test in the
 // other files that names an rt16 config, are 16-bit (16 orders to a node, wide
 // nodes above 65,535 lots). Their 32-bit counterparts are the cfg32_ configs
-// below, fuzzed by rt16_fuzz_run_f.cpp, and the directed tests in
-// rt16_fuzz_rt32.cpp.
+// below, fuzzed by rt_fuzz_run_f.cpp, and the directed tests in
+// rt_fuzz_rt32.cpp.
 // node_capacity and max_live_orders are compile-time now (Policy, not a
 // constructor argument), so each fuzzed config fixes its own small pool
 // instead of a runtime node_cap_sel -- spread across a few sizes so pool
@@ -168,7 +168,7 @@ struct cfg_stats : lob::rt16_default_policy {
 // nodes, a u64 tail cache. The fuzzed sequences are the same ones (the domain
 // already reaches quantities up to 3,000,000,000, and the model keeps every
 // level's lots within a u32), so levels here reach totals past 2^31. The
-// directed tests of what differs are in rt16_fuzz_rt32.cpp.
+// directed tests of what differs are in rt_fuzz_rt32.cpp.
 //
 // A pool of 16 nodes holds 128 orders, as cfg_default's 8 nodes of 16 hold 128.
 struct cfg32_default : lob::rt32_default_policy {
@@ -479,7 +479,7 @@ inline std::vector<op> cut_resting_sizes(std::vector<op> ops) {
   return ops;
 }
 
-// Runs `ops` against lob::rt16_engine<Policy> and a reference model built from
+// Runs `ops` against lob::rt_engine<Policy> and a reference model built from
 // per-instrument, per-side, per-price FIFO deques, requiring identical
 // observable behaviour at every step. The model also mirrors the ticket table
 // (free list, generations, retirement), so it predicts every handle value the
@@ -508,7 +508,7 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
   std::vector<op> ops = as_blocks ? in_blocks(given_ops) : given_ops;
   if constexpr (k_cut_resting) ops = cut_resting_sizes(std::move(ops));
   // NOLINTNEXTLINE(readability-identifier-naming): "book" is taken
-  using Book = lob::rt16_engine<Policy>;
+  using Book = lob::rt_engine<Policy>;
   using handle_t = typename Book::handle;
   using side_t = typename Book::side;
   using tif_t = typename Book::time_in_force;
@@ -524,19 +524,19 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
   const std::uint32_t levels = Book::levels_per_book;
 
   // What this run saw the engine do, tallied at every call, so the engine's
-  // own counters can be held against it at the end (rt16_stats_check.hpp).
-  rt16_check::Observed seen;
+  // own counters can be held against it at the end (rt_stats_check.hpp).
+  rt_check::Observed seen;
   seen.counts_fills = true;
   using result_t = typename Book::result;
   const auto note_add = [&](const result_t& res, bool immediate) {
-    rt16_check::observe_add<result_t, handle_t>(seen, res, immediate);
+    rt_check::observe_add<result_t, handle_t>(seen, res, immediate);
   };
   const auto note_cancel = [&](bool cancelled) {
     ++seen.cancel_calls;
     seen.cancel_stale += cancelled ? 0U : 1U;
   };
   const auto note_amend = [&](const result_t& res, std::uint32_t new_price) {
-    rt16_check::observe_amend<result_t, handle_t>(seen, res,
+    rt_check::observe_amend<result_t, handle_t>(seen, res,
                                                   new_price >= levels);
   };
   // A price outside the book, from an op's price_over (never 0).
@@ -1269,7 +1269,7 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
           book.stats().requests_rejected_no_ticket - no_ticket_before;
     }
     if (!reqs.empty()) {
-      ++seen.blocks_by_size[rt16_check::block_class(reqs.size())];
+      ++seen.blocks_by_size[rt_check::block_class(reqs.size())];
     }
   };
 
@@ -1568,9 +1568,9 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
     }
   }
   // With the counters on, every one of them must agree with the tally above
-  // and with the others (the relations are listed in rt16_stats_check.hpp).
+  // and with the others (the relations are listed in rt_stats_check.hpp).
   if constexpr (Policy::collect_stats) {
-    EXPECT_TRUE(rt16_check::counters_consistent(book, seen, true,
+    EXPECT_TRUE(rt_check::counters_consistent(book, seen, true,
                                                 instrument_count, "fuzz run"));
     g_refusals.bad_price += book.stats().requests_rejected_bad_price;
     g_refusals.no_node += book.stats().requests_rejected_no_node;
@@ -1692,23 +1692,23 @@ void run32_merge_delay1(std::uint32_t instrument_count_sel, bool reverse_drain, 
 void run32_gen3(std::uint32_t instrument_count_sel, bool reverse_drain, bool as_blocks,
          const std::vector<op>& ops);
 
-}  // namespace rt16_fuzz
+}  // namespace rt_fuzz
 
 // Each fuzzed config has one free function (declared above, defined and
-// registered with FUZZ_TEST in one of the rt16_fuzz_run_*.cpp files), so the
+// registered with FUZZ_TEST in one of the rt_fuzz_run_*.cpp files), so the
 // directed tests that run every config can call them from any file.
 // NOLINTNEXTLINE(cppcoreguidelines-macro-usage): wires run_ops<Policy> (the
 // template helper) to its own free function and FUZZ_TEST, once per config;
 // the alternative is ten near-identical copy-pasted blocks.
-#define RT16_ENGINE_FUZZ_TEST(ConfigType, Name)                            \
-  void rt16_fuzz::Name(std::uint32_t instrument_count_sel,                 \
+#define RT_ENGINE_FUZZ_TEST(ConfigType, Name)                            \
+  void rt_fuzz::Name(std::uint32_t instrument_count_sel,                 \
                        bool reverse_drain, bool as_blocks,                 \
-                       const std::vector<rt16_fuzz::op>& ops) {            \
-    rt16_fuzz::run_ops<rt16_fuzz::ConfigType>(instrument_count_sel,        \
+                       const std::vector<rt_fuzz::op>& ops) {            \
+    rt_fuzz::run_ops<rt_fuzz::ConfigType>(instrument_count_sel,        \
                                               reverse_drain, as_blocks,    \
                                               ops);                        \
   }                                                                        \
-  FUZZ_TEST(RT16EngineFuzz, Name)                                          \
+  FUZZ_TEST(RTEngineFuzz, Name)                                          \
       .WithDomains(fuzztest::InRange<std::uint32_t>(0, 2),                 \
                    fuzztest::Arbitrary<bool>(),                            \
-                   fuzztest::Arbitrary<bool>(), rt16_fuzz::ops_domain())
+                   fuzztest::Arbitrary<bool>(), rt_fuzz::ops_domain())

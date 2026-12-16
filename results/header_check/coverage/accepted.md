@@ -6,9 +6,9 @@ entry matches by source text, never by line number; a trailing `...` matches any
 with it. An entry excuses one line; if the same text is unexecuted in several places, write the
 number after the closing backtick (``- `break;` x3 -- reason``), and a further line with that text
 fails the gate. An entry that excuses no line also fails it. Add a line here only with a reason; first try a directed test in
-tests/rt16_fuzz_*.cpp (the whole set of files). Format: ``- `source text` -- reason``, under a `## header` heading.
+tests/rt_fuzz_*.cpp (the whole set of files). Format: ``- `source text` -- reason``, under a `## header` heading.
 
-## rt16/engine.hpp
+## rt/engine.hpp
 
 - `default:` -- process()'s switch over request_type: a value outside the enum is a caller error,
   not a request; nothing reaches it from the public interface. Not a request path in practice.
@@ -54,7 +54,7 @@ unexecuted. `bench/price_ladder_check.cpp` exercises the result at widths 1, 63,
 ## common/contract.hpp
 
 `contract_failed()` runs only when a contract fails, and it ends in `std::abort()`, so a run that
-reaches it ends there and writes no coverage. The death tests (`RT16EngineContractDeathTest`) do
+reaches it ends there and writes no coverage. The death tests (`RTEngineContractDeathTest`) do
 reach it, in a child process that aborts, which the profile cannot record.
 
 - `const char* kind, const char* condition, const char* file, int line) {` -- the parameters of `contract_failed()`; see above.

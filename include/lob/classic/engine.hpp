@@ -2,7 +2,7 @@
 //
 // lob/classic/engine.hpp -- classic_engine: the baseline order book. It is the
 // textbook layout (a ladder of price levels, and at each price a linked list
-// of orders) given exactly the same contract as rt16_engine, so that
+// of orders) given exactly the same contract as rt_engine, so that
 // comparing the two measures the layout and nothing else.
 //
 // How orders are stored. An order is one 32-byte record, {next, prev, qty,
@@ -11,12 +11,12 @@
 // of each instrument has its own ladder of levels.
 //
 // The same contract. Handles are (generation << 32 | ticket), as in
-// rt16_engine. The ticket table maps a ticket to where the order sits in the
+// rt_engine. The ticket table maps a ticket to where the order sits in the
 // pool, plus the ticket's generation (8 bytes). A cancel or amend with a
 // handle that names no live order is refused (stale). Free orders and free
 // tickets are chained through the pool and the ticket table. Both hand out
 // the most recently freed entry first, then never-used ones, and tickets get
-// the same generation raising and retirement as rt16_engine's. So the two
+// the same generation raising and retirement as rt_engine's. So the two
 // engines return identical handle values and results on identical input,
 // stale refusals included.
 //
@@ -26,15 +26,15 @@
 // engine checks that its remainder will find a ticket (see add()). It needs no
 // check for a pool entry: a remainder exists only if the trade freed one.
 //
-// What differs from rt16_engine, by design.
+// What differs from rt_engine, by design.
 //  - No node packing: one order, one cache line.
 //  - No tail cache and no tidy-up merging. Adding to a list needs the level's
 //    last order, which process() loads ahead of time.
-//  - The pool is counted in orders (node_capacity), where rt16_engine counts
+//  - The pool is counted in orders (node_capacity), where rt_engine counts
 //    64-byte nodes.
 // The occupancy bitmap, the crossing check, the shape of the matching loop,
 // the amend and cancel rules, and process()'s look-ahead are the same as
-// rt16_engine's. One thread only. Each public operation states what it
+// rt_engine's. One thread only. Each public operation states what it
 // requires and ensures as contracts (lob/common/contract.hpp), checked in
 // builds without -DNDEBUG; the rest of the checks are LOB_INVARIANT.
 #pragma once
@@ -105,7 +105,7 @@ struct classic_default_policy {
 static_assert(classic_policy<classic_default_policy>);
 
 // The baseline order book. The file's header comment says how orders are
-// stored. Its public functions mean the same as rt16_engine's.
+// stored. Its public functions mean the same as rt_engine's.
 template <classic_policy Policy = classic_default_policy>
 class classic_engine {
  private:
@@ -168,7 +168,7 @@ class classic_engine {
   //
   // The fill callback. fill(ticket, owner, quantity, resting_price, leaves)
   // is called once for each resting order traded. `ticket` is the low half of
-  // that order's handle, as in rt16_engine, so both engines report fills the
+  // that order's handle, as in rt_engine, so both engines report fills the
   // same way. `leaves` is what remains of that order: 0 means it is gone and
   // its handle is dead. fill must not call back into the engine, and if it
   // throws, std::terminate runs.
@@ -541,7 +541,7 @@ class classic_engine {
   // and a fill reads one line. `level` is the level it rests in; next and prev
   // link it to its neighbours there. With a u32 owner, 8 bytes are spare.
   static constexpr std::size_t order_bytes = 32;
-  // A level: 16 bytes aligned to 16 (as rt16_engine's level entry).
+  // A level: 16 bytes aligned to 16 (as rt_engine's level entry).
   static constexpr std::size_t level_bytes = 16;
   struct alignas(order_bytes) order_type {
     u32 next, prev, qty, level;
@@ -554,7 +554,7 @@ class classic_engine {
                 "classic_engine: order must be exactly 32 bytes");
 
   // One price level: its first and last order, and the lots resting there.
-  // 16 bytes aligned to 16 (as rt16_engine's level entry), so a level never
+  // 16 bytes aligned to 16 (as rt_engine's level entry), so a level never
   // straddles a cache line.
   struct alignas(level_bytes) level_entry {
     u32 head = nil, tail = nil, total = 0;
@@ -834,7 +834,7 @@ class classic_engine {
 
   // ------------------------------------------------------------ contracts
   // What the contracts of the public operations measure; see the same block
-  // in rt16/engine.hpp. Used only inside LOB_CAPTURE, LOB_PRE and
+  // in rt/engine.hpp. Used only inside LOB_CAPTURE, LOB_PRE and
   // LOB_CONTRACT_CALL, so a release build never instantiates them.
 
   [[nodiscard]] u32 contract_add_level(u32 instrument, side book_side,
@@ -863,7 +863,7 @@ class classic_engine {
         tickets_.records().owners[ticket_table_type::ticket_of(order_handle)]};
   }
   // Will this amend take the order out and put it back (so that it goes to the
-  // back of the queue, and may trade)? See rt16_engine::contract_readds.
+  // back of the queue, and may trade)? See rt_engine::contract_readds.
   [[nodiscard]] bool contract_readds(const detail::order_info& order,
                                      u32 new_price,
                                      u32 new_qty) const noexcept {
@@ -938,7 +938,7 @@ class classic_engine {
   [[nodiscard]] u32 contract_oldest_ticket(u32 level_index) const noexcept {
     return orders_[levels_[level_index].head].ticket;
   }
-  // What an aggressing order may do, found before it runs; see rt16_engine.
+  // What an aggressing order may do, found before it runs; see rt_engine.
   [[nodiscard]] detail::aggressor_facts contract_aggressor(
       u32 instrument, side aggressor_side, u32 price) const noexcept {
     return detail::aggressor_facts_for<levels_per_book>(
@@ -958,7 +958,7 @@ class classic_engine {
   // One order's links agree with its neighbours' and with its level's ends:
   // the one before it points to it (or it is the level's first), the one
   // after it points back (or it is the level's last), and they share its
-  // level. The classic engine's counterpart of rt16's node checks: local, one
+  // level. The classic engine's counterpart of rt's node checks: local, one
   // order and its two neighbours.
   // Example: level list A, B, C. Checking B: A.next is B, C.prev is B, all in
   // the same level. Checking A: it has no one before it, so the level's head

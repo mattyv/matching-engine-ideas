@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Matt Varendorff. All rights reserved.
 //
-// replay_bench -- real CME E-mini S&P order flow played through rt16_engine and
+// replay_bench -- real CME E-mini S&P order flow played through rt_engine and
 // classic_engine at a chosen speed and a chosen part of the day.
 //
 //   build/replay_bench PREFIX [variants=rt16blk,classicblk,noopblk]   (rt32blk too, by name)
@@ -978,7 +978,7 @@ int main(int argc, char** argv) {
 
   for (const std::string& name : variant_names) {
     if (name == "rt16blk") {
-      run_variant("rt16blk", std::type_identity<lob::rt16_engine<rt16_replay_policy>>{});
+      run_variant("rt16blk", std::type_identity<lob::rt_engine<rt16_replay_policy>>{});
     } else if (name == "rt32blk") {
       run_variant("rt32blk", std::type_identity<lob::rt32_engine<rt32_replay_policy>>{});
     } else if (name == "classicblk") {

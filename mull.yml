@@ -1,10 +1,10 @@
 # Mull mutation-testing config, read by mull-runner from the cwd (see
 # scripts/mutate_header.sh). Restricts mutants to the headers under test, not
-# the fuzz test files (tests/rt16_fuzz_*) or anything FetchContent pulled in. For Mull 22 and
+# the fuzz test files (tests/rt_fuzz_*) or anything FetchContent pulled in. For Mull 22 and
 # Clang 22 (toolchain.mk); the plugin and the compiler must have the same major version.
 includePaths:
-  - "include/lob/rt16/engine\\.hpp$"
-  - "include/lob/rt16/node\\.hpp$"
-  - "include/lob/rt16/stats\\.hpp$"
+  - "include/lob/rt/engine\\.hpp$"
+  - "include/lob/rt/node\\.hpp$"
+  - "include/lob/rt/stats\\.hpp$"
   - "include/lob/common/ticket_table\\.hpp$"
   - "include/lob/common/price_ladder\\.hpp$"

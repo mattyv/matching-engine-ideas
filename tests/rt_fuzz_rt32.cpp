@@ -1,16 +1,16 @@
 // Copyright (c) 2026 Matt Varendorff. All rights reserved.
 //
-// tests/rt16_fuzz_rt32.cpp - directed tests of what differs in the 32-bit-total engine (rt32): 8 orders to a
+// tests/rt_fuzz_rt32.cpp - directed tests of what differs in the 32-bit-total engine (rt32): 8 orders to a
 // node, a tidy-up asked for at 4 orders, orders above 65,535 lots sharing nodes (no wide nodes), a 64-bit tail
 // cache, and the policy limits that depend on the width.
-// Part of the rt16 engine fuzz test; shared models and helpers are in
-// rt16_fuzz_common.hpp (which also refuses to build with NDEBUG).
+// Part of the rt engine fuzz test; shared models and helpers are in
+// rt_fuzz_common.hpp (which also refuses to build with NDEBUG).
 //
 // Every test here is about the 32-bit engine. The 16-bit engine's matching directed tests are in the
-// other files (rt16_fuzz_capacity.cpp, rt16_fuzz_stats.cpp, ...); a test that holds only at 16 bits says so.
-#include "rt16_fuzz_common.hpp"
+// other files (rt_fuzz_capacity.cpp, rt_fuzz_stats.cpp, ...); a test that holds only at 16 bits says so.
+#include "rt_fuzz_common.hpp"
 
-using namespace rt16_fuzz;
+using namespace rt_fuzz;
 
 namespace {
 
@@ -60,7 +60,7 @@ void expect_no_wide_nodes(const engine32_t& book) {
   EXPECT_EQ(book.census().wide_nodes, 0U);
 }
 
-constexpr std::size_t position_index(lob::rt16_node_position position) {
+constexpr std::size_t position_index(lob::rt_node_position position) {
   return static_cast<std::size_t>(position);
 }
 
@@ -68,7 +68,7 @@ constexpr std::size_t position_index(lob::rt16_node_position position) {
 // lot. The first makes the level, the next 7 join its tail node (8 of 8 slots
 // used: the 8th entry of the census, index 7); the ninth finds the tail full
 // and starts a node. At 16 bits that would have been the 17th order.
-TEST(RT16EngineRt32, EightOrdersFillANodeAndTheNinthOpensAnother) {
+TEST(RTEngineRt32, EightOrdersFillANodeAndTheNinthOpensAnother) {
   engine32_t book(1);
   const auto sell = engine32_t::side::sell;
   for (std::uint32_t order = 0; order < 8; ++order) {
@@ -82,10 +82,10 @@ TEST(RT16EngineRt32, EightOrdersFillANodeAndTheNinthOpensAnother) {
                    {"node_from_fresh", 1}},
                   "after 8 orders");
   {
-    const lob::rt16_census census = book.census();
+    const lob::rt_census census = book.census();
     EXPECT_EQ(census.live_nodes, 1U);
     EXPECT_EQ(census.live_orders, 8U);
-    EXPECT_EQ(census.node_fill[position_index(lob::rt16_node_position::only)][7], 1U);
+    EXPECT_EQ(census.node_fill[position_index(lob::rt_node_position::only)][7], 1U);
   }
   ASSERT_FALSE(book.add(0, sell, 3, 1, 20, k_ignore_fills).rejected);
   expect_counters(book,
@@ -96,11 +96,11 @@ TEST(RT16EngineRt32, EightOrdersFillANodeAndTheNinthOpensAnother) {
                    {"levels_created", 1},
                    {"node_from_fresh", 2}},
                   "after 9 orders");
-  const lob::rt16_census census = book.census();
+  const lob::rt_census census = book.census();
   EXPECT_EQ(census.live_nodes, 2U);
   EXPECT_EQ(census.live_orders, 9U);
-  EXPECT_EQ(census.node_fill[position_index(lob::rt16_node_position::head)][7], 1U);
-  EXPECT_EQ(census.node_fill[position_index(lob::rt16_node_position::tail)][0], 1U);
+  EXPECT_EQ(census.node_fill[position_index(lob::rt_node_position::head)][7], 1U);
+  EXPECT_EQ(census.node_fill[position_index(lob::rt_node_position::tail)][0], 1U);
   // The census's orders-per-node array is 16 long, and an 8-slot node never
   // reaches the entries past the 8th.
   for (const auto& by_position : census.node_fill) {
@@ -120,7 +120,7 @@ TEST(RT16EngineRt32, EightOrdersFillANodeAndTheNinthOpensAnother) {
 //     (too full after; nothing before). Then B has 4: queued (tail).
 //   cancel a4 runs B's: A has 4, 4 + 4 = 8: B folds into A (before), B is freed.
 //     A holds a5, a6, a7 and b4..b7; a4 then goes: 7 orders in one node.
-TEST(RT16EngineRt32, TidyUpIsAskedForAtFourOrdersAndFolds) {
+TEST(RTEngineRt32, TidyUpIsAskedForAtFourOrdersAndFolds) {
   engine32_t book(1);
   const auto sell = engine32_t::side::sell;
   std::vector<engine32_t::handle> handle;
@@ -144,7 +144,7 @@ TEST(RT16EngineRt32, TidyUpIsAskedForAtFourOrdersAndFolds) {
   for (const std::uint32_t order : {3U, 11U, 4U}) {
     ASSERT_TRUE(book.cancel(handle[order]));
   }
-  using position = lob::rt16_node_position;
+  using position = lob::rt_node_position;
   expect_counters(book,
                   {{"requests_add", 16},
                    {"add_new_level", 1},
@@ -165,7 +165,7 @@ TEST(RT16EngineRt32, TidyUpIsAskedForAtFourOrdersAndFolds) {
                    {"orders_moved_in_folds", 4},
                    {"nodes_freed_at_tail", 1}},
                   "folded");
-  const lob::rt16_census census = book.census();
+  const lob::rt_census census = book.census();
   EXPECT_EQ(census.live_nodes, 1U);
   EXPECT_EQ(census.live_orders, 7U);
   EXPECT_EQ(census.node_fill[position_index(position::only)][6], 1U);
@@ -187,7 +187,7 @@ TEST(RT16EngineRt32, TidyUpIsAskedForAtFourOrdersAndFolds) {
 //   Queue: C 90,000, D 5, E 2,147,483,647, B 200,000.
 //   An immediate-or-cancel buy of 100,000 fills C (90,000, leaves 0), D (5,
 //   leaves 0) and 9,995 of E (leaves 2,147,473,652).
-TEST(RT16EngineRt32, OrdersAbove65535ShareANodeAndAreSweptCancelledAndAmended) {
+TEST(RTEngineRt32, OrdersAbove65535ShareANodeAndAreSweptCancelledAndAmended) {
   engine32_t book(1);
   const auto sell = engine32_t::side::sell;
   const std::uint32_t sizes[] = {70000, 1, 100000, 5, 2147483647U};
@@ -251,7 +251,7 @@ TEST(RT16EngineRt32, OrdersAbove65535ShareANodeAndAreSweptCancelledAndAmended) {
 // total from the cache. Cancelling the middle order must update the cache
 // without a branch (the total drops to 2,147,483,648), and the next add must
 // join on top of that.
-TEST(RT16EngineRt32, TailCacheHoldsA32BitTotal) {
+TEST(RTEngineRt32, TailCacheHoldsA32BitTotal) {
   engine32_t book(1);
   const auto sell = engine32_t::side::sell;
   const auto first = book.add(0, sell, 5, 2147483647U, 1, k_ignore_fills);
@@ -354,11 +354,11 @@ void expect_tail_cache_survives(bool shrink_instead_of_cancel) {
   expect_no_wide_nodes(book);
 }
 
-TEST(RT16EngineRt32, CancelInANonTailNodeLeavesTheTailCacheAlone) {
+TEST(RTEngineRt32, CancelInANonTailNodeLeavesTheTailCacheAlone) {
   expect_tail_cache_survives(false);
 }
 
-TEST(RT16EngineRt32, ShrinkInANonTailNodeLeavesTheTailCacheAlone) {
+TEST(RTEngineRt32, ShrinkInANonTailNodeLeavesTheTailCacheAlone) {
   expect_tail_cache_survives(true);
 }
 
@@ -370,7 +370,7 @@ TEST(RT16EngineRt32, ShrinkInANonTailNodeLeavesTheTailCacheAlone) {
 // A's four orders into B (3 + 4 = 7 of 8 slots), ahead of B's own, then b0 is
 // cancelled (6 orders left). 1,000 lots are then added: they must join B (2
 // slots free), at the right running total, so the sweep reports every size.
-TEST(RT16EngineRt32, FoldIntoTheNodeAfterRefreshesTheTailCache) {
+TEST(RTEngineRt32, FoldIntoTheNodeAfterRefreshesTheTailCache) {
   engine32_t book(1);
   const auto sell = engine32_t::side::sell;
   std::vector<engine32_t::handle> handle;
@@ -412,7 +412,7 @@ TEST(RT16EngineRt32, FoldIntoTheNodeAfterRefreshesTheTailCache) {
 // b0..b3 (4 left: queued as the tail); the next cancel, b4, runs B's tidy-up:
 // B's orders move into A (3 + 4 = 7 of 8), B is freed, and b4 is then cancelled
 // from its new place. Adding 1,000 lots must join A.
-TEST(RT16EngineRt32, FoldIntoTheNodeBeforeRefreshesTheTailCache) {
+TEST(RTEngineRt32, FoldIntoTheNodeBeforeRefreshesTheTailCache) {
   engine32_t book(1);
   const auto sell = engine32_t::side::sell;
   std::vector<engine32_t::handle> handle;
@@ -462,7 +462,7 @@ TEST(RT16EngineRt32, FoldIntoTheNodeBeforeRefreshesTheTailCache) {
 // Price 3: node A holds eight orders (full), node B (the tail) holds three.
 // Cancel all three of B (a node of three never asks for a tidy-up). A is the
 // tail now and has no free tag, so the next add must open a new node.
-TEST(RT16EngineRt32, EmptyingTheLastNodeRefillsTheTailCacheFromAFullNode) {
+TEST(RTEngineRt32, EmptyingTheLastNodeRefillsTheTailCacheFromAFullNode) {
   engine32_t book(1);
   const auto sell = engine32_t::side::sell;
   std::vector<engine32_t::handle> handle;
@@ -472,7 +472,7 @@ TEST(RT16EngineRt32, EmptyingTheLastNodeRefillsTheTailCacheFromAFullNode) {
   ASSERT_EQ(book.census().live_nodes, 2U);
   for (const std::uint32_t order : {8U, 9U, 10U}) ASSERT_TRUE(book.cancel(handle[order]));
   EXPECT_EQ(book.census().live_nodes, 1U);
-  EXPECT_EQ(book.stats().nodes_freed_at[position_index(lob::rt16_node_position::tail)], 1U);
+  EXPECT_EQ(book.stats().nodes_freed_at[position_index(lob::rt_node_position::tail)], 1U);
   const auto added = book.add(0, sell, 3, 1000, 0, k_ignore_fills);
   ASSERT_FALSE(added.rejected);
   EXPECT_EQ(book.census().live_nodes, 2U);
@@ -483,7 +483,7 @@ TEST(RT16EngineRt32, EmptyingTheLastNodeRefillsTheTailCacheFromAFullNode) {
 // The same with room in the node that becomes last: A holds six (10 to 15
 // lots), B three. With B gone, an add of 1,000 lots joins A at its own running
 // total (the cache must carry A's last total, 75, not B's), seen in the sweep.
-TEST(RT16EngineRt32, EmptyingTheLastNodeRefillsTheTailCacheFromANodeWithRoom) {
+TEST(RTEngineRt32, EmptyingTheLastNodeRefillsTheTailCacheFromANodeWithRoom) {
   engine32_t book(1);
   const auto sell = engine32_t::side::sell;
   std::vector<engine32_t::handle> handle;
@@ -519,7 +519,7 @@ TEST(RT16EngineRt32, EmptyingTheLastNodeRefillsTheTailCacheFromANodeWithRoom) {
 // (2^31, which a signed compare sees as negative). Cancel the last lot: 2,147,483,647.
 // Add 2,147,483,648 on top: back to 4,294,967,295, and a sweep of that takes
 // the middle order then the new one, leaving nothing.
-TEST(RT16EngineRt32, ANodeAtTheLargestTotalCanLoseOrdersFromFrontAndBack) {
+TEST(RTEngineRt32, ANodeAtTheLargestTotalCanLoseOrdersFromFrontAndBack) {
   engine32_t book(1);
   const auto sell = engine32_t::side::sell;
   const auto front_order = book.add(0, sell, 3, 0x7FFFFFFFU, 0, k_ignore_fills);
@@ -544,12 +544,12 @@ TEST(RT16EngineRt32, ANodeAtTheLargestTotalCanLoseOrdersFromFrontAndBack) {
 
 // A node of the 32-bit engine costs 64 bytes and its id row 64 more (8 entries
 // of ticket and owner), against 64 and 128 at 16 bits.
-TEST(RT16EngineRt32, NodeAndIdRowAreOneCacheLineEach) {
+TEST(RTEngineRt32, NodeAndIdRowAreOneCacheLineEach) {
   engine32_t book(1);
   const std::size_t before = book.high_water_bytes();
   ASSERT_FALSE(book.add(0, engine32_t::side::sell, 1, 1, 1, k_ignore_fills).rejected);
   EXPECT_EQ(book.high_water_bytes() - before, std::size_t{64 + 64});
-  lob::rt16_engine<cfg_stats> narrow(1);
+  lob::rt_engine<cfg_stats> narrow(1);
   const std::size_t narrow_before = narrow.high_water_bytes();
   ASSERT_FALSE(narrow.add(0, lob::side::sell, 1, 1, 1, k_ignore_fills).rejected);
   EXPECT_EQ(narrow.high_water_bytes() - narrow_before, std::size_t{64 + 128});
@@ -570,25 +570,25 @@ struct cfg_32_big_pool : lob::rt32_default_policy {
 struct cfg_32_too_big_pool : lob::rt32_default_policy {
   static constexpr std::size_t node_capacity = (std::size_t{1} << 28) + 1;
 };
-static_assert(lob::rt16_policy<lob::rt16_default_policy>);
-static_assert(lob::rt16_policy<lob::rt32_default_policy>);
+static_assert(lob::rt_policy<lob::rt16_default_policy>);
+static_assert(lob::rt_policy<lob::rt32_default_policy>);
 static_assert(lob::rt16_default_policy::total_bits == 16);
 static_assert(lob::rt32_default_policy::total_bits == 32);
-static_assert(!lob::rt16_policy<cfg_24_bits>);
-static_assert(!lob::rt16_policy<cfg_16_big_pool>);
-static_assert(lob::rt16_policy<cfg_32_big_pool>);
-static_assert(!lob::rt16_policy<cfg_32_too_big_pool>);
+static_assert(!lob::rt_policy<cfg_24_bits>);
+static_assert(!lob::rt_policy<cfg_16_big_pool>);
+static_assert(lob::rt_policy<cfg_32_big_pool>);
+static_assert(!lob::rt_policy<cfg_32_too_big_pool>);
 template <class Policy>
 concept rt32_engine_accepts = requires { typename lob::rt32_engine<Policy>; };
 static_assert(rt32_engine_accepts<lob::rt32_default_policy>);
 static_assert(!rt32_engine_accepts<lob::rt16_default_policy>);
 static_assert(engine32_t::slots_per_node == 8);
-static_assert(lob::rt16_engine<cfg_stats>::slots_per_node == 16);
-static_assert(std::is_same_v<lob::rt32_engine<>, lob::rt16_engine<lob::rt32_default_policy>>);
+static_assert(lob::rt_engine<cfg_stats>::slots_per_node == 16);
+static_assert(std::is_same_v<lob::rt32_engine<>, lob::rt_engine<lob::rt32_default_policy>>);
 
 // The 32-bit engine, instantiated in full for the coverage gate (see
-// rt16_fuzz_instantiate.cpp for the 16-bit one).
-TEST(RT16EngineRt32, PolicyLimitsFollowTheWidth) {
+// rt_fuzz_instantiate.cpp for the 16-bit one).
+TEST(RTEngineRt32, PolicyLimitsFollowTheWidth) {
   EXPECT_EQ(lob::detail::rt_max_nodes<std::uint16_t>, std::size_t{1} << 27);
   EXPECT_EQ(lob::detail::rt_max_nodes<std::uint32_t>, std::size_t{1} << 28);
   EXPECT_EQ(lob::detail::rt_slots_per_node<std::uint16_t>, 16U);

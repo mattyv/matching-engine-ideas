@@ -1,16 +1,16 @@
 // Copyright (c) 2026 Matt Varendorff. All rights reserved.
 //
-// tests/rt16_fuzz_refusals.cpp - directed tests that run the generated sequences or the fuzzed configs
+// tests/rt_fuzz_refusals.cpp - directed tests that run the generated sequences or the fuzzed configs
 // directly: every refusal cause is generated, queues that merge, retired tickets.
-// Part of the rt16 engine fuzz test; shared models and helpers are in
-// rt16_fuzz_common.hpp (which also refuses to build with NDEBUG).
-#include "rt16_fuzz_common.hpp"
+// Part of the rt engine fuzz test; shared models and helpers are in
+// rt_fuzz_common.hpp (which also refuses to build with NDEBUG).
+#include "rt_fuzz_common.hpp"
 
-using namespace rt16_fuzz;
+using namespace rt_fuzz;
 
 // Exercises huge_page_memory_resource::do_is_equal, which no book operation
 // below reaches.
-TEST(RT16EngineFuzz, HugePageResourceIsSelfEqual) {
+TEST(RTEngineFuzz, HugePageResourceIsSelfEqual) {
   EXPECT_TRUE(lob::huge_page_resource().is_equal(lob::huge_page_resource()));
 }
 
@@ -37,7 +37,7 @@ struct cfg_few_tickets : lob::rt16_default_policy {
 // that blocks saw the two pool refusals. (If a change to the
 // domain or the configs stopped one from ever happening, the fuzz tests would
 // go on passing while no longer testing it; this fails instead.)
-TEST(RT16EngineFuzz, EveryRefusalCauseIsGenerated) {
+TEST(RTEngineFuzz, EveryRefusalCauseIsGenerated) {
   g_refusals.bad_price = 0;
   g_refusals.no_node = 0;
   g_refusals.no_ticket = 0;
@@ -74,7 +74,7 @@ TEST(RT16EngineFuzz, EveryRefusalCauseIsGenerated) {
 // config does not reliably reach a successful merge on its own. cfg_default's
 // node_capacity (8) and max_live_orders (96) both comfortably cover this
 // queue's peak of 64 live orders in 4 nodes.
-TEST(RT16EngineFuzz, QueueThenCancelsMergesNodes) {
+TEST(RTEngineFuzz, QueueThenCancelsMergesNodes) {
   constexpr std::uint32_t k_queue_orders = 64;
   constexpr std::uint32_t k_cancels = 56;
   std::vector<op> ops(k_queue_orders, add_op{.instrument_sel = 0,
@@ -108,7 +108,7 @@ TEST(RT16EngineFuzz, QueueThenCancelsMergesNodes) {
 // Fills every ticket of cfg_gen1 (each at its last generation), then sweeps
 // the queue with a marketable resting buy: the model's rule says refuse, and
 // the same buy as a smaller order that fits inside the first order is not.
-TEST(RT16EngineFuzz, Gen1MarketableSweepWithRetiredTicketsRefused) {
+TEST(RTEngineFuzz, Gen1MarketableSweepWithRetiredTicketsRefused) {
   std::vector<op> ops(12, add_op{.instrument_sel = 0,
                                  .side_sel = 1,
                                  .price_sel = 0,

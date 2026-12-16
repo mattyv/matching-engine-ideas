@@ -12,14 +12,14 @@ TIDY=${TIDY:-$CLANG_TIDY}
 COMPILE_DB=${COMPILE_DB:-build/test_header-$CLANG_TAG/fuzz/compile_commands.json}
 command -v "$TIDY" >/dev/null || { echo "no $TIDY: sudo apt install clang-tidy-$LLVM_VER"; exit 2; }
 
-"$TIDY" include/lob/rt16/engine.hpp include/lob/rt16/node.hpp include/lob/rt16/stats.hpp include/lob/classic/engine.hpp include/lob/common/request.hpp \
+"$TIDY" include/lob/rt/engine.hpp include/lob/rt/node.hpp include/lob/rt/stats.hpp include/lob/classic/engine.hpp include/lob/common/request.hpp \
   include/lob/common/ticket_table.hpp include/lob/common/price_ladder.hpp --quiet \
   --extra-arg=-Wno-pragma-once-outside-header "$@" -- -x c++ \
   --gcc-install-dir="$GCC_INSTALL_DIR" -std=c++26 -march=native -Iinclude
 
 if [ -f "$COMPILE_DB" ]; then
-  "$TIDY" -p "$(dirname "$COMPILE_DB")" tests/rt16_fuzz_*.cpp --quiet \
+  "$TIDY" -p "$(dirname "$COMPILE_DB")" tests/rt_fuzz_*.cpp --quiet \
     --extra-arg=-Wno-pragma-once-outside-header "$@"
 else
-  echo "NOTE: tests/rt16_fuzz_*.cpp not tidied -- run scripts/test_header.sh first to create $COMPILE_DB."
+  echo "NOTE: tests/rt_fuzz_*.cpp not tidied -- run scripts/test_header.sh first to create $COMPILE_DB."
 fi

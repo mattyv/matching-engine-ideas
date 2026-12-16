@@ -9,15 +9,15 @@
 #   make replay_bench build build/replay_bench (market-data replay; see scripts/es_to_requests.py)
 #   make check        build and run the header checks and the node-ops equivalence check (release build)
 #   make quick        the fast loop while editing: normal build, one seed of the main checks (aim: well under a minute); GCC only
-#   make check-avx2   the same checks with the AVX2 node operations forced (-DLOB_RT16_FORCE_AVX2)
+#   make check-avx2   the same checks with the AVX2 node operations forced (-DLOB_RT_FORCE_AVX2)
 #   make check-v3     the same checks built with -march=x86-64-v3 (no AVX-512 at all)
 #   make check-scan   the same checks with the older best-price search (-DLOB_LADDER_SEARCH_SCAN);
 #                     also check-avx2-scan, check-v3-scan
 #   make check-clang  the same checks built by Clang (build/clang); check-clang-avx2 with the AVX2 operations forced
 #   make check-all    every variant above, GCC and Clang (each also runs price_ladder_check)
 #   make ladder-both  build/lob_bench and replay_bench with the new search, and _scan ones with the old
-#   make fuzz         FuzzTest + ASan/UBSan + coverage of rt16/engine.hpp, rt16/node.hpp, rt16/stats.hpp (FUZZ_SECONDS per test, compact cores)
-#   make mutate       Mull mutation test of rt16/engine.hpp, rt16/node.hpp, rt16/stats.hpp (compact cores)
+#   make fuzz         FuzzTest + ASan/UBSan + coverage of rt/engine.hpp, rt/node.hpp, rt/stats.hpp (FUZZ_SECONDS per test, compact cores)
+#   make mutate       Mull mutation test of rt/engine.hpp, rt/node.hpp, rt/stats.hpp (compact cores)
 #
 # Compilers: toolchain.mk names them (GCC 16.2 from ~/opt for the benchmarks, checks and e2e; Clang 22
 # for the Clang checks, fuzz and mutation tests) and says how to override them. Every binary comes
@@ -67,7 +67,7 @@ E2E_CXXFLAGS := -O2 -march=native -std=c++26 -DNDEBUG -DLOB_NO_MAIN \
                 -Iinclude -I$(AERON_PREFIX)/include -Wl,-rpath,$(E2E_LIBDIR)
 E2E_LIBS     := $(AERON_PREFIX)/lib/libaeron_static.a -lpthread -ldl -lm -lrt
 
-HDRS         := include/lob/rt16/engine.hpp include/lob/rt16/node.hpp include/lob/rt16/stats.hpp include/lob/classic/engine.hpp include/lob/common/request.hpp include/lob/common/ticket_table.hpp include/lob/common/price_ladder.hpp include/lob/common/contract.hpp include/lob/common/book_contracts.hpp
+HDRS         := include/lob/rt/engine.hpp include/lob/rt/node.hpp include/lob/rt/stats.hpp include/lob/classic/engine.hpp include/lob/common/request.hpp include/lob/common/ticket_table.hpp include/lob/common/price_ladder.hpp include/lob/common/contract.hpp include/lob/common/book_contracts.hpp
 # Flags every build shares; GCC builds add the run path of GCC 16.2's libstdc++
 # (Clang gets the same through CLANG_GCC_FLAGS).
 BASE_FLAGS   := -O2 -march=native -std=c++26 -DNDEBUG -Iinclude
@@ -94,15 +94,15 @@ build/lob_bench: bench/lob_bench.cpp $(HDRS) $(STAMP_GCC)
 	$(CXX_BENCH) $(BENCH_FLAGS) bench/lob_bench.cpp -o $@
 	@printf '%s\n' '$(CXX_ID)' > $@.compiler
 
-build/rt16_engine_check: bench/rt16_engine_check.cpp bench/lob_bench.cpp bench/rt16_stats_check.hpp $(HDRS) $(STAMP_GCC)
+build/rt_engine_check: bench/rt_engine_check.cpp bench/lob_bench.cpp bench/rt_stats_check.hpp $(HDRS) $(STAMP_GCC)
 	@mkdir -p build
-	$(CXX_BENCH) $(BENCH_FLAGS) bench/rt16_engine_check.cpp -o $@
+	$(CXX_BENCH) $(BENCH_FLAGS) bench/rt_engine_check.cpp -o $@
 
 build/classic_engine_check: bench/classic_engine_check.cpp $(HDRS) $(STAMP_GCC)
 	@mkdir -p build
 	$(CXX_BENCH) $(BENCH_FLAGS) bench/classic_engine_check.cpp -o $@
 
-build/node_ops_check: bench/node_ops_check.cpp include/lob/rt16/node.hpp $(STAMP_GCC)
+build/node_ops_check: bench/node_ops_check.cpp include/lob/rt/node.hpp $(STAMP_GCC)
 	@mkdir -p build
 	$(CXX_BENCH) $(BENCH_FLAGS) bench/node_ops_check.cpp -o $@
 
@@ -110,22 +110,22 @@ build/price_ladder_check: bench/price_ladder_check.cpp include/lob/common/price_
 	@mkdir -p build
 	$(CXX_BENCH) $(BENCH_FLAGS) bench/price_ladder_check.cpp -o $@
 
-quick: build/rt16_engine_check build/classic_engine_check build/node_ops_check build/price_ladder_check
+quick: build/rt_engine_check build/classic_engine_check build/node_ops_check build/price_ladder_check
 	@mkdir -p out
-	build/rt16_engine_check > out/quick_rt16.log || { cat out/quick_rt16.log; exit 1; }
+	build/rt_engine_check > out/quick_rt.log || { cat out/quick_rt.log; exit 1; }
 	build/classic_engine_check quick > out/quick_classic.log || { cat out/quick_classic.log; exit 1; }
 	build/node_ops_check > out/quick_node.log || { cat out/quick_node.log; exit 1; }
 	build/price_ladder_check > out/quick_ladder.log || { cat out/quick_ladder.log; exit 1; }
-	@tail -n 1 out/quick_rt16.log out/quick_classic.log out/quick_node.log out/quick_ladder.log
+	@tail -n 1 out/quick_rt.log out/quick_classic.log out/quick_node.log out/quick_ladder.log
 
-check: build/rt16_engine_check build/classic_engine_check build/node_ops_check build/price_ladder_check
-	build/rt16_engine_check
+check: build/rt_engine_check build/classic_engine_check build/node_ops_check build/price_ladder_check
+	build/rt_engine_check
 	build/classic_engine_check
 	build/node_ops_check
 	build/price_ladder_check
 
 # Variants of the checks and of lob_bench, each in its own directory under build/:
-#   avx2        the AVX2 node operations forced on this machine (-DLOB_RT16_FORCE_AVX2)
+#   avx2        the AVX2 node operations forced on this machine (-DLOB_RT_FORCE_AVX2)
 #   v3          built for a CPU with no AVX-512 at all (-march=x86-64-v3)
 #   scan        the older best-price search (-DLOB_LADDER_SEARCH_SCAN: walk the
 #               bitmap from position 0, nothing remembered)
@@ -137,23 +137,23 @@ check: build/rt16_engine_check build/classic_engine_check build/node_ops_check b
 # variant arguments: 1 name, 2 compiler command, 3 flags, 4 compiler stamp
 V3_FLAGS := -O2 -march=x86-64-v3 -mtune=znver5 -std=c++26 -DNDEBUG -Iinclude -Wl,-rpath,$(CXX_LIBDIR)
 define variant
-build/$(1)/rt16_engine_check: bench/rt16_engine_check.cpp bench/lob_bench.cpp bench/rt16_stats_check.hpp $$(HDRS) $(4)
+build/$(1)/rt_engine_check: bench/rt_engine_check.cpp bench/lob_bench.cpp bench/rt_stats_check.hpp $$(HDRS) $(4)
 	@mkdir -p build/$(1)
-	$(2) $(3) bench/rt16_engine_check.cpp -o $$@
+	$(2) $(3) bench/rt_engine_check.cpp -o $$@
 build/$(1)/classic_engine_check: bench/classic_engine_check.cpp $$(HDRS) $(4)
 	@mkdir -p build/$(1)
 	$(2) $(3) bench/classic_engine_check.cpp -o $$@
 build/$(1)/lob_bench: bench/lob_bench.cpp $$(HDRS) $(4)
 	@mkdir -p build/$(1)
 	$(2) $(3) bench/lob_bench.cpp -o $$@
-build/$(1)/node_ops_check: bench/node_ops_check.cpp include/lob/rt16/node.hpp $(4)
+build/$(1)/node_ops_check: bench/node_ops_check.cpp include/lob/rt/node.hpp $(4)
 	@mkdir -p build/$(1)
 	$(2) $(3) bench/node_ops_check.cpp -o $$@
 build/$(1)/price_ladder_check: bench/price_ladder_check.cpp include/lob/common/price_ladder.hpp $(4)
 	@mkdir -p build/$(1)
 	$(2) $(3) bench/price_ladder_check.cpp -o $$@
-check-$(1): build/$(1)/rt16_engine_check build/$(1)/classic_engine_check build/$(1)/node_ops_check build/$(1)/lob_bench build/$(1)/price_ladder_check
-	build/$(1)/rt16_engine_check
+check-$(1): build/$(1)/rt_engine_check build/$(1)/classic_engine_check build/$(1)/node_ops_check build/$(1)/lob_bench build/$(1)/price_ladder_check
+	build/$(1)/rt_engine_check
 	build/$(1)/classic_engine_check
 	build/$(1)/node_ops_check
 	build/$(1)/price_ladder_check
@@ -161,13 +161,13 @@ check-$(1): build/$(1)/rt16_engine_check build/$(1)/classic_engine_check build/$
 	@grep -E "OK|MISMATCH" build/$(1)/lob_bench.out
 	@! grep -q MISMATCH build/$(1)/lob_bench.out && grep -q OK build/$(1)/lob_bench.out
 endef
-$(eval $(call variant,avx2,$(CXX_BENCH),$(BENCH_FLAGS) -DLOB_RT16_FORCE_AVX2,$(STAMP_GCC)))
+$(eval $(call variant,avx2,$(CXX_BENCH),$(BENCH_FLAGS) -DLOB_RT_FORCE_AVX2,$(STAMP_GCC)))
 $(eval $(call variant,v3,$(CXX_BENCH),$(V3_FLAGS),$(STAMP_GCC)))
 $(eval $(call variant,scan,$(CXX_BENCH),$(BENCH_FLAGS) -DLOB_LADDER_SEARCH_SCAN,$(STAMP_GCC)))
-$(eval $(call variant,avx2-scan,$(CXX_BENCH),$(BENCH_FLAGS) -DLOB_RT16_FORCE_AVX2 -DLOB_LADDER_SEARCH_SCAN,$(STAMP_GCC)))
+$(eval $(call variant,avx2-scan,$(CXX_BENCH),$(BENCH_FLAGS) -DLOB_RT_FORCE_AVX2 -DLOB_LADDER_SEARCH_SCAN,$(STAMP_GCC)))
 $(eval $(call variant,v3-scan,$(CXX_BENCH),$(V3_FLAGS) -DLOB_LADDER_SEARCH_SCAN,$(STAMP_GCC)))
 $(eval $(call variant,clang,$(CLANGXX) $(CLANG_GCC_FLAGS),$(BASE_FLAGS),$(STAMP_CLANG)))
-$(eval $(call variant,clang-avx2,$(CLANGXX) $(CLANG_GCC_FLAGS),$(BASE_FLAGS) -DLOB_RT16_FORCE_AVX2,$(STAMP_CLANG)))
+$(eval $(call variant,clang-avx2,$(CLANGXX) $(CLANG_GCC_FLAGS),$(BASE_FLAGS) -DLOB_RT_FORCE_AVX2,$(STAMP_CLANG)))
 check-all: check check-avx2 check-v3 check-scan check-avx2-scan check-v3-scan check-clang check-clang-avx2
 
 # The two ladder searches side by side, for interleaved timing: build/lob_bench

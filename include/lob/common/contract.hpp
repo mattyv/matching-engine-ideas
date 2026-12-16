@@ -22,7 +22,7 @@
 // line to stderr, and aborts. Example:
 //
 //   lob contract failed: postcondition: filled + rested == qty
-//       (include/lob/rt16/engine.hpp:512)
+//       (include/lob/rt/engine.hpp:512)
 //
 // Release builds. Under -DNDEBUG the condition of LOB_PRE, LOB_POST and
 // LOB_INVARIANT sits inside sizeof, so it is never evaluated and generates

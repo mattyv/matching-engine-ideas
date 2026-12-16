@@ -1,12 +1,12 @@
 // Copyright (c) 2026 Matt Varendorff. All rights reserved.
 //
-// tests/rt16_fuzz_generations.cpp - directed tests of handles and generations (stale handles), and the
+// tests/rt_fuzz_generations.cpp - directed tests of handles and generations (stale handles), and the
 // contract death tests for the level-total limit.
-// Part of the rt16 engine fuzz test; shared models and helpers are in
-// rt16_fuzz_common.hpp (which also refuses to build with NDEBUG).
-#include "rt16_fuzz_common.hpp"
+// Part of the rt engine fuzz test; shared models and helpers are in
+// rt_fuzz_common.hpp (which also refuses to build with NDEBUG).
+#include "rt_fuzz_common.hpp"
 
-using namespace rt16_fuzz;
+using namespace rt_fuzz;
 
 // --------------------------------------------- directed generation tests
 // Stale handles, one case at a time. A refused request must change nothing:
@@ -86,8 +86,8 @@ std::uint64_t make_handle(std::uint32_t ticket, std::uint32_t gen) {
   return (static_cast<std::uint64_t>(gen) << 32U) | ticket;
 }
 
-TEST(RT16EngineGenerations, StaleAfterFullFill) {
-  using E = lob::rt16_engine<cfg_gen_default>;
+TEST(RTEngineGenerations, StaleAfterFullFill) {
+  using E = lob::rt_engine<cfg_gen_default>;
   E book(1);
   const auto a = book.add(0, E::side::sell, 10, 5, 1, k_no_fills);
   ASSERT_FALSE(a.rejected);
@@ -108,8 +108,8 @@ TEST(RT16EngineGenerations, StaleAfterFullFill) {
   expect_stale(book, a.resting.value(), "after a full fill");
 }
 
-TEST(RT16EngineGenerations, StaleAfterCancelAndDoubleCancel) {
-  using E = lob::rt16_engine<cfg_gen_default>;
+TEST(RTEngineGenerations, StaleAfterCancelAndDoubleCancel) {
+  using E = lob::rt_engine<cfg_gen_default>;
   E book(1);
   const auto a = book.add(0, E::side::sell, 10, 5, 1, k_no_fills);
   const auto b = book.add(0, E::side::sell, 11, 4, 2, k_no_fills);
@@ -121,8 +121,8 @@ TEST(RT16EngineGenerations, StaleAfterCancelAndDoubleCancel) {
   EXPECT_TRUE(book.cancel(b.resting));
 }
 
-TEST(RT16EngineGenerations, StaleAfterAmendReaddFillsInFull) {
-  using E = lob::rt16_engine<cfg_gen_default>;
+TEST(RTEngineGenerations, StaleAfterAmendReaddFillsInFull) {
+  using E = lob::rt_engine<cfg_gen_default>;
   E book(1);
   const auto buy = book.add(0, E::side::buy, 10, 5, 1, k_no_fills);
   const auto sell = book.add(0, E::side::sell, 11, 5, 2, k_no_fills);
@@ -147,8 +147,8 @@ TEST(RT16EngineGenerations, StaleAfterAmendReaddFillsInFull) {
   EXPECT_EQ(book.resting_lots(), 0U);
 }
 
-TEST(RT16EngineGenerations, StaleAfterAmendReaddRejected) {
-  using E = lob::rt16_engine<cfg_two_nodes>;
+TEST(RTEngineGenerations, StaleAfterAmendReaddRejected) {
+  using E = lob::rt_engine<cfg_two_nodes>;
   E book(1);
   const auto a = book.add(0, E::side::sell, 0, 1, 1, k_no_fills);
   const auto b = book.add(0, E::side::sell, 0, 1, 2, k_no_fills);
@@ -171,8 +171,8 @@ TEST(RT16EngineGenerations, StaleAfterAmendReaddRejected) {
   EXPECT_TRUE(book.cancel(c.resting));
 }
 
-TEST(RT16EngineGenerations, StaleAfterTicketReuseAndNewOrderSurvives) {
-  using E = lob::rt16_engine<cfg_gen_default>;
+TEST(RTEngineGenerations, StaleAfterTicketReuseAndNewOrderSurvives) {
+  using E = lob::rt_engine<cfg_gen_default>;
   E book(1);
   const auto a = book.add(0, E::side::sell, 10, 5, 1, k_no_fills);
   ASSERT_TRUE(book.cancel(a.resting));
@@ -190,8 +190,8 @@ TEST(RT16EngineGenerations, StaleAfterTicketReuseAndNewOrderSurvives) {
   EXPECT_EQ(book.resting_lots(), 0U);
 }
 
-TEST(RT16EngineGenerations, StaleNeverIssuedAndBoundary) {
-  using E = lob::rt16_engine<cfg_gen_default>;
+TEST(RTEngineGenerations, StaleNeverIssuedAndBoundary) {
+  using E = lob::rt_engine<cfg_gen_default>;
   E book(1);
   // Cold engine: nothing issued, so even ticket 0 is stale (its zeroed entry
   // would otherwise look live to generation 0).
@@ -217,8 +217,8 @@ TEST(RT16EngineGenerations, StaleNeverIssuedAndBoundary) {
   EXPECT_TRUE(book.cancel(c.resting));
 }
 
-TEST(RT16EngineGenerations, StaleBeyondMaxLiveOrdersAndExtremeValues) {
-  using E = lob::rt16_engine<cfg_gen_default>;
+TEST(RTEngineGenerations, StaleBeyondMaxLiveOrdersAndExtremeValues) {
+  using E = lob::rt_engine<cfg_gen_default>;
   E book(1);
   const auto a = book.add(0, E::side::sell, 10, 5, 1, k_no_fills);
   const std::uint32_t max = static_cast<std::uint32_t>(E::max_live_orders);
@@ -236,8 +236,8 @@ TEST(RT16EngineGenerations, StaleBeyondMaxLiveOrdersAndExtremeValues) {
   EXPECT_TRUE(book.cancel(a.resting));
 }
 
-TEST(RT16EngineGenerations, LiveTicketWithGenerationOffByOne) {
-  using E = lob::rt16_engine<cfg_gen_default>;
+TEST(RTEngineGenerations, LiveTicketWithGenerationOffByOne) {
+  using E = lob::rt_engine<cfg_gen_default>;
   E book(1);
   // Give ticket 0 generation 3.
   E::handle h;
@@ -257,8 +257,8 @@ TEST(RT16EngineGenerations, LiveTicketWithGenerationOffByOne) {
 
 // A block that cancels h, adds (which must take h's ticket, a generation on)
 // and cancels h again: the second cancel is stale and the new order lives.
-TEST(RT16EngineGenerations, BlockCancelAddCancelSameHandle) {
-  using E = lob::rt16_engine<cfg_gen_default>;
+TEST(RTEngineGenerations, BlockCancelAddCancelSameHandle) {
+  using E = lob::rt_engine<cfg_gen_default>;
   E book(1);
   const auto h = book.add(0, E::side::sell, 10, 5, 1, k_no_fills).resting;
   const auto other = book.add(0, E::side::sell, 11, 4, 2, k_no_fills).resting;
@@ -289,8 +289,8 @@ TEST(RT16EngineGenerations, BlockCancelAddCancelSameHandle) {
 }
 
 // A block whose first request fills h and whose second cancels it.
-TEST(RT16EngineGenerations, BlockAddFillsThenCancelsFilledHandle) {
-  using E = lob::rt16_engine<cfg_gen_default>;
+TEST(RTEngineGenerations, BlockAddFillsThenCancelsFilledHandle) {
+  using E = lob::rt_engine<cfg_gen_default>;
   E book(1);
   const auto h = book.add(0, E::side::sell, 10, 5, 1, k_no_fills).resting;
   const auto keep = book.add(0, E::side::sell, 12, 3, 2, k_no_fills).resting;
@@ -320,8 +320,8 @@ TEST(RT16EngineGenerations, BlockAddFillsThenCancelsFilledHandle) {
   EXPECT_TRUE(book.cancel(keep));
 }
 
-TEST(RT16EngineGenerations, BlockDuplicateCancel) {
-  using E = lob::rt16_engine<cfg_gen_default>;
+TEST(RTEngineGenerations, BlockDuplicateCancel) {
+  using E = lob::rt_engine<cfg_gen_default>;
   E book(1);
   const auto h = book.add(0, E::side::sell, 10, 5, 1, k_no_fills).resting;
   const auto keep = book.add(0, E::side::sell, 11, 3, 2, k_no_fills).resting;
@@ -346,8 +346,8 @@ TEST(RT16EngineGenerations, BlockDuplicateCancel) {
 // amends, direct and in a process() block, must leave the merge schedule as it
 // was. free_nodes() is sampled after every refusal as well as after every real
 // cancel, so a merge run early by a refusal shows.
-TEST(RT16EngineGenerations, RefusalDoesNotAdvanceMergeRing) {
-  using E = lob::rt16_engine<cfg_default>;
+TEST(RTEngineGenerations, RefusalDoesNotAdvanceMergeRing) {
+  using E = lob::rt_engine<cfg_default>;
   enum mode { none, stale_cancel, stale_amend, block_cancel, block_amend,
               block_both };
   const auto run = [](mode m) {
@@ -406,8 +406,8 @@ TEST(RT16EngineGenerations, RefusalDoesNotAdvanceMergeRing) {
 // ahead, node 4 ahead) reads loc_ on them. The engine runs on new/delete, not
 // the huge-page resource, so ASan sees the bounds of loc_: the clamp to a
 // valid ticket must keep every load inside it.
-TEST(RT16EngineGenerations, BlockLookAheadStaysInRangeForForgedHandles) {
-  using E = lob::rt16_engine<cfg_default>;
+TEST(RTEngineGenerations, BlockLookAheadStaysInRangeForForgedHandles) {
+  using E = lob::rt_engine<cfg_default>;
   const std::uint32_t max = static_cast<std::uint32_t>(E::max_live_orders);
   for (const bool strided : {false, true}) {
     E book(1, *std::pmr::new_delete_resource());
@@ -468,8 +468,8 @@ TEST(RT16EngineGenerations, BlockLookAheadStaysInRangeForForgedHandles) {
 // The ticket pool fully issued (fresh_tickets_ == max_live_orders): the clamp
 // must send ticket == max_live_orders to 0, because loc_[max_live_orders] is
 // one past the end. On new/delete memory ASan sees a `<=` clamp read it.
-TEST(RT16EngineGenerations, BlockLookAheadWithTicketPoolFullyIssued) {
-  using E = lob::rt16_engine<cfg_two_nodes>;  // 3 tickets, 2 nodes
+TEST(RTEngineGenerations, BlockLookAheadWithTicketPoolFullyIssued) {
+  using E = lob::rt_engine<cfg_two_nodes>;  // 3 tickets, 2 nodes
   E book(1, *std::pmr::new_delete_resource());
   const auto a = book.add(0, E::side::sell, 0, 1, 1, k_no_fills).resting;
   const auto b = book.add(0, E::side::sell, 0, 1, 2, k_no_fills).resting;
@@ -505,8 +505,8 @@ TEST(RT16EngineGenerations, BlockLookAheadWithTicketPoolFullyIssued) {
 
 // high_water_bytes() for a known state, from the layout: fresh nodes x (64-byte
 // node + 16 row entries x 8 bytes) plus the whole ticket table at 8 bytes.
-TEST(RT16EngineGenerations, MemoryBytesIsExact) {
-  using E = lob::rt16_engine<cfg_two_nodes>;  // 2 nodes, 3 tickets
+TEST(RTEngineGenerations, MemoryBytesIsExact) {
+  using E = lob::rt_engine<cfg_two_nodes>;  // 2 nodes, 3 tickets
   E book(1);
   EXPECT_EQ(book.high_water_bytes(), 0U + 3U * 8U);
   const auto a = book.add(0, E::side::sell, 0, 1, 1, k_no_fills).resting;
@@ -520,8 +520,8 @@ TEST(RT16EngineGenerations, MemoryBytesIsExact) {
 
 // An amend whose request names the wrong instrument and side still amends the
 // order where it is: instrument and side come from the resting order.
-TEST(RT16EngineGenerations, ProcessAmendIgnoresRequestInstrument) {
-  using E = lob::rt16_engine<cfg_big_levels>;
+TEST(RTEngineGenerations, ProcessAmendIgnoresRequestInstrument) {
+  using E = lob::rt_engine<cfg_big_levels>;
   E book(2);
   const auto a = book.add(1, E::side::sell, 20, 5, 1, k_no_fills).resting;
   lob::request q{};
@@ -546,8 +546,8 @@ TEST(RT16EngineGenerations, ProcessAmendIgnoresRequestInstrument) {
   EXPECT_EQ(book.resting_lots(), 0U);
 }
 
-TEST(RT16EngineGenerations, AmendMoveKeepsHandleAndFillsReportTicketAndOwner) {
-  using E = lob::rt16_engine<cfg_gen_default>;
+TEST(RTEngineGenerations, AmendMoveKeepsHandleAndFillsReportTicketAndOwner) {
+  using E = lob::rt_engine<cfg_gen_default>;
   E book(1);
   const auto a = book.add(0, E::side::sell, 10, 5, 41, k_no_fills).resting;
   const auto am = book.amend(a, 11, 9, k_no_fills);  // move and grow
@@ -571,8 +571,8 @@ TEST(RT16EngineGenerations, AmendMoveKeepsHandleAndFillsReportTicketAndOwner) {
 
 // generation_bits = 3: a ticket is issued with generations 1..7 and then
 // retired; the table runs dry after 3 tickets x 7 generations.
-TEST(RT16EngineGenerations, WrapAndRetireWithThreeBitGenerations) {
-  using E = lob::rt16_engine<cfg_gen3_tiny>;
+TEST(RTEngineGenerations, WrapAndRetireWithThreeBitGenerations) {
+  using E = lob::rt_engine<cfg_gen3_tiny>;
   E book(1);
   std::vector<std::uint64_t> dead;
   // One order at a time: ticket 0 for generations 1..7, then ticket 1...
@@ -603,8 +603,8 @@ TEST(RT16EngineGenerations, WrapAndRetireWithThreeBitGenerations) {
 
 // Retirement mid-flight: two live tickets, LIFO order, the retired one is
 // skipped and the next free ticket taken instead.
-TEST(RT16EngineGenerations, RetiredTicketIsSkippedByTheFreeList) {
-  using E = lob::rt16_engine<cfg_gen3_tiny>;
+TEST(RTEngineGenerations, RetiredTicketIsSkippedByTheFreeList) {
+  using E = lob::rt_engine<cfg_gen3_tiny>;
   E book(1);
   E::handle a;  // ticket 0
   for (std::uint32_t gen = 1; gen <= 7; ++gen) {
@@ -637,8 +637,8 @@ struct cfg_hint_block : lob::rt16_default_policy {
   static constexpr std::size_t node_capacity = 32;
   static constexpr std::size_t max_live_orders = 64;
 };
-TEST(RT16EngineGenerations, BlockHintsOutOfRangeInstrument) {
-  using E = lob::rt16_engine<cfg_hint_block>;
+TEST(RTEngineGenerations, BlockHintsOutOfRangeInstrument) {
+  using E = lob::rt_engine<cfg_hint_block>;
   E book(2);
   constexpr std::uint32_t k_orders = 12;
   E::handle h[k_orders];
@@ -681,8 +681,8 @@ TEST(RT16EngineGenerations, BlockHintsOutOfRangeInstrument) {
 // the level table, so a check written as "at most" instead of "below" would
 // read outside it. Every cancel below carries that price; the block is
 // longer than the look-ahead, so each is looked ahead at.
-TEST(RT16EngineGenerations, BlockHintsPriceOneAboveTopOnLastBook) {
-  using E = lob::rt16_engine<cfg_hint_block>;
+TEST(RTEngineGenerations, BlockHintsPriceOneAboveTopOnLastBook) {
+  using E = lob::rt_engine<cfg_hint_block>;
   E book(2);
   constexpr std::uint32_t k_orders = 12;
   E::handle h[k_orders];
@@ -717,8 +717,8 @@ namespace {
 // overflow the level it moves into, one that would overflow its own level, and
 // the two amends that fit exactly up to the last lot, which must not be refused.
 // Each pair of quantities below adds up to just over, or exactly, 0xFFFFFFFF.
-TEST(RT16EngineContractDeathTest, AmendMoveIntoFullLevelIsCaught) {
-  using Engine = lob::rt16_engine<cfg_default>;
+TEST(RTEngineContractDeathTest, AmendMoveIntoFullLevelIsCaught) {
+  using Engine = lob::rt_engine<cfg_default>;
   const auto overflow_by_moving = [] {
     Engine book(1);
     book.add(0, Engine::side::sell, 10, 0xFFFFFFF0U, 1, k_no_fills);
@@ -731,8 +731,8 @@ TEST(RT16EngineContractDeathTest, AmendMoveIntoFullLevelIsCaught) {
   EXPECT_DEATH(overflow_by_moving(), "precondition: contract_amend_fits");
 }
 
-TEST(RT16EngineContractDeathTest, AmendGrowInPlaceOverflowIsCaught) {
-  using Engine = lob::rt16_engine<cfg_default>;
+TEST(RTEngineContractDeathTest, AmendGrowInPlaceOverflowIsCaught) {
+  using Engine = lob::rt_engine<cfg_default>;
   const auto overflow_by_growing = [] {
     Engine book(1);
     book.add(0, Engine::side::sell, 10, 0x7FFFFFF0U, 1, k_no_fills);
@@ -744,8 +744,8 @@ TEST(RT16EngineContractDeathTest, AmendGrowInPlaceOverflowIsCaught) {
   EXPECT_DEATH(overflow_by_growing(), "precondition: contract_amend_fits");
 }
 
-TEST(RT16EngineContractDeathTest, AmendThatFillsLevelToTheLastLotIsAccepted) {
-  using Engine = lob::rt16_engine<cfg_default>;
+TEST(RTEngineContractDeathTest, AmendThatFillsLevelToTheLastLotIsAccepted) {
+  using Engine = lob::rt_engine<cfg_default>;
   Engine book(1);
   book.add(0, Engine::side::sell, 10, 0x7FFFFFF0U, 1, k_no_fills);
   const auto grower =
@@ -764,24 +764,24 @@ TEST(RT16EngineContractDeathTest, AmendThatFillsLevelToTheLastLotIsAccepted) {
 // value past the limit is caught, and the last value the limit allows is not.
 // (Mull showed that a precondition weakened by one, such as `<` to `<=`, went
 // unnoticed, because nothing passed a value exactly at the limit.)
-TEST(RT16EngineContractDeathTest, AddToAnInstrumentPastTheLastIsCaught) {
-  using Engine = lob::rt16_engine<cfg_default>;
+TEST(RTEngineContractDeathTest, AddToAnInstrumentPastTheLastIsCaught) {
+  using Engine = lob::rt_engine<cfg_default>;
   const auto add_past_the_end = [] {
     Engine book(2);
     book.add(2, Engine::side::sell, 10, 1, 1, k_no_fills);  // instruments are 0 and 1
   };
   EXPECT_DEATH(add_past_the_end(), "precondition: instrument < instrument_count_");
 }
-TEST(RT16EngineContractDeathTest, LevelTotalOfAnInstrumentPastTheLastIsCaught) {
-  using Engine = lob::rt16_engine<cfg_default>;
+TEST(RTEngineContractDeathTest, LevelTotalOfAnInstrumentPastTheLastIsCaught) {
+  using Engine = lob::rt_engine<cfg_default>;
   const auto ask_past_the_end = [] {
     Engine book(2);
     return book.level_total(2, Engine::side::sell, 10);
   };
   EXPECT_DEATH(ask_past_the_end(), "precondition: instrument < instrument_count_");
 }
-TEST(RT16EngineContractDeathTest, LevelTotalOfAPriceAtTheLevelCountIsCaught) {
-  using Engine = lob::rt16_engine<cfg_default>;
+TEST(RTEngineContractDeathTest, LevelTotalOfAPriceAtTheLevelCountIsCaught) {
+  using Engine = lob::rt_engine<cfg_default>;
   const auto ask_past_the_top = [] {
     Engine book(1);
     return book.level_total(0, Engine::side::sell, cfg_default::levels_per_book);
@@ -791,13 +791,13 @@ TEST(RT16EngineContractDeathTest, LevelTotalOfAPriceAtTheLevelCountIsCaught) {
   EXPECT_EQ(book.level_total(0, Engine::side::sell, cfg_default::levels_per_book - 1),
             0U);
 }
-TEST(RT16EngineContractDeathTest, NoInstrumentsIsCaught) {
-  using Engine = lob::rt16_engine<cfg_default>;
+TEST(RTEngineContractDeathTest, NoInstrumentsIsCaught) {
+  using Engine = lob::rt_engine<cfg_default>;
   const auto build_empty = [] { Engine book(0); };
   EXPECT_DEATH(build_empty(), "precondition: instrument_count > 0");
 }
-TEST(RT16EngineContractDeathTest, AddThatFillsLevelToTheLastLotIsAccepted) {
-  using Engine = lob::rt16_engine<cfg_default>;
+TEST(RTEngineContractDeathTest, AddThatFillsLevelToTheLastLotIsAccepted) {
+  using Engine = lob::rt_engine<cfg_default>;
   Engine book(1);
   book.add(0, Engine::side::sell, 10, 0xFFFFFFF0U, 1, k_no_fills);
   // 0xFFFFFFF0 + 0xF = 0xFFFFFFFF: the last lot the level can hold.

@@ -15,7 +15,7 @@ the gateway.
 3. **Maximum order quantity**, set per instrument. Proposed for futures: 4,095 lots, because 16
    orders of that size always fit one node's 16-bit totals (16 x 4,095 = 65,520). Without a limit,
    orders of 32,768 lots or more take a node each and can use up the pool every instrument shares.
-   When the pool is full, an rt16 price amend can lose its order. The limit also caps the work one
+   When the pool is full, an rt price amend can lose its order. The limit also caps the work one
    request can cause: it can fill at most as many orders as it has lots, so 4,095. Crypto, with much finer lots,
    needs its own number and a larger pool.
 

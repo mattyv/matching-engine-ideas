@@ -12,9 +12,9 @@
 //        ./lob_bench 50 only=rt16blk,noop      (chosen variants)
 //
 // Variants:
-//   rt16blk     lob::rt16_engine, driven through process() in blocks (default)
+//   rt16blk     lob::rt_engine, driven through process() in blocks (default)
 //   classicblk  lob::classic_engine, driven the same way          (default)
-//   rt16hdr     lob::rt16_engine, one add/cancel/amend call per message
+//   rt16hdr     lob::rt_engine, one add/cancel/amend call per message
 //   rt32blk     lob::rt32_engine (32-bit running totals, 8 orders to a node, no wide
 //               nodes), driven like rt16blk. An experiment, not in the default list:
 //               only=rt32blk or only=rt16blk,rt32blk,classicblk
@@ -92,7 +92,7 @@
 #include <vector>
 
 #include "lob/classic/engine.hpp"
-#include "lob/rt16/engine.hpp"
+#include "lob/rt/engine.hpp"
 
 using u8 = uint8_t;
 using u16 = uint16_t;
@@ -150,7 +150,7 @@ static u32 g_blk = 64;  // blk=N: cap on a process() block
 // AMEND (amend=F): ext names the live order; book, price and qty are its new
 // price and size. Same price and a lower size reduces in place (keeps queue
 // priority); anything else is cancel + re-add at the back, as
-// lob::rt16_engine::amend() does. Adds are all sells, so a re-add never trades.
+// lob::rt_engine::amend() does. Adds are all sells, so a re-add never trades.
 enum : u32 { ADD = 0, CANCEL = 1, MATCH = 2, AMEND = 3 };
 struct Msg {
   u32 type, book, price, qty, ext;
@@ -637,8 +637,8 @@ struct Variant {
   // which).
   bool hasStats = false;
   const char* statsNote = "per-message pass";
-  lob::rt16_stats stats;
-  lob::rt16_census census;
+  lob::rt_stats stats;
+  lob::rt_census census;
   std::function<void(const Workload&)> rec;
   std::function<double(const Workload&)> thr;
   std::function<OpLat(const Workload&, double)> lat;
@@ -1071,10 +1071,10 @@ static lob::request to_request(const Msg& m, u64 h, u32 book) {
   return q;
 }
 
-// rt16hdr: lob::rt16_engine<>, one call per message.
+// rt16hdr: lob::rt_engine<>, one call per message.
 template <class Policy>
 struct RT16HdrBase {
-  using Book = lob::rt16_engine<Policy>;
+  using Book = lob::rt_engine<Policy>;
   using Handle = typename Book::handle;
   static constexpr bool COUNTS_STATS = Policy::collect_stats;
   static const char* name() {
@@ -1206,7 +1206,7 @@ struct NoopBlkBook : NoopBook {
 };
 
 // classicblk: lob::classic_engine<> (include/lob/classic/engine.hpp), the
-// baseline with rt16_engine's full contract (tickets, crossing check, results,
+// baseline with rt_engine's full contract (tickets, crossing check, results,
 // leaves, rejects), driven exactly as rt16blk is: process() blocks of at most
 // g_blk requests built before the clock starts, warm-up through add/cancel.
 struct ClassicBlkT {
@@ -1296,8 +1296,8 @@ static void print_counter_lines(const Counters& counters) {
 }
 [[maybe_unused]] static void print_stats(const Variant& variant, u32 book_count,
                                          const char* mix_name) {
-  const lob::rt16_stats& stats = variant.stats;
-  const lob::rt16_census& census = variant.census;
+  const lob::rt_stats& stats = variant.stats;
+  const lob::rt_census& census = variant.census;
   auto as_number = [](u64 value) { return (unsigned long long)value; };
   printf("  stats %s [stats on] (books=%u mix=%s; whole workload, %s)",
          variant.name, book_count, mix_name, variant.statsNote);
@@ -1305,10 +1305,10 @@ static void print_counter_lines(const Counters& counters) {
   // The question the merge counters were added to answer: how often does a
   // node of each position fold when it comes due?
   printf("    fold rate at due time:");
-  for (size_t position = 0; position < lob::rt16_node_position_count; ++position) {
+  for (size_t position = 0; position < lob::rt_node_position_count; ++position) {
     const u64 folded = stats.due_folded_at[position];
     const u64 failed = stats.due_failed_at[position];
-    printf("  %s %llu of %llu (%.1f%%)", lob::rt16_node_position_names[position],
+    printf("  %s %llu of %llu (%.1f%%)", lob::rt_node_position_names[position],
            as_number(folded), as_number(folded + failed),
            stat_pct(folded, folded + failed));
   }

@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Matt Varendorff. All rights reserved.
 //
-// lob/rt16/engine.hpp -- rt16_engine, the matching engine.
+// lob/rt/engine.hpp -- rt_engine, the matching engine.
 //
 // A header-only limit order book for a set of instruments, each with a buy
 // and a sell side. It adds, cancels and amends orders, and trades an incoming
@@ -22,14 +22,14 @@
 // node, no wide nodes). The matching, ticket and price-ladder code is shared;
 // everything that depends on the width (slots, tag bits, the free-tags and
 // tail-cache types, the id row, the merge trigger, the node-count limit) is
-// derived from it. rt32_engine<> names the 32-bit configuration. The text in
+// derived from it. rt16_engine<> and rt32_engine<> name the two configurations. The text in
 // this file describes the 16-bit engine and says where 32 bits differs.
 //
 // Needs AVX-512 (BW, VL and VBMI2) or AVX2, and C++26. Background:
 // archive/docs/design.md section 3; archive/docs/findings.md runs 9, 10, 12, 14.
 //
 // How a price level is stored (nodes of 16 orders with running totals, tags
-// and wide nodes) is explained at the top of lob/rt16/node.hpp. In short: a
+// and wide nodes) is explained at the top of lob/rt/node.hpp. In short: a
 // price level is a list of 64-byte nodes, each holding up to 16 orders as
 // running totals, so a trade or a cancel is a few instructions on one cache
 // line.
@@ -105,8 +105,8 @@
 #include "lob/common/contract.hpp"
 #include "lob/common/price_ladder.hpp"
 #include "lob/common/request.hpp"
-#include "lob/rt16/node.hpp"
-#include "lob/rt16/stats.hpp"
+#include "lob/rt/node.hpp"
+#include "lob/rt/stats.hpp"
 #include "lob/common/ticket_table.hpp"
 
 namespace lob {
@@ -116,7 +116,7 @@ namespace detail {
 // Tickets are 31 bits (see max_tickets in lob/common/ticket_table.hpp): the
 // marker that ends the free list is 0x7FFFFFFF, so the most tickets is one
 // fewer than 2^31.
-inline constexpr std::size_t rt16_max_tickets = max_tickets;
+inline constexpr std::size_t rt_max_tickets = max_tickets;
 
 }  // namespace detail
 
@@ -124,7 +124,7 @@ inline constexpr std::size_t rt16_max_tickets = max_tickets;
 // setting is explained on rt16_default_policy below. A policy that breaks a
 // limit fails to compile, with the clause that failed in the message.
 template <class Policy>
-concept rt16_policy =
+concept rt_policy =
     requires {
       { Policy::levels_per_book } -> std::convertible_to<std::uint32_t>;
       { Policy::merge_delay } -> std::convertible_to<std::uint32_t>;
@@ -156,7 +156,7 @@ concept rt16_policy =
             Policy::total_bits)>> &&
     // Tickets are 31 bits, with one value kept to end the free list.
     Policy::max_live_orders > 0 &&
-    Policy::max_live_orders <= detail::rt16_max_tickets &&
+    Policy::max_live_orders <= detail::rt_max_tickets &&
     // The generation is the top half of a 64-bit handle.
     Policy::generation_bits >= 1 &&
     Policy::generation_bits <= max_generation_bits;
@@ -169,7 +169,7 @@ concept rt16_policy =
 //   struct my_policy : lob::rt16_default_policy {
 //     static constexpr std::uint32_t levels_per_book = 1024;
 //   };
-//   lob::rt16_engine<my_policy> engine(500);
+//   lob::rt_engine<my_policy> engine(500);
 struct rt16_default_policy {
   // Price levels in each book. A price is a whole number of ticks from 0 up
   // to levels_per_book - 1; mapping a real price to ticks is the caller's job.
@@ -250,7 +250,7 @@ struct rt16_default_policy {
   // Whether the engine keeps running counts of what it does: how often a
   // half-empty node asks for a tidy-up and how that ends, how many nodes each
   // match reads, rejected and stale requests, and the most nodes ever in use
-  // (see rt16_stats). They answer questions such as "do tidy-ups usually
+  // (see rt_stats). They answer questions such as "do tidy-ups usually
   // succeed?" for tuning the other settings here.
   //
   // Off by default and free when off: every counter update sits inside an
@@ -293,7 +293,7 @@ struct rt16_default_policy {
   // (every u32 order size fits a total).
   static constexpr bool allow_wide_orders = true;
 };
-static_assert(rt16_policy<rt16_default_policy>);
+static_assert(rt_policy<rt16_default_policy>);
 
 // The same settings with 32-bit running totals (see total_bits above), for
 // markets whose order sizes pass 65,535 lots. An experiment, slower than 16 bits
@@ -301,13 +301,13 @@ static_assert(rt16_policy<rt16_default_policy>);
 struct rt32_default_policy : rt16_default_policy {
   static constexpr std::uint32_t total_bits = 32;
 };
-static_assert(rt16_policy<rt32_default_policy>);
+static_assert(rt_policy<rt32_default_policy>);
 
-// The order book. The header comments of this file and of lob/rt16/node.hpp
+// The order book. The header comments of this file and of lob/rt/node.hpp
 // say how orders are stored. Policy::total_bits chooses the width of the
-// running totals; rt32_engine (below the class) names the 32-bit engine.
-template <rt16_policy Policy = rt16_default_policy>
-class rt16_engine {
+// running totals; rt16_engine and rt32_engine (below the class) name the two.
+template <rt_policy Policy = rt16_default_policy>
+class rt_engine {
  private:
   using u8 = std::uint8_t;
   using u16 = std::uint16_t;
@@ -351,9 +351,9 @@ class rt16_engine {
   // needs one), and false when the policy turns wide orders off.
   static constexpr bool supports_wide_orders = has_wide_nodes;
   static_assert(node_capacity <= detail::rt_max_nodes<total_type>,
-                "rt16_engine: a packed location needs its top bit clear");
-  static_assert(max_live_orders <= detail::rt16_max_tickets,
-                "rt16_engine: tickets are 31 bits");
+                "rt_engine: a packed location needs its top bit clear");
+  static_assert(max_live_orders <= detail::rt_max_tickets,
+                "rt_engine: tickets are 31 bits");
   static constexpr std::size_t slots_per_node = node_type::slots;
   using side = lob::side;
   using time_in_force = lob::time_in_force;
@@ -369,7 +369,7 @@ class rt16_engine {
   // instrument_count: how many instruments to serve, each with a buy book and
   // a sell book. The pool sizes come from the policy. `memory` supplies the
   // pools; the default asks for huge pages.
-  explicit rt16_engine(u32 instrument_count,
+  explicit rt_engine(u32 instrument_count,
                        std::pmr::memory_resource& memory = huge_page_resource())
       : nodes_(node_capacity, &memory),
         id_rows_(node_capacity * slots_per_node, &memory),
@@ -389,11 +389,11 @@ class rt16_engine {
   // Not copyable or movable: the engine's counters and free lists point into
   // its own pools, so a copy or move would leave them pointing at the wrong
   // memory.
-  rt16_engine(const rt16_engine&) = delete;
-  rt16_engine& operator=(const rt16_engine&) = delete;
-  rt16_engine(rt16_engine&&) = delete;
-  rt16_engine& operator=(rt16_engine&&) = delete;
-  ~rt16_engine() = default;
+  rt_engine(const rt_engine&) = delete;
+  rt_engine& operator=(const rt_engine&) = delete;
+  rt_engine(rt_engine&&) = delete;
+  rt_engine& operator=(rt_engine&&) = delete;
+  ~rt_engine() = default;
 
   // Requires (the caller's job, checked in debug builds only; the engine never
   //   refuses these, because request checking belongs to the gateway):
@@ -742,7 +742,7 @@ class rt16_engine {
     const std::size_t block_size = std::ranges::size(block);
     if constexpr (collect_stats) {
       if (block_size != 0) {
-        constexpr auto& bounds = rt16_block_size_bounds;
+        constexpr auto& bounds = rt_block_size_bounds;
         ++stats_.blocks_by_size[block_size <= bounds[0]   ? 0
                                 : block_size <= bounds[1] ? 1
                                 : block_size <= bounds[2] ? 2
@@ -883,18 +883,18 @@ class rt16_engine {
   static constexpr bool collect_stats = Policy::collect_stats;
 
   // The running counts. All zero unless Policy::collect_stats is true.
-  [[nodiscard]] const rt16_stats& stats() const noexcept {
+  [[nodiscard]] const rt_stats& stats() const noexcept {
     if constexpr (collect_stats) {
       return stats_;
     } else {
-      static const rt16_stats none{};
+      static const rt_stats none{};
       return none;
     }
   }
   // Zeroes the counts.
   void reset_stats() noexcept {
     if constexpr (collect_stats) {
-      stats_ = rt16_stats{};
+      stats_ = rt_stats{};
     }
   }
 
@@ -902,8 +902,8 @@ class rt16_engine {
   // every node), so call it between runs, never on the request path. It does
   // not depend on Policy::collect_stats and adds nothing to the other
   // functions.
-  [[nodiscard, gnu::cold, gnu::noinline]] rt16_census census() const noexcept {
-    rt16_census out;
+  [[nodiscard, gnu::cold, gnu::noinline]] rt_census census() const noexcept {
+    rt_census out;
     out.tickets_issued = tickets_.issued();
     out.tickets_retired = tickets_.retired();
     const u32 book_count = instrument_count_ * 2;
@@ -1005,8 +1005,8 @@ class rt16_engine {
   static constexpr u32 merge_trigger_half =
       static_cast<u32>(slots_per_node) / 2;
 
-  static constexpr std::size_t cache_line_bytes = detail::rt16_node_bytes;
-  // A node: see detail::rt_node in lob/rt16/node.hpp (node_type is declared at
+  static constexpr std::size_t cache_line_bytes = detail::rt_node_bytes;
+  // A node: see detail::rt_node in lob/rt/node.hpp (node_type is declared at
   // the top of the class).
 
   // Is this a wide node? Always false at 32 bits, which has none.
@@ -1050,25 +1050,25 @@ class rt16_engine {
   // The occupancy map says "no level" with its own constant; the two are
   // compared with each other, so they must be the same value.
   static_assert(nil == detail::occupancy<levels_per_book>::none);
-  static_assert(slots_per_node <= rt16_census_node_sizes,
+  static_assert(slots_per_node <= rt_census_node_sizes,
                 "the census counts nodes by orders held, one entry per slot "
                 "(a node of fewer slots uses the first entries)");
   // Places in the waiting list for tidy-ups (see pend_).
   static constexpr u32 ring_size = merge_delay;
 
   // Where `node` sits in its level's list (counters and census only).
-  [[nodiscard]] static rt16_node_position position_of(
+  [[nodiscard]] static rt_node_position position_of(
       const node_type& node) noexcept {
     if (node.prev == nil) {
-      return node.next == nil ? rt16_node_position::only
-                              : rt16_node_position::head;
+      return node.next == nil ? rt_node_position::only
+                              : rt_node_position::head;
     }
-    return node.next == nil ? rt16_node_position::tail
-                            : rt16_node_position::middle;
+    return node.next == nil ? rt_node_position::tail
+                            : rt_node_position::middle;
   }
 
   // Adds one to a refusal counter (counters only).
-  static void count_refusal(rt16_stats::refusals& counts,
+  static void count_refusal(rt_stats::refusals& counts,
                             refusal reason) noexcept {
     switch (reason) {
       case refusal::no_neighbour: ++counts.no_neighbour; break;
@@ -2271,16 +2271,22 @@ class rt16_engine {
   // Last, and empty when the counters are off, so the engine is the same
   // size and layout as one without the feature. Written only when
   // Policy::collect_stats is true.
-  [[no_unique_address]] std::conditional_t<collect_stats, rt16_stats,
-                                           rt16_no_stats>
+  [[no_unique_address]] std::conditional_t<collect_stats, rt_stats,
+                                           rt_no_stats>
       stats_{};
 };
 
-// The engine with 32-bit running totals (8 orders per node, no wide nodes): the
-// same class, with a policy whose total_bits is 32. An experiment for markets
-// whose order sizes pass 65,535 lots; docs/next-steps.md, "rt32".
-template <rt16_policy Policy = rt32_default_policy>
+// The two widths by name. rt_engine is the one class; these are the same class
+// with the matching default policy, so lob::rt16_engine<> is the 16-bit engine
+// (the primary one) and lob::rt32_engine<> the 32-bit one (8 orders per node,
+// no wide nodes), an experiment for markets whose order sizes pass 65,535 lots;
+// docs/next-steps.md, "rt32".
+template <rt_policy Policy = rt16_default_policy>
+  requires(Policy::total_bits == 16)
+using rt16_engine = rt_engine<Policy>;
+
+template <rt_policy Policy = rt32_default_policy>
   requires(Policy::total_bits == 32)
-using rt32_engine = rt16_engine<Policy>;
+using rt32_engine = rt_engine<Policy>;
 
 }  // namespace lob

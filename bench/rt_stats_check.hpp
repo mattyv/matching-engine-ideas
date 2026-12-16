@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Matt Varendorff. All rights reserved.
 //
-// rt16_stats_check.hpp -- the consistency checks on rt16_engine's counters,
-// shared by bench/rt16_engine_check.cpp and tests/rt16_fuzz_*.cpp.
+// rt_stats_check.hpp -- the consistency checks on rt_engine's counters,
+// shared by bench/rt_engine_check.cpp and tests/rt_fuzz_*.cpp.
 //
 // The caller tallies what it saw the engine do (`Observed`: calls made, stale
 // results, rejects, trades, blocks by size) and then asks counters_consistent()
@@ -22,9 +22,9 @@
 #include <cstdlib>
 #include <string>
 
-#include "lob/rt16/engine.hpp"
+#include "lob/rt/engine.hpp"
 
-namespace rt16_check {
+namespace rt_check {
 
 // What this program saw the engine return, to hold the counters against.
 struct Observed {
@@ -156,8 +156,8 @@ template <class Book>
 bool counters_consistent(const Book& book, const Observed& seen,
                          bool counted_process_blocks,
                          std::uint32_t instrument_count, const char* label) {
-  const lob::rt16_stats& stats = book.stats();
-  const lob::rt16_census census = book.census();
+  const lob::rt_stats& stats = book.stats();
+  const lob::rt_census census = book.census();
   bool ok = true;
   const auto expect = [&](bool condition, const char* what) {
     if (!condition) {
@@ -286,4 +286,4 @@ bool counters_consistent(const Book& book, const Observed& seen,
   return ok;
 }
 
-}  // namespace rt16_check
+}  // namespace rt_check

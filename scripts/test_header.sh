@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Copyright (c) 2026 Matt Varendorff. All rights reserved.
-# Tests include/lob/rt16/engine.hpp (and the rt16/node.hpp and rt16/stats.hpp it includes):
+# Tests include/lob/rt/engine.hpp (and the rt/node.hpp and rt/stats.hpp it includes):
 #   1. The directed tests (once, in unit-test mode) and FuzzTest fuzzing mode (Clang, ASan+UBSan, asserts on) -- every FUZZ_TEST in
-#      tests/rt16_fuzz_*.cpp (one test binary, built from several files in parallel), each for $1 seconds, plus bench/rt16_engine_check.cpp under the
+#      tests/rt_fuzz_*.cpp (one test binary, built from several files in parallel), each for $1 seconds, plus bench/rt_engine_check.cpp under the
 #      same sanitizers.
 #   2. A release build with asserts off (-DNDEBUG, -Werror) of the header-only TU and the check
 #      program, built by GCC 16.2 (toolchain.mk).
-#   3. Coverage of the headers (rt16/engine, rt16/node, rt16/stats, common/request, common/ticket_table,
+#   3. Coverage of the headers (rt/engine, rt/node, rt/stats, common/request, common/ticket_table,
 #      common/price_ladder) under Clang source-based coverage (llvm-cov): the fuzz tests in fuzzing mode
-#      plus the plain directed tests, run twice, normal and with -DLOB_RT16_FORCE_AVX2, because the
+#      plus the plain directed tests, run twice, normal and with -DLOB_RT_FORCE_AVX2, because the
 #      node operations have an AVX-512 and an AVX2 version. A line counts as covered if either run
 #      executed it. The record (never-executed lines per header, totals) is written to
 #      results/header_check/coverage/ and the step FAILS for any never-executed line that is not
@@ -59,7 +59,7 @@ pass() { echo "PASS: $1"; }
 fail() { echo "FAIL: $1"; FAIL=1; }
 
 # LOB_EXTRA_FLAGS adds compiler flags to every build here, e.g.
-# LOB_EXTRA_FLAGS=-DLOB_RT16_FORCE_AVX2 scripts/test_header.sh 5   (tests the AVX2 node operations).
+# LOB_EXTRA_FLAGS=-DLOB_RT_FORCE_AVX2 scripts/test_header.sh 5   (tests the AVX2 node operations).
 EXTRA_FLAGS=${LOB_EXTRA_FLAGS:-}
 COMMON="-march=native -std=c++26 -Iinclude -Wall -Wextra $EXTRA_FLAGS"
 # Point Clang at GCC 16.2's libstdc++ and run path (no libc++ is installed).
@@ -148,7 +148,7 @@ configure_build() {  # configure_build BUILD_DIR LOG CMAKE_ARGUMENT...
 
 # ---------------------------------------------------------------------------- the jobs
 job_build_fuzz() {
-  if cmake --build "$BUILD/fuzz" --target rt16_engine_fuzz_test -- -j "$BUILD_JOBS" >> "$OUT/cmake_fuzz.log" 2>&1; then
+  if cmake --build "$BUILD/fuzz" --target rt_engine_fuzz_test -- -j "$BUILD_JOBS" >> "$OUT/cmake_fuzz.log" 2>&1; then
     pass "step 1 build"
   else
     fail "step 1 build (see $OUT/cmake_fuzz.log)"
@@ -157,7 +157,7 @@ job_build_fuzz() {
 
 job_sanitizer_check() {
   local sanitizer_flags="-O1 -g $COMMON -fsanitize=address,undefined -fno-sanitize-recover=all -D_GLIBCXX_ASSERTIONS"
-  if $CLANGXX $CLANG_GCC $sanitizer_flags $LINK_RPATH bench/rt16_engine_check.cpp -o "$OUT/check_san" 2> "$OUT/build_check_san.log"; then
+  if $CLANGXX $CLANG_GCC $sanitizer_flags $LINK_RPATH bench/rt_engine_check.cpp -o "$OUT/check_san" 2> "$OUT/build_check_san.log"; then
     pass "step 1 check program build"
   else
     fail "step 1 check program build (see $OUT/build_check_san.log)"
@@ -170,7 +170,7 @@ job_sanitizer_check() {
   # The rt32 node-overflow scenarios break the level-total precondition on purpose (two orders of
   # 3,000,000,000 lots in one level), so they run only with contracts off: build the check with
   # -DNDEBUG and the sanitizers, and run just that scenario.
-  if $CLANGXX $CLANG_GCC $sanitizer_flags -DNDEBUG $LINK_RPATH bench/rt16_engine_check.cpp -o "$OUT/check_san_ndebug" 2> "$OUT/build_check_san_ndebug.log"; then
+  if $CLANGXX $CLANG_GCC $sanitizer_flags -DNDEBUG $LINK_RPATH bench/rt_engine_check.cpp -o "$OUT/check_san_ndebug" 2> "$OUT/build_check_san_ndebug.log"; then
     pass "step 1 rt32 overflow check build (sanitizers, NDEBUG)"
   else
     fail "step 1 rt32 overflow check build (see $OUT/build_check_san_ndebug.log)"
@@ -196,12 +196,12 @@ job_sanitizer_check() {
 
 job_release() {
   local release_flags="-O2 $COMMON -DNDEBUG -Wl,-rpath,$GCC_LIBDIR"
-  if $GXX $release_flags bench/rt16_engine_check.cpp -o "$OUT/check_rel" 2> "$OUT/build_check_rel.log"; then
+  if $GXX $release_flags bench/rt_engine_check.cpp -o "$OUT/check_rel" 2> "$OUT/build_check_rel.log"; then
     pass "step 2 build"
   else
     fail "step 2 build (see $OUT/build_check_rel.log)"
   fi
-  printf '#include "lob/rt16/engine.hpp"\n#include "lob/classic/engine.hpp"\n' > "$OUT/header_only.cpp"
+  printf '#include "lob/rt/engine.hpp"\n#include "lob/classic/engine.hpp"\n' > "$OUT/header_only.cpp"
   if $GXX $release_flags -Werror -c "$OUT/header_only.cpp" -o "$OUT/header_only.o" 2> "$OUT/build_header_only.log"; then
     pass "step 2 header-only TU -Werror"
   else
@@ -216,13 +216,13 @@ job_release() {
 
 # classic/engine.hpp is not here: the fuzz test does not run the classic engine (bench/classic_engine_check.cpp
 # does, in step 1, but without coverage).
-COV_HEADERS="rt16/engine rt16/node rt16/stats common/request common/ticket_table common/price_ladder common/contract common/book_contracts"
+COV_HEADERS="rt/engine rt/node rt/stats common/request common/ticket_table common/price_ladder common/contract common/book_contracts"
 COV_RECORD=results/header_check/coverage
 COV_MODES="normal avx2"
 
 job_cov_build() {  # job_cov_build MODE
   local mode=$1
-  if cmake --build "$BUILD/cov_$mode" --target rt16_engine_fuzz_test -- -j "$BUILD_JOBS" >> "$OUT/cov_$mode/cmake.log" 2>&1; then
+  if cmake --build "$BUILD/cov_$mode" --target rt_engine_fuzz_test -- -j "$BUILD_JOBS" >> "$OUT/cov_$mode/cmake.log" 2>&1; then
     pass "step 3 build ($mode)"
   else
     fail "step 3 build ($mode) (see $OUT/cov_$mode/cmake.log)"
@@ -230,7 +230,7 @@ job_cov_build() {  # job_cov_build MODE
 }
 
 job_cov_run() {  # job_cov_run MODE: run the tests and write one llvm-cov report per header
-  local mode=$1 mode_out="$OUT/cov_$1" bin="$BUILD/cov_$1/rt16_engine_fuzz_test" header header_flat
+  local mode=$1 mode_out="$OUT/cov_$1" bin="$BUILD/cov_$1/rt_engine_fuzz_test" header header_flat
   [ -x "$bin" ] || { fail "step 3 run ($mode) (no binary)"; return; }
   # Fuzzing mode, so coverage is measured on a guided run: FuzzTest's short unit-test mode left
   # 95 header lines unexecuted.
@@ -251,7 +251,7 @@ job_cov_run() {  # job_cov_run MODE: run the tests and write one llvm-cov report
   # llvm-cov's source-based coverage already merges every template instantiation back onto one
   # count per source line, so there is no separate dedupe pass to keep.
   for header in $COV_HEADERS; do
-    header_flat=${header//\//_}  # rt16/engine -> rt16_engine, for file names
+    header_flat=${header//\//_}  # rt/engine -> rt_engine, for file names
     if ! "$LLVM_COV" show "$bin" -instr-profile="$mode_out/fuzz.profdata" "include/lob/$header.hpp" \
         > "$mode_out/$header_flat.hpp.cov.txt" 2> "$mode_out/llvm_cov_$header_flat.log"; then
       fail "step 3 llvm-cov show $header ($mode) (see $mode_out/llvm_cov_$header_flat.log)"
@@ -277,7 +277,7 @@ if [ -z "$ONLY_COVERAGE" ]; then
 fi
 CONFIGURED_COV=""
 for MODE in $COV_MODES; do
-  if [ "$MODE" = avx2 ]; then MODE_FLAGS="-DLOB_RT16_FORCE_AVX2"; else MODE_FLAGS=""; fi
+  if [ "$MODE" = avx2 ]; then MODE_FLAGS="-DLOB_RT_FORCE_AVX2"; else MODE_FLAGS=""; fi
   mkdir -p "$OUT/cov_$MODE"
   if configure_build "$BUILD/cov_$MODE" "$OUT/cov_$MODE/cmake.log" -DCMAKE_BUILD_TYPE=Debug \
         -DFUZZTEST_FUZZING_MODE=on \
@@ -305,7 +305,7 @@ done
 join_jobs
 
 # ====================================== phase 2: the fuzz run, alone, so its seconds are not shared
-FUZZ_BIN="$BUILD/fuzz/rt16_engine_fuzz_test"
+FUZZ_BIN="$BUILD/fuzz/rt_engine_fuzz_test"
 if [ -z "$ONLY_COVERAGE" ]; then
   if [ -x "$FUZZ_BIN" ]; then
     # --fuzz_for runs only the FUZZ_TESTs, so the directed tests (TEST) would never run under
@@ -332,7 +332,7 @@ fi
 
 # ============================================================== phase 3: coverage, both modes
 # The node operations exist in two versions and one binary runs only one: a normal build (AVX-512
-# where the CPU build has it) and a build with -DLOB_RT16_FORCE_AVX2. Each gets the same fuzz and
+# where the CPU build has it) and a build with -DLOB_RT_FORCE_AVX2. Each gets the same fuzz and
 # plain-test run, and one llvm-cov report per header; the two modes run at the same time.
 # scripts/coverage_gate.py then merges them (a line is covered if either run executed it), writes
 # the record in results/header_check/coverage/ (uncovered_<header>.txt and summary.txt, tracked)

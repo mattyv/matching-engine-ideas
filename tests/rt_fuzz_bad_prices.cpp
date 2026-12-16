@@ -1,11 +1,11 @@
 // Copyright (c) 2026 Matt Varendorff. All rights reserved.
 //
-// tests/rt16_fuzz_bad_prices.cpp - prices outside the book (fuzzed and directed), and the policy limits.
-// Part of the rt16 engine fuzz test; shared models and helpers are in
-// rt16_fuzz_common.hpp (which also refuses to build with NDEBUG).
-#include "rt16_fuzz_common.hpp"
+// tests/rt_fuzz_bad_prices.cpp - prices outside the book (fuzzed and directed), and the policy limits.
+// Part of the rt engine fuzz test; shared models and helpers are in
+// rt_fuzz_common.hpp (which also refuses to build with NDEBUG).
+#include "rt_fuzz_common.hpp"
 
-using namespace rt16_fuzz;
+using namespace rt_fuzz;
 
 namespace {
 
@@ -26,7 +26,7 @@ auto bad_price_domain(std::uint32_t levels) {
 template <class Policy>
 void run_bad_prices(const std::vector<std::pair<std::uint32_t, std::uint8_t>>&
                         steps) {
-  using book_t = lob::rt16_engine<Policy>;
+  using book_t = lob::rt_engine<Policy>;
   using side_t = typename book_t::side;
   constexpr std::uint32_t levels = Policy::levels_per_book;
   const auto no_fill = [](std::uint32_t, std::uint32_t, std::uint32_t,
@@ -115,11 +115,11 @@ void bad_prices_three_levels(
     const std::vector<std::pair<std::uint32_t, std::uint8_t>>& steps) {
   run_bad_prices<cfg_bad_price_small>(steps);
 }
-FUZZ_TEST(RT16EngineFuzz, bad_prices_default_levels)
+FUZZ_TEST(RTEngineFuzz, bad_prices_default_levels)
     .WithDomains(fuzztest::VectorOf(fuzztest::PairOf(
         bad_price_domain(lob::rt16_default_policy::levels_per_book),
         fuzztest::Arbitrary<std::uint8_t>())));
-FUZZ_TEST(RT16EngineFuzz, bad_prices_three_levels)
+FUZZ_TEST(RTEngineFuzz, bad_prices_three_levels)
     .WithDomains(fuzztest::VectorOf(fuzztest::PairOf(
         bad_price_domain(3), fuzztest::Arbitrary<std::uint8_t>())));
 
@@ -142,11 +142,11 @@ struct cfg_zero_generation_bits : cfg_limit_ok {
 struct cfg_wide_generation_bits : cfg_limit_ok {
   static constexpr std::uint32_t generation_bits = 33;
 };
-static_assert(lob::rt16_policy<cfg_limit_ok>);
-static_assert(!lob::rt16_policy<cfg_too_many_nodes>);
-static_assert(!lob::rt16_policy<cfg_too_many_tickets>);
-static_assert(!lob::rt16_policy<cfg_zero_generation_bits>);
-static_assert(!lob::rt16_policy<cfg_wide_generation_bits>);
+static_assert(lob::rt_policy<cfg_limit_ok>);
+static_assert(!lob::rt_policy<cfg_too_many_nodes>);
+static_assert(!lob::rt_policy<cfg_too_many_tickets>);
+static_assert(!lob::rt_policy<cfg_zero_generation_bits>);
+static_assert(!lob::rt_policy<cfg_wide_generation_bits>);
 static_assert(sizeof(lob::request) == 32);
 static_assert(std::same_as<lob::owner_id, std::uint32_t>);
 
