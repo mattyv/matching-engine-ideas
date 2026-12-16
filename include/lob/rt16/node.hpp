@@ -811,6 +811,7 @@ struct alignas(rt16_node_bytes) rt_node {
   using u8 = std::uint8_t;
   using u16 = std::uint16_t;
   using u32 = std::uint32_t;
+  using u64 = std::uint64_t;
   using total_type = Total;
 
   static constexpr std::size_t slots = rt_slots_per_node<Total>;
@@ -896,6 +897,40 @@ struct alignas(rt16_node_bytes) rt_node {
   [[gnu::always_inline]] void drop_first_k_slots(u32 whole_slots,
                                                 u32 qty) noexcept {
     node_ops::drop_first_k_slots(totals, tags, whole_slots, qty);
+  }
+  // The two checks below are for contracts only (the engine's debug-build
+  // invariants); no operation of the engine calls them. Both read one node and
+  // are written without early exits, so a passing run executes every line.
+  // They assume 1 <= count <= slots and a node that is not wide.
+  //
+  // Totals strictly increase over the first `count` slots: every order has at
+  // least 1 lot, so each running total is bigger than the one before, and the
+  // first is above 0. Example: sizes 5, 3, 10 give 5, 8, 18 (fine); totals 5,
+  // 5, 18 would mean an order of 0 lots, and 5, 3, 18 a total that went down.
+  [[nodiscard]] bool totals_strictly_increase() const noexcept {
+    bool increasing = true;
+    u32 previous = 0;
+    for (u32 slot = 0; slot < count; ++slot) {
+      increasing = increasing && static_cast<u32>(totals[slot]) > previous;
+      previous = totals[slot];
+    }
+    return increasing;
+  }
+  // The tags of the first `count` slots are all different and below `slots`, and
+  // free_tags is exactly the tags no slot holds. Example with 16 tags and
+  // count 3, tags 2, 7, 5: the tags in use are 2, 5 and 7, so free_tags must
+  // be every other bit: 0xFF5B. Tags 2, 7, 2 (one tag held twice) or a free
+  // bit set for tag 7 while a slot holds it would both fail.
+  [[nodiscard]] bool tags_match_free_tags() const noexcept {
+    bool valid = true;
+    u32 in_use = 0;
+    for (u32 slot = 0; slot < count; ++slot) {
+      const u32 bit = u32{1} << (tags[slot] & 31U);
+      valid = valid && tags[slot] < slots && (in_use & bit) == 0;
+      in_use |= bit;
+    }
+    constexpr u32 all_tags = static_cast<u32>((u64{1} << slots) - 1);
+    return valid && free_tags == (all_tags & ~in_use);
   }
   // A wide node holds one order, whose size is one u32 stored across totals[0]
   // and totals[1]. 16-bit nodes only.

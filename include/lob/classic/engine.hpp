@@ -197,10 +197,13 @@ class classic_engine {
     LOB_CAPTURE(level_before, contract_add_level(instrument, book_side, price));
     LOB_CAPTURE(before, contract_state(level_before));
     LOB_WATCH_FILLS(watched_fill, fill_tally, fill);
+    LOB_CONTRACT_CALL(fill_tally.expect(
+        contract_aggressor(instrument, book_side, price)));
     const result outcome = add_unchecked(instrument, book_side, price, qty,
                                          owner, watched_fill, tif);
     LOB_CONTRACT_CALL(contract_check_add(level_before, before, qty, tif,
-                                         outcome, fill_tally, instrument));
+                                         outcome, fill_tally, instrument,
+                                         book_side, owner));
     return outcome;
   }
 
@@ -234,9 +237,12 @@ class classic_engine {
   bool cancel(handle order_handle) noexcept {
     LOB_CAPTURE(order, contract_order(order_handle));
     LOB_CAPTURE(before, contract_state(order.level_index));
+    LOB_CAPTURE(slot, order.live ? tickets_.location(ticket_table_type::ticket_of(
+                                       order_handle))
+                                 : nil);
     const bool cancelled = cancel_unchecked(order_handle);
     LOB_CONTRACT_CALL(
-        contract_check_cancel(before, order, cancelled, order_handle));
+        contract_check_cancel(before, order, cancelled, order_handle, slot));
     return cancelled;
   }
 
@@ -297,6 +303,8 @@ class classic_engine {
     LOB_PRE(contract_amend_fits(order, new_price, new_qty));
     LOB_CAPTURE(before, contract_state(order.level_index));
     LOB_WATCH_FILLS(watched_fill, fill_tally, fill);
+    LOB_CONTRACT_CALL(fill_tally.expect(
+        contract_amend_aggressor(order, new_price, new_qty)));
     const result outcome =
         amend_unchecked(order_handle, new_price, new_qty, watched_fill);
     LOB_CONTRACT_CALL(contract_check_amend(before, order, order_handle,
@@ -631,7 +639,9 @@ class classic_engine {
     }
     if (level.head == nil) {
       occ_.clear(order.level);
+      LOB_CONTRACT_CALL(contract_check_empty_level(order.level));
     }
+    LOB_CONTRACT_CALL(contract_check_neighbours(order.prev, order.next));
     free_order(idx);
   }
 
@@ -681,6 +691,11 @@ class classic_engine {
     }
     level.tail = idx;
     tickets_.set_location(ticket, idx);
+    // Placing an order, or putting an amended one back, takes a new place in
+    // the queue.
+    LOB_CONTRACT_CALL(tickets_.record_placed(
+        ticket, layout::ladder_of(level_index), owner, qty));
+    LOB_CONTRACT_CALL(contract_check_links(idx));
     return {ticket_table_type::make(ticket, gen), true};
   }
 
@@ -727,9 +742,11 @@ class classic_engine {
       level.head = order_idx;
       if (order_idx != nil) {
         orders_[order_idx].prev = nil;
+        LOB_CONTRACT_CALL(contract_check_links(order_idx));
       } else {
         level.tail = nil;
         occ_.clear(best_level);
+        LOB_CONTRACT_CALL(contract_check_empty_level(best_level));
       }
     }
     return qty - remaining;
@@ -835,26 +852,37 @@ class classic_engine {
   [[nodiscard]] detail::order_info contract_order(
       handle order_handle) const noexcept {
     if (!tickets_.is_live(order_handle)) {
-      return detail::order_info{false, 0, nil, 0};
+      return detail::order_info{false, 0, nil, 0, 0, 0};
     }
     const order_type& order = orders_[tickets_.location(
         ticket_table_type::ticket_of(order_handle))];
-    return detail::order_info{true, order.qty, order.level,
-                              layout::instrument_of(layout::book_of(order.level))};
+    return detail::order_info{
+        true, order.qty, order.level,
+        layout::instrument_of(layout::book_of(order.level)),
+        tickets_.arrival_of(ticket_table_type::ticket_of(order_handle)),
+        tickets_.records().owners[ticket_table_type::ticket_of(order_handle)]};
+  }
+  // Will this amend take the order out and put it back (so that it goes to the
+  // back of the queue, and may trade)? See rt16_engine::contract_readds.
+  [[nodiscard]] bool contract_readds(const detail::order_info& order,
+                                     u32 new_price,
+                                     u32 new_qty) const noexcept {
+    if (!order.live || new_price >= levels_per_book) {
+      return false;
+    }
+    const u32 book = layout::book_of(order.level_index);
+    const u32 current_price = layout::ladder_index(
+        layout::side_of(book), layout::ladder_of(order.level_index));
+    return !(new_price == current_price && new_qty <= order.qty);
   }
   [[nodiscard]] bool contract_amend_fits(const detail::order_info& order,
                                          u32 new_price,
                                          u32 new_qty) const noexcept {
-    if (!order.live || new_price >= levels_per_book) {
+    if (!contract_readds(order, new_price, new_qty)) {
       return true;
     }
     const u32 book = layout::book_of(order.level_index);
     const side book_side = layout::side_of(book);
-    const u32 current_price =
-        layout::ladder_index(book_side, layout::ladder_of(order.level_index));
-    if (new_price == current_price && new_qty <= order.qty) {
-      return true;
-    }
     const u32 target =
         layout::level_index(book, layout::ladder_index(book_side, new_price));
     const u64 others = levels_[target].total -
@@ -906,24 +934,135 @@ class classic_engine {
     }
     return true;
   }
+  // The ticket of the oldest order at a level: its first order.
+  [[nodiscard]] u32 contract_oldest_ticket(u32 level_index) const noexcept {
+    return orders_[levels_[level_index].head].ticket;
+  }
+  // What an aggressing order may do, found before it runs; see rt16_engine.
+  [[nodiscard]] detail::aggressor_facts contract_aggressor(
+      u32 instrument, side aggressor_side, u32 price) const noexcept {
+    return detail::aggressor_facts_for<levels_per_book>(
+        occ_, tickets_.records(), instrument, aggressor_side, price,
+        [this](u32 level_index) { return contract_oldest_ticket(level_index); });
+  }
+  [[nodiscard]] detail::aggressor_facts contract_amend_aggressor(
+      const detail::order_info& order, u32 new_price,
+      u32 new_qty) const noexcept {
+    if (!contract_readds(order, new_price, new_qty)) {
+      return detail::aggressor_facts{};
+    }
+    return contract_aggressor(
+        order.instrument, layout::side_of(layout::book_of(order.level_index)),
+        new_price);
+  }
+  // One order's links agree with its neighbours' and with its level's ends:
+  // the one before it points to it (or it is the level's first), the one
+  // after it points back (or it is the level's last), and they share its
+  // level. The classic engine's counterpart of rt16's node checks: local, one
+  // order and its two neighbours.
+  // Example: level list A, B, C. Checking B: A.next is B, C.prev is B, all in
+  // the same level. Checking A: it has no one before it, so the level's head
+  // must be A.
+  void contract_check_links(u32 order_idx) const noexcept {
+    const order_type& order = orders_[order_idx];
+    const level_entry& level = levels_[order.level];
+    const bool before_agrees =
+        order.prev == nil ? level.head == order_idx
+                          : orders_[order.prev].next == order_idx &&
+                                orders_[order.prev].level == order.level;
+    const bool after_agrees =
+        order.next == nil ? level.tail == order_idx
+                          : orders_[order.next].prev == order_idx &&
+                                orders_[order.next].level == order.level;
+    // The queue itself: this order arrived after the one before it and before
+    // the one after it. Example: A (arrival 3), B (5), C (8) in one level: 3 <
+    // 5 < 8. B swapped with C, or a new order linked in at the front, breaks it.
+    const bool queue_in_order =
+        (order.prev == nil || tickets_.arrival_of(orders_[order.prev].ticket) <
+                                  tickets_.arrival_of(order.ticket)) &&
+        (order.next == nil || tickets_.arrival_of(order.ticket) <
+                                  tickets_.arrival_of(orders_[order.next].ticket));
+    // Rule 11: a level that holds orders is marked occupied, and a level of
+    // one order totals that order's lots.
+    LOB_INVARIANT(occ_.is_set(order.level) &&
+                  "a level that holds orders is marked occupied");
+    LOB_INVARIANT((level.head != level.tail ||
+                   level.total == orders_[level.head].qty) &&
+                  "a level of one order totals that order's lots");
+    LOB_INVARIANT(queue_in_order &&
+                  "oldest first: an order arrived after the one before it and before the one after it");
+    LOB_INVARIANT(before_agrees &&
+                  "the order before it points to it, or it is the level's first");
+    LOB_INVARIANT(after_agrees &&
+                  "the order after it points back, or it is the level's last");
+  }
+  // A level with no orders has a total of 0 and is not marked occupied
+  // (rule 11).
+  void contract_check_empty_level(u32 level_index) const noexcept {
+    LOB_INVARIANT(levels_[level_index].head == nil &&
+                  levels_[level_index].total == 0 &&
+                  !occ_.is_set(level_index) &&
+                  "a level with no orders has a total of 0 and is not marked occupied");
+  }
+  // After an order was taken out, the two it was between (nil: none).
+  void contract_check_neighbours(u32 before_idx, u32 after_idx) const noexcept {
+    if (before_idx != nil) {
+      contract_check_links(before_idx);
+    }
+    if (after_idx != nil) {
+      contract_check_links(after_idx);
+    }
+  }
 #ifndef NDEBUG  // the postcondition checks exist only when contracts are on
+  // Rule 10. Does the resting order sit at the level that was asked for, with
+  // the owner and size that were asked for? The level, owner and size are read
+  // from the engine's own storage, and the debug record (which is written from
+  // what the engine did) must agree with them and with the request.
+  [[nodiscard]] bool contract_rests_as_asked(handle resting, u32 level_index,
+                                             owner_id owner,
+                                             u32 qty) const noexcept {
+    const u32 ticket = ticket_table_type::ticket_of(resting);
+    const detail::order_info actual = contract_order(resting);
+    const detail::order_record_view record = tickets_.records();
+    return actual.live && actual.level_index == level_index &&
+           actual.qty == qty && orders_[tickets_.location(ticket)].owner == owner &&
+           record.ladders[ticket] == layout::ladder_of(level_index) &&
+           record.owners[ticket] == owner && record.quantities[ticket] == qty;
+  }
   void contract_check_add(u32 level_before, const detail::book_state& before,
                           u32 qty, time_in_force tif, const result& outcome,
-                          const detail::fill_tally& tally,
-                          u32 instrument) const noexcept {
+                          const detail::fill_tally& tally, u32 instrument,
+                          side book_side, owner_id owner) const noexcept {
+    // Rule 10: compare what rests with what was asked for.
+    if (outcome.resting != handle{}) {
+      LOB_POST(contract_rests_as_asked(outcome.resting, level_before, owner,
+                                       outcome.remaining) &&
+               "rests as asked: the order is at the price, for the owner and "
+               "with the size that was asked for");
+    }
     const bool resting_is_live =
         outcome.resting != handle{} && tickets_.is_live(outcome.resting);
-    detail::check_add(before, contract_state(level_before), qty, tif, outcome,
-                      tally, resting_is_live,
-                      contract_emptied_free(tally, outcome.resting));
+    detail::check_add(
+        before, contract_state(level_before), qty, tif, outcome, tally,
+        resting_is_live, contract_emptied_free(tally, outcome.resting),
+        detail::settled_facts_for(
+            occ_, tickets_, instrument, book_side, outcome.resting, false,
+            [this](u32 level_index) { return contract_oldest_ticket(level_index); }));
     LOB_INVARIANT(contract_book_ok(instrument));
   }
   void contract_check_cancel(const detail::book_state& before,
                              const detail::order_info& order, bool cancelled,
-                             handle order_handle) const noexcept {
+                             handle order_handle,
+                             u32 slot) const noexcept {
     detail::check_cancel(before, contract_state(order.level_index), order,
                          cancelled, tickets_.is_live(order_handle));
     if (order.live) {
+      // The order that was named is the one taken out: its pool slot is the
+      // one just freed. Example: A, B and C rest at 2 lots each and B is
+      // cancelled; if A's slot was freed instead, A is gone and B still rests,
+      // although the lots add up.
+      LOB_POST(free_head_ == slot &&
+               "cancel removes the order that was named, not another");
       LOB_INVARIANT(contract_book_ok(order.instrument));
     }
   }
@@ -932,11 +1071,40 @@ class classic_engine {
                             handle order_handle, u32 new_price, u32 new_qty,
                             const result& outcome,
                             const detail::fill_tally& tally) const noexcept {
-    detail::check_amend(before, contract_state(order.level_index), order,
-                        order_handle, new_qty, outcome, tally,
-                        tickets_.is_live(order_handle),
-                        contract_emptied_free(tally, handle{}),
-                        contract_same_level(order, new_price));
+    const bool readded = contract_readds(order, new_price, new_qty);
+    detail::check_amend(
+        before, contract_state(order.level_index), order, order_handle, new_qty,
+        outcome, tally, tickets_.is_live(order_handle),
+        contract_emptied_free(tally, handle{}),
+        contract_same_level(order, new_price),
+        order.live ? detail::settled_facts_for(
+                         occ_, tickets_, order.instrument,
+                         layout::side_of(layout::book_of(order.level_index)),
+                         outcome.resting, readded,
+                         [this](u32 level_index) {
+                           return contract_oldest_ticket(level_index);
+                         })
+                   : detail::settled_facts{});
+    // An order reduced in place holds its new size from now on, and still sits
+    // between its neighbours in arrival order.
+    if (order.live && !outcome.rejected && outcome.resting == order_handle &&
+        !readded) {
+      const u32 ticket = ticket_table_type::ticket_of(order_handle);
+      tickets_.note_quantity(ticket, new_qty);
+      contract_check_links(tickets_.location(ticket));
+    }
+    // Rule 10, for an order put back: the price asked for, the owner it had.
+    if (readded && !outcome.rejected && outcome.resting != handle{}) {
+      const u32 own_book = layout::book_of(order.level_index);
+      LOB_POST(contract_rests_as_asked(
+                   outcome.resting,
+                   layout::level_index(
+                       own_book, layout::ladder_index(layout::side_of(own_book),
+                                                      new_price)),
+                   order.owner, outcome.remaining) &&
+               "rests as asked: the amended order is at the price asked for, "
+               "for the same owner, with what was left");
+    }
     if (order.live) {
       LOB_INVARIANT(contract_book_ok(order.instrument));
     }

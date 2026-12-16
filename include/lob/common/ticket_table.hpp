@@ -93,6 +93,21 @@ struct result {
 
 namespace detail {
 
+// What the debug-only record holds about each resting order, as it stands now,
+// by ticket (see ticket_table::record_placed):
+//  - numbers: the arrival number, and `newest`, the highest number given out;
+//  - ladders: the order's own price, as a ladder position;
+//  - owners: the owner it was placed with;
+//  - quantities: the lots it holds now (the fill check updates it, so it is
+//    the one writable view).
+struct order_record_view {
+  const std::uint64_t* numbers = nullptr;
+  const std::uint32_t* ladders = nullptr;
+  const std::uint32_t* owners = nullptr;
+  std::uint32_t* quantities = nullptr;
+  std::uint64_t newest = 0;
+};
+
 // Hands out tickets, remembers where each live order sits, and answers "does
 // this handle name a live order?". Each ticket has one entry holding the
 // order's location (stored by the engine; this table does not read its
@@ -105,7 +120,14 @@ class ticket_table {
 
  public:
   explicit ticket_table(std::pmr::memory_resource& memory)
-      : loc_(MaxLiveOrders, &memory) {}
+      : loc_(MaxLiveOrders, &memory) {
+    if constexpr (detail::contracts_enabled) {
+      records_.numbers.assign(MaxLiveOrders, 0);
+      records_.ladders.assign(MaxLiveOrders, 0);
+      records_.owners.assign(MaxLiveOrders, 0);
+      records_.quantities.assign(MaxLiveOrders, 0);
+    }
+  }
 
   [[nodiscard]] static u32 ticket_of(handle order_handle) noexcept {
     return static_cast<u32>(order_handle.value());
@@ -234,6 +256,57 @@ class ticket_table {
     return live_;
   }
 
+  // Arrival numbers, for the fairness contracts (lob/common/book_contracts.hpp).
+  // Only in builds that check contracts (no -DNDEBUG): a release table has no
+  // such members, no storage and no store.
+  //
+  // What a number is. Every time an order is placed to rest, whether by an add
+  // or by an amend that takes the order out and puts it back, the engine
+  // calls record_placed() and the ticket gets the next number: 1, 2, 3 ...
+  // The numbers only grow, so a bigger number means "joined the queue later".
+  // Example: A rests (number 1), B rests (2), A is amended to a larger size
+  // and goes to the back (A is now 3). An order that only moves inside the
+  // book keeps its number: a merge that folds a node into its neighbour moves
+  // an order to a new slot or node, but it is the same place in the queue.
+  // A freed ticket keeps its old number until it is stamped again.
+  //
+  // The same call records what the fill checks compare each fill with: the
+  // order's own price (`ladder`, a ladder position), its owner and its size.
+  // Example: an order of 5 lots for owner 7 at ladder position 3 rests; a
+  // fill of 2 must then be at ladder position 3, report owner 7 and leave 3.
+  void record_placed(u32 ticket, u32 ladder, u32 owner, u32 qty) noexcept
+    requires(detail::contracts_enabled)
+  {
+    const auto at = static_cast<std::size_t>(ticket);
+    records_.numbers[at] = ++records_.newest;
+    records_.ladders[at] = ladder;
+    records_.owners[at] = owner;
+    records_.quantities[at] = qty;
+  }
+  // The order's size changed without leaving its place (an in-place amend).
+  void note_quantity(u32 ticket, u32 qty) const noexcept
+    requires(detail::contracts_enabled)
+  {
+    records_.quantities[static_cast<std::size_t>(ticket)] = qty;
+  }
+  // The arrival number a ticket was last stamped with (0: never stamped).
+  [[nodiscard]] u64 arrival_of(u32 ticket) const noexcept
+    requires(detail::contracts_enabled)
+  {
+    return records_.numbers[static_cast<std::size_t>(ticket)];
+  }
+  // The record by ticket (arrival number, ladder position, owner, size), and
+  // the newest arrival number given out. A fill callback reads a ticket's
+  // record from the view while the engine is half way through a trade, so the
+  // view is made of plain pointers that stay valid.
+  [[nodiscard]] order_record_view records() const noexcept
+    requires(detail::contracts_enabled)
+  {
+    return order_record_view{records_.numbers.data(), records_.ladders.data(),
+                             records_.owners.data(), records_.quantities.data(),
+                             records_.newest};
+  }
+
   // Where a live ticket's order sits, as the engine last stored it.
   [[nodiscard]] u32 location(u32 ticket) const noexcept {
     const u32 packed = loc_[static_cast<std::size_t>(ticket)].location;
@@ -330,10 +403,25 @@ class ticket_table {
 
   struct no_count {};
 
+  // The arrival numbers (see record_placed). In a release build this is an
+  // empty type with no state.
+  struct record_book {
+    std::vector<u64> numbers;
+    std::vector<u32> ladders;
+    std::vector<u32> owners;
+    // Written through a const table: the fill check keeps it up to date.
+    mutable std::vector<u32> quantities;
+    u64 newest = 0;
+  };
+  struct no_record_book {};
+
   std::pmr::vector<ticket_entry> loc_;
   [[no_unique_address]] std::conditional_t<detail::contracts_enabled,
                                            std::size_t, no_count>
       live_{};
+  [[no_unique_address]] std::conditional_t<detail::contracts_enabled,
+                                           record_book, no_record_book>
+      records_{};
   u32 ticket_free_head_ = list_end;  // the most recently freed ticket
   std::size_t fresh_tickets_ = 0;  // tickets ever issued: entries 0 up to here
 };

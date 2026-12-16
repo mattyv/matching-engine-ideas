@@ -153,6 +153,16 @@ class occupancy {
     words_[(static_cast<std::size_t>(book) * words_per_book) +
            (local / bits_per_word)] &= ~(u64{1} << (local % bits_per_word));
   }
+  // Whether the level is marked occupied. Used only by contracts: a level
+  // that holds orders must be marked, or no "best price" fact can see it.
+  [[nodiscard]] bool is_set(u32 level_index) const noexcept {
+    const u32 book = layout::book_of(level_index);
+    const u32 local = level_index % LevelsPerBook;
+    return ((words_[(static_cast<std::size_t>(book) * words_per_book) +
+                    (local / bits_per_word)] >>
+             (local % bits_per_word)) &
+            1) != 0;
+  }
   // The level index of the book's best price (its lowest occupied ladder
   // position), or `none` if the book is empty. Forced inline so the check for
   // "does this order cross" makes no call. Leaving the attribute off was not
@@ -259,6 +269,16 @@ class occupancy {
     if (best_[book] == level_index) {
       best_[book] = search(book);
     }
+  }
+  // Whether the level is marked occupied (its bit in the bottom layer). Used
+  // only by contracts: a level that holds orders must be marked, or no "best
+  // price" fact can see it.
+  [[nodiscard]] bool is_set(u32 level_index) const noexcept {
+    const u32 local = level_index % LevelsPerBook;
+    return ((book_words(layout::book_of(level_index))[shape.first_word[0] +
+                                                      (local / bits_per_word)] >>
+             (local % bits_per_word)) &
+            1) != 0;
   }
   // The level index of the book's best price (its lowest occupied ladder
   // position), or `none` if the book is empty: the remembered value, one

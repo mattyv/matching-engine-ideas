@@ -456,10 +456,13 @@ class rt16_engine {
     LOB_CAPTURE(level_before, contract_add_level(instrument, book_side, price));
     LOB_CAPTURE(before, contract_state(level_before));
     LOB_WATCH_FILLS(watched_fill, fill_tally, fill);
+    LOB_CONTRACT_CALL(fill_tally.expect(
+        contract_aggressor(instrument, book_side, price)));
     const result outcome = add_unchecked(instrument, book_side, price, qty,
                                          owner, watched_fill, tif);
     LOB_CONTRACT_CALL(contract_check_add(level_before, before, qty, tif,
-                                         outcome, fill_tally, instrument));
+                                         outcome, fill_tally, instrument,
+                                         book_side, owner));
     return outcome;
   }
 
@@ -576,6 +579,8 @@ class rt16_engine {
     LOB_PRE(contract_amend_fits(order, new_price, new_qty));
     LOB_CAPTURE(before, contract_state(order.level_index));
     LOB_WATCH_FILLS(watched_fill, fill_tally, fill);
+    LOB_CONTRACT_CALL(fill_tally.expect(
+        contract_amend_aggressor(order, new_price, new_qty)));
     const result outcome =
         amend_unchecked(order_handle, new_price, new_qty, watched_fill);
     LOB_CONTRACT_CALL(contract_check_amend(before, order, order_handle,
@@ -647,6 +652,7 @@ class rt16_engine {
           if constexpr (has_wide_nodes) {
             node.set_wide_qty(new_qty);
           }
+          LOB_CONTRACT_CALL(contract_check_node(node_idx));
           return result{order_handle, 0, new_qty};
         }
         node.reduce_totals_slot(slot, diff);
@@ -658,6 +664,7 @@ class rt16_engine {
             unpack_tail_total(level.cache) - diff, node.free_tags);
         level.cache = (level.cache & (is_tail - 1)) |
                       (updated & (cache_type{0} - is_tail));
+        LOB_CONTRACT_CALL(contract_check_node(node_idx));
         return result{order_handle, 0, new_qty};
       }
     }
@@ -1318,6 +1325,8 @@ class rt16_engine {
     node.next = free_head_;
     free_head_ = idx;
     ++free_count_;
+    // The level's last node may be a different one now.
+    LOB_CONTRACT_CALL(contract_check_tail(level, node.level));
   }
 
   // Rests `qty` lots at the back of the level `level_index` (its book number *
@@ -1409,6 +1418,12 @@ class rt16_engine {
       node.free_tags = static_cast<free_tags_type>(free_tags);
       id_row(node_idx)[tag] = row_entry{ticket, owner};
       level.cache = pack_tail_cache(last_total + qty, free_tags);
+      // Placing an order, or putting an amended one back, takes a new place in
+      // the queue (an order that a fold merely moves does not come here). The
+      // number must exist before the node is checked: it checks queue order.
+      LOB_CONTRACT_CALL(tickets_.record_placed(
+          ticket, layout::ladder_of(level_index), owner, qty));
+      LOB_CONTRACT_CALL(contract_check_node(node_idx));
       return {make_handle(node_idx, tag, ticket, gen), true};
     }
     const u32 new_node_idx = alloc_node();
@@ -1443,6 +1458,9 @@ class rt16_engine {
     level.cache = is_wide(node)
                       ? cache_type{0}
                       : pack_tail_cache(qty, all_tags_free_except_0);
+    LOB_CONTRACT_CALL(tickets_.record_placed(
+        ticket, layout::ladder_of(level_index), owner, qty));
+    LOB_CONTRACT_CALL(contract_check_node(new_node_idx));
     return {make_handle(new_node_idx, 0, ticket, gen), true};
   }
 
@@ -1496,6 +1514,7 @@ class rt16_engine {
       ++pend_cursor_;
       return;
     }
+    LOB_CONTRACT_CALL(contract_check_node(node_idx));
 
     // Cancels leave nodes part empty. Folding a sparse node into its
     // neighbour keeps levels dense, so a sweep reads fewer cache lines and the
@@ -1581,6 +1600,7 @@ class rt16_engine {
           stats_.orders_moved_in_folds += count_moving;
         }
         drop_node(node_idx, node, level);
+        LOB_CONTRACT_CALL(contract_check_node(prev_idx));
         return;
       }
       if constexpr (collect_stats) {
@@ -1630,6 +1650,7 @@ class rt16_engine {
           stats_.orders_moved_in_folds += count_moving;
         }
         drop_node(node_idx, node, level);
+        LOB_CONTRACT_CALL(contract_check_node(next_idx));
       } else if constexpr (collect_stats) {
         record_merge_failure(
             node, before_refusal,
@@ -1709,6 +1730,7 @@ class rt16_engine {
           } else {
             // Stays wide even though what is left fits 16 bits.
             node.set_wide_qty(order_qty - taken);
+            LOB_CONTRACT_CALL(contract_check_node(node_idx));
           }
           continue;
         }
@@ -1772,6 +1794,7 @@ class rt16_engine {
         }
         level.total -= remaining;
         total_lots_ -= remaining;
+        LOB_CONTRACT_CALL(contract_check_node(node_idx));
         remaining = 0;
       }
     }
@@ -1914,7 +1937,7 @@ class rt16_engine {
   [[nodiscard]] detail::order_info contract_order(
       handle order_handle) const noexcept {
     if (!tickets_.is_live(order_handle)) {
-      return detail::order_info{false, 0, nil, 0};
+      return detail::order_info{false, 0, nil, 0, 0, 0};
     }
     const auto [node_idx, tag] =
         resolve(ticket_table_type::ticket_of(order_handle));
@@ -1926,23 +1949,35 @@ class rt16_engine {
     } else {
       qty = node.slot_qty(node.find_tag_slot(tag));
     }
-    return detail::order_info{true, qty, node.level,
-                              layout::instrument_of(layout::book_of(node.level))};
+    return detail::order_info{
+        true, qty, node.level, layout::instrument_of(layout::book_of(node.level)),
+        tickets_.arrival_of(ticket_table_type::ticket_of(order_handle)),
+        tickets_.records().owners[ticket_table_type::ticket_of(order_handle)]};
+  }
+  // Will this amend take the order out and put it back (so that it goes to the
+  // back of the queue, and may trade)? Not if the handle is stale, the price
+  // is outside the book, or the price stays and the size stays or shrinks
+  // (reduced in place, or left alone).
+  [[nodiscard]] bool contract_readds(const detail::order_info& order,
+                                     u32 new_price,
+                                     u32 new_qty) const noexcept {
+    if (!order.live || new_price >= levels_per_book) {
+      return false;
+    }
+    const u32 book = layout::book_of(order.level_index);
+    const u32 current_price = layout::ladder_index(
+        layout::side_of(book), layout::ladder_of(order.level_index));
+    return !(new_price == current_price && new_qty <= order.qty);
   }
   // amend()'s precondition on the level total (see amend() "Requires").
   [[nodiscard]] bool contract_amend_fits(const detail::order_info& order,
                                          u32 new_price,
                                          u32 new_qty) const noexcept {
-    if (!order.live || new_price >= levels_per_book) {
-      return true;
+    if (!contract_readds(order, new_price, new_qty)) {
+      return true;  // reduced or left as it is: nothing is added again
     }
     const u32 book = layout::book_of(order.level_index);
     const side book_side = layout::side_of(book);
-    const u32 current_price =
-        layout::ladder_index(book_side, layout::ladder_of(order.level_index));
-    if (new_price == current_price && new_qty <= order.qty) {
-      return true;  // reduced or left as it is: nothing is added again
-    }
     const u32 target =
         layout::level_index(book, layout::ladder_index(book_side, new_price));
     const u64 others = levels_[target].total -
@@ -2000,16 +2035,164 @@ class rt16_engine {
     }
     return true;
   }
+  // One node's own invariants, between operations, for the node an operation
+  // just changed. They read the node, its level entry and its two neighbours
+  // (with their id rows, for the queue order), so the cost is up to three
+  // nodes and their rows. A level's total is checked against the node only
+  // when the node is the level's only one.
+  //  - Rule 12, totals: strictly increasing over the first `count` slots.
+  //  - Rule 13, tags: those in use are all different, and free_tags is exactly
+  //    the rest. A wide node holds one order with tag 0 and has no free tags
+  //    at all, so that nothing is ever added behind it.
+  //  - Rule 14, the tail cache: if this is its level's last node, the level's
+  //    copy equals the node's last total and free tags. For a wide last node
+  //    only the free-tags half is specified (0, so nothing fits behind it):
+  //    the total half is 0 when the node was added last, and the low 16 bits
+  //    of its size when it became last by the node AFTER it leaving; that
+  //    copy can go stale when the wide order is later part filled or reduced.
+  // Example, a node of orders 5, 3, 10 with tags 2, 7, 5 as the last node of
+  // its level: totals 5, 8, 18 increase; free tags are all but 2, 5, 7; and
+  // the level's cache says last total 18 and those free tags.
+  void contract_check_node(u32 node_idx) const noexcept {
+    const node_type& node = nodes_[node_idx];
+    const level_entry& level = levels_[node.level];
+    LOB_INVARIANT(node.count >= 1 && node.count <= slots_per_node);
+    const bool wide = is_wide(node);
+    // Rule 11: a level that holds orders is marked occupied, and a level of
+    // one node totals what that node holds.
+    LOB_INVARIANT(occ_.is_set(node.level) &&
+                  "a level that holds orders is marked occupied");
+    LOB_INVARIANT((node.prev != nil || node.next != nil ||
+                   level.total == contract_node_lots(node)) &&
+                  "a level of one node totals what that node holds");
+    LOB_INVARIANT(!wide || (node.count == 1 && node.tags[0] == 0 &&
+                            node.free_tags == 0 && contract_wide_size_ok(node)));
+    LOB_INVARIANT((wide || node.totals_strictly_increase()) &&
+                  "running totals strictly increase over the first count slots");
+    LOB_INVARIANT((wide || node.tags_match_free_tags()) &&
+                  "tags in use are distinct and free_tags is exactly the rest");
+    const bool cache_agrees =
+        wide ? unpack_tail_free_tags(level.cache) == 0
+             : level.cache ==
+                   pack_tail_cache(node.last_total(), node.free_tags);
+    // Rule 9, the queue itself: arrival numbers strictly increase over this
+    // node's slots, are above the previous node's last and below the next
+    // node's first. Example: node one holds arrivals 4, 7 and node two holds 9,
+    // 12: 4 < 7 < 9 < 12. A node holding 9, 7 or one that starts below the
+    // previous node's last (7) has orders out of arrival order. Wide nodes
+    // hold one order, so their one slot is the first and last.
+    bool queue_in_order = true;
+    u64 previous_arrival =
+        node.prev == nil
+            ? u64{0}
+            : contract_arrival_at(node.prev, nodes_[node.prev].count - 1U);
+    for (u32 slot = 0; slot < node.count; ++slot) {
+      const u64 arrival = contract_arrival_at(node_idx, slot);
+      queue_in_order = queue_in_order && arrival > previous_arrival;
+      previous_arrival = arrival;
+    }
+    queue_in_order =
+        queue_in_order &&
+        (node.next == nil || contract_arrival_at(node.next, 0) > previous_arrival);
+    LOB_INVARIANT(queue_in_order &&
+                  "oldest first: orders sit in a level in the order they arrived");
+    LOB_INVARIANT((level.tail != node_idx || cache_agrees) &&
+                  "the level's tail cache equals its last node's last total "
+                  "and free tags");
+  }
+  // The arrival number of the order in a slot of a node.
+  [[nodiscard]] u64 contract_arrival_at(u32 node_idx, u32 slot) const noexcept {
+    return tickets_.arrival_of(
+        id_rows_[(static_cast<std::size_t>(node_idx) * slots_per_node) +
+                 nodes_[node_idx].tags[slot]]
+            .ticket);
+  }
+  // The lots a node holds: a wide node's one order, or its last running total.
+  [[nodiscard]] static u32 contract_node_lots(const node_type& node) noexcept {
+    if constexpr (has_wide_nodes) { return node.wide ? node.wide_qty() : node.last_total(); } else { return node.last_total(); }
+  }
+  // A wide node's size is at least 1 lot (always true at 32 bits: no wide
+  // nodes).
+  [[nodiscard]] static bool contract_wide_size_ok(
+      [[maybe_unused]] const node_type& node) noexcept {
+    if constexpr (has_wide_nodes) { return node.wide_qty() >= 1; } else { return true; }
+  }
+  // The same checks on a level's last node, if it has one; a level with none
+  // has no orders, so its total is 0 and it is not marked occupied (rule 11).
+  void contract_check_tail(const level_entry& level,
+                           u32 level_index) const noexcept {
+    if (level.tail != nil) {
+      contract_check_node(level.tail);
+    } else {
+      LOB_INVARIANT(level.head == nil && level.total == 0 &&
+                    !occ_.is_set(level_index) &&
+                    "a level with no orders has a total of 0 and is not marked occupied");
+    }
+  }
+  // The ticket of the oldest order at a level: the first order of its first
+  // node (a wide node's one order).
+  [[nodiscard]] u32 contract_oldest_ticket(u32 level_index) const noexcept {
+    const u32 node_idx = levels_[level_index].head;
+    const u32 tag = is_wide(nodes_[node_idx]) ? 0U : nodes_[node_idx].tags[0];
+    return id_rows_[(static_cast<std::size_t>(node_idx) * slots_per_node) + tag]
+        .ticket;
+  }
+  // What an aggressing order may do, found before it runs (an add, or the
+  // re-add of an amend): see detail::aggressor_facts.
+  [[nodiscard]] detail::aggressor_facts contract_aggressor(
+      u32 instrument, side aggressor_side, u32 price) const noexcept {
+    return detail::aggressor_facts_for<levels_per_book>(
+        occ_, tickets_.records(), instrument, aggressor_side, price,
+        [this](u32 level_index) { return contract_oldest_ticket(level_index); });
+  }
+  // The same for an amend: nothing may trade unless the order is put back.
+  [[nodiscard]] detail::aggressor_facts contract_amend_aggressor(
+      const detail::order_info& order, u32 new_price,
+      u32 new_qty) const noexcept {
+    if (!contract_readds(order, new_price, new_qty)) {
+      return detail::aggressor_facts{};
+    }
+    return contract_aggressor(
+        order.instrument, layout::side_of(layout::book_of(order.level_index)),
+        new_price);
+  }
 #ifndef NDEBUG  // the postcondition checks exist only when contracts are on
+  // Rule 10. Does the resting order sit at the level that was asked for, with
+  // the owner and size that were asked for? The level, owner and size are read
+  // from the engine's own storage, and the debug record (which is written from
+  // what the engine did) must agree with them and with the request.
+  [[nodiscard]] bool contract_rests_as_asked(handle resting, u32 level_index,
+                                             owner_id owner,
+                                             u32 qty) const noexcept {
+    const u32 ticket = ticket_table_type::ticket_of(resting);
+    const detail::order_info actual = contract_order(resting);
+    const detail::order_record_view record = tickets_.records();
+    return actual.live && actual.level_index == level_index &&
+           actual.qty == qty && id_rows_[(static_cast<std::size_t>(resolve(ticket).first) *
+                      slots_per_node) +
+                     resolve(ticket).second].owner == owner &&
+           record.ladders[ticket] == layout::ladder_of(level_index) &&
+           record.owners[ticket] == owner && record.quantities[ticket] == qty;
+  }
   void contract_check_add(u32 level_before, const detail::book_state& before,
                           u32 qty, time_in_force tif, const result& outcome,
-                          const detail::fill_tally& tally,
-                          u32 instrument) const noexcept {
+                          const detail::fill_tally& tally, u32 instrument,
+                          side book_side, owner_id owner) const noexcept {
+    // Rule 10: compare what rests with what was asked for.
+    if (outcome.resting != handle{}) {
+      LOB_POST(contract_rests_as_asked(outcome.resting, level_before, owner,
+                                       outcome.remaining) &&
+               "rests as asked: the order is at the price, for the owner and "
+               "with the size that was asked for");
+    }
     const bool resting_is_live =
         outcome.resting != handle{} && tickets_.is_live(outcome.resting);
-    detail::check_add(before, contract_state(level_before), qty, tif, outcome,
-                      tally, resting_is_live,
-                      contract_emptied_free(tally, outcome.resting));
+    detail::check_add(
+        before, contract_state(level_before), qty, tif, outcome, tally,
+        resting_is_live, contract_emptied_free(tally, outcome.resting),
+        detail::settled_facts_for(
+            occ_, tickets_, instrument, book_side, outcome.resting, false,
+            [this](u32 level_index) { return contract_oldest_ticket(level_index); }));
     LOB_INVARIANT(contract_book_ok(instrument));
   }
   void contract_check_cancel(const detail::book_state& before,
@@ -2026,11 +2209,38 @@ class rt16_engine {
                             handle order_handle, u32 new_price, u32 new_qty,
                             const result& outcome,
                             const detail::fill_tally& tally) const noexcept {
-    detail::check_amend(before, contract_state(order.level_index), order,
-                        order_handle, new_qty, outcome, tally,
-                        tickets_.is_live(order_handle),
-                        contract_emptied_free(tally, handle{}),
-                        contract_same_level(order, new_price));
+    const bool readded = contract_readds(order, new_price, new_qty);
+    detail::check_amend(
+        before, contract_state(order.level_index), order, order_handle, new_qty,
+        outcome, tally, tickets_.is_live(order_handle),
+        contract_emptied_free(tally, handle{}),
+        contract_same_level(order, new_price),
+        order.live ? detail::settled_facts_for(
+                         occ_, tickets_, order.instrument,
+                         layout::side_of(layout::book_of(order.level_index)),
+                         outcome.resting, readded,
+                         [this](u32 level_index) {
+                           return contract_oldest_ticket(level_index);
+                         })
+                   : detail::settled_facts{});
+    // An order reduced in place holds its new size from now on.
+    if (order.live && !outcome.rejected && outcome.resting == order_handle &&
+        !readded) {
+      tickets_.note_quantity(ticket_table_type::ticket_of(order_handle),
+                             new_qty);
+    }
+    // Rule 10, for an order put back: the price asked for, the owner it had.
+    if (readded && !outcome.rejected && outcome.resting != handle{}) {
+      const u32 own_book = layout::book_of(order.level_index);
+      LOB_POST(contract_rests_as_asked(
+                   outcome.resting,
+                   layout::level_index(
+                       own_book, layout::ladder_index(layout::side_of(own_book),
+                                                      new_price)),
+                   order.owner, outcome.remaining) &&
+               "rests as asked: the amended order is at the price asked for, "
+               "for the same owner, with what was left");
+    }
     if (order.live) {
       LOB_INVARIANT(contract_book_ok(order.instrument));
     }
