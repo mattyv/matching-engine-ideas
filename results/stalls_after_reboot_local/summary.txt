@@ -1,0 +1,53 @@
+results/stalls_after_reboot_local
+  old: 0 of 120 stalled; not OK: 0; p99.9 above 100 us: 0
+    burst    1: maximum us, median 27, largest [64.79885, 65.89943, 77.19996]
+    burst  100: maximum us, median 32, largest [60.339760000000005, 62.13395, 71.37095]
+    burst 1000: maximum us, median 99, largest [125.53759, 131.85182999999998, 133.73528]
+  new: 1 of 120 stalled; not OK: 0; p99.9 above 100 us: 1
+    burst    1: maximum us, median 29, largest [62.46311, 64.28757, 88.33336]
+    burst  100: maximum us, median 35, largest [57.22466, 65.78166, 67.23375999999999]
+    burst 1000: maximum us, median 99, largest [139.36357999999998, 143.05161999999999, 174.60770000000002]
+    stall: pass 4 mixed rt16blk burst 1000 max 175 us p99.9 98 turn 1 faults 0/0 backpressure 0
+../../build/stall_old/out
+  old: 1 of 60 stalled; not OK: 0; p99.9 above 100 us: 1
+    burst    1: maximum us, median 20, largest [43.34948, 43.9478, 229.73508999999999]
+    burst  100: maximum us, median 30, largest [43.16557, 46.38505, 47.01231]
+    burst 1000: maximum us, median 92, largest [101.07696, 101.77661, 102.86008]
+    stall: pass 1 large classicblk burst 1 max 230 us p99.9 193 turn 1 faults 0/0 backpressure 0
+  new: 2 of 60 stalled; not OK: 0; p99.9 above 100 us: 2
+    burst    1: maximum us, median 24, largest [56.54135, 179.33146, 239.26891]
+    burst  100: maximum us, median 27, largest [34.251419999999996, 36.51584, 49.989650000000005]
+    burst 1000: maximum us, median 88, largest [96.60419, 97.84539, 108.22408999999999]
+    stall: pass 5 large classicblk burst 1 max 179 us p99.9 133 turn 1 faults 0/0 backpressure 0
+    stall: pass 5 mixed classicblk burst 1 max 239 us p99.9 214 turn 1 faults 0/0 backpressure 0
+../../build/stall_old/out2
+  old: 2 of 48 stalled; not OK: 0; p99.9 above 100 us: 2
+    burst    1: maximum us, median 26, largest [41.51415, 204.44456, 242.69014]
+    burst  100: maximum us, median 35, largest [48.11594, 48.75694, 59.375879999999995]
+    burst 1000: maximum us, median 90, largest [99.75681, 100.96003, 101.73169]
+    stall: pass 2 large classicblk burst 1 max 243 us p99.9 216 turn 0 faults 0/0 backpressure 0
+    stall: pass 3 large classicblk burst 1 max 204 us p99.9 159 turn 1 faults 0/0 backpressure 0
+  new: 5 of 48 stalled; not OK: 0; p99.9 above 100 us: 5
+    burst    1: maximum us, median 27, largest [251.12482999999997, 306.19284000000005, 403.23960999999997]
+    burst  100: maximum us, median 31, largest [34.642720000000004, 35.23241, 44.448800000000006]
+    burst 1000: maximum us, median 89, largest [103.28688000000001, 110.35981, 275.01761]
+    stall: pass 1 large rt16blk burst 1 max 250 us p99.9 233 turn 0 faults 0/0 backpressure 0
+    stall: pass 2 large rt16blk burst 1 max 306 us p99.9 289 turn 1 faults 0/0 backpressure 0
+    stall: pass 3 large rt16blk burst 1 max 251 us p99.9 215 turn 0 faults 0/0 backpressure 0
+    stall: pass 4 large rt16blk burst 1000 max 275 us p99.9 246 turn 1 faults 0/0 backpressure 0
+    stall: pass 4 mixed rt16blk burst 1 max 403 us p99.9 377 turn 1 faults 0/0 backpressure 0
+  newshort: 11 of 48 stalled; not OK: 0; p99.9 above 100 us: 12
+    burst    1: maximum us, median 32, largest [219.97281, 381.61057, 384.70043]
+    burst  100: maximum us, median 31, largest [257.56995, 262.80801, 295.40785]
+    burst 1000: maximum us, median 99, largest [324.98109999999997, 347.33023, 665.33811]
+    stall: pass 1 large rt16blk burst 1 max 385 us p99.9 363 turn 0 faults 0/0 backpressure 0
+    stall: pass 1 large rt16blk burst 100 max 295 us p99.9 276 turn 0 faults 0/0 backpressure 0
+    stall: pass 2 large classicblk burst 1 max 382 us p99.9 343 turn 0 faults 0/0 backpressure 0
+    stall: pass 3 large classicblk burst 1000 max 280 us p99.9 226 turn 1 faults 0/0 backpressure 0
+    stall: pass 3 mixed classicblk burst 100 max 263 us p99.9 215 turn 1 faults 0/0 backpressure 0
+    stall: pass 3 mixed classicblk burst 1000 max 325 us p99.9 265 turn 1 faults 0/0 backpressure 0
+    stall: pass 4 large rt16blk burst 100 max 229 us p99.9 181 turn 1 faults 0/0 backpressure 0
+    stall: pass 4 large rt16blk burst 1000 max 347 us p99.9 301 turn 1 faults 0/0 backpressure 0
+    stall: pass 4 mixed rt16blk burst 1 max 220 us p99.9 188 turn 1 faults 0/0 backpressure 0
+    stall: pass 4 mixed rt16blk burst 100 max 258 us p99.9 207 turn 1 faults 0/0 backpressure 0
+    stall: pass 4 mixed rt16blk burst 1000 max 665 us p99.9 574 turn 1 faults 0/0 backpressure 0

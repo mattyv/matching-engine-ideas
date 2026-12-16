@@ -15,6 +15,17 @@ line the add writes); prefetch the next free node in `rest_order`; the Aeron p99
 
 - **Before building a gateway**, read `docs/gateway.md`: the rules it must enforce (login and client order ids, maximum order quantity, live-order limit, throttle, what must not reach clients).
 
+## Waiting for the perf box
+
+Matt is setting up a separate machine for timing (16 Dec 2026). Fine-tuning and the stalls wait for it:
+
+- **Stalls at 10M/s.** A reboot of the laptop all but ended them (1 of 240 runs, from 21 of 264;
+  `results/stalls_after_reboot_local`). Run the same test there first; then fill memory on purpose and run it
+  again, to see whether running out of memory is the cause.
+- **`rt16` against `classic` per message on ES.** Unsettled, because the same source moved 20% between builds
+  of the benchmark. Build each engine on its own, and compare on the new processor too.
+- `rt32` through Aeron; add costs since the 128-byte id row; the Aeron p99.9 spike.
+
 ## Later experiments
 
 ### `rt32`: running totals in 32 bits (added 15 Dec 2026; built and first timed 16 Dec 2026)

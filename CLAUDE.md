@@ -98,8 +98,11 @@ has the best throughput there. **The same engine source moved by 20% between bui
   10M/s. Level at 1M/s single.
 - **Stalls**: 9 of the 60 runs at 10M/s (5 rt16, 4 classic) stalled for 0.2-0.5 ms, against none on
   9 Dec, and bursts of 1000 at 1M/s stalled in 11 of 20 against 3. Both engines, and
-  Aeron built by either GCC. Cause not found, so do
-  not trust the maximum, p99.9 or p99.99 at 10M/s, or anything above p50 in those 1M/s bursts.
+  Aeron built by either GCC. Do not
+  trust the maximum, p99.9 or p99.99 at 10M/s from 15 Dec, or anything above p50 in those 1M/s bursts.
+  **After a reboot on 16 Dec: 1 stalled run of 240 at 10M/s, against 21 of 264** for the same programs the
+  night before (`results/stalls_after_reboot_local`). So the machine's state, not the engine; running out of
+  memory is the suspect, not proved. Further work on this, and fine-tuning, waits for the perf box.
 
 Older results that still stand:
 - **Matches sweeping 8+ orders**: 487 ns against 1988 (6 Dec). Wide orders (above 65,535 lots):
