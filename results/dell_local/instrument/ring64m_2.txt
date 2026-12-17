@@ -1,0 +1,12 @@
+instrument_bench: matcher core 4, consumer core 8, block 32, ring 67108864 bytes, tsc 2.112 GHz
+reference pass over 6663861 requests (6163861 warm-up, 500000 timed) ...
+mlockall(MCL_FUTURE): ok (RLIMIT_MEMLOCK soft 25769803776)
+window 14:30:00..15:30:00 UTC: 500000 timed messages, 46479 fills, expected checksum 1bb9609f430f9486
+none_again          18.48 ns/msg | block ns: p50    586.6 p99    748.5 p99.9     827.5 max     9143.1 | checksum 1bb9609f430f9486 OK
+xtr_msg             23.70 ns/msg | block ns: p50    741.8 p99    998.0 p99.9    1161.8 max    10901.9 | calls 500000 logged 500000 DROPPED 0 | file records 500000 | checksum 1bb9609f430f9486 OK
+    XTR 3.1.0 XTR_TRY_LOG_TSC, posix file storage, our pump_io thread on ccore, sink capacity 67108864; file 58463766 bytes (2000 warm-up records)
+quill_msg           23.65 ns/msg | block ns: p50    722.4 p99    908.5 p99.9    1294.3 max   411977.5 | calls 500000 logged 500000 DROPPED 0 | file records 500000 | checksum 1bb9609f430f9486 OK
+    Quill v14.1.0 BoundedDropping, rdtsc clock, FileSink, backend spins on ccore; file 72519766 bytes (2000 warm-up records)
+none                18.11 ns/msg | block ns: p50    575.2 p99    737.6 p99.9     810.0 max     8908.8 | checksum 1bb9609f430f9486 OK
+ts_rdtsc_msg        28.25 ns/msg | block ns: p50    899.0 p99   1058.1 p99.9    1130.0 max    10311.0 | recorded 500000 | checksum 1bb9609f430f9486 OK
+ALL OK

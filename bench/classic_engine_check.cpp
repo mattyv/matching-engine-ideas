@@ -1541,6 +1541,51 @@ constexpr bool strided_view_ends_with_the_last_record() {
 static_assert(strided_view_ends_with_the_last_record());
 static_assert(std::random_access_iterator<lob::strided_requests::iterator>);
 
+// A view of one record, and of none. The stride is still a real one, so the
+// single record is not skipped (begin() != end()) and distances are 1 and 0.
+constexpr bool strided_view_of_one_record_and_of_none() {
+  std::array<std::byte, 32> buffer{};
+  const lob::strided_requests single(buffer.data(), 64, 1);
+  bool ok = single.size() == 1 && single.begin() != single.end() &&
+            single.end() - single.begin() == 1 &&
+            single.begin() - single.end() == -1 &&
+            single.begin() + 1 == single.end() &&
+            single.end() - 1 == single.begin() &&
+            std::ranges::distance(single) == 1;
+  const lob::strided_requests empty(buffer.data(), 64, 0);
+  ok = ok && empty.size() == 0 && empty.begin() == empty.end() &&
+       empty.end() - empty.begin() == 0 && std::ranges::distance(empty) == 0 &&
+       empty.empty();
+  const lob::strided_requests unset;
+  ok = ok && unset.size() == 0 && unset.begin() == unset.end() &&
+       unset.end() - unset.begin() == 0;
+  return ok;
+}
+static_assert(strided_view_of_one_record_and_of_none());
+
+// The one-record view read for real, from exactly 32 bytes.
+bool strided_view_reads_a_single_record() {
+  alignas(8) std::byte buffer[32] = {};
+  lob::request only_request = add_request(0, lob::side::sell, 100, 3, 1);
+  std::memcpy(buffer, &only_request, sizeof(lob::request));
+  const lob::strided_requests view(buffer, 64, 1);
+  u32 price_sum = 0;
+  std::size_t visited = 0;
+  for (const lob::request& request : view) {
+    price_sum += request.price;
+    ++visited;
+  }
+  const lob::strided_requests empty(buffer, 64, 0);
+  std::size_t visited_when_empty = 0;
+  for ([[maybe_unused]] const lob::request& request : empty)
+    ++visited_when_empty;
+  const bool ok = view.begin()->price == 100 && view.begin()[0].price == 100 &&
+                  (view.end() - 1)->price == 100 && price_sum == 100 &&
+                  visited == 1 && visited_when_empty == 0;
+  std::printf("%-26s %s\n", "strided view, 1 and 0", ok ? "OK" : "FAILED");
+  return ok;
+}
+
 // The same view read for real, from a buffer of exactly 96 bytes.
 bool strided_view_reads_a_buffer_that_ends_after_the_last_record() {
   alignas(8) std::byte buffer[96] = {};
@@ -1763,6 +1808,7 @@ int main(int argc, char** argv) {
   ok &= garbage_hints_stale<lob::rt32_engine<>>("rt32 garbage hints");
   ok &= high_water_bytes_exact();
   ok &= strided_view_reads_a_buffer_that_ends_after_the_last_record();
+  ok &= strided_view_reads_a_single_record();
   ok &= huge_page_resource_honours_alignment();
   ok &= callbacks_get_the_same_arguments_in_every_build<lob::classic_engine<>>("classic callback args");
   ok &= callbacks_get_the_same_arguments_in_every_build<lob::rt_engine<>>("rt16 callback args");
