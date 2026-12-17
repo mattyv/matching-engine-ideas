@@ -1,0 +1,26 @@
+replay /home/mvarendorff/data/replay/es_2026-11-24: 23187794 requests (6361 snapshot warm-up), 745791 aggressors
+window 04:00:00..05:00:00 UTC: requests 1463425..1660807 = 197382 timed, warm-up before it 1463425 requests
+speed 10, max_gap 1ms: venue span 3599.904 s -> wall-clock duration of the timed window 7.695 s
+tsc 2.112 GHz
+== noopblk
+  timed window: 197382 requests, 7.695 s of wall clock to go
+  noopblk | OK | n 197382 | loop 7.695 s | 0.03 M msg/s  (of the schedule; see late)
+  latency (completion - scheduled arrival), ns:
+    all      n    197382 | mean     43.3 p50     18.9 p90     24.6 p99      27.0 p99.9       29.8 p99.99     92073.6 max    388456.1
+    add      n     89319 | mean     34.8 p50     18.9 p90     24.6 p99      27.0 p99.9       28.4 p99.99     43835.2 max    265727.8
+    cancel   n     84649 | mean     59.1 p50     18.9 p90     24.6 p99      27.0 p99.9       28.4 p99.99    151951.8 max    388456.1
+    amend    n     20232 | mean     18.7 p50     18.5 p90     24.6 p99      27.0 p99.9       28.4 p99.99        42.6 max       157.2
+    match    n      3182 | mean     19.6 p50     18.9 p90     25.6 p99      36.9 p99.9       52.1 p99.99        66.8 max       230.1
+  matches by orders swept (venue's sweep size):
+    1        n      2354 | mean     19.4 p50     18.9 p90     25.6 p99      36.9 p99.9       52.1 p99.99        62.0 max        66.8
+    2-3      n       666 | mean     19.7 p50     18.9 p90     26.0 p99      35.5 p99.9       44.0 p99.99        44.0 max        56.3
+    4-7      n       127 | mean     21.6 p50     20.4 p90     26.5 p99      33.1 p99.9       34.6 p99.99        34.6 max       230.1
+    8-15     n        27 | mean     21.5 p50     19.4 p90     27.0 p99      34.1 p99.9       34.1 p99.99        34.1 max        40.2
+    16-31    n         8 | mean     20.5 p50     22.3 p90     25.1 p99      25.1 p99.9       25.1 p99.99        25.1 max        27.0
+  non-match messages arriving within 10 us of replay time after a sweep of 16+ orders:
+    others   n    194200 | mean     43.7 p50     18.9 p90     24.6 p99      27.0 p99.9       28.4 p99.99     92073.6 max    388456.1
+  non-match messages among the 64 messages after a sweep of 16+ orders:
+    behind64 n       494 | mean     18.1 p50     18.0 p90     22.3 p99      26.5 p99.9       27.0 p99.99        27.0 max        27.5
+    others64 n    193706 | mean     43.8 p50     18.9 p90     24.6 p99      27.0 p99.9       28.4 p99.99     92073.6 max    388456.1
+  late 1.14% | max backlog 16 messages
+ALL OK

@@ -1651,6 +1651,102 @@ void run_due_merge(Book& book, typename Book::handle h,
   EXPECT_FALSE(res.stale);
 }
 
+// Which neighbour a sparse node is tidied into.
+enum class merge_direction { into_node_before, into_node_after };
+
+// The size limit on a merge when the book has no wide nodes (rt32, and rt16
+// with allow_wide_orders = false): two nodes whose last totals add up to the
+// node's largest total (65,535, or 2^32-1) must fold, and one lot more must
+// not. Asked of the node before (the sparse node is the second of two) and of
+// the node after (the sparse node is the first of two). `other_total` is the
+// last total of the node that receives the orders, `moving_total` that of the
+// sparse node that folds away; the two are given separately because the limit
+// is written as a subtraction and the two sides of it are not alike.
+//
+// Example at 16 bits: nodes of 8 orders holding totals 5,535 (receiving) and
+// 60,000 (moving) add to 65,535: the moving node folds in and one node is
+// freed. With 60,001 the sum is 65,536 and both nodes stay.
+//
+// How the two nodes get there. Each starts with a full node (slots orders: the
+// first slots-1 of 1 lot, the last of the size that sets the total). Cancelling
+// slots/2 of the 1-lot orders leaves slots/2 orders and the total
+// (slots/2 - 1) + last size. The receiving node is cut first, while the other
+// node is still full, so its own tidy-up (due on the next cancel) is refused
+// before the sparse node is cut; then the sparse node's tidy-up is due on the
+// next no-change amend and is the only one that can run.
+//
+// `expect_merged` false means both nodes must stay, with the failure counted as
+// an overflow on the side asked.
+template <class Book>
+void expect_merge_total_limit(merge_direction direction,
+                              std::uint32_t other_total,
+                              std::uint32_t moving_total, bool expect_merged) {
+  constexpr std::uint32_t slots = Book::slots_per_node;
+  constexpr std::uint32_t half = slots / 2;
+  constexpr std::uint32_t price = 10;
+  SCOPED_TRACE(::testing::Message()
+               << (direction == merge_direction::into_node_before ? "into the node before"
+                                                                  : "into the node after")
+               << ", receiving total " << other_total << ", moving total "
+               << moving_total << (expect_merged ? ", must fold" : ", must not fold"));
+  ASSERT_GE(other_total, half);
+  ASSERT_GE(moving_total, half);
+  Book book(1);
+  const bool before = direction == merge_direction::into_node_before;
+  // The level's first node, then the second. The sparse node is the second
+  // when it folds into the node before, the first when it folds into the next.
+  const std::uint32_t first_total = before ? other_total : moving_total;
+  const std::uint32_t second_total = before ? moving_total : other_total;
+  auto first = fill_node(book, price, slots, first_total - (half - 1), 0);
+  auto second = fill_node(book, price, slots, second_total - (half - 1), 100);
+  auto& receiving = before ? first : second;
+  auto& moving = before ? second : first;
+  for (std::uint32_t order = 0; order < half; ++order) {
+    book.cancel(receiving[order]);
+  }
+  // This cancel runs the receiving node's own tidy-up (refused: its neighbour
+  // is full), before the sparse node is cut.
+  book.cancel(moving[0]);
+  for (std::uint32_t order = 1; order < half; ++order) {
+    book.cancel(moving[order]);
+  }
+  const auto stats_before = book.stats();
+  const std::size_t free_before = book.free_nodes();
+  run_due_merge(book, receiving[half], price, 1);
+  const auto stats_after = book.stats();
+  EXPECT_EQ(stats_after.merges_due - stats_before.merges_due, 1U);
+  if (expect_merged) {
+    EXPECT_EQ(book.free_nodes(), free_before + 1);
+    EXPECT_EQ(stats_after.failed - stats_before.failed, 0U);
+    EXPECT_EQ(stats_after.folded_before - stats_before.folded_before,
+              before ? 1U : 0U);
+    EXPECT_EQ(stats_after.folded_after - stats_before.folded_after,
+              before ? 0U : 1U);
+  } else {
+    EXPECT_EQ(book.free_nodes(), free_before);
+    EXPECT_EQ(stats_after.failed - stats_before.failed, 1U);
+    EXPECT_EQ(stats_after.folded_before - stats_before.folded_before, 0U);
+    EXPECT_EQ(stats_after.folded_after - stats_before.folded_after, 0U);
+    const auto overflow_before =
+        stats_after.failed_before.overflow - stats_before.failed_before.overflow;
+    const auto overflow_after =
+        stats_after.failed_after.overflow - stats_before.failed_after.overflow;
+    EXPECT_EQ(overflow_before, before ? 1U : 0U);
+    EXPECT_EQ(overflow_after, before ? 0U : 1U);
+  }
+  // Every order is where the engine says it is, with the size it was given:
+  // the level holds exactly the two totals, and each order cancels.
+  EXPECT_EQ(book.level_total(0, Book::side::sell, price),
+            static_cast<std::uint64_t>(other_total) + moving_total);
+  for (std::uint32_t order = half; order < slots; ++order) {
+    EXPECT_TRUE(book.cancel(receiving[order])) << "receiving order " << order;
+  }
+  for (std::uint32_t order = half; order < slots; ++order) {
+    EXPECT_TRUE(book.cancel(moving[order])) << "moving order " << order;
+  }
+  EXPECT_EQ(book.resting_lots(), std::uint64_t{0});
+}
+
 // 1-bit generations: each ticket serves one order and is then retired.
 struct cfg_one_bit_gen : lob::rt16_default_policy {
   static constexpr std::size_t node_capacity = 16;

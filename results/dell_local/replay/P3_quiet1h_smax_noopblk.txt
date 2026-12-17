@@ -1,0 +1,26 @@
+replay /home/mvarendorff/data/replay/es_2026-11-24: 23187794 requests (6361 snapshot warm-up), 745791 aggressors
+window 04:00:00..05:00:00 UTC: requests 1463425..1660807 = 197382 timed, warm-up before it 1463425 requests
+speed max, max_gap off: venue span 3599.904 s -> wall-clock duration of the timed window 0.000 s (back to back: as fast as it runs)
+tsc 2.112 GHz
+== noopblk
+  timed window: 197382 requests, 0.000 s of wall clock to go
+  noopblk | OK | n 197382 | loop 0.001 s | 189.30 M msg/s
+  service time per message, ns:
+    all      n    197382 | mean      5.3 p50      4.7 p90      5.7 p99       9.9 p99.9       99.4 p99.99       170.9 max       292.1
+    add      n     89319 | mean      5.3 p50      4.7 p90      5.7 p99       9.9 p99.9      101.3 p99.99       174.2 max       292.1
+    cancel   n     84649 | mean      5.3 p50      4.7 p90      5.7 p99       9.9 p99.9       99.4 p99.99       171.9 max       248.1
+    amend    n     20232 | mean      5.2 p50      4.7 p90      5.7 p99       9.9 p99.9       83.3 p99.99       135.9 max       162.4
+    match    n      3182 | mean      5.3 p50      4.7 p90      5.7 p99      10.4 p99.9       96.6 p99.99       122.2 max       139.7
+  matches by orders swept (venue's sweep size):
+    1        n      2354 | mean      5.3 p50      4.7 p90      5.7 p99       9.9 p99.9      100.4 p99.99       122.2 max       139.7
+    2-3      n       666 | mean      5.1 p50      4.7 p90      5.7 p99       9.5 p99.9       10.4 p99.99        10.4 max        10.9
+    4-7      n       127 | mean      5.1 p50      4.7 p90      5.7 p99       6.2 p99.9        9.9 p99.99         9.9 max        10.4
+    8-15     n        27 | mean      5.3 p50      4.7 p90      5.7 p99       5.7 p99.9        5.7 p99.99         5.7 max        10.4
+    16-31    n         8 | mean      5.9 p50      5.2 p90      5.7 p99       5.7 p99.9        5.7 p99.99         5.7 max        10.9
+  non-match messages behind a sweep of 16+ orders, by time: n/a at speed=max
+    others   n    194200 | mean      5.3 p50      4.7 p90      5.7 p99       9.9 p99.9       99.4 p99.99       170.9 max       292.1
+  non-match messages among the 64 messages after a sweep of 16+ orders:
+    behind64 n       494 | mean      5.3 p50      4.7 p90      5.7 p99       9.9 p99.9       22.3 p99.99        22.3 max       115.5
+    others64 n    193706 | mean      5.3 p50      4.7 p90      5.7 p99       9.9 p99.9       99.4 p99.99       170.9 max       292.1
+  late 100.00% | max backlog 197382 messages
+ALL OK

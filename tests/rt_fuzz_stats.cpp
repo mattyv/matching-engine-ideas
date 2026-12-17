@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Matt Varendorff. All rights reserved.
 //
-// tests/rt_fuzz_stats.cpp - directed tests of the counters and of the census, with exact expected values.
+// tests/rt_fuzz_stats.cpp - directed tests of the counters and of the census, with exact expected values, and of the
+// two row checks the engine's debug build runs on a node (they need hand-built nodes, which no engine call makes).
 // Part of the rt engine fuzz test; shared models and helpers are in
 // rt_fuzz_common.hpp (which also refuses to build with NDEBUG).
 #include "rt_fuzz_common.hpp"
@@ -825,6 +826,124 @@ TEST(RTEngineFuzz, BestPriceSearchThroughThreeLayers) {
   }
   EXPECT_EQ(prices, (std::vector<std::uint32_t>{3000, 4500}));
   EXPECT_EQ(book.resting_lots(), std::uint64_t{0});
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// The node's two row checks, used only by the engine's debug-build invariants.
+// A correct engine never builds a node that fails them, so no engine test can
+// tell a weakened check from the real one; these tests hand them nodes built by
+// hand, at both widths. Each bad row is wrong in exactly one way.
+
+namespace {
+
+// A node of `count` orders with the given running totals and tags, and the
+// free tags a correct node would have.
+template <class Total>
+lob::detail::rt_node<Total> hand_built_node(
+    std::initializer_list<std::uint32_t> totals,
+    std::initializer_list<std::uint32_t> tags) {
+  using node_type = lob::detail::rt_node<Total>;
+  node_type node{};
+  node.count = static_cast<std::uint8_t>(totals.size());
+  std::uint32_t slot = 0;
+  for (const std::uint32_t total : totals) {
+    node.totals[slot++] = static_cast<Total>(total);
+  }
+  slot = 0;
+  std::uint32_t in_use = 0;
+  for (const std::uint32_t tag : tags) {
+    node.tags[slot++] = static_cast<std::uint8_t>(tag);
+    in_use |= std::uint32_t{1} << tag;
+  }
+  const std::uint32_t all_tags = (std::uint32_t{1} << node_type::slots) - 1U;
+  node.free_tags = static_cast<typename node_type::free_tags_type>(all_tags & ~in_use);
+  return node;
+}
+
+// Running totals must rise with every slot, starting above 0. Sizes 5, 3, 10
+// give 5, 8, 18. Wrong rows: a first total of 0 (an order of 0 lots), a
+// repeated total (5, 5, 18), a total that falls (5, 3, 18), and the same
+// mistake in the last slot only, which a check of the first slot alone misses.
+template <class Total>
+void check_totals_must_strictly_increase() {
+  EXPECT_TRUE(hand_built_node<Total>({5, 8, 18}, {2, 7, 5}).totals_strictly_increase());
+  EXPECT_TRUE(hand_built_node<Total>({1}, {0}).totals_strictly_increase());
+  EXPECT_FALSE(hand_built_node<Total>({0}, {0}).totals_strictly_increase())
+      << "an order of 0 lots";
+  EXPECT_FALSE(hand_built_node<Total>({0, 8, 18}, {2, 7, 5}).totals_strictly_increase())
+      << "the first total must be above 0";
+  EXPECT_FALSE(hand_built_node<Total>({5, 5, 18}, {2, 7, 5}).totals_strictly_increase())
+      << "a repeated total";
+  EXPECT_FALSE(hand_built_node<Total>({5, 3, 18}, {2, 7, 5}).totals_strictly_increase())
+      << "a total that falls";
+  EXPECT_FALSE(hand_built_node<Total>({5, 8, 18, 18}, {2, 7, 5, 1}).totals_strictly_increase())
+      << "a repeat in the last slot only";
+  EXPECT_FALSE(hand_built_node<Total>({5, 8, 18, 9}, {2, 7, 5, 1}).totals_strictly_increase())
+      << "a fall in the last slot only";
+  // Slots at and beyond count are not read, whatever they hold.
+  auto node = hand_built_node<Total>({5, 8}, {2, 7});
+  node.totals[2] = 1;
+  EXPECT_TRUE(node.totals_strictly_increase());
+}
+
+// The tags of the first `count` slots must be distinct, below the slot count,
+// and free_tags must be exactly the tags no slot holds. Tags 2, 7, 5 leave
+// every other bit free.
+template <class Total>
+void check_tags_must_match_free_tags() {
+  using node_type = lob::detail::rt_node<Total>;
+  constexpr std::uint32_t slots = node_type::slots;
+  EXPECT_TRUE(hand_built_node<Total>({5, 8, 18}, {2, 7, 5}).tags_match_free_tags());
+  EXPECT_TRUE(hand_built_node<Total>({1}, {0}).tags_match_free_tags());
+  {
+    auto node = hand_built_node<Total>({5, 8, 18}, {2, 7, 2});
+    EXPECT_FALSE(node.tags_match_free_tags()) << "one tag held twice";
+  }
+  {
+    auto node = hand_built_node<Total>({5, 8, 18}, {2, 7, 5});
+    node.free_tags = static_cast<typename node_type::free_tags_type>(
+        node.free_tags | (1U << 7));
+    EXPECT_FALSE(node.tags_match_free_tags()) << "a tag in use is also free";
+  }
+  {
+    auto node = hand_built_node<Total>({5, 8, 18}, {2, 7, 5});
+    node.free_tags = static_cast<typename node_type::free_tags_type>(
+        node.free_tags & ~(1U << 0));
+    EXPECT_FALSE(node.tags_match_free_tags()) << "an unused tag is not free";
+  }
+  {
+    // A tag equal to the slot count is out of range, even though its bit
+    // does not disturb the free tags of the others. In the last slot only.
+    auto node = hand_built_node<Total>({5, 8, 18}, {2, 7, 5});
+    node.tags[2] = static_cast<std::uint8_t>(slots);
+    node.free_tags = static_cast<typename node_type::free_tags_type>(
+        ((1U << slots) - 1U) & ~((1U << 2) | (1U << 7)));
+    EXPECT_FALSE(node.tags_match_free_tags()) << "a tag past the last slot";
+  }
+  {
+    // The same duplicate in the last slot only.
+    auto node = hand_built_node<Total>({5, 8, 18}, {2, 7, 5});
+    node.tags[2] = 7;
+    node.free_tags = static_cast<typename node_type::free_tags_type>(
+        ((1U << slots) - 1U) & ~((1U << 2) | (1U << 7)));
+    EXPECT_FALSE(node.tags_match_free_tags()) << "a duplicate in the last slot";
+  }
+  // Slots at and beyond count are not read.
+  auto node = hand_built_node<Total>({5, 8}, {2, 7});
+  node.tags[2] = 2;
+  EXPECT_TRUE(node.tags_match_free_tags());
+}
+
+TEST(RTNodeRowChecks, TotalsMustStrictlyIncrease) {
+  check_totals_must_strictly_increase<std::uint16_t>();
+  check_totals_must_strictly_increase<std::uint32_t>();
+}
+
+TEST(RTNodeRowChecks, TagsMustMatchFreeTags) {
+  check_tags_must_match_free_tags<std::uint16_t>();
+  check_tags_must_match_free_tags<std::uint32_t>();
 }
 
 }  // namespace

@@ -188,4 +188,26 @@ TEST(RTEngineNoWide, NodeAndIdRowSizesFollowTheWidthNotTheSetting) {
   EXPECT_EQ(book.high_water_bytes() - before, std::size_t{64 + 128});
 }
 
+// The merge's size limit when the book has no wide nodes: two nodes of 8
+// orders whose last totals add to exactly 65,535 fold into one; at 65,536
+// they stay apart. Both directions, with the moving node larger and smaller
+// than the node it joins (the limit is a subtraction, so the two sides are not
+// alike). The 16-bit book with wide nodes has the same cases in
+// MergeBoundaries; this is the no-wide book's own limit expression.
+TEST(RTEngineNoWide, MergeFoldsAtExactlyTheLargestTotalAndNotOneMore) {
+  using engine_t = lob::rt_engine<cfg_no_wide_merge_delay1>;
+  for (const auto direction : {merge_direction::into_node_before,
+                               merge_direction::into_node_after}) {
+    for (const std::uint32_t moving_total : {60000U, 5535U, 32768U}) {
+      const std::uint32_t other_total = 65535U - moving_total;
+      expect_merge_total_limit<engine_t>(direction, other_total, moving_total,
+                                         true);
+      expect_merge_total_limit<engine_t>(direction, other_total + 1,
+                                         moving_total, false);
+      expect_merge_total_limit<engine_t>(direction, other_total,
+                                         moving_total + 1, false);
+    }
+  }
+}
+
 }  // namespace

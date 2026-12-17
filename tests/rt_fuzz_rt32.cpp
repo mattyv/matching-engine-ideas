@@ -595,4 +595,140 @@ TEST(RTEngineRt32, PolicyLimitsFollowTheWidth) {
   EXPECT_EQ(lob::detail::rt_slots_per_node<std::uint32_t>, 8U);
 }
 
+// The merge's size limit at 32 bits (no wide nodes): two nodes whose last
+// totals add to 0xFFFFFFFF, the largest a node's total can be, fold into one.
+//
+// Only the "folds" side can be built through the public interface. A level's
+// total is a u32 (a precondition of every add), and the two nodes' last totals
+// are part of it, so they can never add to more than 0xFFFFFFFF; there is no
+// "one lot more" to try. The refusal for overflow exists to keep the engine
+// safe if that precondition were broken, and the 16-bit no-wide book (in
+// rt_fuzz_nowide.cpp) is where it is exercised. Both directions are tested,
+// with the moving node larger and smaller than the node it joins: the limit is
+// written as a subtraction, and a plus in its place wraps and refuses a fold
+// that fits.
+//
+// Reaching exactly the limit is awkward, because the 1-lot orders cancelled to
+// make a node sparse count toward the level's total while they live, so a
+// level cannot be built at the limit and then cut down. The last big order is
+// therefore added after the cuts, to the tail node, which is the node that
+// ends up moving (fold into the node before) or receiving (fold into the node
+// after). The sparse node's tidy-up must wait for that add, which takes a
+// merge_delay of 2: the tidy-up comes due two cancels after the cancel that
+// asked for it, and adds do not count.
+struct cfg32_merge_delay2 : lob::rt32_default_policy {
+  static constexpr std::uint32_t merge_delay = 2;
+  static constexpr std::size_t node_capacity = 16;
+  static constexpr std::size_t max_live_orders = 64;
+  static constexpr bool collect_stats = true;
+};
+
+void expect_rt32_fold_at_largest_total(merge_direction direction,
+                                       std::uint32_t other_total,
+                                       std::uint32_t moving_total) {
+  using engine_t = lob::rt_engine<cfg32_merge_delay2>;
+  using handle_t = engine_t::handle;
+  constexpr std::uint32_t largest = 0xFFFFFFFFU;
+  constexpr std::uint32_t price = 3;
+  const bool before = direction == merge_direction::into_node_before;
+  SCOPED_TRACE(::testing::Message()
+               << (before ? "into the node before" : "into the node after")
+               << ", receiving total " << other_total << ", moving total "
+               << moving_total);
+  ASSERT_EQ(std::uint64_t{other_total} + moving_total, std::uint64_t{largest});
+  engine_t book(1);
+  std::uint32_t next_order = 0;
+  const auto add = [&](std::uint32_t qty) {
+    const auto result =
+        book.add(0, engine_t::side::sell, price, qty, next_order++, k_ignore_fills);
+    EXPECT_FALSE(result.rejected);
+    return result.resting;
+  };
+  const auto cancel = [&](handle_t handle) { EXPECT_TRUE(book.cancel(handle)); };
+  std::vector<handle_t> first_ones;   // 1-lot orders of the level's first node
+  std::vector<handle_t> second_ones;  // 1-lot orders of the second node
+  handle_t first_big{};
+  handle_t second_big{};
+  std::uint32_t final_cancel_order = 0;
+  if (before) {
+    // Fold into the node before. Node A (first, receives) has 7 ones and a big
+    // order (the total is 2 + big once three ones are gone); node B (second,
+    // moves) has 6 ones, and its big order comes last. The cancels, counted
+    // from 0 (each reads the tidy-up due two cancels after the one that asked):
+    //   0-3  A's ones: A has 4 left, asks (due at cancel 5).
+    //   4    A's fifth one: A has 3.
+    //   5    B's first one: the tidy-up for A runs and is refused (3 + 6 > 8).
+    //   6    B's second one: B has 4, asks (due at cancel 8).
+    //   7    B's third one: B has 3. Then B's big order is added: B has 4.
+    //   8    the tidy-up for B runs first: A 3 + B 4 fit, totals add to the
+    //        largest: it folds into the node before. (Then this cancel runs.)
+    ASSERT_GE(moving_total, 11U);  // the level never passes the largest while built
+    ASSERT_GE(other_total, 3U);
+    for (std::uint32_t order = 0; order < 7; ++order) first_ones.push_back(add(1));
+    first_big = add(other_total - 2);
+    for (std::uint32_t order = 0; order < 6; ++order) second_ones.push_back(add(1));
+    for (std::uint32_t order = 0; order < 5; ++order) cancel(first_ones[order]);
+    for (std::uint32_t order = 0; order < 3; ++order) cancel(second_ones[order]);
+    second_big = add(moving_total - 3);
+    final_cancel_order = 5;
+  } else {
+    // Fold into the node after. Node B (first, moves) has 7 ones and a big
+    // order; node C (second, receives) has 4 ones and gets its big order last.
+    //   0-3  B's ones: B has 4 left, asks (due at cancel 5).
+    //   4    C's first one: C has 3. Then C's big order is added: C has 4.
+    //   5    the tidy-up for B runs first: no node before; C 4 + B 4 fit,
+    //        totals add to the largest: it folds into the node after.
+    ASSERT_GE(other_total, 8U);  // the level never passes the largest while built
+    ASSERT_GE(moving_total, 4U);
+    for (std::uint32_t order = 0; order < 7; ++order) first_ones.push_back(add(1));
+    first_big = add(moving_total - 3);
+    for (std::uint32_t order = 0; order < 4; ++order) second_ones.push_back(add(1));
+    for (std::uint32_t order = 0; order < 4; ++order) cancel(first_ones[order]);
+    cancel(second_ones[0]);
+    second_big = add(other_total - 3);
+    final_cancel_order = 1;
+  }
+  EXPECT_EQ(book.level_total(0, engine_t::side::sell, price), std::uint64_t{largest});
+  const auto stats_before = book.stats();
+  const std::size_t free_before = book.free_nodes();
+  // The cancel that runs the tidy-up. Before it, the receiving node's own
+  // tidy-up (fold into the node before) or nothing (fold into the node after)
+  // has already come and gone, so this one is B's.
+  cancel(before ? first_ones[final_cancel_order] : second_ones[final_cancel_order]);
+  const auto stats_after = book.stats();
+  EXPECT_EQ(stats_after.merges_due - stats_before.merges_due, 1U);
+  EXPECT_EQ(stats_after.failed - stats_before.failed, 0U);
+  EXPECT_EQ(stats_after.folded_before - stats_before.folded_before, before ? 1U : 0U);
+  EXPECT_EQ(stats_after.folded_after - stats_before.folded_after, before ? 0U : 1U);
+  EXPECT_EQ(book.free_nodes(), free_before + 1);
+  EXPECT_EQ(book.level_total(0, engine_t::side::sell, price),
+            std::uint64_t{largest} - 1);
+  // Every order is still found where the engine says: all cancel, none twice.
+  if (before) {
+    for (std::uint32_t order = 6; order < 7; ++order) cancel(first_ones[order]);
+    for (std::uint32_t order = 3; order < 6; ++order) cancel(second_ones[order]);
+  } else {
+    for (std::uint32_t order = 4; order < 7; ++order) cancel(first_ones[order]);
+    for (std::uint32_t order = 2; order < 4; ++order) cancel(second_ones[order]);
+  }
+  cancel(first_big);
+  cancel(second_big);
+  EXPECT_EQ(book.resting_lots(), std::uint64_t{0});
+  EXPECT_EQ(book.census().live_nodes, 0U);
+}
+
+TEST(RTEngineRt32, MergeFoldsAtExactlyTheLargestTotal) {
+  constexpr std::uint32_t largest = 0xFFFFFFFFU;
+  for (const std::uint32_t moving_total :
+       {11U, largest - 3U, 0x80000000U, 0x7FFFFFFFU}) {
+    expect_rt32_fold_at_largest_total(merge_direction::into_node_before,
+                                      largest - moving_total, moving_total);
+  }
+  for (const std::uint32_t moving_total :
+       {4U, largest - 8U, 0x80000000U, 0x7FFFFFFFU}) {
+    expect_rt32_fold_at_largest_total(merge_direction::into_node_after,
+                                      largest - moving_total, moving_total);
+  }
+}
+
 }  // namespace

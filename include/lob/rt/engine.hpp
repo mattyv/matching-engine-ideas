@@ -525,8 +525,15 @@ class rt_engine {
     // Tidy up first: it can move orders, so look this one up only afterwards.
     merge_waiting_node();
     const u32 ticket = ticket_table_type::ticket_of(order_handle);
+    // Where the named order sits, read from the ticket table on its own (for
+    // rule 16, below), not from what the removal below was told.
+    LOB_CAPTURE(named_location, tickets_.location(ticket));
     const auto [node_idx, tag] = resolve(ticket);
+    LOB_INVARIANT(id_row(node_idx)[tag].ticket == ticket &&
+                  "the id row at the named order's location holds the named "
+                  "ticket");
     cancel_located(node_idx, tag);
+    LOB_CONTRACT_CALL(contract_check_cancelled(named_location));
     tickets_.release(ticket);
     return true;
   }
@@ -669,7 +676,15 @@ class rt_engine {
       }
     }
     const owner_id owner = id_row(node_idx)[tag].owner;
+    // Rule 16 for the take-out of a re-adding amend, as for a cancel.
+    LOB_CAPTURE(named_location, tickets_.location(
+                                    ticket_table_type::ticket_of(order_handle)));
+    LOB_INVARIANT(id_row(node_idx)[tag].ticket ==
+                      ticket_table_type::ticket_of(order_handle) &&
+                  "the id row at the named order's location holds the named "
+                  "ticket");
     cancel_located(node_idx, tag);
+    LOB_CONTRACT_CALL(contract_check_cancelled(named_location));
     if constexpr (collect_stats) {
       const result readded = add_impl(instrument, book_side, new_price, new_qty,
                                       owner, fill, time_in_force::rest,
@@ -820,7 +835,16 @@ class rt_engine {
       // lookahead_node requests ago, so it has arrived. A level with no
       // orders has no last node; node 0 stands in.
       const u32 tail = levels_[level_ahead(req)].tail;
-      const u32 tail_node = tail != nil ? tail : 0U;
+      // Written as arithmetic, which leaves the compiler nothing to turn
+      // into a jump: nil is all ones, so adding 1 to it wraps to 0, and any
+      // other value gets 0 added. As "tail != nil ? tail : 0U" GCC 16.2
+      // emitted a jump in some builds (-O3, or -O2 with -flto) and a
+      // conditional move in others. The jump waits on the level entry asked
+      // for only a few requests ago, and whether a level is empty is close
+      // to random, so it was mispredicted about once every two requests:
+      // 4 ns per message on the ES replay.
+      static_assert(nil == std::numeric_limits<u32>::max());
+      const u32 tail_node = tail + static_cast<u32>(tail == nil);
       _mm_prefetch(reinterpret_cast<const char*>(
                        reinterpret_cast<std::uintptr_t>(nodes_.data()) +
                        (static_cast<std::size_t>(tail_node) *
@@ -1421,6 +1445,11 @@ class rt_engine {
       // Placing an order, or putting an amended one back, takes a new place in
       // the queue (an order that a fold merely moves does not come here). The
       // number must exist before the node is checked: it checks queue order.
+      // Debug builds only: write the ticket's location now, before the node is
+      // checked, because the check reads it back (rule 15). make_handle()
+      // below writes the same value again; the release code stays as it was.
+      LOB_CONTRACT_CALL(
+          tickets_.set_location(ticket, pack_location(node_idx, tag)));
       LOB_CONTRACT_CALL(tickets_.record_placed(
           ticket, layout::ladder_of(level_index), owner, qty));
       LOB_CONTRACT_CALL(contract_check_node(node_idx));
@@ -1458,6 +1487,8 @@ class rt_engine {
     level.cache = is_wide(node)
                       ? cache_type{0}
                       : pack_tail_cache(qty, all_tags_free_except_0);
+    LOB_CONTRACT_CALL(
+        tickets_.set_location(ticket, pack_location(new_node_idx, 0)));
     LOB_CONTRACT_CALL(tickets_.record_placed(
         ticket, layout::ladder_of(level_index), owner, qty));
     LOB_CONTRACT_CALL(contract_check_node(new_node_idx));
@@ -2050,6 +2081,12 @@ class rt_engine {
   //    the total half is 0 when the node was added last, and the low 16 bits
   //    of its size when it became last by the node AFTER it leaving; that
   //    copy can go stale when the wide order is later part filled or reduced.
+  //  - Rule 15, the back-pointers: every slot's ticket is live and its
+  //    location entry names this node and that slot's tag. The ticket
+  //    locations must be written before the node is checked (rest_order and
+  //    both merge folds do).
+  //  Rule 16 is not a node check: cancel_unchecked() runs
+  //  contract_check_cancelled() right after the removal (see there).
   // Example, a node of orders 5, 3, 10 with tags 2, 7, 5 as the last node of
   // its level: totals 5, 8, 18 increase; free tags are all but 2, 5, 7; and
   // the level's cache says last total 18 and those free tags.
@@ -2096,9 +2133,58 @@ class rt_engine {
         (node.next == nil || contract_arrival_at(node.next, 0) > previous_arrival);
     LOB_INVARIANT(queue_in_order &&
                   "oldest first: orders sit in a level in the order they arrived");
+    // Rule 15, the back-pointers: every slot holds a ticket that is live and
+    // whose own location entry names this node and this slot's tag.
+    // Example: slot 2 of node 9 has tag 5 and holds ticket 41. Ticket 41 must
+    // be live, and its location must say (node 9, tag 5). A ticket that was
+    // freed, or that says (node 9, tag 6), means the node and the ticket
+    // table disagree about who sits there.
+    bool slots_backed = true;
+    for (u32 slot = 0; slot < node.count; ++slot) {
+      slots_backed = slots_backed && contract_slot_is_backed(node_idx, slot);
+    }
+    LOB_INVARIANT(slots_backed &&
+                  "every slot holds a live ticket whose location points back "
+                  "to that node and tag");
     LOB_INVARIANT((level.tail != node_idx || cache_agrees) &&
                   "the level's tail cache equals its last node's last total "
                   "and free tags");
+  }
+  // Rule 15 for one slot: its ticket was issued, is live, and its location is
+  // (node, tag). (The issued test comes first: a corrupt id row could name a
+  // ticket past the table, and its location must not be read.)
+  [[nodiscard]] bool contract_slot_is_backed(u32 node_idx,
+                                             u32 slot) const noexcept {
+    const u32 tag = nodes_[node_idx].tags[slot];
+    const u32 ticket =
+        id_rows_[(static_cast<std::size_t>(node_idx) * slots_per_node) + tag]
+            .ticket;
+    return static_cast<std::size_t>(ticket) < tickets_.issued() &&
+           !tickets_.is_free(ticket) &&
+           tickets_.location(ticket) == pack_location(node_idx, tag);
+  }
+  // Rule 16, right after a cancel has taken an order out of its node and
+  // before its ticket is released. `named_location` is where the ticket table
+  // said the named order sat before the removal. If that node still exists,
+  // the named order's tag must now be free and in no slot: the order that left
+  // is the one that was named. Example: A (tag 3) and B (tag 4), both 2 lots,
+  // sit side by side; cancelling A must leave tag 3 free and tag 4 in use.
+  // Taking B's lots out instead leaves everything else, even the lot counts,
+  // looking right, but tag 3 is still in use. A node of count 0 was freed
+  // because the named order was its only one, so nothing is left to confuse.
+  void contract_check_cancelled(u32 named_location) const noexcept {
+    const node_type& node = nodes_[unpack_node(named_location)];
+    if (node.count == 0) {
+      return;
+    }
+    const u32 tag = unpack_tag(named_location);
+    bool tag_gone = ((static_cast<u32>(node.free_tags) >> tag) & 1U) != 0;
+    for (u32 slot = 0; slot < node.count; ++slot) {
+      tag_gone = tag_gone && node.tags[slot] != tag;
+    }
+    LOB_INVARIANT(tag_gone &&
+                  "a cancel removes the order it was asked to: its tag is "
+                  "free and in no slot");
   }
   // The arrival number of the order in a slot of a node.
   [[nodiscard]] u64 contract_arrival_at(u32 node_idx, u32 slot) const noexcept {

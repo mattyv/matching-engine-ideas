@@ -118,6 +118,11 @@
 #else
 #define LOB_RT_HAVE_AVX512 0
 #endif
+#ifdef LOB_RT16_FORCE_AVX2
+// The macro was renamed when the node became one engine for both widths; the old
+// spelling would be ignored without a word and the build would use AVX-512.
+#error "LOB_RT16_FORCE_AVX2 was renamed LOB_RT_FORCE_AVX2"
+#endif
 #if LOB_RT_HAVE_AVX512 && !defined(LOB_RT_FORCE_AVX2)
 #define LOB_RT_AVX512 1
 #else

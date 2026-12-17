@@ -20,14 +20,18 @@
 #      noop, seed = pass number 1..5, same placement as results/aeron_local.
 #      Files C_pP.csv (+ .hist.csv).
 #   D  one UNTIMED run with the rt16 engine's counters on (stats=1), seed 0, on
-#      the compact cores. Files D_stats_*; never read as latency.
+#      the spare cores (the compact cores on the laptop). Files D_stats_*; never read as latency.
 #
-# Isolation: A and B isolate CPUs 2,14 and run on CPU 2; C isolates 1-3,13-15
+# Machine: scripts/machine.sh picks the laptop or the performance box (MACHINE=laptop
+# or MACHINE=box overrides) and holds every core number and power or isolation step.
+# On the laptop A and B isolate CPUs 2,14 and run on CPU 2; C isolates 1-3,13-15
 # (matcher 2, producer 3, media driver on compact CPU 5). Whatever happens, the
-# trap gives the CPUs back and restores the power profile.
+# trap gives the CPUs back and restores the power profile. On the box nothing is
+# isolated (no password-free sudo): the matcher runs on CPU 4, and the script
+# refuses to run unless CPUs 4-6 are still the tickless ones.
 #
-# The binaries must already be built (taskset -c 4-11,16-23 make lob_bench e2e;
-# the compilers are named in toolchain.mk). They are copied into OUT_DIR/bin first, so a rebuild during
+# The binaries must already be built (taskset -c SPARE_CORES make lob_bench e2e,
+# the spare cores of machine.sh; the compilers are named in toolchain.mk). They are copied into OUT_DIR/bin first, so a rebuild during
 # the run cannot change what is measured, and their checksums go in run.log.
 #
 # BENCH_EXTRA="per=200 timed=50000" is appended to every harness command line:
@@ -38,17 +42,16 @@ OUT_DIR=${1:?usage: latency_runset.sh OUT_DIR}
 SETS=${SETS:-A,B,C,D}
 DRY_RUN=${DRY_RUN:-0}
 BENCH_EXTRA=${BENCH_EXTRA:-}
-REPO=/home/matt/Code/matching-engine-ideas
-COMPACT_CORES=4-11,16-23
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 BOOKS=500
 AMEND=0.2
 PASSES=5
 
 cd "$REPO" || exit 1
+. scripts/machine.sh || exit 1  # the cores, isolation and power steps of this machine
 # The compilers (toolchain.mk). E2E_CXX=g++-16 selects the end-to-end build made by that
 # compiler; its media driver is in the Aeron build of the same compilers.
 . scripts/toolchain.sh || exit 1
-. scripts/power_state.sh  # power_state: profile, mains, boost and clock, logged around each timed run
 REAL_BIN_LOB=build/lob_bench
 REAL_BIN_E2E=$E2E_BIN
 REAL_BIN_DRIVER=$AERON_PREFIX/bin/aeronmd
@@ -99,15 +102,11 @@ log_line() {
   fi
 }
 
-# The power state around every timed run (scripts/power_state.sh): the line goes in
-# run.log, before the run starts and after it ends, never during it. Usage:
-# log_power LABEL CPU (the CPU the timed code runs on).
+# The machine's state around every timed run (machine_log_state in scripts/machine.sh): the
+# line goes in run.log, before the run starts and after it ends, never during it.
+# Usage: log_power LABEL (the timed code runs on the machine's timing core).
 log_power() {
-  if [ "$DRY_RUN" = 1 ]; then
-    echo "DRY: power_state $1 $2 >> run.log"
-  else
-    power_state "$1" "$2" >> "$OUT_DIR/run.log"
-  fi
+  machine_log_state "$1"
 }
 
 # Variant orders, one per pass: each variant leads once or twice, none always
@@ -124,50 +123,10 @@ order_for() {  # order_for PASS_INDEX FLOOR_NAME
   echo "${VARIANT_ORDERS[$1]//FLOOR/$2}"
 }
 
-# Counts user threads still allowed on the given CPUs after an isolate. A
-# handful is fine (threads created after the isolate); a crowd is not. The
-# result is logged. About 130 kernel workqueue threads always remain.
-check_isolation() {
-  local cpu_list=$1
-  if [ "$DRY_RUN" = 1 ]; then
-    echo "DRY: isolation check for CPUs $cpu_list"
-    return
-  fi
-  local result
-  result=$(python3 -c "
-import glob, sys
-def parse_cpus(text):
-    cpus = set()
-    for part in text.split(','):
-        first, _, last = part.partition('-')
-        cpus.update(range(int(first), int(last or first) + 1))
-    return cpus
-isolated = parse_cpus(sys.argv[1])
-user_threads = kernel_threads = 0
-names = set()
-for status_path in glob.glob('/proc/[0-9]*/task/[0-9]*/status'):
-    try:
-        fields = dict(line.split(':', 1) for line in open(status_path) if ':' in line)
-        allowed = parse_cpus(fields['Cpus_allowed_list'].strip())
-        is_kernel = open('/proc/' + status_path.split('/')[2] + '/cmdline', 'rb').read() == b''
-    except Exception:
-        continue
-    if allowed & isolated and not allowed <= isolated:
-        if is_kernel:
-            kernel_threads += 1
-        else:
-            user_threads += 1
-            names.add(fields['Name'].strip())
-print('isolation check', sys.argv[1], ': user threads still allowed:', user_threads,
-      sorted(names)[:8], ' (kernel threads:', kernel_threads, ')')
-" "$cpu_list")
-  log_line "$result"
-}
-
 # ------------------------------------------------------------ preflight
 for binary in "$REAL_BIN_LOB" "$REAL_BIN_E2E" "$REAL_BIN_DRIVER"; do
   if [ ! -x "$binary" ]; then
-    echo "missing $binary: build first (taskset -c $COMPACT_CORES make lob_bench e2e)" >&2
+    echo "missing $binary: build first (taskset -c $SPARE_CORES make lob_bench e2e)" >&2
     exit 1
   fi
 done
@@ -194,8 +153,7 @@ fi
 # ------------------------------------------------------------ always restore
 DRIVER_PID=""
 AERON_DIR_NOW=""
-POWERSWITCH_TURNED_ON=0
-PROFILE_BEFORE=$(cat /sys/firmware/acpi/platform_profile)
+machine_remember_state
 restore_machine() {
   # The media driver and its /dev/shm directory first, whatever interrupted us.
   if [ "$DRY_RUN" != 1 ]; then
@@ -207,19 +165,7 @@ restore_machine() {
       rm -rf "$AERON_DIR_NOW"
     fi
   fi
-  if [ "$DRY_RUN" = 1 ]; then
-    echo "DRY: trap: tuna include -c 2,14; tuna include -c 1-3,13-15; powerswitch --performance off --restore-auto"
-    return
-  fi
-  sudo -n /usr/bin/tuna include -c 2,14
-  sudo -n /usr/bin/tuna include -c 1-3,13-15
-  # Give the profile back only if this script was the one that switched it on.
-  if [ "$POWERSWITCH_TURNED_ON" = 1 ]; then
-    powerswitch --performance off --restore-auto > /dev/null
-    echo "included, profile restored $(date +%T)" >> "$OUT_DIR/run.log"
-  else
-    echo "included, profile left as found $(date +%T)" >> "$OUT_DIR/run.log"
-  fi
+  machine_restore "inprocess aeron"
 }
 trap restore_machine EXIT
 
@@ -229,31 +175,13 @@ if [ "$DRY_RUN" != 1 ]; then
 fi
 dirty=clean
 if [ -n "$(git status --porcelain --untracked-files=no)" ]; then dirty=dirty; fi
-if [ "$PROFILE_BEFORE" != "performance" ] && [ "$DRY_RUN" != 1 ]; then
-  POWERSWITCH_TURNED_ON=1
-  powerswitch --performance on > /dev/null
-else
-  run_cmd powerswitch --performance on > /dev/null
-  [ "$DRY_RUN" = 1 ] || POWERSWITCH_TURNED_ON=0
-fi
-if [ "$DRY_RUN" != 1 ]; then
-  # A timing run in any other profile, or on battery, is not a timing run.
-  profile=$(cat /sys/firmware/acpi/platform_profile)
-  ac_online=$(cat /sys/class/power_supply/AC*/online | head -1)
-  if [ "$profile" != "performance" ] || [ "$ac_online" != "1" ]; then
-    echo "refusing to run: platform_profile=$profile ac=$ac_online (need performance and AC online)" >&2
-    echo "refused: platform_profile=$profile ac=$ac_online" >> "$OUT_DIR/run.log"
-    exit 1
-  fi
-fi
+machine_prepare || exit 1
 log_line "commit $(git rev-parse --short HEAD) $dirty"
-log_line "platform_profile $(cat /sys/firmware/acpi/platform_profile)"
-log_line "ac $(cat /sys/class/power_supply/AC*/online | head -1)"
-log_line "cpu $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ *//')"
+machine_log_header
 log_line "date $(date '+%Y-%m-%d %H:%M:%S')"
 log_line "sets $SETS"
 log_line "books $BOOKS amend $AMEND passes $PASSES extra '$BENCH_EXTRA'"
-log_line "lob_bench compiler $(cat "$REAL_BIN_LOB.compiler")"
+log_line "lob_bench compiler $(tr '\n' ' ' < "$REAL_BIN_LOB.compiler")"
 log_line "aeron_e2e compilers $(tr '\n' ' ' < "$REAL_BIN_E2E.compiler")"
 for binary in "$LOB" "$E2E" "$DRIVER"; do
   log_line "binary $(sha256sum "$binary" | cut -c1-16) $(basename "$binary")"
@@ -261,20 +189,18 @@ done
 
 # ------------------------------------------------------------ A and B: in-process
 if want_set A || want_set B; then
-  run_cmd sudo -n /usr/bin/tuna isolate -c 2,14 || exit 1
-  [ "$DRY_RUN" = 1 ] || sleep 3
-  check_isolation 2,14
+  machine_isolate inprocess || exit 1
 
   if want_set A; then
     for pass in 0 1 2 3 4; do
       order=$(order_for "$pass" noop)
       log_line "A seed $pass order $order $(date +%T)"
       for variant in $order; do
-        log_power "before A_seed${pass}_${variant}" 2
+        log_power "before A_seed${pass}_${variant}"
         run_to "$OUT_DIR/A_seed${pass}_${variant}.txt" \
-          taskset -c 2 "$LOB" $BOOKS amend=$AMEND seed=$pass hist=1 only=$variant \
+          taskset -c $BENCH_CORE "$LOB" $BOOKS amend=$AMEND seed=$pass hist=1 only=$variant \
           csv="$OUT_DIR/A_seed${pass}_${variant}.csv" $BENCH_EXTRA
-        log_power "after A_seed${pass}_${variant}" 2
+        log_power "after A_seed${pass}_${variant}"
       done
     done
     log_line "A done $(date +%T)"
@@ -285,24 +211,22 @@ if want_set A || want_set B; then
       order=$(order_for "$((pass - 1))" noopblk)
       log_line "B pass $pass order $order $(date +%T)"
       for variant in $order; do
-        log_power "before B_p${pass}_${variant}" 2
+        log_power "before B_p${pass}_${variant}"
         run_to "$OUT_DIR/B_p${pass}_${variant}.txt" \
-          taskset -c 2 "$LOB" $BOOKS amend=$AMEND seed=$pass hist=1 only=$variant \
+          taskset -c $BENCH_CORE "$LOB" $BOOKS amend=$AMEND seed=$pass hist=1 only=$variant \
           load=1M,2M,5M,10M,15M,20M burst=1,100 \
           csv="$OUT_DIR/B_p${pass}_${variant}.csv" $BENCH_EXTRA
-        log_power "after B_p${pass}_${variant}" 2
+        log_power "after B_p${pass}_${variant}"
       done
     done
     log_line "B done $(date +%T)"
   fi
-  run_cmd sudo -n /usr/bin/tuna include -c 2,14
+  machine_release inprocess
 fi
 
 # ------------------------------------------------------------ C: Aeron
 if want_set C; then
-  run_cmd sudo -n /usr/bin/tuna isolate -c 1-3,13-15 || exit 1
-  [ "$DRY_RUN" = 1 ] || sleep 3
-  check_isolation 1,2,3,13,14,15
+  machine_isolate aeron || exit 1
   for pass in 1 2 3 4 5; do
     order=$(order_for "$((pass - 1))" noop)
     only_list=${order// /,}
@@ -311,12 +235,12 @@ if want_set C; then
     AERON_DIR_NOW=$aeron_dir
     run_cmd rm -rf "$aeron_dir"
     if [ "$DRY_RUN" = 1 ]; then
-      echo "DRY: AERON_DIR=$aeron_dir AERON_THREADING_MODE=SHARED AERON_PRE_TOUCH_MAPPED_MEMORY=true AERON_DIR_DELETE_ON_START=true AERON_DRIVER_TIMEOUT=60000 taskset -c 5 $DRIVER &"
+      echo "DRY: AERON_DIR=$aeron_dir AERON_THREADING_MODE=SHARED AERON_PRE_TOUCH_MAPPED_MEMORY=true AERON_DIR_DELETE_ON_START=true AERON_DRIVER_TIMEOUT=60000 taskset -c $AERON_DRIVER_CORE $DRIVER &"
       driver_pid=0
     else
       AERON_DIR=$aeron_dir AERON_THREADING_MODE=SHARED AERON_PRE_TOUCH_MAPPED_MEMORY=true \
         AERON_DIR_DELETE_ON_START=true AERON_DRIVER_TIMEOUT=60000 \
-        taskset -c 5 "$DRIVER" >> "$OUT_DIR/aeronmd.log" 2>&1 &
+        taskset -c $AERON_DRIVER_CORE "$DRIVER" >> "$OUT_DIR/aeronmd.log" 2>&1 &
       driver_pid=$!
       DRIVER_PID=$driver_pid
       sleep 1
@@ -325,18 +249,19 @@ if want_set C; then
         FAILED_RUNS=$((FAILED_RUNS + 1))
       fi
     fi
-    # The e2e process pins its own threads: matcher 2, producer 3, conductors 6/7, parent 8.
-    # The power state is read for the matcher's CPU (2), before the run and after it.
-    log_power "before C_p${pass}" 2
+    # The e2e process pins its own threads inside its mask (the cores come from machine.sh:
+    # on the laptop its defaults, on the box mcore, pcore and ccore). The state is read for
+    # the timing core, which is the matcher's, before the run and after it.
+    log_power "before C_p${pass}"
     if [ "$DRY_RUN" = 1 ]; then
-      echo "DRY: AERON_DIR=$aeron_dir taskset -c 0-23 $E2E $BOOKS load=1M,10M burst=1,100,1000 amend=$AMEND seed=$pass hist=1 only=$only_list csv=$OUT_DIR/C_p${pass}.csv $BENCH_EXTRA > $OUT_DIR/C_p${pass}.txt 2>&1"
-      log_power "after C_p${pass}" 2
+      echo "DRY: AERON_DIR=$aeron_dir taskset -c $AERON_PROCESS_MASK $E2E $BOOKS ${AERON_CORE_ARGS:+$AERON_CORE_ARGS }load=1M,10M burst=1,100,1000 amend=$AMEND seed=$pass hist=1 only=$only_list csv=$OUT_DIR/C_p${pass}.csv $BENCH_EXTRA > $OUT_DIR/C_p${pass}.txt 2>&1"
+      log_power "after C_p${pass}"
     else
-      AERON_DIR=$aeron_dir taskset -c 0-23 "$E2E" $BOOKS load=1M,10M burst=1,100,1000 \
+      AERON_DIR=$aeron_dir taskset -c $AERON_PROCESS_MASK "$E2E" $BOOKS $AERON_CORE_ARGS load=1M,10M burst=1,100,1000 \
         amend=$AMEND seed=$pass hist=1 only=$only_list \
         csv="$OUT_DIR/C_p${pass}.csv" $BENCH_EXTRA > "$OUT_DIR/C_p${pass}.txt" 2>&1
       log_exit_code $? "$OUT_DIR/C_p${pass}.txt"
-      log_power "after C_p${pass}" 2
+      log_power "after C_p${pass}"
       kill "$driver_pid" 2> /dev/null
       wait "$driver_pid" 2> /dev/null
       rm -rf "$aeron_dir"
@@ -345,14 +270,14 @@ if want_set C; then
     fi
   done
   log_line "C done $(date +%T)"
-  run_cmd sudo -n /usr/bin/tuna include -c 1-3,13-15
+  machine_release aeron
 fi
 
 # ------------------------------------------------------------ D: stats, untimed
 if want_set D; then
-  log_line "D stats run (untimed, compact cores) $(date +%T)"
+  log_line "D stats run (untimed, $SPARE_CORES_NAME) $(date +%T)"
   run_to "$OUT_DIR/D_stats_seed0.txt" \
-    taskset -c $COMPACT_CORES "$LOB" $BOOKS amend=$AMEND seed=0 stats=1 only=rt16blk \
+    taskset -c $SPARE_CORES "$LOB" $BOOKS amend=$AMEND seed=0 stats=1 only=rt16blk \
     csv="$OUT_DIR/D_stats_seed0.csv" $BENCH_EXTRA
   log_line "D done $(date +%T)"
 fi

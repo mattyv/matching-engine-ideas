@@ -1,0 +1,231 @@
+build o2: -O2
+build plain: -O3 -flto=4
+build inl: -O3 -flto=4
+build pgo_train: -O3 -flto=4 -fprofile-generate -fprofile-dir=/home/mvarendorff/code/matching-engine-ideas/build/es_fixes/pgo.prof -fprofile-update=single
+bench/replay_bench.cpp: In function ‘_GLOBAL__sub_I_main’:
+bench/replay_bench.cpp:1007:1: warning: ‘/home/mvarendorff/code/matching-engine-ideas/build/es_fixes/pgo.prof//home/mvarendorff/code/matching-engine-ideas/build/es_fixes/pgo-replay_bench.gcda’ profile count data file not found [-Wmissing-profile]
+ 1007 | }
+      | ^
+/home/mvarendorff/code/matching-engine-ideas/build/es_fixes/pgo.prof/home/mvarendorff/code/matching-engine-ideas/build/es_fixes/pgo_train-replay_bench.gcda
+build inl_pgo_train: -O3 -flto=4 -fprofile-generate -fprofile-dir=/home/mvarendorff/code/matching-engine-ideas/build/es_fixes/inl_pgo.prof -fprofile-update=single
+bench/replay_bench.cpp: In function ‘_GLOBAL__sub_I_main’:
+bench/replay_bench.cpp:1007:1: warning: ‘/home/mvarendorff/code/matching-engine-ideas/build/es_fixes/inl_pgo.prof//home/mvarendorff/code/matching-engine-ideas/build/es_fixes/inl_pgo-replay_bench.gcda’ profile count data file not found [-Wmissing-profile]
+ 1007 | }
+      | ^
+/home/mvarendorff/code/matching-engine-ideas/build/es_fixes/inl_pgo.prof/home/mvarendorff/code/matching-engine-ideas/build/es_fixes/inl_pgo_train-replay_bench.gcda
+247ee7a4d25f889b7ef90e27dcfe5a8582f62be0f06fdab3179a12002e9dea7c  /home/mvarendorff/code/matching-engine-ideas/build/es_fixes/o2
+4d9887e1e875bb34934d13c8e0e67b4a5c881624cc9ce04b1c9d5050d6c701d7  /home/mvarendorff/code/matching-engine-ideas/build/es_fixes/plain
+e6c192a489df073020a58988003c7b1037e98b06aaa9f8ba3068bd5f0cf6df08  /home/mvarendorff/code/matching-engine-ideas/build/es_fixes/inl
+f98d08f6c37c8d7e092dcb8c724271d164ded72d7eb00c7f99daed7834ae210a  /home/mvarendorff/code/matching-engine-ideas/build/es_fixes/pgo
+a3d506f8a950da2dfd797ecd1c69bffdb39602b02236c4f65ad674a6e4972705  /home/mvarendorff/code/matching-engine-ideas/build/es_fixes/inl_pgo
+21:48:34 state before o2_rt16blk_1 governor=performance no_turbo=0 throttled=780/807/ load=0.39
+exit 0 o2_rt16blk_1
+21:48:35 state after o2_rt16blk_1 governor=performance no_turbo=0 throttled=780/807/ load=0.39
+21:48:35 state before o2_classicblk_1 governor=performance no_turbo=0 throttled=780/807/ load=0.39
+exit 0 o2_classicblk_1
+21:48:37 state after o2_classicblk_1 governor=performance no_turbo=0 throttled=780/807/ load=0.39
+21:48:37 state before plain_rt16blk_1 governor=performance no_turbo=0 throttled=780/807/ load=0.39
+exit 0 plain_rt16blk_1
+21:48:38 state after plain_rt16blk_1 governor=performance no_turbo=0 throttled=780/807/ load=0.44
+21:48:38 state before plain_classicblk_1 governor=performance no_turbo=0 throttled=780/807/ load=0.44
+exit 0 plain_classicblk_1
+21:48:39 state after plain_classicblk_1 governor=performance no_turbo=0 throttled=780/807/ load=0.44
+21:48:39 state before inl_rt16blk_1 governor=performance no_turbo=0 throttled=780/807/ load=0.44
+exit 0 inl_rt16blk_1
+21:48:41 state after inl_rt16blk_1 governor=performance no_turbo=0 throttled=780/807/ load=0.44
+21:48:41 state before inl_classicblk_1 governor=performance no_turbo=0 throttled=780/807/ load=0.44
+exit 0 inl_classicblk_1
+21:48:42 state after inl_classicblk_1 governor=performance no_turbo=0 throttled=780/807/ load=0.44
+21:48:42 state before pgo_rt16blk_1 governor=performance no_turbo=0 throttled=780/807/ load=0.44
+exit 0 pgo_rt16blk_1
+21:48:44 state after pgo_rt16blk_1 governor=performance no_turbo=0 throttled=780/807/ load=0.41
+21:48:44 state before pgo_classicblk_1 governor=performance no_turbo=0 throttled=780/807/ load=0.41
+exit 0 pgo_classicblk_1
+21:48:45 state after pgo_classicblk_1 governor=performance no_turbo=0 throttled=780/807/ load=0.41
+21:48:45 state before inl_pgo_rt16blk_1 governor=performance no_turbo=0 throttled=780/807/ load=0.41
+exit 0 inl_pgo_rt16blk_1
+21:48:46 state after inl_pgo_rt16blk_1 governor=performance no_turbo=0 throttled=780/807/ load=0.41
+21:48:46 state before inl_pgo_classicblk_1 governor=performance no_turbo=0 throttled=780/807/ load=0.41
+exit 0 inl_pgo_classicblk_1
+21:48:48 state after inl_pgo_classicblk_1 governor=performance no_turbo=0 throttled=780/807/ load=0.45
+21:48:48 state before plain_classicblk_2 governor=performance no_turbo=0 throttled=780/807/ load=0.45
+exit 0 plain_classicblk_2
+21:48:49 state after plain_classicblk_2 governor=performance no_turbo=0 throttled=780/807/ load=0.45
+21:48:49 state before plain_rt16blk_2 governor=performance no_turbo=0 throttled=780/807/ load=0.45
+exit 0 plain_rt16blk_2
+21:48:51 state after plain_rt16blk_2 governor=performance no_turbo=0 throttled=780/807/ load=0.45
+21:48:51 state before inl_classicblk_2 governor=performance no_turbo=0 throttled=780/807/ load=0.45
+exit 0 inl_classicblk_2
+21:48:52 state after inl_classicblk_2 governor=performance no_turbo=0 throttled=780/807/ load=0.45
+21:48:52 state before inl_rt16blk_2 governor=performance no_turbo=0 throttled=780/807/ load=0.45
+exit 0 inl_rt16blk_2
+21:48:53 state after inl_rt16blk_2 governor=performance no_turbo=0 throttled=780/807/ load=0.50
+21:48:53 state before pgo_classicblk_2 governor=performance no_turbo=0 throttled=780/807/ load=0.50
+exit 0 pgo_classicblk_2
+21:48:55 state after pgo_classicblk_2 governor=performance no_turbo=0 throttled=780/807/ load=0.50
+21:48:55 state before pgo_rt16blk_2 governor=performance no_turbo=0 throttled=780/807/ load=0.50
+exit 0 pgo_rt16blk_2
+21:48:56 state after pgo_rt16blk_2 governor=performance no_turbo=0 throttled=780/807/ load=0.50
+21:48:56 state before inl_pgo_classicblk_2 governor=performance no_turbo=0 throttled=780/807/ load=0.50
+exit 0 inl_pgo_classicblk_2
+21:48:58 state after inl_pgo_classicblk_2 governor=performance no_turbo=0 throttled=780/807/ load=0.54
+21:48:58 state before inl_pgo_rt16blk_2 governor=performance no_turbo=0 throttled=780/807/ load=0.54
+exit 0 inl_pgo_rt16blk_2
+21:48:59 state after inl_pgo_rt16blk_2 governor=performance no_turbo=0 throttled=780/807/ load=0.54
+21:48:59 state before o2_classicblk_2 governor=performance no_turbo=0 throttled=780/807/ load=0.54
+exit 0 o2_classicblk_2
+21:49:00 state after o2_classicblk_2 governor=performance no_turbo=0 throttled=780/807/ load=0.54
+21:49:00 state before o2_rt16blk_2 governor=performance no_turbo=0 throttled=780/807/ load=0.54
+exit 0 o2_rt16blk_2
+21:49:02 state after o2_rt16blk_2 governor=performance no_turbo=0 throttled=780/807/ load=0.54
+21:49:02 state before inl_rt16blk_3 governor=performance no_turbo=0 throttled=780/807/ load=0.54
+exit 0 inl_rt16blk_3
+21:49:03 state after inl_rt16blk_3 governor=performance no_turbo=0 throttled=780/807/ load=0.50
+21:49:03 state before inl_classicblk_3 governor=performance no_turbo=0 throttled=780/807/ load=0.50
+exit 0 inl_classicblk_3
+21:49:05 state after inl_classicblk_3 governor=performance no_turbo=0 throttled=780/807/ load=0.50
+21:49:05 state before pgo_rt16blk_3 governor=performance no_turbo=0 throttled=780/807/ load=0.50
+exit 0 pgo_rt16blk_3
+21:49:06 state after pgo_rt16blk_3 governor=performance no_turbo=0 throttled=780/807/ load=0.50
+21:49:06 state before pgo_classicblk_3 governor=performance no_turbo=0 throttled=780/807/ load=0.50
+exit 0 pgo_classicblk_3
+21:49:07 state after pgo_classicblk_3 governor=performance no_turbo=0 throttled=780/807/ load=0.54
+21:49:07 state before inl_pgo_rt16blk_3 governor=performance no_turbo=0 throttled=780/807/ load=0.54
+exit 0 inl_pgo_rt16blk_3
+21:49:09 state after inl_pgo_rt16blk_3 governor=performance no_turbo=0 throttled=780/807/ load=0.54
+21:49:09 state before inl_pgo_classicblk_3 governor=performance no_turbo=0 throttled=780/807/ load=0.54
+exit 0 inl_pgo_classicblk_3
+21:49:10 state after inl_pgo_classicblk_3 governor=performance no_turbo=0 throttled=780/807/ load=0.54
+21:49:10 state before o2_rt16blk_3 governor=performance no_turbo=0 throttled=780/807/ load=0.54
+exit 0 o2_rt16blk_3
+21:49:12 state after o2_rt16blk_3 governor=performance no_turbo=0 throttled=780/807/ load=0.54
+21:49:12 state before o2_classicblk_3 governor=performance no_turbo=0 throttled=780/807/ load=0.54
+exit 0 o2_classicblk_3
+21:49:13 state after o2_classicblk_3 governor=performance no_turbo=0 throttled=780/807/ load=0.49
+21:49:13 state before plain_rt16blk_3 governor=performance no_turbo=0 throttled=780/807/ load=0.49
+exit 0 plain_rt16blk_3
+21:49:15 state after plain_rt16blk_3 governor=performance no_turbo=0 throttled=780/807/ load=0.49
+21:49:15 state before plain_classicblk_3 governor=performance no_turbo=0 throttled=780/807/ load=0.49
+exit 0 plain_classicblk_3
+21:49:16 state after plain_classicblk_3 governor=performance no_turbo=0 throttled=780/807/ load=0.49
+21:49:16 state before pgo_classicblk_4 governor=performance no_turbo=0 throttled=780/807/ load=0.49
+exit 0 pgo_classicblk_4
+21:49:17 state after pgo_classicblk_4 governor=performance no_turbo=0 throttled=780/807/ load=0.49
+21:49:17 state before pgo_rt16blk_4 governor=performance no_turbo=0 throttled=780/807/ load=0.49
+exit 0 pgo_rt16blk_4
+21:49:19 state after pgo_rt16blk_4 governor=performance no_turbo=0 throttled=780/807/ load=0.45
+21:49:19 state before inl_pgo_classicblk_4 governor=performance no_turbo=0 throttled=780/807/ load=0.45
+exit 0 inl_pgo_classicblk_4
+21:49:20 state after inl_pgo_classicblk_4 governor=performance no_turbo=0 throttled=780/807/ load=0.45
+21:49:20 state before inl_pgo_rt16blk_4 governor=performance no_turbo=0 throttled=780/807/ load=0.45
+exit 0 inl_pgo_rt16blk_4
+21:49:22 state after inl_pgo_rt16blk_4 governor=performance no_turbo=0 throttled=780/807/ load=0.45
+21:49:22 state before o2_classicblk_4 governor=performance no_turbo=0 throttled=780/807/ load=0.45
+exit 0 o2_classicblk_4
+21:49:23 state after o2_classicblk_4 governor=performance no_turbo=0 throttled=780/807/ load=0.50
+21:49:23 state before o2_rt16blk_4 governor=performance no_turbo=0 throttled=780/807/ load=0.50
+exit 0 o2_rt16blk_4
+21:49:25 state after o2_rt16blk_4 governor=performance no_turbo=0 throttled=780/807/ load=0.50
+21:49:25 state before plain_classicblk_4 governor=performance no_turbo=0 throttled=780/807/ load=0.50
+exit 0 plain_classicblk_4
+21:49:26 state after plain_classicblk_4 governor=performance no_turbo=0 throttled=780/807/ load=0.50
+21:49:26 state before plain_rt16blk_4 governor=performance no_turbo=0 throttled=780/807/ load=0.50
+exit 0 plain_rt16blk_4
+21:49:27 state after plain_rt16blk_4 governor=performance no_turbo=0 throttled=780/807/ load=0.50
+21:49:27 state before inl_classicblk_4 governor=performance no_turbo=0 throttled=780/807/ load=0.50
+exit 0 inl_classicblk_4
+21:49:29 state after inl_classicblk_4 governor=performance no_turbo=0 throttled=780/807/ load=0.46
+21:49:29 state before inl_rt16blk_4 governor=performance no_turbo=0 throttled=780/807/ load=0.46
+exit 0 inl_rt16blk_4
+21:49:30 state after inl_rt16blk_4 governor=performance no_turbo=0 throttled=780/807/ load=0.46
+21:49:30 state before inl_pgo_rt16blk_5 governor=performance no_turbo=0 throttled=780/807/ load=0.46
+exit 0 inl_pgo_rt16blk_5
+21:49:32 state after inl_pgo_rt16blk_5 governor=performance no_turbo=0 throttled=780/807/ load=0.46
+21:49:32 state before inl_pgo_classicblk_5 governor=performance no_turbo=0 throttled=780/807/ load=0.46
+exit 0 inl_pgo_classicblk_5
+21:49:33 state after inl_pgo_classicblk_5 governor=performance no_turbo=0 throttled=780/807/ load=0.50
+21:49:33 state before o2_rt16blk_5 governor=performance no_turbo=0 throttled=780/807/ load=0.50
+exit 0 o2_rt16blk_5
+21:49:34 state after o2_rt16blk_5 governor=performance no_turbo=0 throttled=780/807/ load=0.50
+21:49:34 state before o2_classicblk_5 governor=performance no_turbo=0 throttled=780/807/ load=0.50
+exit 0 o2_classicblk_5
+21:49:36 state after o2_classicblk_5 governor=performance no_turbo=0 throttled=780/807/ load=0.50
+21:49:36 state before plain_rt16blk_5 governor=performance no_turbo=0 throttled=780/807/ load=0.50
+exit 0 plain_rt16blk_5
+21:49:37 state after plain_rt16blk_5 governor=performance no_turbo=0 throttled=780/807/ load=0.50
+21:49:37 state before plain_classicblk_5 governor=performance no_turbo=0 throttled=780/807/ load=0.50
+exit 0 plain_classicblk_5
+21:49:38 state after plain_classicblk_5 governor=performance no_turbo=0 throttled=780/807/ load=0.54
+21:49:38 state before inl_rt16blk_5 governor=performance no_turbo=0 throttled=780/807/ load=0.54
+exit 0 inl_rt16blk_5
+21:49:40 state after inl_rt16blk_5 governor=performance no_turbo=0 throttled=780/807/ load=0.54
+21:49:40 state before inl_classicblk_5 governor=performance no_turbo=0 throttled=780/807/ load=0.54
+exit 0 inl_classicblk_5
+21:49:41 state after inl_classicblk_5 governor=performance no_turbo=0 throttled=780/807/ load=0.54
+21:49:41 state before pgo_rt16blk_5 governor=performance no_turbo=0 throttled=780/807/ load=0.54
+exit 0 pgo_rt16blk_5
+21:49:43 state after pgo_rt16blk_5 governor=performance no_turbo=0 throttled=780/807/ load=0.58
+21:49:43 state before pgo_classicblk_5 governor=performance no_turbo=0 throttled=780/807/ load=0.58
+exit 0 pgo_classicblk_5
+21:49:44 state after pgo_classicblk_5 governor=performance no_turbo=0 throttled=780/807/ load=0.58
+21:49:44 state before o2_classicblk_6 governor=performance no_turbo=0 throttled=780/807/ load=0.58
+exit 0 o2_classicblk_6
+21:49:45 state after o2_classicblk_6 governor=performance no_turbo=0 throttled=780/807/ load=0.58
+21:49:45 state before o2_rt16blk_6 governor=performance no_turbo=0 throttled=780/807/ load=0.58
+exit 0 o2_rt16blk_6
+21:49:47 state after o2_rt16blk_6 governor=performance no_turbo=0 throttled=780/807/ load=0.58
+21:49:47 state before plain_classicblk_6 governor=performance no_turbo=0 throttled=780/807/ load=0.58
+exit 0 plain_classicblk_6
+21:49:48 state after plain_classicblk_6 governor=performance no_turbo=0 throttled=780/807/ load=0.53
+21:49:48 state before plain_rt16blk_6 governor=performance no_turbo=0 throttled=780/807/ load=0.53
+exit 0 plain_rt16blk_6
+21:49:50 state after plain_rt16blk_6 governor=performance no_turbo=0 throttled=780/807/ load=0.53
+21:49:50 state before inl_classicblk_6 governor=performance no_turbo=0 throttled=780/807/ load=0.53
+exit 0 inl_classicblk_6
+21:49:51 state after inl_classicblk_6 governor=performance no_turbo=0 throttled=780/807/ load=0.53
+21:49:51 state before inl_rt16blk_6 governor=performance no_turbo=0 throttled=780/807/ load=0.53
+exit 0 inl_rt16blk_6
+21:49:52 state after inl_rt16blk_6 governor=performance no_turbo=0 throttled=780/807/ load=0.53
+21:49:52 state before pgo_classicblk_6 governor=performance no_turbo=0 throttled=780/807/ load=0.53
+exit 0 pgo_classicblk_6
+21:49:54 state after pgo_classicblk_6 governor=performance no_turbo=0 throttled=780/807/ load=0.49
+21:49:54 state before pgo_rt16blk_6 governor=performance no_turbo=0 throttled=780/807/ load=0.49
+exit 0 pgo_rt16blk_6
+21:49:55 state after pgo_rt16blk_6 governor=performance no_turbo=0 throttled=780/807/ load=0.49
+21:49:55 state before inl_pgo_classicblk_6 governor=performance no_turbo=0 throttled=780/807/ load=0.49
+exit 0 inl_pgo_classicblk_6
+21:49:57 state after inl_pgo_classicblk_6 governor=performance no_turbo=0 throttled=780/807/ load=0.49
+21:49:57 state before inl_pgo_rt16blk_6 governor=performance no_turbo=0 throttled=780/807/ load=0.49
+exit 0 inl_pgo_rt16blk_6
+21:49:58 state after inl_pgo_rt16blk_6 governor=performance no_turbo=0 throttled=780/807/ load=0.53
+21:49:58 state before plain_rt16blk_7 governor=performance no_turbo=0 throttled=780/807/ load=0.53
+exit 0 plain_rt16blk_7
+21:50:00 state after plain_rt16blk_7 governor=performance no_turbo=0 throttled=780/807/ load=0.53
+21:50:00 state before plain_classicblk_7 governor=performance no_turbo=0 throttled=780/807/ load=0.53
+exit 0 plain_classicblk_7
+21:50:01 state after plain_classicblk_7 governor=performance no_turbo=0 throttled=780/807/ load=0.53
+21:50:01 state before inl_rt16blk_7 governor=performance no_turbo=0 throttled=780/807/ load=0.53
+exit 0 inl_rt16blk_7
+21:50:02 state after inl_rt16blk_7 governor=performance no_turbo=0 throttled=780/807/ load=0.53
+21:50:02 state before inl_classicblk_7 governor=performance no_turbo=0 throttled=780/807/ load=0.53
+exit 0 inl_classicblk_7
+21:50:04 state after inl_classicblk_7 governor=performance no_turbo=0 throttled=780/807/ load=0.57
+21:50:04 state before pgo_rt16blk_7 governor=performance no_turbo=0 throttled=780/807/ load=0.57
+exit 0 pgo_rt16blk_7
+21:50:05 state after pgo_rt16blk_7 governor=performance no_turbo=0 throttled=780/807/ load=0.57
+21:50:05 state before pgo_classicblk_7 governor=performance no_turbo=0 throttled=780/807/ load=0.57
+exit 0 pgo_classicblk_7
+21:50:07 state after pgo_classicblk_7 governor=performance no_turbo=0 throttled=780/807/ load=0.57
+21:50:07 state before inl_pgo_rt16blk_7 governor=performance no_turbo=0 throttled=780/807/ load=0.57
+exit 0 inl_pgo_rt16blk_7
+21:50:08 state after inl_pgo_rt16blk_7 governor=performance no_turbo=0 throttled=780/807/ load=0.60
+21:50:08 state before inl_pgo_classicblk_7 governor=performance no_turbo=0 throttled=780/807/ load=0.60
+exit 0 inl_pgo_classicblk_7
+21:50:09 state after inl_pgo_classicblk_7 governor=performance no_turbo=0 throttled=780/807/ load=0.60
+21:50:09 state before o2_rt16blk_7 governor=performance no_turbo=0 throttled=780/807/ load=0.60
+exit 0 o2_rt16blk_7
+21:50:11 state after o2_rt16blk_7 governor=performance no_turbo=0 throttled=780/807/ load=0.60
+21:50:11 state before o2_classicblk_7 governor=performance no_turbo=0 throttled=780/807/ load=0.60
+exit 0 o2_classicblk_7
+21:50:12 state after o2_classicblk_7 governor=performance no_turbo=0 throttled=780/807/ load=0.60
+fixes finished 21:50:12

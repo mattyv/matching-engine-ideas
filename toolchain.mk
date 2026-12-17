@@ -74,9 +74,39 @@ version_of = $(shell '$(1)' -dumpfullversion)
 ifneq ($(call dir_of,$(E2E_CC))|$(call version_of,$(E2E_CC)),$(call dir_of,$(E2E_CXX))|$(call version_of,$(E2E_CXX)))
 $(error E2E_CC='$(E2E_CC)' and E2E_CXX='$(E2E_CXX)' are not the same GCC (different directory or version): a binary must come entirely from one compiler)
 endif
-# The tag names everything built for one end-to-end compiler pair: the version,
-# and a hash of where each compiler is and what it says its version is.
-E2E_TAG      := $(call version_of,$(E2E_CXX))-$(shell printf '%s' '$(E2E_ID)|$(E2E_CC_ID)' | sha1sum | cut -c1-8)
+# The optimisation level of every release build (GCC and Clang), since 16 Dec 2026.
+# Results recorded before that are -O2 without link-time optimisation.
+OPT_LEVEL    := -O3
+# Link-time optimisation, for every GCC release build. Aeron's C library is compiled
+# separately from aeron_e2e, so without this each poll and publish stays a real call;
+# with it GCC can inline them into the matcher. Both sides must be built with the flag.
+# The number is how many link-time compiles may run at once; it changes nothing in
+# the code, so it stays out of RELEASE_FLAGS_ID.
+LTO_JOBS     := 4
+LTO_FLAGS    := -flto=$(LTO_JOBS)
+# What Aeron's own build is given (CMake's Release type adds -O3 -DNDEBUG). It is
+# compiled for this machine's CPU, like the engine: without -march=native it would be
+# built for any x86-64. So a library built on one machine must not be copied to another.
+AERON_FLAGS  := $(LTO_FLAGS) -march=native
+# What a GCC release binary records next to its compiler (the second line of its
+# .compiler file), and what scripts/toolchain.sh requires before it will use the
+# binary: the optimisation level and whether link-time optimisation was on.
+RELEASE_FLAGS_ID := $(OPT_LEVEL) -flto
+# An archive of link-time objects needs GCC's own ar and ranlib (plain ar cannot index
+# them). They sit beside the C compiler: gcc -> gcc-ar, gcc-16.2 -> gcc-ar-16.2.
+E2E_AR       := $(call dir_of,$(E2E_CC))/$(subst gcc,gcc-ar,$(notdir $(E2E_CC)))
+E2E_RANLIB   := $(call dir_of,$(E2E_CC))/$(subst gcc,gcc-ranlib,$(notdir $(E2E_CC)))
+ifeq ($(call resolve,$(E2E_AR)),)
+$(error gcc-ar for the end-to-end build not found: '$(E2E_AR)'. Aeron is built with link-time optimisation, which needs GCC's own ar beside '$(E2E_CC)'. Install it there, or override E2E_AR)
+endif
+ifeq ($(call resolve,$(E2E_RANLIB)),)
+$(error gcc-ranlib for the end-to-end build not found: '$(E2E_RANLIB)'. Aeron is built with link-time optimisation, which needs GCC's own ranlib beside '$(E2E_CC)'. Install it there, or override E2E_RANLIB)
+endif
+# The tag names everything built for one end-to-end compiler pair: the version, and a
+# hash of where each compiler is, what it says its version is, the optimisation flags
+# (RELEASE_FLAGS_ID: level and link-time on or off, not the job count) and the CPU Aeron is
+# built for, so a library built with other flags is never linked by mistake.
+E2E_TAG      := $(call version_of,$(E2E_CXX))-$(shell printf '%s' '$(E2E_ID)|$(E2E_CC_ID)|$(RELEASE_FLAGS_ID)|$(filter -march=%,$(AERON_FLAGS))' | sha1sum | cut -c1-8)
 # The Aeron C library and media driver, and aeron_e2e, built by that compiler
 # pair and only by it: another compiler gets other directories, so the builds
 # for two compilers exist side by side and a switch rebuilds nothing.
@@ -99,6 +129,8 @@ shell-env:
 	@echo "GXX='$(CXX_BENCH)'"
 	@echo "GCC_CC='$(CC_BENCH)'"
 	@echo "GCC_ID='$(CXX_ID)'"
+	@echo "RELEASE_FLAGS_ID='$(RELEASE_FLAGS_ID)'"
+	@echo "LTO_FLAGS='$(LTO_FLAGS)'"
 	@echo "GCC_LIBDIR='$(CXX_LIBDIR)'"
 	@echo "GCC_INSTALL_DIR='$(GCC_INSTALL_DIR)'"
 	@echo "E2E_CXX='$(E2E_CXX)'"

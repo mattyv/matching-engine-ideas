@@ -7,8 +7,8 @@
 #   DRY_RUN=1 scripts/replay_runset.sh /tmp/x        # print every command, run nothing
 #
 # Data: the converter's output for two days (scripts/es_to_requests.py):
-#   /home/matt/data/replay/es_2026-11-05.*   the busy day
-#   /home/matt/data/replay/es_2026-11-24.*   a typical day
+#   ~/data/replay/es_2026-11-05.*   the busy day
+#   ~/data/replay/es_2026-11-24.*   a typical day
 #
 # Windows (UTC), chosen from the message counts per hour:
 #   busy15  5 Nov 15:50:00-16:05:00   the busiest 15 minutes (1.83M requests)
@@ -33,26 +33,28 @@
 # of setup per run (calibration, the untimed whole-day pass, warm-up) x 27 runs =
 # 216 s: about 35 minutes a pass, about 3 hours for 5 passes.
 #
-# Isolation: CPUs 2,14 are isolated and the harness runs on CPU 2. Whatever
-# happens, the trap gives the CPUs back and restores the power profile (only if
-# this script switched it on). The binary is copied into OUT_DIR/bin first.
+# Machine: scripts/machine.sh picks the laptop or the performance box (MACHINE=laptop
+# or MACHINE=box overrides). On the laptop CPUs 2,14 are isolated and the harness runs
+# on CPU 2; whatever happens, the trap gives the CPUs back and restores the power profile
+# (only if this script switched it on). On the box nothing is isolated: the harness runs
+# on CPU 4 and the script refuses to run unless CPUs 4-6 are still the tickless ones.
+# The binary is copied into OUT_DIR/bin first.
 # REPLAY_EXTRA is appended to every command line (for shape checks only).
 set -u
 
 OUT_DIR=${1:?usage: replay_runset.sh OUT_DIR}
 DRY_RUN=${DRY_RUN:-0}
 REPLAY_EXTRA=${REPLAY_EXTRA:-}
-REPO=/home/matt/Code/matching-engine-ideas
-DATA_DIR=/home/matt/data/replay
-COMPACT_CORES=4-11,16-23
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+DATA_DIR=$HOME/data/replay
 # PASSES=3 TRIM=1 is the short set (about 80 minutes): 3 passes and the busiest
 # 15 minutes of 24 Nov instead of its busiest hour.
 PASSES=${PASSES:-5}
 TRIM=${TRIM:-0}
 
 cd "$REPO" || exit 1
+. scripts/machine.sh || exit 1  # the cores, isolation and power steps of this machine
 . scripts/toolchain.sh || exit 1  # the compilers (toolchain.mk)
-. scripts/power_state.sh  # power_state: profile, mains, boost and clock, logged around each timed run
 REAL_BIN=build/replay_bench
 
 # name day from to
@@ -89,15 +91,11 @@ FAILED_RUNS=0
 log_line() {
   if [ "$DRY_RUN" = 1 ]; then echo "LOG: $*"; else echo "$*" >> "$OUT_DIR/run.log"; fi
 }
-# The power state around every timed run (scripts/power_state.sh): the line goes in
-# run.log, before the run starts and after it ends, never during it. Usage:
-# log_power LABEL CPU (the CPU the timed code runs on).
+# The machine's state around every timed run (machine_log_state in scripts/machine.sh): the
+# line goes in run.log, before the run starts and after it ends, never during it.
+# Usage: log_power LABEL (the timed code runs on the machine's timing core).
 log_power() {
-  if [ "$DRY_RUN" = 1 ]; then
-    echo "DRY: power_state $1 $2 >> run.log"
-  else
-    power_state "$1" "$2" >> "$OUT_DIR/run.log"
-  fi
+  machine_log_state "$1"
 }
 
 # Every harness exit code goes in run.log; a non-zero one marks the run FAILED.
@@ -122,44 +120,9 @@ run_to() {
   fi
 }
 
-# Counts user threads still allowed on the isolated CPUs (a handful is fine).
-check_isolation() {
-  local cpu_list=$1
-  if [ "$DRY_RUN" = 1 ]; then echo "DRY: isolation check for CPUs $cpu_list"; return; fi
-  local result
-  result=$(python3 -c "
-import glob, sys
-def parse_cpus(text):
-    cpus = set()
-    for part in text.split(','):
-        first, _, last = part.partition('-')
-        cpus.update(range(int(first), int(last or first) + 1))
-    return cpus
-isolated = parse_cpus(sys.argv[1])
-user_threads = kernel_threads = 0
-names = set()
-for status_path in glob.glob('/proc/[0-9]*/task/[0-9]*/status'):
-    try:
-        fields = dict(line.split(':', 1) for line in open(status_path) if ':' in line)
-        allowed = parse_cpus(fields['Cpus_allowed_list'].strip())
-        is_kernel = open('/proc/' + status_path.split('/')[2] + '/cmdline', 'rb').read() == b''
-    except Exception:
-        continue
-    if allowed & isolated and not allowed <= isolated:
-        if is_kernel:
-            kernel_threads += 1
-        else:
-            user_threads += 1
-            names.add(fields['Name'].strip())
-print('isolation check', sys.argv[1], ': user threads still allowed:', user_threads,
-      sorted(names)[:8], ' (kernel threads:', kernel_threads, ')')
-" "$cpu_list")
-  log_line "$result"
-}
-
 # ------------------------------------------------------------ preflight
 if [ ! -x "$REAL_BIN" ]; then
-  echo "missing $REAL_BIN: build first (taskset -c $COMPACT_CORES make replay_bench)" >&2
+  echo "missing $REAL_BIN: build first (taskset -c $SPARE_CORES make replay_bench)" >&2
   exit 1
 fi
 require_built_by_gcc "$REAL_BIN"  # refuses a binary a different compiler made
@@ -184,20 +147,9 @@ else
 fi
 
 # ------------------------------------------------------------ always restore
-POWERSWITCH_TURNED_ON=0
-PROFILE_BEFORE=$(cat /sys/firmware/acpi/platform_profile)
+machine_remember_state
 restore_machine() {
-  if [ "$DRY_RUN" = 1 ]; then
-    echo "DRY: trap: tuna include -c 2,14; powerswitch --performance off --restore-auto (only if this script turned it on)"
-    return
-  fi
-  sudo -n /usr/bin/tuna include -c 2,14
-  if [ "$POWERSWITCH_TURNED_ON" = 1 ]; then
-    powerswitch --performance off --restore-auto > /dev/null
-    echo "included, profile restored $(date +%T)" >> "$OUT_DIR/run.log"
-  else
-    echo "included, profile left as found $(date +%T)" >> "$OUT_DIR/run.log"
-  fi
+  machine_restore "inprocess" " (only if this script turned it on)"
 }
 trap restore_machine EXIT
 
@@ -205,25 +157,9 @@ trap restore_machine EXIT
 if [ "$DRY_RUN" != 1 ]; then mkdir -p "$OUT_DIR" || exit 1; fi
 dirty=clean
 if [ -n "$(git status --porcelain --untracked-files=no)" ]; then dirty=dirty; fi
-if [ "$PROFILE_BEFORE" != "performance" ] && [ "$DRY_RUN" != 1 ]; then
-  POWERSWITCH_TURNED_ON=1
-  powerswitch --performance on > /dev/null
-else
-  run_cmd powerswitch --performance on > /dev/null
-fi
-if [ "$DRY_RUN" != 1 ]; then
-  profile=$(cat /sys/firmware/acpi/platform_profile)
-  ac_online=$(cat /sys/class/power_supply/AC*/online | head -1)
-  if [ "$profile" != "performance" ] || [ "$ac_online" != "1" ]; then
-    echo "refusing to run: platform_profile=$profile ac=$ac_online (need performance and AC online)" >&2
-    echo "refused: platform_profile=$profile ac=$ac_online" >> "$OUT_DIR/run.log"
-    exit 1
-  fi
-fi
+machine_prepare || exit 1
 log_line "commit $(git rev-parse --short HEAD) $dirty"
-log_line "platform_profile $(cat /sys/firmware/acpi/platform_profile)"
-log_line "ac $(cat /sys/class/power_supply/AC*/online | head -1)"
-log_line "cpu $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ *//')"
+machine_log_header
 log_line "date $(date '+%Y-%m-%d %H:%M:%S')"
 log_line "passes $PASSES extra '$REPLAY_EXTRA'"
 log_line "binary $(sha256sum "$BIN" | cut -c1-16) replay_bench"
@@ -235,9 +171,7 @@ for entry in "${WINDOWS[@]}"; do
 done
 
 # ------------------------------------------------------------ the runs
-run_cmd sudo -n /usr/bin/tuna isolate -c 2,14 || exit 1
-[ "$DRY_RUN" = 1 ] || sleep 3
-check_isolation 2,14
+machine_isolate inprocess || exit 1
 
 for pass in $(seq 1 $PASSES); do
   order=${VARIANT_ORDERS[$((pass - 1))]}
@@ -250,16 +184,16 @@ for pass in $(seq 1 $PASSES); do
       [ "$gap" = "-" ] || gap_arg=(max_gap=$gap)
       for variant in $order; do
         stem="$OUT_DIR/P${pass}_${window_name}_${speed_name}_${variant}"
-        log_power "before $(basename "$stem")" 2
+        log_power "before $(basename "$stem")"
         run_to "$stem.txt" \
-          taskset -c 2 "$BIN" "$DATA_DIR/es_$day" variants=$variant from=$from_time to=$to_time \
+          taskset -c $BENCH_CORE "$BIN" "$DATA_DIR/es_$day" variants=$variant from=$from_time to=$to_time \
           speed=$speed "${gap_arg[@]}" hist=1 csv="$stem.csv" $REPLAY_EXTRA
-        log_power "after $(basename "$stem")" 2
+        log_power "after $(basename "$stem")"
       done
     done
   done
 done
 log_line "runs done $(date +%T)"
-run_cmd sudo -n /usr/bin/tuna include -c 2,14
+machine_release inprocess
 log_line "done $(date +%T) failed runs: $FAILED_RUNS"
 [ "$DRY_RUN" = 1 ] || { [ "$FAILED_RUNS" = 0 ] || echo "$FAILED_RUNS run(s) FAILED: see run.log" >&2; }

@@ -39,7 +39,8 @@ How the numbers are made, in one place:
   arrival tick (clamped to 0 by the harness), are refused as latency and listed
   at the bottom of the report.
 * A verdict needs at least 3 passes (5 for the Aeron set), skips saturated
-  panels, and counts a difference under one RDTSC tick (10 ns) as a tie.
+  panels, and counts a percentile difference under 10 ns as a tie (one RDTSC step on the
+  laptop; on another machine the rule is kept so results compare, and the report says what a tick is there).
 
 Standard library plus plotly and kaleido only.
 """
@@ -55,17 +56,117 @@ import sys
 from collections import defaultdict
 
 # Chrome (for the PNG and SVG export) inherits this: keep the whole report off
-# the benchmark cores, the Zen 5 cores 0-3 and 12-15.
+# the benchmark cores of the machine it runs on (the laptop's Zen 5 cores 0-3 and
+# 12-15, or the box's CPUs 0-7, where the timing cores are 4-6).
+def machine_running_now():
+    """"box" on the performance box (Core i7-13700), else "laptop": which cores to stay off."""
+    try:
+        with open("/proc/cpuinfo") as handle:
+            return "box" if "i7-13700" in handle.read() else "laptop"
+    except OSError:
+        return "laptop"
+
+
 if hasattr(os, "sched_setaffinity"):
     try:
-        os.sched_setaffinity(0, set(range(4, 12)) | set(range(16, 24)))
+        if machine_running_now() == "box":
+            os.sched_setaffinity(0, set(range(8, 16)))
+        else:
+            os.sched_setaffinity(0, set(range(4, 12)) | set(range(16, 24)))
     except OSError:
         pass
 
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-MACHINE = "ThinkPad P14s Gen 6, Ryzen AI 9 HX PRO 370, core 2"
+# The machine the run set was measured on, read from the "machine NAME, CPU, core N" line of its
+# run.log (scripts/machine.sh writes it). A run set without that line is the laptop's: the
+# first one (10 Dec 2026) was taken before the line existed. set_machine() fills these in.
+LAPTOP_MACHINE = ("ThinkPad P14s Gen 6", "Ryzen AI 9 HX PRO 370", "2")
+
+
+def machine_facts(machine):
+    """What the report knows about a machine given as (name, cpu, core): text, core, family, is_laptop."""
+    name, cpu, core = machine
+    if "Ryzen AI 9" in cpu:
+        family = "Zen 5"
+    elif "i7-13700" in cpu:
+        family = "Raptor Lake"
+    else:
+        family = ""
+    return dict(text=f"{name}, {cpu}, core {core}", core=core, family=family,
+                is_laptop=(name, cpu) == LAPTOP_MACHINE[:2])
+
+
+MACHINE = ""        # "NAME, CPU, core N": printed under every chart
+MACHINE_IS_LAPTOP = True
+MACHINE_CORE = "2"
+MACHINE_FAMILY = ""  # the processor family, when this report knows it ("Zen 5")
+MACHINE_SPARE_CORES = "compact cores"  # what set D ran on, in words
+TSC_GHZ = None       # the clock rate the harness recorded ("tsc 2.112 GHz"), if the run set has one
+
+
+def set_machine(name, cpu, core, tsc_ghz=None):
+    """Say which machine the run set came from; everything that names it reads these."""
+    global MACHINE, MACHINE_IS_LAPTOP, MACHINE_CORE, MACHINE_FAMILY, MACHINE_SPARE_CORES, TSC_GHZ
+    facts = machine_facts((name, cpu, core))
+    MACHINE = facts["text"]
+    MACHINE_IS_LAPTOP = facts["is_laptop"]
+    MACHINE_CORE = core
+    MACHINE_FAMILY = facts["family"]
+    MACHINE_SPARE_CORES = "compact cores" if MACHINE_IS_LAPTOP else "the spare cores"
+    TSC_GHZ = tsc_ghz
+
+
+set_machine(*LAPTOP_MACHINE)
+
+
+def tsc_clause():
+    """'the TSC counts at 2.112 GHz, one tick about 0.5 ns' from the rate the harness recorded."""
+    if not TSC_GHZ:
+        return "this machine's TSC rate is not recorded in this run set"
+    return f"the TSC counts at {TSC_GHZ:.3f} GHz, one tick about {1.0 / TSC_GHZ:.1f} ns"
+
+
+def tie_phrase():
+    """How the 10 ns tie rule is worded. On the laptop it is one RDTSC step (measured); elsewhere it is a fixed
+    10 ns kept so verdicts compare, and the clock text says what a tick is there."""
+    return "one clock tick (10 ns)" if MACHINE_IS_LAPTOP else "10 ns"
+
+
+def tie_phrase_short():
+    return "one 10 ns tick" if MACHINE_IS_LAPTOP else "10 ns"
+
+
+def tie_text(text):
+    """Fill @TIE@ and @TIE_SHORT@ in a text that is written once for every machine."""
+    return text.replace("@TIE_SHORT@", tie_phrase_short()).replace("@TIE@", tie_phrase())
+
+
+def clock_step_phrases():
+    """Three wordings about the clock, one for each place that needs it.
+
+    The laptop's RDTSC was observed to tick in steps of about 10 ns, which is why medians of short operations are
+    not used there and why the tie rule is 10 ns. On another machine the rules are kept so that results compare,
+    and the text gives that machine's tick from the clock rate the harness recorded (a 2.112 GHz TSC ticks
+    about every 0.5 ns, so 10 ns is about 21 ticks there)."""
+    if MACHINE_IS_LAPTOP:
+        return {
+            "chart": "because the TSC moves in about 10 ns ticks",
+            "cost": "because RDTSC ticks in ~10 ns steps",
+            "method": "the TSC ticks in about 10 ns steps on this CPU, so percentile differences under 10 ns are ties, "
+                      "and means (not medians) are used for short operations.",
+        }
+    ticks = f", so 10 ns is about {10.0 * TSC_GHZ:.0f} ticks" if TSC_GHZ else ""
+    return {
+        "chart": f"(a style kept from an earlier machine whose RDTSC ticked in about 10 ns steps; here {tsc_clause()})",
+        "cost": f"a rule kept from an earlier machine whose RDTSC ticked in ~10 ns steps; here {tsc_clause()}",
+        "method": "percentile differences under 10 ns are ties and means (not medians) are used for short operations. "
+                  "Both rules were set on an earlier machine whose RDTSC ticked in about 10 ns steps and are kept so "
+                  f"that results compare; here {tsc_clause()}{ticks}.",
+    }
+
+
 VARIANT_COLOUR = {"rt16blk": "#1f6fd0", "classicblk": "#e8800c", "noop": "#6b7280", "noopblk": "#6b7280"}
 VARIANT_LABEL = {"rt16blk": "rt16", "classicblk": "classic", "noop": "noop floor", "noopblk": "noop floor"}
 VARIANT_ORDER = ["rt16blk", "classicblk", "noop", "noopblk"]
@@ -74,7 +175,7 @@ VARIANT_ORDER = ["rt16blk", "classicblk", "noop", "noopblk"]
 # like the engines) uses noopblk.
 FLOOR_VARIANT = {"A": "noop", "B": "noopblk", "C": "noop"}
 ENGINE_VARIANTS = ("rt16blk", "classicblk")
-TICK_NS = 10.0  # one RDTSC tick on this CPU: smaller differences are ties
+TICK_NS = 10.0  # one RDTSC tick on the laptop's CPU (not measured elsewhere): smaller differences are ties
 MIN_PASSES = {"A": 3, "B": 3, "C": 5}
 
 # Words the charts use, defined once at the top of the report, for readers who
@@ -82,8 +183,7 @@ MIN_PASSES = {"A": 3, "B": 3, "C": 5}
 # specific here: one match trading through several resting orders.
 TERMS = [
     ("Replay", "Real CME ES order flow (front month, Databento market-by-order data, see Source) fed to each "
-     "engine message by message at the venue's own timestamps, one ES book per engine, hot in cache (the case "
-     "least favourable to rt16). Latency is completion time minus the message's scheduled arrival, so waiting "
+     "engine message by message at the venue's own timestamps, one ES book per engine, hot in cache. Latency is completion time minus the message's scheduled arrival, so waiting "
      "in a queue counts. A match is an add that crosses the book."),
     ("Source", "CME E-mini S&P 500 futures (ES): the standard-size S&P 500 index future, $50 times the index, "
      "tick 0.25 points ($12.50), one of the most traded futures in the world (Micro E-mini, MES, is a tenth "
@@ -120,8 +220,8 @@ TERMS = [
      "\"A sweep of 8 orders\" means one buy traded with 8 resting orders. A sweep can cross several "
      "price levels (\"levels swept\") and, in rt16, several 64-byte nodes of up to 16 orders each "
      "(\"nodes read\"). Classic reads one 32-byte order per order swept; rt16 reads one node per "
-     "16 and finds how many it fills with one compare on the running totals, which is why rt16's "
-     "match cost grows far more slowly with sweep length."),
+     "16 and finds how many it fills with one compare on the running totals, so by design its work "
+     "per match grows more slowly with sweep length; whether the measured cost does is in the sweep-length charts."),
     ("Large mix", "Every resting order and every buy is 40-400 lots, so most sweeps touch 1-2 orders."),
     ("Mixed mix", "Resting sizes are assumed exchange-like: half are 1 lot, 2% are 200-1000 lots. "
      "Buys are the sum of two such draws, so one larger buy can sweep dozens of small orders. "
@@ -133,8 +233,8 @@ TERMS = [
     ("noop / noopblk", "The harness with no book: the floor that the machine, the harness and Aeron "
      "cost on their own."),
     ("Floor-subtracted", "An engine's latency percentile minus the floor's (noopblk, above) at the same percentile "
-     "in the same pass, so it roughly shows what the book adds. Example (busy hour, speed 10): classic p50 about "
-     "37 ns, floor p50 about 19 ns, so the book adds about 18 ns. Shown p50 to p99.5 only: beyond about p99.5 the "
+     "in the same pass, so it roughly shows what the book adds. Example (made-up numbers): an engine p50 of "
+     "37 ns and a floor p50 of 19 ns mean the book adds about 18 ns. Shown p50 to p99.5 only: beyond about p99.5 the "
      "floor itself is machine noise. A point is 'within floor noise' when the per-pass differences do not all have "
      "the same sign, or one is within 10 ns of zero. At speed 1 and 10 the difference includes queueing behind "
      "earlier messages, not only the book's own work. Approximate: percentiles do not subtract exactly (the p99 of "
@@ -143,7 +243,7 @@ TERMS = [
 
 CLAMP_REFUSE_FRACTION = 0.001
 SATURATED_COLOUR = "#c4c8cf"
-STEP_BELOW_NS = 200.0  # RDTSC ticks in ~10 ns steps here: draw lower values as steps
+STEP_BELOW_NS = 200.0  # RDTSC ticks in ~10 ns steps on the laptop: draw lower values as steps
 MIX_LABEL = {"large": "large-size mix", "mixed": "mixed-size mix"}
 SET_LABEL = {
     "A": "A: in-process service time (serialised)",
@@ -309,6 +409,39 @@ class Histogram:
 
 
 # ----------------------------------------------------------------- loading
+def run_facts(runset):
+    """[(label, text)] on how fit the runs were: whether memory was locked in the Aeron runs (columns
+    mlockall_matcher and mlockall_producer), how many WARNING lines run.log holds (power or governor state not
+    fit to time on), and whether the CPU's thermal-throttle counts grew during the run (box state lines only).
+    Example: ('memory locked (Aeron runs)', 'matcher 180 of 180, producer 0 of 180 (failed (ENOMEM) 180)')."""
+    facts = []
+    info = runset.run_log
+    totals = {role: sum(counts.values()) for role, counts in runset.mlock.items()}
+    if any(totals.values()):
+        parts = []
+        for role in ("matcher", "producer"):
+            counts = runset.mlock[role]
+            failures = ", ".join(f"{outcome} {count}" for outcome, count in sorted(counts.items()) if outcome != "locked")
+            parts.append(f"{role} {counts.get('locked', 0)} of {totals[role]}" + (f" ({failures})" if failures else ""))
+        facts.append(("memory locked (Aeron runs)", ", ".join(parts)))
+    else:
+        facts.append(("memory locked (Aeron runs)", "no Aeron runs with the mlockall columns"))
+    facts.append(("WARNING lines in run.log", str(info["warnings"])))
+    throttle = info["throttle"]
+    if throttle:
+        grew = (f"grew in {throttle['grew']} of {throttle['runs']} runs" if throttle["grew"]
+                else f"did not grow in any of {throttle['runs']} runs")
+        facts.append(("thermal throttle counts", f"{grew} (over the whole run: core +{throttle['core_growth']}, "
+                                                 f"package +{throttle['package_growth']})"))
+    return facts
+
+
+def parse_machine_line(line):
+    """('NAME', 'CPU', 'CORE') from a run.log line 'machine NAME, CPU, core N', else None."""
+    match = re.match(r"machine ([^,]+), ([^,]+), core (\d+)$", line)
+    return match.groups() if match else None
+
+
 class RunSet:
     """Everything read from one results directory."""
 
@@ -325,16 +458,42 @@ class RunSet:
         self.stats_rows = []
         self.stats_note = ""
         self.books_seen = set()
+        self.mlock = {"matcher": defaultdict(int), "producer": defaultdict(int)}  # outcome -> Aeron runs
         self.clamped_total = self.clamped_samples = self.worst_negative = 0.0
         self.load()
 
     # -- run.log
     def read_run_log(self):
         path = os.path.join(self.results_dir, "run.log")
-        info = {"commit": "?", "dirty": "?", "profile": "?", "ac": "?", "cpu": "?", "date": "?"}
+        info = {"commit": "?", "dirty": "?", "profile": "?", "ac": "?", "cpu": "?", "date": "?",
+                "governor": "?", "no_turbo": "?", "nohz_full": "?", "machine": LAPTOP_MACHINE,
+                "warnings": 0, "throttle": None}
+        throttle_before = {}
+        throttle_grew, throttle_runs = 0, 0
+        first_throttle = last_throttle = None
         if os.path.exists(path):
             for line in open(path):
                 line = line.strip()
+                if line.startswith("WARNING"):
+                    info["warnings"] += 1
+                state = re.match(r"\S+ state (before|after) (\S+) .*\bthrottled=(\d+)/(\d+)", line)
+                if state:
+                    counts = (int(state.group(3)), int(state.group(4)))
+                    first_throttle = first_throttle or counts
+                    last_throttle = counts
+                    if state.group(1) == "before":
+                        throttle_before[state.group(2)] = counts
+                    elif state.group(2) in throttle_before:
+                        throttle_runs += 1
+                        if counts != throttle_before[state.group(2)]:
+                            throttle_grew += 1
+                machine = parse_machine_line(line)
+                if machine:
+                    info["machine"] = machine
+                    continue
+                for key in ("governor", "no_turbo", "nohz_full"):
+                    if re.match(key + r" \S+$", line):
+                        info[key] = line.split()[1]
                 match = re.match(r"commit (\S+)\s*(\S*)", line)
                 if match:
                     info["commit"] = match.group(1)
@@ -349,7 +508,22 @@ class RunSet:
                     info["date"] = line.split(None, 1)[1]
                 elif line.startswith("books ") and "extra" in line:
                     info["extra"] = line
+        if first_throttle:
+            info["throttle"] = dict(runs=throttle_runs, grew=throttle_grew,
+                                    core_growth=last_throttle[0] - first_throttle[0],
+                                    package_growth=last_throttle[1] - first_throttle[1])
         self.run_log = info
+        set_machine(*info["machine"], tsc_ghz=self.recorded_tsc_ghz())
+
+    def recorded_tsc_ghz(self):
+        """The 'tsc 2.112 GHz' the harness prints first in each output file, from the first file that has it."""
+        for name in sorted(os.listdir(self.results_dir)):
+            if name.endswith(".txt") and name[0] in "ABC":
+                with open(os.path.join(self.results_dir, name), errors="replace") as handle:
+                    match = re.match(r"tsc ([\d.]+) GHz", handle.readline())
+                if match:
+                    return float(match.group(1))
+        return None
 
     # -- which files are clean timings
     def stats_on(self, csv_path):
@@ -407,6 +581,10 @@ class RunSet:
             burst = int(float(row["burst"])) if row.get("burst") else 0
             key = (row["mix"], rate, burst, row["variant"])
             self.books_seen.add(row["books"])
+            if set_name == "C" and "mlockall_matcher" in row:
+                for role in ("matcher", "producer"):
+                    outcome = row.get("mlockall_" + role, "") or "unknown"
+                    self.mlock[role]["locked" if outcome == "ok" else outcome] += 1
             if row.get("ok") != "1":
                 self.refused.append((f"{os.path.basename(rows_path)} {key}", "ok=0 (mismatch or failed run)"))
                 continue
@@ -613,8 +791,7 @@ def chart_spectrum(runset, figures):
             caption = caption_for(
                 "Latency at each percentile (x: 1/(1-q), log; y: ns, log). Line = median over seeds, band = min to max "
                 "over seeds, diamond with bar = the maximum. Each percentile is read per seed, then aggregated; "
-                "histograms are never pooled. Below 200 ns the line is drawn as steps because the TSC moves in "
-                "about 10 ns ticks. Values under 1 ns are drawn at 1 ns. Burst sizes are separate panels with their "
+                "histograms are never pooled. Below 200 ns the line is drawn as steps " + clock_step_phrases()["chart"] + ". Values under 1 ns are drawn at 1 ns. Burst sizes are separate panels with their "
                 "own axes.", seed_total)
             figures.add("1. Percentile spectrum", f"spectrum_{set_name}_{mix}", figure, caption)
 
@@ -817,7 +994,7 @@ def chart_cost(runset, figures):
             "Dot = median over seeds, whisker = min to max over seeds. Left: ns per message with no timer in the loop; "
             "the engines run it in blocks, the noop floor per message, so the noop bar is not a floor for them. "
             "Right: mean per type with an lfence + rdtsc pair around each message; the noop floor shows that overhead "
-            "(means, not medians, because RDTSC ticks in ~10 ns steps).", seed_total)
+            "(means, not medians, " + clock_step_phrases()["cost"] + ").", seed_total)
         figures.add("4. Per-message cost", f"cost_{mix}", figure, caption)
 
 
@@ -943,7 +1120,7 @@ def verdict_rows(runset):
             for rate, burst in runset.panels(set_name, mix):
                 saturated = panel_saturated(runset, set_name, mix, rate, burst)
                 # (label, getter, is_percentile): percentile metrics treat a
-                # difference under one clock tick as a tie; means do not.
+                # difference under 10 ns as a tie; means do not.
                 metrics = []
                 if set_name == "A":
                     metrics.append(("ns/msg", lambda variant: {
@@ -1154,9 +1331,9 @@ def highlight_cost(runset, verdicts):
         if row:
             sentences.append(f"{MIX_LABEL.get(mix, mix).capitalize()}: {verdict_phrase(row, unit_ns_per_message=True)}.")
     sentences.append("What it shows: the time the engine takes per message when messages are fed back to back, "
-                     "dot = median over seeds, whisker = min to max. Why it matters: this per-message cost is what "
-                     "sets p50 in every other chart here, so the engine that is slower per message trails at the "
-                     "median whatever it does in the tail.")
+                     "dot = median over seeds, whisker = min to max. Why it matters: this is the most "
+                     "each engine can keep up with. It does not settle p50: when messages arrive one at a time there "
+                     "is waiting and cache misses to pay for as well, so read p50 from the latency charts.")
     caption = caption_for("Set A throughput pass, no timer in the loop.", seed_total)
     return dict(name="highlight_cost", title="Cost per message", figure=figure, sentences=sentences, caption=caption,
                 page="inprocess")
@@ -1268,14 +1445,10 @@ def highlight_aeron_spectrum(runset, verdicts, mix, counterpoint):
         summary_parts.append("no clear difference at " + ", ".join(unclear))
     if summary_parts:
         sentences.append("In short: " + "; ".join(summary_parts) + ".")
-    if not counterpoint:
-        sentences.append("What it shows: latency from a message's arrival tick to its completion, through a real Aeron "
-                         "stream, at 10M messages/s. Why it matters: this mix has rare long sweeps, which are expensive "
-                         "for classic and set its tail; if real flow looks like this, the tail is where rt16 helps.")
-    else:
-        sentences.append("What it shows: the same test with the large mix, where almost every match sweeps one or two "
-                         "orders. Why it matters: with short sweeps rt16's node reads buy nothing, so what remains is "
-                         "its higher per-message cost; this is the counterpoint to the mixed-mix chart.")
+    mix_note = ("this mix has rare long sweeps (a larger buy can sweep dozens of small resting orders)"
+                if mix == "mixed" else "in this mix almost every match sweeps one or two orders")
+    sentences.append(f"What it shows: latency from a message's arrival tick to its completion, through a real Aeron "
+                     f"stream, at {human_rate(rate)}, burst {burst}. Why it matters: {mix_note}; the verdicts above say whether rt16 differs.")
     caption = caption_for(f"Set C (Aeron), {human_rate(rate)}, burst {burst}; line = median, band = min to max over passes.",
                           seed_total)
     return dict(name=f"highlight_aeron_{mix}", title=f"Aeron percentile spectrum, {MIX_LABEL.get(mix, mix)}",
@@ -1343,9 +1516,22 @@ def bottom_line(runset, verdicts):
         deltas = [row["delta_pct"] for row in cost_rows]
         low, high = min(deltas), max(deltas)
         clear = all(row["verdict"] == "holds" for row in cost_rows)
-        direction = "slower" if low > 0 else "faster" if high < 0 else "different"
-        parts.append(f"rt16 is {low:.0f} to {high:.0f}% {direction} per message than classic"
-                     f"{'' if clear else ' (not clear in every pass)'}, which is why its p50 trails.")
+        unclear = "" if clear else " (not clear in every pass)"
+        if low > 0:
+            parts.append(f"rt16 is {low:.0f} to {high:.0f}% slower per message than classic{unclear}.")
+        elif high < 0:
+            parts.append(f"rt16 is {abs(high):.0f} to {abs(low):.0f}% faster per message than classic{unclear}.")
+        else:
+            parts.append(f"rt16's cost per message against classic ranges from {low:+.0f}% to {high:+.0f}%{unclear}: "
+                         "neither engine is consistently cheaper per message.")
+    # p50 is counted, not inferred from the cost above: when messages arrive one at a time
+    # through Aeron, the engine that is slower back to back can still have the lower p50.
+    median_rows = [row for row in verdicts if row["metric"] == "p50" and row["verdict"] in ("holds", "overlap", "tie")]
+    if median_rows:
+        lower = sum(1 for row in median_rows if row["verdict"] == "holds" and row["direction"] == "rt16 lower")
+        higher = sum(1 for row in median_rows if row["verdict"] == "holds" and row["direction"] == "rt16 higher")
+        parts.append(f"At p50 rt16 is clearly lower in {lower} of {len(median_rows)} unsaturated comparisons, clearly "
+                     f"higher in {higher}, and not separable in {len(median_rows) - lower - higher}.")
     for mix in sorted({row["mix"] for row in verdicts}):
         tail_rows = [row for row in verdicts if row["mix"] == mix and row["metric"] in ("p99", "p99.9")
                      and row["verdict"] in ("holds", "overlap", "tie")]
@@ -1366,7 +1552,7 @@ def bottom_line(runset, verdicts):
 # P<pass>_<window>_<speed>_<variant>, for example P2_busy15_s10_rt16blk.csv with
 # its .bins.csv, .hist.csv(.gz) and .txt beside it. One file is one engine
 # replaying one window at one speed in one pass.
-REPLAY_CAVEAT = "One ES book, hot in cache (the case least favourable to rt16)."
+REPLAY_CAVEAT = "One ES book, hot in cache."
 WINDOW_ORDER = ["busy15", "busy1h", "busy15b", "quiet1h"]
 WINDOW_SHORT = {"busy15": "busy 15 min, 5 Nov", "busy15b": "busy 15 min, 24 Nov",
                 "busy1h": "busy hour, 24 Nov", "quiet1h": "quiet hour, 24 Nov"}
@@ -1376,6 +1562,26 @@ WINDOW_LONG = {
     "busy1h": "24 Nov 2026 14:30-15:30 UTC, typical day, busiest hour",
     "quiet1h": "24 Nov 2026 04:00-05:00 UTC, quiet overnight hour",
 }
+NUMBER_WORDS = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
+
+
+def count_words(count, noun):
+    """3, 'window' -> 'three windows'."""
+    word = NUMBER_WORDS[count] if count < len(NUMBER_WORDS) else str(count)
+    return f"{word} {noun}{'' if count == 1 else 's'}"
+
+
+def replay_coverage_text(replay):
+    """What the replay covers, counted from the windows that were run (never a fixed claim)."""
+    windows = replay.windows()
+    days = set()
+    for window in windows:
+        match = re.match(r"(\d+ \w+ \d{4})", WINDOW_LONG.get(window, ""))
+        days.add(match.group(1) if match else window)
+    return (f"The replay covers {count_words(len(windows), 'window')} on {count_words(len(days), 'day')}; "
+            "other days or contracts may differ.")
+
+
 SPEED_ORDER = ["s1", "s10", "smax"]
 SPEED_LABEL = {"s1": "speed 1 (real time)", "s10": "speed 10", "smax": "back to back"}
 REPLAY_VARIANTS = ("classicblk", "rt16blk", "noopblk")
@@ -1396,10 +1602,14 @@ SPEED_LINE_PATTERN = re.compile(
     r"speed (\w+), max_gap (\S+): venue span ([\d.]+) s -> wall-clock duration of the timed window ([\d.]+) s")
 
 
+# Terms that only mean something when a replay set is in the report.
+REPLAY_ONLY_TERMS = {"Replay", "Source", "Window", "speed / max_gap", "Oracle", "Behind a big sweep"}
+
+
 def terms_for(replay):
     """TERMS with the Window entry listing the windows actually in this replay set (from WINDOW_LONG)."""
     if not replay:
-        return TERMS
+        return [(term, meaning) for term, meaning in TERMS if term not in REPLAY_ONLY_TERMS]
     listing = "; ".join(f"{window} = {window_long_text(window)}" for window in replay.windows())
     return [(term, meaning + (f" Here: {listing}." if term == "Window" else "")) for term, meaning in TERMS]
 
@@ -1444,11 +1654,15 @@ class ReplaySet:
         self.load()
 
     def load(self):
-        info = {"commit": "?", "dirty": "?", "profile": "?", "date": "?"}
+        info = {"commit": "?", "dirty": "?", "profile": "?", "date": "?", "machine": LAPTOP_MACHINE}
         log_path = os.path.join(self.replay_dir, "run.log")
         if os.path.exists(log_path):
             for line in open(log_path):
                 line = line.strip()
+                machine = parse_machine_line(line)
+                if machine:
+                    info["machine"] = machine
+                    continue
                 match = re.match(r"commit (\S+)\s*(\S*)", line)
                 if match:
                     info["commit"], info["dirty"] = match.group(1), match.group(2) or "?"
@@ -1554,7 +1768,7 @@ def decide(rt16_values, classic_values, is_percentile, min_passes):
     """The verdict rule for one metric, paired by pass: {pass: number} for each engine.
 
     "holds" only if rt16 is below classic in every pass, or above it in every
-    pass. A percentile difference under one clock tick (10 ns) counts as a tie
+    pass. A percentile difference under 10 ns counts as a tie
     in that pass. Fewer than min_passes passes: "too few passes". None if there
     is nothing to compare."""
     passes = [pass_number for pass_number in sorted(set(rt16_values) & set(classic_values))
@@ -1690,6 +1904,15 @@ def oracle_summary(replay):
             "all_ok": all(entry["status"] == "OK" for entry in entries),
             "agree": both_present and len(streams) == 1, "runs": len(entries)}
     return result
+
+
+def oracle_caveat(oracle):
+    """The converter caveat, with the effect the oracle measured in these runs instead of a fixed figure."""
+    if not oracle:
+        return "The converter does not reproduce every venue detail (see Source); the oracle comparison is not in this run."
+    highest = max(facts["rate_high"] for facts in oracle.values())
+    return ("The converter does not reproduce every venue detail (see Source); the oracle measures the effect at up to "
+            f"{highest:.2f}% of aggressors in these runs.")
 
 
 def oracle_phrase(facts):
@@ -1872,7 +2095,7 @@ def floor_subtracted_at(replay, window, speed, variant, fraction):
     the floor in pass 3, so pass 3 says the book adds 18 ns. low, middle and
     high are the min, median and max of those per-pass differences.
     within_noise follows the report's verdict rule: true when the differences
-    do not all have the same sign, or any is within one 10 ns tick of zero,
+    do not all have the same sign, or any is within 10 ns of zero,
     because then the passes cannot agree the book added (or saved) anything."""
     engine_hists = replay.hists.get((window, speed, variant), {})
     floor_hists = replay.hists.get((window, speed, "noopblk"), {})
@@ -2047,7 +2270,7 @@ def health_table(replay):
 
 
 def replay_caption(replay, what):
-    return f"{what} {REPLAY_CAVEAT} {replay_pass_note(replay)}. Machine: {MACHINE}."
+    return f"{what} {REPLAY_CAVEAT} {replay_pass_note(replay)}. Machine: {machine_facts(replay.run_log['machine'])['text']}."
 
 
 SWEEP_CAPTION = ("Latency of a match against how many orders it swept (the venue's own sweep size; n = matches in that "
@@ -2062,7 +2285,7 @@ FLOOR_SUBTRACTED_CAPTION = (
     "What the book adds: each engine's latency at the percentile minus the noop floor's (noopblk, same harness, no "
     "book) at the same percentile in the same pass; line = median over passes, band = min to max. p50 to p99.5 only: "
     "beyond about p99.5 the floor itself is machine noise. Open circles = within floor noise: the passes do not all "
-    "agree on the sign of the difference, or it is within one 10 ns tick of zero. At speed 1 and 10 the difference "
+    "agree on the sign of the difference, or it is within @TIE_SHORT@ of zero. At speed 1 and 10 the difference "
     "includes queueing behind earlier messages, not only the book's own work. Approximate: percentiles do not "
     "subtract exactly (the p99 of a sum is not the sum of the p99s), so read this as an indication of book cost, not "
     "an exact figure.")
@@ -2096,7 +2319,7 @@ def replay_figures(replay, figures):
                                                     f"Floor-subtracted spectrum, {SPEED_LABEL[speed]}",
                                                     height=300 * len(windows) + 130)
             figures.add("R spectrum", f"replay_floorsub_{speed}", figure, replay_caption(
-                replay, FLOOR_SUBTRACTED_CAPTION))
+                replay, tie_text(FLOOR_SUBTRACTED_CAPTION)))
     if "smax" in speeds_present:
         figure = throughput_figure(replay, windows, "Back-to-back throughput", height=470)
         figures.add("R throughput", "replay_throughput", figure, replay_caption(
@@ -2195,10 +2418,21 @@ def replay_highlights(replay, rverdicts, oracle):
                 sentences.append(f"{window_short(each_window)[0].upper() + window_short(each_window)[1:]}: {replay_phrase(row)}; the median rates are "
                                  f"x{row['rt16'] / ES_PEAK_RATE:.0f} (rt16) and x{row['classic'] / ES_PEAK_RATE:.0f} "
                                  f"(classic) the ES peak of about 2.7M/s.")
+        headroom_rows = [row for row in (find_replay_verdict(rverdicts, each_window, "smax", "back-to-back rate")
+                                         for each_window in replay.windows()) if row]
+        slowest = min(min(row["rt16"], row["classic"]) for row in headroom_rows) if headroom_rows else None
+        if slowest is None:
+            headroom_reading = ""
+        elif slowest >= 2 * ES_PEAK_RATE:
+            headroom_reading = (f" The slower engine's median rate is x{slowest / ES_PEAK_RATE:.0f} the ES peak at its lowest, "
+                                "so on these runs capacity is not the limit and the per-message difference is about latency.")
+        else:
+            headroom_reading = (f" The slower engine's median rate is only x{slowest / ES_PEAK_RATE:.1f} the ES peak at its "
+                                "lowest, so capacity matters here as well as latency.")
         sentences.append("What it shows: how many messages a second each engine can process with no timestamps, against "
                          "the busiest millisecond ES produced (a figure supplied with the replay work, not recomputed "
-                         "here). Why it matters: both engines have far more headroom than the real feed needs, so the "
-                         "per-message difference is about latency, not capacity.")
+                         "here). Why it matters: it says how much headroom each engine has over the real feed."
+                         + headroom_reading)
         items.append(dict(name="highlight_replay_throughput", title="Throughput and headroom (real ES flow)", figure=figure,
                           sentences=sentences, anchor="throughput",
                           caption=replay_caption(replay, "Back-to-back messages per second; dot = median over passes, "
@@ -2328,7 +2562,7 @@ def replay_bottom_line(replay, rverdicts, oracle):
             f"Back to back, rt16 does {human_messages_per_second(min(rt16_rates))} to "
             f"{human_messages_per_second(max(rt16_rates))} and classic {human_messages_per_second(min(classic_rates))} to "
             f"{human_messages_per_second(max(classic_rates))}; the busiest ES millisecond is about 2.7M messages a second "
-            f"(a supplied figure, not recomputed here), so both have x{min(rt16_rates) / ES_PEAK_RATE:.0f} or more headroom.")
+            f"(a supplied figure, not recomputed here), so both have x{min(rt16_rates + classic_rates) / ES_PEAK_RATE:.0f} or more headroom.")
     paragraphs.append(classic_ahead_sentence(rverdicts))
     if oracle:
         rates = [facts["rate_low"] for facts in oracle.values()] + [facts["rate_high"] for facts in oracle.values()]
@@ -2424,7 +2658,7 @@ def replay_verdict_table_markdown(rows):
 
 REPLAY_VERDICT_RULES = (
     "rt16 against classic on each metric: median over passes. \"holds\" only if rt16 is lower in every pass, or "
-    "higher in every pass (paired by pass); otherwise \"overlap\". Percentile differences under one clock tick (10 ns) "
+    "higher in every pass (paired by pass); otherwise \"overlap\". Percentile differences under @TIE@ "
     "count as ties. Fewer than 3 passes: \"too few passes\". A group with under 50 samples is \"small sample\" and "
     "never \"holds\". Runs where the engine was late for more than half of its schedule are \"saturated\". "
     "Metrics: p50, p99 and p99.9 of all messages; mean and p99 per sweep size; p99 of the messages behind a big "
@@ -2585,12 +2819,23 @@ def build_report(results_dir, replay_dir=None):
                       + write_images(highlight_figures, report_dir))
 
     info = runset.run_log
-    meta_parts = [("commit", f"{info['commit']} ({info['dirty']})"), ("power profile", info["profile"]),
-                  ("AC", info["ac"]), ("CPU", info["cpu"]), ("date", info["date"]),
+    if replay and tuple(replay.run_log["machine"]) != tuple(info["machine"]):
+        print(f"WARNING: the replay set was measured on {replay.run_log['machine']}, the synthetic set on "
+              f"{info['machine']}; the report names the synthetic set's machine")
+    settings = (f"profile {info['profile']}, AC {info['ac']}" if MACHINE_IS_LAPTOP else
+                f"governor {info['governor']}, no_turbo {info['no_turbo']}, nohz_full {info['nohz_full']}")
+    settings_parts = ([("power profile", info["profile"]), ("AC", info["ac"])] if MACHINE_IS_LAPTOP else
+                      [("governor", info["governor"]), ("no_turbo", info["no_turbo"]),
+                       ("nohz_full", info["nohz_full"])])
+    meta_parts = [("commit", f"{info['commit']} ({info['dirty']})")] + settings_parts + [
+                  ("CPU", info["cpu"]), ("date", info["date"]),
                   ("books", ", ".join(sorted(runset.books_seen)) or "?")]
-    meta = "".join(f"<span>{label} <b>{html.escape(str(value))}</b></span>" for label, value in meta_parts)
+    fact_parts = run_facts(runset)
+    meta = "".join(f"<span>{label} <b>{html.escape(str(value))}</b></span>" for label, value in meta_parts + fact_parts)
     if replay:
         replay_info = replay.run_log
+        if tuple(replay_info["machine"]) != tuple(info["machine"]):
+            meta += f"<span>replay machine <b>{html.escape(machine_facts(replay_info['machine'])['text'])}</b></span>"
         meta += (f"<span>replay commit <b>{html.escape(replay_info['commit'])} ({html.escape(replay_info['dirty'])})</b></span>"
                  f"<span>replay date <b>{html.escape(replay_info['date'])}</b></span>")
     legend = "".join(f"<span><span class='swatch' style='background:{VARIANT_COLOUR[variant]}'></span>"
@@ -2633,8 +2878,8 @@ def build_report(results_dir, replay_dir=None):
         if rows:
             sections.append(("verdicts", "Verdicts", "<div class='card'><p class='caption'>rt16 against classic on each "
                              "key metric: median over passes. \"holds\" only if rt16 is lower in every pass, or higher in "
-                             "every pass (paired by seed); otherwise \"overlap\". Percentile differences under one clock "
-                             "tick (10 ns) count as ties. Needs at least 3 passes (5 for Aeron), else \"too few passes\"; "
+                             "every pass (paired by seed); otherwise \"overlap\". Percentile differences under "
+                             f"{tie_phrase()} count as ties. Needs at least 3 passes (5 for Aeron), else \"too few passes\"; "
                              f"panels past saturation are \"saturated\" and never \"holds\". Machine: {html.escape(MACHINE)}."
                              f"</p><div class='scroll'>{verdict_table_html(rows)}</div></div>"))
         return sections
@@ -2700,7 +2945,7 @@ def build_report(results_dir, replay_dir=None):
                                            f"<p class='caption'>{html.escape(REPLAY_CAVEAT)} {replay_pass_note(replay)}. "
                                            f"Every chart takes percentiles per pass and then the min, median and max over "
                                            f"passes; passes are never pooled.</p>")
-        sections = [("rules", "Rules and oracle", "<div class='card'><p class='caption'>" + html.escape(REPLAY_VERDICT_RULES) +
+        sections = [("rules", "Rules and oracle", "<div class='card'><p class='caption'>" + html.escape(tie_text(REPLAY_VERDICT_RULES)) +
                      "</p></div><div class='card'><ul>" + "".join(
                          f"<li><b>{html.escape(window_short(window))}</b>: {html.escape(oracle_phrase(facts))}</li>"
                          for window, facts in oracle.items()) + "</ul></div>")]
@@ -2722,7 +2967,7 @@ def build_report(results_dir, replay_dir=None):
     if stats_html:
         pages["counters.html"] = render_page("Engine counters (set D)", "counters.html", present, [(
             "counters", "Engine counters", "<div class='card'><p class='note'>Separate untimed run (set D, stats=1, "
-            "compact cores): the counters are not a latency measurement and nothing else in this report uses this run."
+            f"{MACHINE_SPARE_CORES}): the counters are not a latency measurement and nothing else in this report uses this run."
             f"</p><div class='scroll'>{stats_html}</div><div class='caption'>"
             f"{html.escape(caption_for('Counters from a second pass over the workload: warm-up message by message, the timed part through process() in blocks.', 1))}"
             "</div></div>")], detail_meta)
@@ -2731,26 +2976,35 @@ def build_report(results_dir, replay_dir=None):
         "edges in every file). A percentile is read from ONE pass's histogram and the report takes the min, median "
         "and max of it over the passes. Histograms are never pooled, because a pooled p99.9 hides the pass-to-pass "
         "spread that says whether a difference is real.",
-        "Clock: the TSC ticks in about 10 ns steps on this CPU, so percentile differences under 10 ns are ties, and "
-        "means (not medians) are used for short operations.",
+        "Clock: " + clock_step_phrases()["method"],
         "Verdicts: \"holds\" only if the sign of rt16 minus classic is the same in every pass (paired by pass or "
         "seed). At least 3 passes (5 for Aeron); saturated panels and groups under 50 samples never hold.",
         "Refused rows: runs with ok=0, rows with the engine's counters on, and Aeron rows with over 0.1% of completion "
         "stamps before their arrival tick are not used as latency and are listed on the Refused page.",
-        "Replay: latency = completion minus scheduled arrival (open loop), so a slow message delays the ones behind "
-        "it. Speed 1 and 10 are real arrival patterns (gaps capped by max_gap); back to back is service time.",
     ]
-    caveats = [
-        REPLAY_CAVEAT + " A larger multi-book or cache-cold setting is not measured here.",
-        "The replay covers three windows on two days; other days or contracts may differ.",
-        "The ES peak rate (about 2.7M messages a second in the busiest millisecond) was supplied with the replay "
-        "work and is not recomputed by this report.",
-        "The converter does not reproduce every venue detail (see Source); the oracle bounds the effect at about 1% of "
-        "aggressors.",
-        "The synthetic workload is one-sided with assumed size mixes; which mix resembles real flow is not known.",
-        "Everything was measured on one machine and one CPU (core 2, Zen 5). Results from one CPU did not carry "
-        "over to another in earlier work.",
-    ]
+    if replay:
+        method.append("Replay: latency = completion minus scheduled arrival (open loop), so a slow message delays the ones "
+                      "behind it. Speed 1 and 10 are real arrival patterns (gaps capped by max_gap); back to back is "
+                      "service time.")
+    if replay and tuple(replay.run_log["machine"]) != tuple(info["machine"]):
+        replay_facts = machine_facts(replay.run_log["machine"])
+        machine_caveat = (f"The synthetic sets were measured on {MACHINE} ({MACHINE_FAMILY or 'family not known'}) and the "
+                          f"replay on {replay_facts['text']} ({replay_facts['family'] or 'family not known'}): two machines "
+                          "and two CPUs, so the two parts cannot be compared with each other directly. Results from one "
+                          "CPU did not carry over to another in earlier work.")
+    else:
+        machine_caveat = (f"Everything was measured on one machine and one CPU (core {MACHINE_CORE}"
+                          f"{', ' + MACHINE_FAMILY if MACHINE_FAMILY else ''}). Results from one CPU did not carry "
+                          "over to another in earlier work.")
+    caveats = []
+    if replay:
+        caveats += [REPLAY_CAVEAT + " A larger multi-book or cache-cold setting is not measured here.",
+                    replay_coverage_text(replay),
+                    "The ES peak rate (about 2.7M messages a second in the busiest millisecond) was supplied with the "
+                    "replay work and is not recomputed by this report.",
+                    oracle_caveat(oracle)]
+    caveats += ["The synthetic workload is one-sided with assumed size mixes; which mix resembles real flow is not known.",
+                machine_caveat]
     pages["terms.html"] = render_page("Terms, method and caveats", "terms.html", present, [
         ("terms", "Terms", "<div class='card'><dl class='terms'>" + "".join(
             f"<dt>{html.escape(term)}</dt><dd>{html.escape(meaning)}</dd>" for term, meaning in terms_for(replay)) + "</dl></div>"),
@@ -2806,10 +3060,11 @@ def build_report(results_dir, replay_dir=None):
 
     # -- markdown: summary.md mirrors the front page, details.md carries the rest as text
     summary = ["# Latency run set summary", "",
-               f"commit {info['commit']} ({info['dirty']}), profile {info['profile']}, AC {info['ac']}, "
+               f"commit {info['commit']} ({info['dirty']}), {settings}, "
                f"CPU {info['cpu']}, date {info['date']}", f"Machine: {MACHINE}.", ""]
     if "SMOKE" in info.get("extra", ""):
         summary += ["**Smoke-test data: small and untimed, the numbers are meaningless.**", ""]
+    summary += ["Run details: " + "; ".join(f"{label} {value}" for label, value in fact_parts) + ".", ""]
     summary += ["Pages: " + ", ".join(f"[{label}]({name})" for name, label in PAGE_FILES if name in present and name != "index.html"),
                 "Full text of the verdict tables, terms and chart list: [details.md](details.md).", ""]
     summary += ["## Bottom line", ""] + [paragraph + "\n" for paragraph in (replay_bottom or [synthetic_bottom])]
@@ -2835,7 +3090,7 @@ def build_report(results_dir, replay_dir=None):
     if replay:
         windows_html_unused, windows_markdown = windows_table(replay, oracle)
         details += ["## Replay: windows", "", windows_markdown, "", "## Replay: headroom over the ES peak", "",
-                    headroom_markdown, "", "## Replay verdicts", "", REPLAY_VERDICT_RULES, ""]
+                    headroom_markdown, "", "## Replay verdicts", "", tie_text(REPLAY_VERDICT_RULES), ""]
         for window in replay.windows():
             details += [f"### {window_short(window)}", "",
                         replay_verdict_table_markdown([row for row in rverdicts if row["window"] == window]), ""]

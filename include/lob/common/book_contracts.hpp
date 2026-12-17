@@ -144,9 +144,31 @@
 //    the low 16 bits of its size when it became last by the node after it
 //    leaving, and can go stale.
 //
+// 15. Every slot of a checked node holds a ticket that is live and whose own
+//    location entry points back to that node and that slot's tag. Example:
+//    slot 2 of node 9 has tag 5 and holds ticket 41; ticket 41 must be live
+//    and say (node 9, tag 5), and must be below the number of tickets issued
+//    (so a corrupt row cannot send the check past the table). A freed ticket, or one that says (node 9, tag
+//    6), means the node and the ticket table disagree about who sits there.
+//    (The engine writes a ticket's location before checking the node it
+//    went into, and both merge folds rewrite the moved tickets' locations
+//    before the check.)
+//
+// 16. A cancel removes the order it was asked to cancel, not another of the
+//    same size (rt, both widths, and a re-adding amend's take-out too). Before
+//    the removal the id row at the named order's location must hold the named
+//    ticket. Right after it, if the named order's node still exists, the
+//    order's tag is free and in no slot.
+//    Example: A (tag 3) and B (tag 4) rest side by side with 2 lots each;
+//    cancelling A must free tag 3. A cancel that took B's 2 lots instead
+//    keeps every lot count, live count and level total right, and passes
+//    rule 15 at that moment (A's ticket is still live until the cancel ends),
+//    but leaves tag 3 in use. (Planted, rule 15 alone caught it only when a
+//    later change happened to check that node again.)
+//
 // classic also checks an order's links with its neighbours and its level's
 // ends after each change, and that a cancel frees the pool slot of the order
-// it was asked to cancel, not another's.
+// it was asked to cancel, not another's (rt does that with rule 16).
 //
 // What is not checked, plainly:
 //  - A level's total against the sum of its contents when it holds more than
@@ -157,8 +179,6 @@
 //    is wrong while every node and the global counts are right is not caught.
 //  - The owner in an engine's row against the record, except on a fill
 //    and when an order is placed to rest.
-//  - A cancel in rt removes the named order (only the lot, live-order
-//    and node checks apply).
 //
 // An amend that rests again is also an aggressor: its re-add may trade, so
 // rules 1 to 5 apply to it as to an add, with the amended order's side and

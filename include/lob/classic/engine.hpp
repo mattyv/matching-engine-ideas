@@ -479,7 +479,16 @@ class classic_engine {
       // lookahead_node requests ago, so it has arrived. A level with no
       // orders has no last order; order 0 stands in.
       const u32 tail = levels_[level_ahead(req)].tail;
-      const u32 tail_order = tail != nil ? tail : 0U;
+      // Written as arithmetic, which leaves the compiler nothing to turn
+      // into a jump: nil is all ones, so adding 1 to it wraps to 0, and any
+      // other value gets 0 added. GCC 16.2 turned the same test, written
+      // "tail != nil ? tail : 0U", into a jump in some builds of rt16. The
+      // jump waits on the level entry asked for only a few requests ago,
+      // and whether a level is empty is close to random, so it was
+      // mispredicted about once every two requests: 4 ns per message on
+      // the ES replay. A jump forced here costs this engine the same.
+      static_assert(nil == std::numeric_limits<u32>::max());
+      const u32 tail_order = tail + static_cast<u32>(tail == nil);
       _mm_prefetch(reinterpret_cast<const char*>(
                        reinterpret_cast<std::uintptr_t>(orders_.data()) +
                        (static_cast<std::size_t>(tail_order) *

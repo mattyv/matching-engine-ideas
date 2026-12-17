@@ -42,18 +42,7 @@ mkdir -p "$OUT"
 # 3 x jobs + 2 stays within what the machine can hold. A sampler writes the lowest MemAvailable
 # seen (in MB) to $OUT/memavailable_min_mb.txt. It only records: it kills nothing.
 BUILD_JOBS=${LOB_BUILD_JOBS:-1}
-(
-  lowest=
-  while sleep 2; do
-    available=$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo)
-    if [ -z "$lowest" ] || [ "$available" -lt "$lowest" ]; then
-      lowest=$available
-      echo "$lowest" > "$OUT/memavailable_min_mb.txt"
-    fi
-  done
-) &
-MEM_SAMPLER=$!
-trap 'kill $MEM_SAMPLER 2>/dev/null' EXIT
+start_memory_sampler "$OUT/memavailable_min_mb.txt"
 FAIL=0
 pass() { echo "PASS: $1"; }
 fail() { echo "FAIL: $1"; FAIL=1; }
@@ -195,7 +184,7 @@ job_sanitizer_check() {
 }
 
 job_release() {
-  local release_flags="-O2 $COMMON -DNDEBUG -Wl,-rpath,$GCC_LIBDIR"
+  local release_flags="-O3 $LTO_FLAGS $COMMON -DNDEBUG -Wl,-rpath,$GCC_LIBDIR"
   if $GXX $release_flags bench/rt_engine_check.cpp -o "$OUT/check_rel" 2> "$OUT/build_check_rel.log"; then
     pass "step 2 build"
   else

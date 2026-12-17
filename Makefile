@@ -34,7 +34,7 @@ AERON_VERSION := 1.54.3
 AERON_REPO    := https://github.com/aeron-io/aeron.git
 AERON_SRC     := build/aeron-src
 # AERON_BUILD and AERON_PREFIX (named after the end-to-end compiler) come from toolchain.mk.
-JOBS          ?= 16
+JOBS          ?= 4
 
 .PHONY: quick aeron aeron-clean e2e lob_bench replay_bench check check-avx2 check-v3 check-scan check-avx2-scan check-v3-scan check-clang check-clang-avx2 check-all ladder-both fuzz mutate FORCE
 
@@ -45,10 +45,10 @@ mutate:
 	scripts/mutate_header.sh
 
 # ------------------------------------------------------------- compiler stamps
-# A stamp file holds the identity of a compiler and is rewritten only when that
-# changes, so a binary that depends on it is rebuilt exactly when the compiler
-# that made it is no longer the one in use. (Without it, make would keep a binary
-# built by one compiler after you switch to another.)
+# A stamp file holds the identity of a compiler and the flags it is given, and is
+# rewritten only when either changes, so a binary that depends on it is rebuilt
+# when it was made by another compiler or with other flags. (Without it, make would
+# keep an -O2 binary after the flags change to -O3.)
 STAMP_GCC   := build/.compiler-gcc
 STAMP_CLANG := build/.compiler-clang
 CLANG_ID    := $(shell p=$$(command -v '$(CLANGXX)') && echo "$$(realpath "$$p"): $$('$(CLANGXX)' --version | head -n 1), libstdc++ from $(CXX_ID)")
@@ -56,22 +56,23 @@ CLANG_ID    := $(shell p=$$(command -v '$(CLANGXX)') && echo "$$(realpath "$$p")
 FORCE:
 $(STAMP_GCC): FORCE
 	@mkdir -p build
-	@printf '%s\n' '$(CXX_ID)' | cmp -s - $@ || printf '%s\n' '$(CXX_ID)' > $@
+	@printf '%s\n' '$(CXX_ID)' '$(BENCH_FLAGS)' '$(V3_FLAGS)' | cmp -s - $@ || printf '%s\n' '$(CXX_ID)' '$(BENCH_FLAGS)' '$(V3_FLAGS)' > $@
 $(STAMP_CLANG): FORCE
 	@test -n '$(CLANG_ID)' || { echo "error: Clang not found: '$(CLANGXX)'. Install clang-$(LLVM_VERSION), or override CLANGXX. Nothing falls back to another compiler." >&2; exit 1; }
 	@mkdir -p build
-	@printf '%s\n' '$(CLANG_ID)' | cmp -s - $@ || printf '%s\n' '$(CLANG_ID)' > $@
+	@printf '%s\n' '$(CLANG_ID)' '$(BASE_FLAGS)' | cmp -s - $@ || printf '%s\n' '$(CLANG_ID)' '$(BASE_FLAGS)' > $@
 
 # ------------------------------------------------------------------ the builds
-E2E_CXXFLAGS := -O2 -march=native -std=c++26 -DNDEBUG -DLOB_NO_MAIN \
+E2E_CXXFLAGS := $(OPT_LEVEL) $(LTO_FLAGS) -march=native -std=c++26 -DNDEBUG -DLOB_NO_MAIN \
                 -Iinclude -I$(AERON_PREFIX)/include -Wl,-rpath,$(E2E_LIBDIR)
 E2E_LIBS     := $(AERON_PREFIX)/lib/libaeron_static.a -lpthread -ldl -lm -lrt
 
 HDRS         := include/lob/rt/engine.hpp include/lob/rt/node.hpp include/lob/rt/stats.hpp include/lob/classic/engine.hpp include/lob/common/request.hpp include/lob/common/ticket_table.hpp include/lob/common/price_ladder.hpp include/lob/common/contract.hpp include/lob/common/book_contracts.hpp
-# Flags every build shares; GCC builds add the run path of GCC 16.2's libstdc++
+# Flags every build shares; GCC builds add link-time optimisation (LTO_FLAGS in
+# toolchain.mk) and the run path of GCC 16.2's libstdc++
 # (Clang gets the same through CLANG_GCC_FLAGS).
-BASE_FLAGS   := -O2 -march=native -std=c++26 -DNDEBUG -Iinclude
-BENCH_FLAGS  := $(BASE_FLAGS) -Wl,-rpath,$(CXX_LIBDIR)
+BASE_FLAGS   := $(OPT_LEVEL) -march=native -std=c++26 -DNDEBUG -Iinclude
+BENCH_FLAGS  := $(BASE_FLAGS) $(LTO_FLAGS) -Wl,-rpath,$(CXX_LIBDIR)
 
 # aeron_e2e is built per compiler, in build/e2e-<tag>/ beside the Aeron build of the same
 # tag (with a .compiler file naming both compilers); build/aeron_e2e is a link to the one
@@ -87,12 +88,12 @@ replay_bench: build/replay_bench
 build/replay_bench: bench/replay_bench.cpp bench/lob_bench.cpp $(HDRS) $(STAMP_GCC)
 	@mkdir -p build
 	$(CXX_BENCH) $(BENCH_FLAGS) bench/replay_bench.cpp -o $@
-	@printf '%s\n' '$(CXX_ID)' > $@.compiler
+	@printf '%s\n%s\n' '$(CXX_ID)' '$(RELEASE_FLAGS_ID)' > $@.compiler
 
 build/lob_bench: bench/lob_bench.cpp $(HDRS) $(STAMP_GCC)
 	@mkdir -p build
 	$(CXX_BENCH) $(BENCH_FLAGS) bench/lob_bench.cpp -o $@
-	@printf '%s\n' '$(CXX_ID)' > $@.compiler
+	@printf '%s\n%s\n' '$(CXX_ID)' '$(RELEASE_FLAGS_ID)' > $@.compiler
 
 build/rt_engine_check: bench/rt_engine_check.cpp bench/lob_bench.cpp bench/rt_stats_check.hpp $(HDRS) $(STAMP_GCC)
 	@mkdir -p build
@@ -135,7 +136,7 @@ check: build/rt_engine_check build/classic_engine_check build/node_ops_check bui
 # correctness run (not a timing). check-all runs every variant. A variant is
 # built entirely by the one compiler it names, and depends on that compiler's stamp.
 # variant arguments: 1 name, 2 compiler command, 3 flags, 4 compiler stamp
-V3_FLAGS := -O2 -march=x86-64-v3 -mtune=znver5 -std=c++26 -DNDEBUG -Iinclude -Wl,-rpath,$(CXX_LIBDIR)
+V3_FLAGS := $(OPT_LEVEL) $(LTO_FLAGS) -march=x86-64-v3 -mtune=znver5 -std=c++26 -DNDEBUG -Iinclude -Wl,-rpath,$(CXX_LIBDIR)
 define variant
 build/$(1)/rt_engine_check: bench/rt_engine_check.cpp bench/lob_bench.cpp bench/rt_stats_check.hpp $$(HDRS) $(4)
 	@mkdir -p build/$(1)
@@ -177,11 +178,11 @@ ladder-both: build/lob_bench build/lob_bench_scan build/replay_bench build/repla
 build/lob_bench_scan: bench/lob_bench.cpp $(HDRS) $(STAMP_GCC)
 	@mkdir -p build
 	$(CXX_BENCH) $(BENCH_FLAGS) -DLOB_LADDER_SEARCH_SCAN bench/lob_bench.cpp -o $@
-	@printf '%s\n' '$(CXX_ID)' > $@.compiler
+	@printf '%s\n%s\n' '$(CXX_ID)' '$(RELEASE_FLAGS_ID)' > $@.compiler
 build/replay_bench_scan: bench/replay_bench.cpp bench/lob_bench.cpp $(HDRS) $(STAMP_GCC)
 	@mkdir -p build
 	$(CXX_BENCH) $(BENCH_FLAGS) -DLOB_LADDER_SEARCH_SCAN bench/replay_bench.cpp -o $@
-	@printf '%s\n' '$(CXX_ID)' > $@.compiler
+	@printf '%s\n%s\n' '$(CXX_ID)' '$(RELEASE_FLAGS_ID)' > $@.compiler
 
 # ----------------------------------------------------------------------- Aeron
 # aeron_e2e links Aeron's C library, so both are built by E2E_CXX / E2E_CC (the
@@ -190,14 +191,14 @@ build/replay_bench_scan: bench/replay_bench.cpp bench/lob_bench.cpp $(HDRS) $(ST
 # switch of compiler builds new ones and rebuilds nothing; .built records the
 # compilers that made the library, and if they differ from the ones in use the
 # link is refused rather than attempted.
-$(E2E_BIN): bench/aeron_e2e.cpp bench/lob_bench.cpp $(HDRS) $(AERON_PREFIX)/.built
+$(E2E_BIN): bench/aeron_e2e.cpp bench/lob_bench.cpp $(HDRS) $(AERON_PREFIX)/.built Makefile
 	@test "$$(cat $(AERON_PREFIX)/.built)" = "$$(printf '%s\n%s\n' '$(E2E_CC_ID)' '$(E2E_ID)')" || { \
 	  echo "error: $(AERON_PREFIX) was built by a different compiler than the one now building aeron_e2e ($(E2E_ID))." >&2; \
 	  echo "  built by: $$(tr '\n' ' ' < $(AERON_PREFIX)/.built)" >&2; \
 	  echo "  run: make aeron-clean aeron" >&2; exit 1; }
 	@mkdir -p $(E2E_DIR)
 	$(E2E_CXX) $(E2E_CXXFLAGS) bench/aeron_e2e.cpp -o $@ $(E2E_LIBS)
-	@printf '%s\n%s\n' '$(E2E_CC_ID)' '$(E2E_ID)' > $@.compiler
+	@printf '%s\n%s\n%s\n' '$(E2E_CC_ID)' '$(E2E_ID)' '$(RELEASE_FLAGS_ID)' > $@.compiler
 
 aeron: $(AERON_PREFIX)/.built
 
@@ -212,6 +213,8 @@ $(AERON_PREFIX)/.built: $(AERON_SRC)/.fetched
 	  -DCMAKE_C_COMPILER=$(E2E_CC) \
 	  -DCMAKE_CXX_COMPILER=$(E2E_CXX) \
 	  -DCMAKE_BUILD_TYPE=Release \
+	  -DCMAKE_C_FLAGS='$(AERON_FLAGS)' -DCMAKE_CXX_FLAGS='$(AERON_FLAGS)' \
+	  -DCMAKE_AR=$(E2E_AR) -DCMAKE_RANLIB=$(E2E_RANLIB) \
 	  -DCMAKE_INSTALL_PREFIX=$(abspath $(AERON_PREFIX)) \
 	  -DBUILD_AERON_DRIVER=ON \
 	  -DBUILD_AERON_ARCHIVE_API=OFF \

@@ -1,0 +1,28 @@
+diff -ru src_orig/include/lob/classic/engine.hpp src_branch/include/lob/classic/engine.hpp
+--- src_orig/include/lob/classic/engine.hpp	2026-12-16 22:02:22.391501059 +0800
++++ src_branch/include/lob/classic/engine.hpp	2026-12-16 22:02:39.780087592 +0800
+@@ -479,7 +479,9 @@
+       // lookahead_node requests ago, so it has arrived. A level with no
+       // orders has no last order; order 0 stands in.
+       const u32 tail = levels_[level_ahead(req)].tail;
+-      const u32 tail_order = tail != nil ? tail : 0U;
++      u32 tail_order_forced = tail;
++      if (tail == nil) { tail_order_forced = 0U; __asm__ volatile(""); }
++      const u32 tail_order = tail_order_forced;
+       _mm_prefetch(reinterpret_cast<const char*>(
+                        reinterpret_cast<std::uintptr_t>(orders_.data()) +
+                        (static_cast<std::size_t>(tail_order) *
+diff -ru src_orig/include/lob/rt/engine.hpp src_branch/include/lob/rt/engine.hpp
+--- src_orig/include/lob/rt/engine.hpp	2026-12-16 22:02:22.391727715 +0800
++++ src_branch/include/lob/rt/engine.hpp	2026-12-16 22:02:39.779850857 +0800
+@@ -820,7 +820,9 @@
+       // lookahead_node requests ago, so it has arrived. A level with no
+       // orders has no last node; node 0 stands in.
+       const u32 tail = levels_[level_ahead(req)].tail;
+-      const u32 tail_node = tail != nil ? tail : 0U;
++      u32 tail_node_forced = tail;
++      if (tail == nil) { tail_node_forced = 0U; __asm__ volatile(""); }
++      const u32 tail_node = tail_node_forced;
+       _mm_prefetch(reinterpret_cast<const char*>(
+                        reinterpret_cast<std::uintptr_t>(nodes_.data()) +
+                        (static_cast<std::size_t>(tail_node) *

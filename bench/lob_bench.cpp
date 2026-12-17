@@ -7,7 +7,7 @@
 // optionally an open-loop load test.
 //
 // Build: make lob_bench (GCC 16.2, named in toolchain.mk; build/lob_bench.compiler records it).
-// Any other C++26 compiler also builds it with -O2 -march=native -std=c++26 -DNDEBUG -Iinclude.
+// Any other C++26 compiler also builds it with -O3 -march=native -std=c++26 -DNDEBUG -Iinclude.
 // Run:   ./lob_bench 50 500 csv=out.csv        (book counts; default 1 and 10)
 //        ./lob_bench 50 only=rt16blk,noop      (chosen variants)
 //
