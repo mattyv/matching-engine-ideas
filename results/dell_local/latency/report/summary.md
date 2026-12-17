@@ -98,7 +98,7 @@ Busy 15 min, 24 Nov: rt16 49.2M/s vs classic 55.6M/s (-12%), lower in every pass
 
 Quiet hour, 24 Nov: rt16 50.8M/s vs classic 58.0M/s (-12%), lower in every pass; the median rates are x19 (rt16) and x21 (classic) the ES peak of about 2.7M/s.
 
-What it shows: how many messages a second each engine can process with no timestamps, against the busiest millisecond ES produced (a figure supplied with the replay work, not recomputed here). Why it matters: it says how much headroom each engine has over the real feed. The slower engine's median rate is x18 the ES peak at its lowest, so on these runs capacity is not the limit and the per-message difference is about latency.
+What it shows: how many messages a second each engine gets through when every request is already waiting (one clock read per message included), against the busiest millisecond ES produced (a figure supplied with the replay work, not recomputed here). Why it matters: it says how much headroom each engine has over the real feed. The slower engine's median rate is x18 the ES peak at its lowest, so on these runs capacity is not the limit and the per-message difference is about latency.
 
 [Details](replay.html#throughput)
 

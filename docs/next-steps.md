@@ -13,11 +13,18 @@ Candidate tracks:
 Smaller known items: add costs 1-2 ns more since the 128-byte id row (try prefetching only the
 line the add writes); prefetch the next free node in `rest_order`; the Aeron p99.9 spike.
 
+- **Before building recovery** (reproduced 17 Dec 2026): a snapshot that saves only the orders, in queue order, is not
+  enough. (1) Generations restart, so an old cancel can hit another client's order. (2) Orders pack into nodes
+  differently, so the restored rt engine can accept an order the original refused. Save the tickets' generations and free list and
+  the nodes as they are (with pending merges), or replay from an empty book. Replay **every** request, including ones that
+  changed nothing: an unchanged amend can run a merge that frees a node, and the next add then fits.
 - **Before building a gateway**, read `docs/gateway.md`: the rules it must enforce (login and client order ids, maximum order quantity, live-order limit, throttle, what must not reach clients).
 
 ## Perf box (running since 16 Dec 2026)
 
-- **Stalls at 10M/s: none on the box** in 360 runs (`results/dell_local/stalls`). What caused the laptop's is still
+- **Find the box's pauses of up to 0.6 ms** (`results/dell_local/README.md`, "Pauses"). They show in the paced ES replay and
+  the in-process load test, with or without a book, and not in the Aeron runs. Cause unknown.
+- **Stalls at 10M/s through Aeron: none on the box** in 360 runs (`results/dell_local/stalls`). What caused the laptop's is still
   not proved; memory running out is the suspect. Filling memory on purpose would settle it.
 - **`rt16` against `classic` per message on ES: settled for now.** The build-to-build swing was mostly one mispredicted
   jump, now gone. classic is about 2.6 ns per message ahead at -O3 with LTO.
@@ -31,9 +38,8 @@ line the add writes); prefetch the next free node in `rest_order`; the Aeron p99
 `rt32_engine<>`; `rt32blk` in `lob_bench`, `replay_bench` and `aeron_e2e` (correctness runs only). At 32
 bits a node holds 8 orders (8 u32 totals, 8 u8 tags, still 64 bytes), its id row is 64 bytes, a
 tidy-up is asked for at 4 orders, the tail cache is a u64 and the level entry is 32 bytes (the level
-array doubles). There are no wide nodes, but a node's total can still overflow (two orders of
-3,000,000,000), so an order that does not fit opens a new node, as at 16 bits; this is checked as a
-subtraction. The `rt16` release disassembly matches HEAD for AVX-512 and `x86-64-v3`. First timing
+array doubles). There are no wide nodes. A whole price level must stay within 4,294,967,295 lots (the caller's
+job), so a node's total cannot overflow while callers keep to that; the node is checked anyway, as a subtraction. The `rt16` release disassembly matches HEAD for AVX-512 and `x86-64-v3`. First timing
 (`results/rt32_local`, in process): on ES `rt32` is slower than `rt16` in every pass; with 95% of orders
 above 65,535 lots its matches take about half `rt16`'s time (99 against 187 ns, mixed sizes) and an eighth
 of the memory, but `classic` still has the best throughput there. Still to do: Aeron, and real BTC data.
@@ -67,6 +73,5 @@ a BTC-USD replay (only one minute of data so far, so more is needed). Report swe
 message and memory.
 
 **Keep it if** it beats both on BTC-USD sweeps in every pass. Expect it to lose to `rt16` on ES, in
-which case it is a compile-time choice per market, not a replacement. A 32-bit total can still
-overflow, so either the wide-node path stays or the gateway's maximum order quantity has to rule it
-out.
+which case it is a compile-time choice per market, not a replacement. The gateway has to
+keep each price level's total within 32 bits; a maximum order quantity alone does not.

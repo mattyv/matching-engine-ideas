@@ -16,8 +16,10 @@
 
 ## The events
 
-Each event names the order by its **handle** (the exchange order id, `generation << 32 |
-ticket`). **Every event also carries instrument, side and price**, so a consumer can use
+Each event names a resting order by its **handle** (the exchange order id, `generation << 32 |
+ticket`). The incoming order is named by its **request sequence**, because it has no handle while it trades: the engine
+hands one out only if some of it comes to rest, and an order that fills completely never gets one. The fill callback
+gives only the resting order's ticket, so whoever builds these events must read its generation before the ticket is reused. **Every event also carries instrument, side and price**, so a consumer can use
 an event on its own without a lookup (as CME MBO does; Nasdaq ITCH's delete carries only
 the order id). The publisher still keeps its own copy of the book for snapshots.
 
@@ -25,8 +27,8 @@ the order id). The publisher still keeps its own copy of the book for snapshots.
 |---|---|---|
 | `order_added` | handle, instrument, side, price, qty | An order comes to rest: an add's remainder after matching, or an amend's re-add. Joins the back of the queue. |
 | `order_reduced` | handle, instrument, side, price, qty left | An amend at the same price to a smaller size. Keeps its place. |
-| `order_removed` | handle, instrument, side, price, qty removed | A cancel, or the first half of an amend that loses its place. |
-| `order_executed` | resting handle, instrument, resting side (the aggressor is the other side), price, qty, qty left, aggressor handle | One per resting order filled, in fill order, at the resting order's price. `qty left` 0 means it is gone. |
+| `order_removed` | handle, instrument, side, price, qty removed | A cancel, or the first half of an amend that loses its place, **including an amend then rejected because rt had no node for it**. |
+| `order_executed` | resting handle, instrument, resting side (the aggressor is the other side), price, qty, qty left, aggressor's request sequence | One per resting order filled, in fill order, at the resting order's price. `qty left` 0 means it is gone. |
 | `request_end` | request sequence, received time, transact time | After the last event of every request that changed the book. A consumer applies events up to here as one step, so it never shows a book halfway through a sweep (CME's "last in event" flag). |
 
 ### Timestamps (nanoseconds)
@@ -58,11 +60,11 @@ gets an `order_added`: it appears only as the aggressor on executions.
 ### Worked example
 
 Book: sell 1 lot @ 100 (handle A), sell 2 lots @ 100 (handle B). A buy of 4 @ 100 arrives
-and gets handle C.
+as request 812. Once its last lot rests it gets handle C.
 
 ```
-order_executed  A  ES sell 100  qty 1  left 0  aggressor C (buy)
-order_executed  B  ES sell 100  qty 2  left 0  aggressor C (buy)
+order_executed  A  ES sell 100  qty 1  left 0  aggressor 812 (buy)
+order_executed  B  ES sell 100  qty 2  left 0  aggressor 812 (buy)
 order_added     C  ES buy 100  qty 1      (the remainder rests)
 request_end     seq 812
 ```
@@ -76,7 +78,9 @@ request_end     seq 813
 ```
 
 The publisher may fold `removed` + `added` with the same handle into one "modify" message
-if the wire format has one. A rejected or stale request emits nothing.
+if the wire format has one. A stale request emits nothing, and neither does a rejected one,
+with one exception: an rt amend that loses its place and then finds no node is rejected, but its order has already left
+the book, so it must emit `order_removed`. (An amend rejected for a price outside the book leaves the order alone.)
 
 ## Transport: a second Aeron stream
 
@@ -136,7 +140,7 @@ before it costs anything:
   and on, 5 passes.
 - Correctness: a consumer that rebuilds the book from the events must agree with the
   engine's `level_total` after every request, in both engines, in the checks and the fuzz
-  test. On the ES replay, the stream can also be diffed against CME's own MBO.
+  test. Totals alone miss two orders swapped in the queue, so compare the order of handles and their sizes too. On the ES replay, the stream can also be diffed against CME's own MBO.
 
 ## Open questions
 

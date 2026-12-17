@@ -43,8 +43,8 @@
 // compare of the whole row against 6 shows that the first entry of at least 6
 // is the second (8). So order 1 fills, order 2 fills 1 of its 3, and the node
 // is left holding orders of 2 and 10. A cancel is one subtract from every
-// later entry. Neither loops over the orders. (Each is a few instructions,
-// with AVX-512 or AVX2.)
+// later entry. Neither finds its place by looping over the orders. (Each is a
+// few instructions, with AVX-512 or AVX2.)
 //
 //   trade 6 lots:
 //
@@ -89,9 +89,9 @@
 // never touches the padding after it). Slots, tag bits, the free-tags mask, the
 // half-full merge trigger and the largest node count all follow from the width.
 // A 32-bit node has no wide nodes: every size a caller may pass (a u32) fits in
-// a total. Its total can still overflow, though (two orders of 3,000,000,000
-// in one node), so the engine opens a new node for an order that would
-// overflow it, as at 16 bits. The `wide` byte is unused (always 0) at 32 bits.
+// a total. The caller keeps each price level's total within a u32, so a node's
+// total cannot overflow either; the engine checks the node all the same and
+// opens a new one for an order that does not fit. The `wide` byte is unused (always 0) at 32 bits.
 //
 // Why keep them. Measured 9 Dec 2026 (results/wide_local), 500 books:
 // with no wide orders, a build with the wide checks compiled out showed no
@@ -799,7 +799,8 @@ namespace node_ops = node_ops_avx2;
 //  - count: how many orders it holds.
 //  - totals[slot]: the running total up to and including that slot.
 //  - tags[slot]: the tag of the order in that slot.
-//  - free_tags: one bit per tag, set while no order holds that tag.
+//  - free_tags: one bit per tag, set while no order holds that tag. A wide
+//    node has none set, so that nothing joins it.
 //  - wide: 1 if this is a wide node, which keeps its one order's size as a
 //    single u32 across totals[0] and totals[1]. Only 16-bit nodes have wide
 //    nodes (see "Width" at the top): at 32 bits it is always 0 and unread.
@@ -850,7 +851,8 @@ struct alignas(rt_node_bytes) rt_node {
   //   & count  0  0  1  0 | 0  0      so keep only the first `count` bits
   //   answer   slot 2
   //
-  // Without the count mask a stale 7 in an empty slot could be found first.
+  // Without the count mask, looking for a tag no live order holds could find
+  // an old one in an empty slot.
   // At 32 bits the row is 8 tags, loaded as 64 bits: the register's other
   // 8 bytes are 0, which can match tag 0 but sit past any count.
   [[gnu::always_inline]] u32 find_tag_slot(u32 tag) const noexcept {

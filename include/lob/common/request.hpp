@@ -15,6 +15,8 @@
 #include <ranges>
 #include <type_traits>
 
+#include "lob/common/contract.hpp"
+
 #ifdef __linux__
 #include <sys/mman.h>
 #endif
@@ -28,9 +30,19 @@ namespace detail {
 // address-translation (TLB) entries. Elsewhere it uses new and delete.
 class huge_page_memory_resource final : public std::pmr::memory_resource {
   static constexpr std::size_t huge_page_size = std::size_t{1} << 21;
+  // mmap returns page-aligned memory and promises no more, so a request for a
+  // larger alignment than the smallest page (say 8192) is refused with std::bad_alloc rather than
+  // handed memory that may be misaligned.
+  static constexpr std::size_t page_size = 4096;
+  [[noreturn, gnu::cold, gnu::noinline]] static void refuse_allocation() {
+    throw std::bad_alloc();
+  }
   void* do_allocate(std::size_t bytes,
                     [[maybe_unused]] std::size_t align) override {
 #ifdef __linux__
+    if (align > page_size) [[unlikely]] {
+      refuse_allocation();
+    }
     std::size_t mapped_bytes =
         (bytes + huge_page_size - 1) & ~(huge_page_size - 1);
     void* memory = mmap(nullptr, mapped_bytes, PROT_READ | PROT_WRITE,
@@ -114,90 +126,117 @@ static_assert(std::is_trivially_copyable_v<request> &&
 // caller owns, such as a received Aeron block. Nothing is copied: process()
 // reads the bytes where they landed. std::start_lifetime_as tells the
 // compiler those bytes may be read as requests, although this program never
-// built them. `first` must be 8-aligned and the memory must hold `count`
-// requests.
+// built them.
+//
+// What memory must exist. Record i starts at `first + i * stride` and takes
+// request_bytes (32) bytes from there, so the last record must fit in the
+// buffer; nothing is needed after it. Example: two requests 64 bytes apart
+// need 64 + 32 = 96 bytes, not 128. Every record must be 8-aligned
+// (request_alignment), so `first` must be 8-aligned and, with more than one
+// record, `stride` must be a multiple of 8 (a stride of 36 would put the
+// second record at a misaligned address) and at least 32, so that records do
+// not overlap. Compare only iterators of the same view: they compare by record
+// number.
+//
+// Why the iterator counts records. An iterator holds the base address, the
+// stride and a record number, and forms a byte address only when it is
+// dereferenced. end() is record number `count`, and ++ on the last iterator
+// moves the number, so neither forms a pointer beyond the buffer in the
+// example above (record 2 would start at byte 128, past the 96 that exist).
 class strided_requests : public std::ranges::view_interface<strided_requests> {
  public:
   class iterator {
    public:
     using value_type = request;
     using difference_type = std::ptrdiff_t;
-    iterator() = default;
-    iterator(const std::byte* address, std::size_t stride) noexcept
-        : address_(address), stride_(static_cast<difference_type>(stride)) {}
+    constexpr iterator() = default;
+    constexpr iterator(const std::byte* base, std::size_t stride,
+                       std::size_t index) noexcept
+        : base_(base),
+          stride_(static_cast<difference_type>(stride)),
+          index_(static_cast<difference_type>(index)) {}
     [[nodiscard]] const request& operator*() const noexcept {
-      return *std::start_lifetime_as<request>(address_);
+      return *std::start_lifetime_as<request>(base_ + index_ * stride_);
     }
     [[nodiscard]] const request* operator->() const noexcept {
-      return std::start_lifetime_as<request>(address_);
+      return std::start_lifetime_as<request>(base_ + index_ * stride_);
     }
     [[nodiscard]] const request& operator[](
         difference_type steps) const noexcept {
       return *(*this + steps);
     }
-    iterator& operator++() noexcept { return *this += 1; }
-    iterator operator++(int) noexcept {
+    constexpr iterator& operator++() noexcept { return *this += 1; }
+    constexpr iterator operator++(int) noexcept {
       iterator before = *this;
       ++*this;
       return before;
     }
-    iterator& operator--() noexcept { return *this -= 1; }
-    iterator operator--(int) noexcept {
+    constexpr iterator& operator--() noexcept { return *this -= 1; }
+    constexpr iterator operator--(int) noexcept {
       iterator before = *this;
       --*this;
       return before;
     }
-    iterator& operator+=(difference_type steps) noexcept {
-      address_ += steps * stride_;
+    constexpr iterator& operator+=(difference_type steps) noexcept {
+      index_ += steps;
       return *this;
     }
-    iterator& operator-=(difference_type steps) noexcept {
+    constexpr iterator& operator-=(difference_type steps) noexcept {
       return *this += -steps;
     }
-    [[nodiscard]] friend iterator operator+(iterator it,
-                                            difference_type steps) noexcept {
+    [[nodiscard]] friend constexpr iterator operator+(
+        iterator it, difference_type steps) noexcept {
       return it += steps;
     }
-    [[nodiscard]] friend iterator operator+(difference_type steps,
-                                            iterator it) noexcept {
+    [[nodiscard]] friend constexpr iterator operator+(
+        difference_type steps, iterator it) noexcept {
       return it += steps;
     }
-    [[nodiscard]] friend iterator operator-(iterator it,
-                                            difference_type steps) noexcept {
+    [[nodiscard]] friend constexpr iterator operator-(
+        iterator it, difference_type steps) noexcept {
       return it -= steps;
     }
-    [[nodiscard]] friend difference_type operator-(
+    [[nodiscard]] friend constexpr difference_type operator-(
         const iterator& lhs, const iterator& rhs) noexcept {
-      return (lhs.address_ - rhs.address_) / lhs.stride_;
+      return lhs.index_ - rhs.index_;
     }
-    [[nodiscard]] friend bool operator==(const iterator& lhs,
-                                         const iterator& rhs) noexcept {
-      return lhs.address_ == rhs.address_;
+    [[nodiscard]] friend constexpr bool operator==(
+        const iterator& lhs, const iterator& rhs) noexcept {
+      return lhs.index_ == rhs.index_;
     }
-    [[nodiscard]] friend auto operator<=>(const iterator& lhs,
-                                          const iterator& rhs) noexcept {
-      return lhs.address_ <=> rhs.address_;
+    [[nodiscard]] friend constexpr auto operator<=>(
+        const iterator& lhs, const iterator& rhs) noexcept {
+      return lhs.index_ <=> rhs.index_;
     }
 
    private:
-    const std::byte* address_ = nullptr;
+    const std::byte* base_ = nullptr;
     difference_type stride_ = 1;
+    difference_type index_ = 0;
   };
 
-  strided_requests() = default;
-  strided_requests(const std::byte* first, std::size_t stride,
-                   std::size_t count) noexcept
-      : first_(first), stride_(stride), count_(count) {}
-  [[nodiscard]] iterator begin() const noexcept { return {first_, stride_}; }
-  [[nodiscard]] iterator end() const noexcept {
-    return {first_ + (stride_ * count_), stride_};
+  constexpr strided_requests() = default;
+  constexpr strided_requests(const std::byte* first, std::size_t stride,
+                             std::size_t count) noexcept
+      : first_(first), stride_(stride), count_(count) {
+    LOB_PRE(count < 2 || (stride >= request_bytes &&
+                          stride % request_alignment == 0));
   }
-  [[nodiscard]] std::size_t size() const noexcept { return count_; }
+  [[nodiscard]] constexpr iterator begin() const noexcept {
+    return {first_, stride_, 0};
+  }
+  [[nodiscard]] constexpr iterator end() const noexcept {
+    return {first_, stride_, count_};
+  }
+  [[nodiscard]] constexpr std::size_t size() const noexcept { return count_; }
 
  private:
   const std::byte* first_ = nullptr;
   std::size_t stride_ = sizeof(request);
   std::size_t count_ = 0;
 };
+static_assert(std::random_access_iterator<strided_requests::iterator> &&
+              std::ranges::random_access_range<strided_requests> &&
+              std::ranges::sized_range<strided_requests>);
 
 }  // namespace lob

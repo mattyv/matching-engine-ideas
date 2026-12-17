@@ -2323,7 +2323,7 @@ def replay_figures(replay, figures):
     if "smax" in speeds_present:
         figure = throughput_figure(replay, windows, "Back-to-back throughput", height=470)
         figures.add("R throughput", "replay_throughput", figure, replay_caption(
-            replay, "Messages per second with no timestamps and no timer in the loop, per window. Dot = median over "
+            replay, "Messages per second with every request already waiting, per window. The loop reads the clock once per message, for both engines, so the true top rates are somewhat higher. Dot = median over "
                     "passes, whisker = min to max. Red dashed line = the ES busiest millisecond (about 2.7M/s, a figure "
                     "supplied with the replay work, not recomputed here)."))
 
@@ -2429,7 +2429,7 @@ def replay_highlights(replay, rverdicts, oracle):
         else:
             headroom_reading = (f" The slower engine's median rate is only x{slowest / ES_PEAK_RATE:.1f} the ES peak at its "
                                 "lowest, so capacity matters here as well as latency.")
-        sentences.append("What it shows: how many messages a second each engine can process with no timestamps, against "
+        sentences.append("What it shows: how many messages a second each engine gets through when every request is already waiting (one clock read per message included), against "
                          "the busiest millisecond ES produced (a figure supplied with the replay work, not recomputed "
                          "here). Why it matters: it says how much headroom each engine has over the real feed."
                          + headroom_reading)

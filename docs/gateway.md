@@ -56,6 +56,8 @@ the gateway.
   takes 1,048,833 orders resting at one price, and the default table allows about 4.2 million live
   orders. Rules 3 and 4 do not rule it out, because rule 4 is per login. Either limit the live orders
   in an engine to 1,048,832, or have the gateway track the total resting at each price. Not decided.
+  Such a count must include requests already sent but not yet answered: with room for 5,000 lots, two
+  gateways that each see 5,000 free could each send 4,095.
 
 ## Timing attacks, measured 15 Dec 2026 (`results/timing_attacks_local`)
 

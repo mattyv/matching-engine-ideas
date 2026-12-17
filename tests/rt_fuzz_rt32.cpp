@@ -731,4 +731,16 @@ TEST(RTEngineRt32, MergeFoldsAtExactlyTheLargestTotal) {
   }
 }
 
+// At 32 bits too, an amend that puts an order back behind another one in the
+// same node needs no free node (see expect_amend_into_tail_needs_no_free_node).
+TEST(RTEngineRt32, AmendIntoTheTailNodeNeedsNoFreeNode) {
+  expect_amend_into_tail_needs_no_free_node<cfg32_one_node>();
+}
+
+// A sparse node folds into the node before it when both neighbours have room
+// (see expect_fold_goes_into_the_node_before): nodes of 8, 8 and 1 orders.
+TEST(RTEngineRt32, FoldGoesIntoTheNodeBeforeWhenBothHaveRoom) {
+  expect_fold_goes_into_the_node_before<cfg32_three_nodes_delay1>();
+}
+
 }  // namespace

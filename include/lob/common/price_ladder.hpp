@@ -196,9 +196,8 @@ class occupancy {
   // shape is built at compile time, so an overflow would be a compile error).
   // Layer 0 has one bit per level, and each layer above has one bit per word
   // of the layer below, so each is bits_per_word (64) times smaller: a book of
-  // up to 2^32 levels needs ceil(32 / 6) = 6 layers. The arrays have two more
-  // entries than that: the search reads first_word one past the last layer,
-  // and finds a 0 there.
+  // up to 2^32 levels needs ceil(32 / 6) = 6 layers. The arrays have two spare
+  // entries.
   static constexpr u32 max_layers =
       (std::numeric_limits<u32>::digits + std::countr_zero(bits_per_word) - 1) /
       std::countr_zero(bits_per_word);
@@ -288,8 +287,9 @@ class occupancy {
     return best_[book];
   }
   // The best level found afresh from the layers, ignoring the remembered
-  // value. A contract compares the two after every operation: if the
-  // remembered best ever drifts from the bitmap, they differ.
+  // value. A contract compares the two, on both sides of the instrument, after
+  // every add and every cancel or amend of a live order: if the remembered
+  // best ever drifts from the bitmap, they differ.
   [[nodiscard]] u32 recomputed_best(u32 book) const noexcept {
     return search(book);
   }

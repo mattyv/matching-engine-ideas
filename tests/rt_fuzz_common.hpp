@@ -579,7 +579,12 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
     std::uint32_t id;  // the owner
     std::uint32_t qty;
     std::uint64_t h;  // the handle the engine must have given it
+    // Whether it came to rest too big for a 16-bit total, so in a wide node of
+    // its own. It stays there, alone, however small it gets.
+    bool wide = false;
   };
+  constexpr bool has_wide_nodes =
+      Policy::total_bits == 16 && Policy::allow_wide_orders;
   // model[instrument][side][price] -> FIFO deque of resting orders.
   std::vector<std::array<std::vector<std::deque<model_order>>, 2>> model(
       instrument_count);
@@ -755,7 +760,10 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
     if (remaining != 0 && !no_rest) {
       h = reuse_h;
       if (h != 0 || t_alloc(h)) {
-        model[instrument][side][price].push_back({id, remaining, h});
+        model[instrument][side][price].push_back(
+            {id, remaining, h,
+             has_wide_nodes &&
+                 remaining > std::numeric_limits<std::uint16_t>::max()});
         model_total += remaining;
         resting = true;
       } else {
@@ -1481,6 +1489,23 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
           const std::uint32_t removed = it->qty;
           dq.erase(it);
           model_total -= removed;
+          // The order goes back behind the orders already at its new price,
+          // which the model knows now that this order has left. If there are
+          // fewer of them than a node has slots, the last node has a free
+          // slot, and if their lots plus this order's fit a node's running
+          // total, they fit it: the order joins that node and needs no free
+          // node. The exception is a last node that is wide: nothing may join
+          // it, even after its one order has shrunk to a few lots.
+          const std::uint64_t others_lots =
+              model_level_total(entry.instrument, entry.side, new_price);
+          const auto& others = model[entry.instrument][entry.side][new_price];
+          const bool fits_behind_the_others =
+              !others.empty() && others.size() < Book::slots_per_node &&
+              !others.back().wide &&
+              others_lots + new_qty <=
+                  std::numeric_limits<std::conditional_t<
+                      Policy::total_bits == 16, std::uint16_t,
+                      std::uint32_t>>::max();
           auto [fills2, filled2, remaining2, resting2, h2] =
               ref_add(entry.instrument, entry.side, new_price, new_qty,
                       entry.id, res.rejected, entry.h);
@@ -1489,6 +1514,9 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
           // reject.
           ASSERT_TRUE(!res.rejected || book.free_nodes() == 0)
               << "op " << r << " amend() rejected with free nodes left";
+          ASSERT_FALSE(res.rejected && fits_behind_the_others)
+              << "op " << r
+              << " amend() rejected an order that fits the last node of its level";
           ref_fills = fills2;
           ref_filled = filled2;
           ref_remaining = remaining2;
@@ -1745,6 +1773,152 @@ void expect_merge_total_limit(merge_direction direction,
     EXPECT_TRUE(book.cancel(moving[order])) << "moving order " << order;
   }
   EXPECT_EQ(book.resting_lots(), std::uint64_t{0});
+}
+
+// One node in the pool, at 32 bits (cfg_one_node is the 16-bit one), for the
+// amend that re-adds an order into the last node of its level.
+struct cfg32_one_node : lob::rt32_default_policy {
+  static constexpr std::size_t node_capacity = 1;
+  static constexpr std::size_t max_live_orders = 64;
+  static constexpr bool collect_stats = true;
+};
+
+// An amend that takes an order out and puts it back needs a free node only if
+// the order does not fit in the last node of its level. Here the pool is one
+// node, held by sells A (1 lot) and B (1 lot) at one price. Growing A to 2
+// lots at that price takes A out (B stays) and puts it behind B in the same
+// node, so no node is needed: the amend must succeed with A's own handle, 3
+// lots must rest, and a buy of 3 must trade B for 1 and then A for 2. The
+// mistake: asking for a free node whenever an order is put back, which would
+// refuse this amend and lose the order.
+template <class Policy>
+void expect_amend_into_tail_needs_no_free_node() {
+  using engine_t = lob::rt_engine<Policy>;
+  engine_t book(1);
+  const auto ignore = [](std::uint32_t, std::uint32_t, std::uint32_t,
+                         std::uint32_t, std::uint32_t) {};
+  const auto order_a = book.add(0, engine_t::side::sell, 100, 1, 1, ignore).resting;
+  const auto order_b = book.add(0, engine_t::side::sell, 100, 1, 2, ignore).resting;
+  ASSERT_NE(order_a, typename engine_t::handle{});
+  ASSERT_NE(order_b, typename engine_t::handle{});
+  ASSERT_EQ(book.free_nodes(), 0U);
+  const auto grown = book.amend(order_a, 100, 2, ignore);
+  EXPECT_FALSE(grown.rejected) << "A fits behind B in the one node";
+  EXPECT_FALSE(grown.stale);
+  EXPECT_EQ(grown.resting, order_a);
+  EXPECT_EQ(grown.filled, 0U);
+  EXPECT_EQ(grown.remaining, 2U);
+  EXPECT_EQ(book.resting_lots(), std::uint64_t{3});
+  EXPECT_EQ(book.level_total(0, engine_t::side::sell, 100), 3U);
+  EXPECT_EQ(book.free_nodes(), 0U);
+  std::vector<std::array<std::uint32_t, 5>> fills;
+  const auto buy = book.add(
+      0, engine_t::side::buy, 100, 3, 3,
+      [&](std::uint32_t ticket, std::uint32_t owner, std::uint32_t qty,
+          std::uint32_t price, std::uint32_t leaves) {
+        fills.push_back({ticket, owner, qty, price, leaves});
+      });
+  EXPECT_EQ(buy.filled, 3U);
+  const std::vector<std::array<std::uint32_t, 5>> wanted{
+      {ticket_of(order_b), 2, 1, 100, 0}, {ticket_of(order_a), 1, 2, 100, 0}};
+  EXPECT_EQ(fills, wanted) << "B first (it kept its place), then A";
+  EXPECT_EQ(book.resting_lots(), std::uint64_t{0});
+}
+
+// Three nodes (the most the pool holds), and a tidy-up on the very next
+// cancel or amend.
+struct cfg_three_nodes_delay1 : lob::rt16_default_policy {
+  static constexpr std::uint32_t merge_delay = 1;
+  static constexpr std::size_t node_capacity = 3;
+  static constexpr std::size_t max_live_orders = 64;
+  static constexpr bool collect_stats = true;
+};
+struct cfg32_three_nodes_delay1 : lob::rt32_default_policy {
+  static constexpr std::uint32_t merge_delay = 1;
+  static constexpr std::size_t node_capacity = 3;
+  static constexpr std::size_t max_live_orders = 64;
+  static constexpr bool collect_stats = true;
+};
+
+// A sparse node folds into the node BEFORE it when that has room, even if the
+// node after it has room too. Which one is chosen shows in how many nodes
+// the next adds need, so the pool is three nodes, with S slots to a node
+// (16, or 8 at 32 bits). One price level holds 2S+1 one-lot sells, in nodes of
+// S, S and 1 order. Cancelling the first S/2 (node 1 is now half empty, S/2)
+// and then S/2 from node 2 (also S/2): the first of those cancels runs node
+// 1's tidy-up, which finds node 2 full and fails. An unchanged amend of the
+// last order runs node 2's: both neighbours have room (S/2 + S/2 = S before,
+// S/2 + 1 after). Example at 8 slots: nodes 8, 8, 1; after the cancels 4, 4, 1;
+// the tidy-up must give 8, 1 and free one node, not 4, 5.
+// Then S/2 more orders join the last node, which must have room for them (1 +
+// S/2 of S) so that the free node is still free: a sell at another price needs
+// it. Had the fold gone forward, the last node would hold S/2 + 1 and the last
+// of the new orders would take the free node.
+template <class Policy>
+void expect_fold_goes_into_the_node_before() {
+  using engine_t = lob::rt_engine<Policy>;
+  constexpr std::uint32_t slots = engine_t::slots_per_node;
+  constexpr std::uint32_t half = slots / 2;
+  constexpr std::uint32_t price = 100;
+  engine_t book(1);
+  const auto ignore = [](std::uint32_t, std::uint32_t, std::uint32_t,
+                         std::uint32_t, std::uint32_t) {};
+  std::vector<typename engine_t::handle> orders;
+  for (std::uint32_t order = 0; order < 2 * slots + 1; ++order) {
+    const auto placed = book.add(0, engine_t::side::sell, price, 1, order, ignore);
+    ASSERT_FALSE(placed.rejected);
+    orders.push_back(placed.resting);
+  }
+  ASSERT_EQ(book.census().live_nodes, 3U);
+  ASSERT_EQ(book.free_nodes(), 0U);
+  for (std::uint32_t order = 0; order < half; ++order) {
+    ASSERT_TRUE(book.cancel(orders[order]));
+  }
+  for (std::uint32_t order = slots; order < slots + half; ++order) {
+    ASSERT_TRUE(book.cancel(orders[order]));
+  }
+  // The first node's tidy-up has run and failed: the middle node was full.
+  EXPECT_EQ(book.stats().merges_due, 1U);
+  EXPECT_EQ(book.stats().failed, 1U);
+  EXPECT_EQ(book.census().live_nodes, 3U);
+  const auto unchanged = book.amend(orders.back(), price, 1, ignore);
+  EXPECT_FALSE(unchanged.rejected);
+  EXPECT_EQ(unchanged.resting, orders.back());
+  EXPECT_EQ(book.stats().merges_due, 2U);
+  EXPECT_EQ(book.stats().folded_before, 1U);
+  EXPECT_EQ(book.stats().folded_after, 0U);
+  EXPECT_EQ(book.stats().failed, 1U);
+  const auto census = book.census();
+  EXPECT_EQ(census.live_nodes, 2U);
+  EXPECT_EQ(census.node_fill[static_cast<std::size_t>(lob::rt_node_position::head)][slots - 1], 1U)
+      << "the first node holds S orders";
+  EXPECT_EQ(census.node_fill[static_cast<std::size_t>(lob::rt_node_position::tail)][0], 1U)
+      << "the last node still holds its one order";
+  EXPECT_EQ(book.free_nodes(), 1U);
+  for (std::uint32_t order = 0; order < half; ++order) {
+    const auto joined = book.add(0, engine_t::side::sell, price, 1, 1000 + order, ignore);
+    ASSERT_FALSE(joined.rejected);
+    orders.push_back(joined.resting);
+  }
+  EXPECT_EQ(book.census().live_nodes, 2U) << "the new orders joined the last node";
+  EXPECT_EQ(book.free_nodes(), 1U);
+  const auto elsewhere = book.add(0, engine_t::side::sell, price + 1, 1, 2000, ignore);
+  EXPECT_FALSE(elsewhere.rejected) << "the free node is still there for another price";
+  EXPECT_EQ(book.census().live_nodes, 3U);
+  // Nothing was lost or reordered: the level trades in arrival order.
+  std::vector<std::uint32_t> traded;
+  const std::uint32_t resting_at_price = slots + 1 + half;
+  book.add(0, engine_t::side::buy, price, resting_at_price, 3000,
+           [&](std::uint32_t ticket, std::uint32_t, std::uint32_t, std::uint32_t,
+               std::uint32_t) { traded.push_back(ticket); });
+  std::vector<std::uint32_t> wanted;
+  for (std::uint32_t order = half; order < slots; ++order) {
+    wanted.push_back(ticket_of(orders[order]));
+  }
+  for (std::uint32_t order = slots + half; order < orders.size(); ++order) {
+    wanted.push_back(ticket_of(orders[order]));
+  }
+  EXPECT_EQ(traded, wanted);
 }
 
 // 1-bit generations: each ticket serves one order and is then retired.

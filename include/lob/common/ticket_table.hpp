@@ -6,11 +6,13 @@
 // classic_engine use it. Needs C++20 or later.
 #pragma once
 
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <type_traits>
 #include <memory_resource>
+#include <utility>
 #include <vector>
 
 #include "lob/common/contract.hpp"
@@ -74,24 +76,79 @@ struct result {
   handle resting;
   // Lots traded by this call.
   std::uint32_t filled = 0;
-  // Lots of the order not traded by this call.
+  // Lots asked for and not traded by this call (0 for a cancel and for a
+  // stale request).
   std::uint32_t remaining = 0;
   // The request was refused. Two causes. (1) A price outside the book's
   // levels (price >= levels_per_book): nothing changed at all, and an amended
   // order keeps its place and its handle (reported in `resting`). (2) The
   // order should have rested but there was no room: no free node (no free
   // order, in classic_engine) or no free ticket. No fills were made and
-  // nothing changed, except that an amended order's old handle is dead (see
-  // amend()). The engine checks before it trades anything. A full ticket
-  // table alone does not refuse an order that can trade, because the trade
-  // frees tickets.
+  // nothing changed, with one exception: an order that rt_engine was moving
+  // has already left the book, and its handle is dead (see amend(); in
+  // classic_engine a moved order always finds room). The engine checks before
+  // it trades anything. A full ticket table alone does not refuse an order
+  // that can trade, because the trade frees tickets.
   bool rejected = false;
   // Cancel or amend only: the handle did not name a live order. Nothing
   // changed.
   bool stale = false;
 };
 
+// What happened to an order after amend(), read from the `result` it returned.
+// `result` holds everything needed; this names the five cases so a caller does
+// not have to decode `stale`, `rejected` and `resting` together.
+//  - stale:           the handle named no live order. Nothing changed.
+//  - refused_kept:    the amend was refused and the order is untouched, still
+//                     resting under the same handle. Example: the new price
+//                     is outside the book.
+//  - refused_removed: the amend was refused and the order is gone, its old
+//                     handle dead. Example: rt_engine took the order out to
+//                     re-add it at the new price and found no free node.
+//  - filled:          the amended order traded and nothing of it rests now.
+//                     Example: a new price that crosses the book, for a size
+//                     the opposite side can take whole.
+//  - resting:         the order rests in the book under `result::resting`.
+//                     Example: a size reduced in place, or a re-add that
+//                     found nothing to trade against.
+enum class amend_outcome {
+  stale,
+  refused_kept,
+  refused_removed,
+  filled,
+  resting
+};
+
+// The outcome of an amend, from the result amend() (or a block's done)
+// returned. Meaningless for the result of an add or a cancel.
+[[nodiscard]] constexpr amend_outcome amend_outcome_of(
+    const result& amended) noexcept {
+  if (amended.stale) {
+    return amend_outcome::stale;
+  }
+  const bool order_rests = amended.resting != handle{};
+  if (amended.rejected) {
+    return order_rests ? amend_outcome::refused_kept
+                       : amend_outcome::refused_removed;
+  }
+  return order_rests ? amend_outcome::resting : amend_outcome::filled;
+}
+
 namespace detail {
+
+// A policy number that the engine stores in `Stored` (say a std::uint32_t
+// look-ahead distance) must survive the conversion. Example: a 64-bit
+// look-ahead of 2^32 + 4 would be stored as 4, so the policy is refused. A
+// value that is not an integer, or is a bool, is refused too. (The + turns a
+// character type, which in_range does not take, into an integer.)
+template <class Stored, class Value>
+[[nodiscard]] constexpr bool policy_value_fits(Value value) noexcept {
+  if constexpr (std::integral<Value> && !std::same_as<Value, bool>) {
+    return std::in_range<Stored>(+value);
+  } else {
+    return false;
+  }
+}
 
 // What the debug-only record holds about each resting order, as it stands now,
 // by ticket (see ticket_table::record_placed):

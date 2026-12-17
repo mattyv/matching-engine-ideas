@@ -108,7 +108,7 @@ struct rt_stats {
   count add_new_node_tail_full = 0;      // last node had all its slots in use (16, or 8 at 32 bits)
   count add_new_node_totals_overflow = 0;  // slots free, but totals would pass the node's largest (65,535, or 2^32-1)
   count add_new_node_tail_wide = 0;      // last node holds one wide order
-  count add_new_level = 0;               // the level had no orders at all
+  count add_new_level = 0;               // the level had no orders at all (wide orders are counted below instead)
   count add_wide_order = 0;              // above 65,535 lots: a node of its own (16 bits only; always 0 at 32)
   // Where each new node came from.
   count node_from_free_list = 0;
@@ -237,7 +237,7 @@ struct rt_census {
   using count = std::uint64_t;
   count live_nodes = 0;
   count live_orders = 0;
-  count wide_nodes = 0;         // nodes holding one order above 65,535 lots
+  count wide_nodes = 0;         // nodes in wide form (one order; it may since have shrunk below 65,536 lots)
   count levels_with_orders = 0;
   // Ordinary (not wide) nodes by how many orders they hold, split by the
   // node's place in its level. Index with [position][orders - 1].

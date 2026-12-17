@@ -12,11 +12,13 @@
 // remembered best level, one load). Never a walk over a whole book.
 //
 // Two groups of rules. The first, "no lots lost", says the numbers add up:
-// lots and orders are conserved, a refusal changes nothing. The second, "fair
-// trading", says the engine trades the way an exchange must: only at prices
-// the order allows, best price first, oldest first, and without leaving a
-// trade undone. An engine that conserved every lot but filled the youngest
-// order first would pass the first group and fail the second.
+// lots and orders are conserved, and a refusal changes nothing (but when
+// rt_engine refuses an amend for want of a node, the order has already left
+// the book). The second, "fair trading", says the engine
+// trades the way an exchange must: only at prices the order allows, best
+// price first, oldest first, and without leaving a trade undone. An
+// engine that conserved every lot but filled the youngest order first would
+// pass the first group and fail the second.
 //
 // ---- No lots lost
 //
@@ -91,8 +93,9 @@
 //    rule 5.
 //
 // 7. The fill is the resting order's own. At each fill the tally compares
-//    price, owner and leaves with what the order was placed with (the ticket
-//    table's debug record: its ladder position, owner and size). Example: A
+//    price, owner and leaves with the ticket table's debug record of the
+//    order: its ladder position, its owner, and its size as last changed by a
+//    reduction or a fill. Example: A
 //    rests 5 lots for owner 7 at 101. A fill of 2 for A must say 101, owner 7,
 //    leaves 3. A fill that says 102, owner 9, or leaves 4 breaks it.
 //
@@ -278,7 +281,8 @@ struct fill_tally {
   std::uint64_t lots = 0;
   std::uint32_t calls = 0;
   std::uint32_t emptied = 0;  // fills that left the resting order with 0
-  // The tickets of the first few emptied orders. After the call each is free.
+  // The tickets of the first few emptied orders. After the call each is free,
+  // or held by what the incoming order left resting.
   std::array<std::uint32_t, remembered> emptied_tickets{};
 
   // The facts the fills are judged against: set by expect() before the call.
@@ -347,7 +351,7 @@ template <class Fill>
                          std::uint32_t qty, std::uint32_t price,
                          std::uint32_t leaves) {
     tally.note(ticket, owner, qty, price, leaves);
-    fill(ticket, owner, qty, price, leaves);
+    fill(auto(ticket), auto(owner), auto(qty), auto(price), auto(leaves));
   };
 }
 
@@ -413,7 +417,7 @@ template <class Done>
   return [&done, &calls](std::size_t index, const result& outcome) {
     LOB_POST(index == calls);
     ++calls;
-    done(index, outcome);
+    done(auto(index), outcome);
   };
 }
 
@@ -434,7 +438,8 @@ template <class Done>
 #ifndef NDEBUG  // the checks exist only in builds that check contracts
 
 // An add of `qty` lots. `resting_is_live`: the handle in the result names a
-// live order. `emptied_are_free`: every remembered emptied ticket is free.
+// live order. `emptied_are_free`: every remembered emptied ticket is
+// free, or held by what the order left resting.
 inline void check_add(const book_state& before, const book_state& after,
                       std::uint32_t qty, time_in_force tif,
                       const result& outcome, const fill_tally& tally,

@@ -1037,3 +1037,71 @@ TEST(RTEngineFuzz, TailCacheAndMergeKeepNodeCounts) {
     ASSERT_EQ(book.resting_lots(), std::uint64_t{0});
   }
 }
+
+// An amend that puts an order back behind another one in the same node needs
+// no free node, even when the pool has none. (16 bits; rt32 has the same test.)
+TEST(RTEngineFuzz, AmendIntoTheTailNodeNeedsNoFreeNode) {
+  expect_amend_into_tail_needs_no_free_node<cfg_one_node>();
+}
+
+// A sparse node folds into the node before it when both neighbours have room.
+TEST(RTEngineFuzz, FoldGoesIntoTheNodeBeforeWhenBothHaveRoom) {
+  expect_fold_goes_into_the_node_before<cfg_three_nodes_delay1>();
+}
+
+// A wide order (above 65,535 lots) that a trade leaves with few lots stays
+// wide, in its own node, and no other order joins it. Here 70,000 lots lose
+// 69,990 and keep 10, which would fit a normal node's 16-bit total. A sell of 5
+// at the same price then needs the second node. A buy of 12 trades the 10
+// first and 2 of the 5. The mistake: turning the node into an ordinary one
+// when what is left fits 16 bits, so the 5 would join it and a node would
+// stay free.
+TEST(RTEngineFuzz, PartFilledWideOrderStaysAloneInItsNode) {
+  using engine_t = lob::rt_engine<cfg_two_nodes>;
+  engine_t book(1);
+  const auto ignore = [](std::uint32_t, std::uint32_t, std::uint32_t,
+                         std::uint32_t, std::uint32_t) {};
+  const auto order_a = book.add(0, engine_t::side::sell, 100, 70000, 1, ignore).resting;
+  ASSERT_NE(order_a, engine_t::handle{});
+  EXPECT_EQ(book.census().wide_nodes, 1U);
+  const auto trade = book.add(0, engine_t::side::buy, 100, 69990, 3, ignore);
+  EXPECT_EQ(trade.filled, 69990U);
+  EXPECT_EQ(book.level_total(0, engine_t::side::sell, 100), 10U);
+  EXPECT_EQ(book.census().live_nodes, 1U);
+  EXPECT_EQ(book.census().wide_nodes, 1U) << "10 lots left, still a wide node";
+  const auto order_b = book.add(0, engine_t::side::sell, 100, 5, 2, ignore).resting;
+  ASSERT_NE(order_b, engine_t::handle{});
+  EXPECT_EQ(book.census().live_nodes, 2U) << "B has a node of its own";
+  EXPECT_EQ(book.census().wide_nodes, 1U);
+  EXPECT_EQ(book.free_nodes(), 0U);
+  std::vector<std::array<std::uint32_t, 5>> fills;
+  const auto buy = book.add(
+      0, engine_t::side::buy, 100, 12, 4,
+      [&](std::uint32_t ticket, std::uint32_t owner, std::uint32_t qty,
+          std::uint32_t price, std::uint32_t leaves) {
+        fills.push_back({ticket, owner, qty, price, leaves});
+      });
+  EXPECT_EQ(buy.filled, 12U);
+  const std::vector<std::array<std::uint32_t, 5>> wanted{
+      {ticket_of(order_a), 1, 10, 100, 0}, {ticket_of(order_b), 2, 2, 100, 3}};
+  EXPECT_EQ(fills, wanted);
+  EXPECT_EQ(book.level_total(0, engine_t::side::sell, 100), 3U);
+  EXPECT_EQ(book.census().wide_nodes, 0U);
+  EXPECT_TRUE(book.cancel(order_b));
+  EXPECT_EQ(book.resting_lots(), std::uint64_t{0});
+}
+
+// The fuzz test's own model must know that too. A sell of 70,000 at 60 is cut
+// to 10 lots where it stands, and two 1-lot sells at 61 take the second and
+// last node. Moving one of them to 60 is rightly refused: 11 lots would fit a
+// 16-bit total, but the node at 60 is wide. A model that only added up lots
+// would call that refusal a mistake.
+TEST(RTEngineFuzz, ModelAcceptsARefusalBehindAShrunkWideOrder) {
+  std::vector<op> ops;
+  ops.push_back(add_op{0, 1, 0, 70000, false});  // sell 70,000 at 60
+  ops.push_back(amend_op{0, 1, 9, 0});           // cut to 10 lots in place
+  ops.push_back(add_op{0, 1, 1, 1, false});      // sell 1 at 61
+  ops.push_back(add_op{0, 1, 1, 1, false});      // sell 1 at 61
+  ops.push_back(amend_op{1, 3, 1, 0});           // move the first of them to 60
+  run_ops<cfg_two_nodes>(0, false, false, ops);
+}

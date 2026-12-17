@@ -48,6 +48,52 @@ TEST(RTEngineFuzz, ResetStatsZeroesCounters) {
   EXPECT_EQ(book.stats().requests_cancel, 1U);
 }
 
+struct cfg_reset_pending : lob::rt16_default_policy {
+  static constexpr std::uint32_t merge_delay = 1;
+  static constexpr std::size_t node_capacity = 2;
+  static constexpr std::size_t max_live_orders = 32;
+  static constexpr bool collect_stats = true;
+};
+
+// Resetting the counters does not forget a tidy-up that is already waiting.
+// Two nodes, a tidy-up on the next cancel or amend: 17 one-lot sells make nodes
+// of 16 and 1; cancelling the first 8 leaves the first node half empty and puts
+// it on the waiting list. After the reset, an amend that changes nothing runs
+// that tidy-up: the 8 orders fold into the node after, 9 lots rest in one
+// node, a node is free, and the new counters show one tidy-up due and one
+// fold. The mistake: emptying the waiting list along with the counters, which
+// leaves the half empty node in place and every counter at zero.
+TEST(RTEngineFuzz, ResetStatsKeepsAPendingTidyUp) {
+  lob::rt_engine<cfg_reset_pending> book(1);
+  const auto ignore = [](std::uint32_t, std::uint32_t, std::uint32_t,
+                         std::uint32_t, std::uint32_t) {};
+  std::vector<lob::rt_engine<cfg_reset_pending>::handle> orders;
+  for (std::uint32_t order = 0; order < 17; ++order) {
+    orders.push_back(book.add(0, lob::side::sell, 100, 1, order, ignore).resting);
+  }
+  for (std::uint32_t order = 0; order < 8; ++order) {
+    ASSERT_TRUE(book.cancel(orders[order]));
+  }
+  ASSERT_EQ(book.stats().merge_triggers[static_cast<std::size_t>(lob::rt_node_position::head)],
+            1U);
+  ASSERT_EQ(book.free_nodes(), 0U);
+  book.reset_stats();
+  EXPECT_EQ(book.stats().merge_triggers[static_cast<std::size_t>(lob::rt_node_position::head)],
+            0U);
+  const auto unchanged = book.amend(orders[16], 100, 1, ignore);
+  EXPECT_FALSE(unchanged.rejected);
+  EXPECT_EQ(book.stats().merges_due, 1U);
+  EXPECT_EQ(book.stats().folded_after, 1U);
+  EXPECT_EQ(book.stats().folded_before, 0U);
+  EXPECT_EQ(book.stats().failed, 0U);
+  EXPECT_EQ(book.resting_lots(), std::uint64_t{9});
+  EXPECT_EQ(book.level_total(0, lob::side::sell, 100), 9U);
+  EXPECT_EQ(book.census().live_nodes, 1U);
+  EXPECT_EQ(book.free_nodes(), 1U);
+  const auto elsewhere = book.add(0, lob::side::sell, 101, 2, 99, ignore);
+  EXPECT_FALSE(elsewhere.rejected) << "the freed node takes a new level";
+}
+
 }  // namespace
 
 namespace {

@@ -32,6 +32,15 @@
 // never computed. A contract may not call a function that exists only in
 // debug builds; LOB_CONTRACT_CALL removes such a call altogether.
 //
+// One build setting per program. Every file of a program that includes these
+// headers must be built with the same NDEBUG, LOB_LADDER_SEARCH_SCAN and
+// LOB_RT_FORCE_AVX2 settings and the same -march, because they change what the
+// header classes contain (debug-only members of the ticket table, the
+// occupancy map's layout, which node operations the inline functions name).
+// Mixing them breaks the one-definition rule, and nothing diagnoses it.
+// Example: a library built without NDEBUG and a caller built with it disagree
+// on the size of the ticket table.
+//
 // Cost. The checks are for tests and debug builds. They may read a level or a
 // few counters per request but must never walk a whole book.
 #pragma once

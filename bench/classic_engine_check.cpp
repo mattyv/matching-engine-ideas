@@ -37,6 +37,9 @@
 #include <cstring>
 #include <span>
 #include <cstdlib>
+#include <iterator>
+#include <new>
+#include <ranges>
 #include <random>
 #include <string>
 #include <tuple>
@@ -832,6 +835,575 @@ bool bad_price_refused(const char* name) {
   return ok;
 }
 
+// A fill callback gets its own copies of the order's ticket and owner. This one
+// takes them by reference and writes over both. If the engine passed the ones
+// it keeps in the book, an order for owner 42 that was part filled would next
+// trade as owner 99's, and its handle would be dead. The orders are swept in
+// every way the engine has: part of an order, whole orders, a whole price
+// level, and (70,000 lots) an order too big for a 16-bit total.
+// Only a release build can fail this: in a debug build the contract checks
+// stand between the engine and the callback, and pass copies.
+template <class E>
+bool callbacks_cannot_change_the_book(const char* name) {
+  bool ok = true;
+  auto no_fill = [](u32, u32, u32, u32, u32) {};
+  for (const u32 order_lots : {10u, 70000u}) {
+    E engine(1);
+    u64 lots_filled = 0;
+    auto overwrite = [&](auto&& ticket, auto&& owner, u32 qty, u32, u32) {
+      lots_filled += qty;
+      ticket += 1;
+      owner = 99;
+    };
+    std::array<typename E::handle, 4> resting{};
+    for (u32 index = 0; index < resting.size(); ++index) {
+      resting[index] =
+          engine.add(0, E::side::sell, 50, order_lots, 42 + index, no_fill).resting;
+    }
+    // Part of the first order, then the rest of it, all of the second and part
+    // of the third.
+    const u32 part = 3;
+    ok &= engine.add(0, E::side::buy, 50, part, 1, overwrite).filled == part;
+    ok &= engine.level_total(0, E::side::sell, 50) == 4 * order_lots - part;
+    ok &= engine.add(0, E::side::buy, 50, 2 * order_lots, 1, overwrite).filled ==
+          2 * order_lots;
+    ok &= lots_filled == 2 * order_lots + part;
+    ok &= engine.level_total(0, E::side::sell, 50) == 2 * order_lots - part;
+    ok &= !engine.cancel(resting[0]) && !engine.cancel(resting[1]);
+    // The next fill still names the third order and its owner.
+    u32 next_ticket = 0;
+    u32 next_owner = 0;
+    auto record = [&](u32 ticket, u32 owner, u32, u32, u32) {
+      next_ticket = ticket;
+      next_owner = owner;
+    };
+    engine.add(0, E::side::buy, 50, 1, 1, record);
+    ok &= next_ticket == static_cast<u32>(resting[2].value()) && next_owner == 44;
+    ok &= engine.cancel(resting[2]);
+    // Sweep the level empty through a block.
+    std::vector<lob::request> block(2);
+    for (auto& req : block) {
+      req = lob::request{};
+      req.type = 0;
+      req.side = 0;
+      req.price = 50;
+      req.qty = order_lots / 2;
+    }
+    engine.process(block, overwrite, [](std::size_t, const typename E::result&) {});
+    ok &= lots_filled == 3 * order_lots + part && engine.resting_lots() == 0 && !engine.cancel(resting[3]);
+  }
+  std::printf("%-26s %s\n", name, ok ? "OK" : "FAILED");
+  return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Directed tests of mistakes that a random stream is unlikely to make. Each
+// runs on all three engines (classic, rt16, rt32) wherever the mistake could
+// be made in any of them.
+
+// A policy with its price ladder and pools set, so that one test can build the
+// same small book on every engine.
+template <class Base, u32 Levels, std::size_t Nodes, std::size_t Tickets>
+struct SizedPolicy : Base {
+  static constexpr u32 levels_per_book = Levels;
+  static constexpr std::size_t node_capacity = Nodes;
+  static constexpr std::size_t max_live_orders = Tickets;
+};
+template <u32 Levels, std::size_t Nodes, std::size_t Tickets>
+struct EnginesOf {
+  using classic = lob::classic_engine<
+      SizedPolicy<lob::classic_default_policy, Levels, Nodes, Tickets>>;
+  using rt16 = lob::rt_engine<
+      SizedPolicy<lob::rt16_default_policy, Levels, Nodes, Tickets>>;
+  using rt32 = lob::rt32_engine<
+      SizedPolicy<lob::rt32_default_policy, Levels, Nodes, Tickets>>;
+};
+
+// Prints what a check was about when it fails, and passes the verdict on.
+bool require(bool condition, const char* what) {
+  if (!condition) {
+    std::printf("  FAIL: %s\n", what);
+  }
+  return condition;
+}
+
+// The three kinds of request, for a block.
+lob::request add_request(u32 instrument, lob::side order_side, u32 price,
+                         u32 qty, u32 owner,
+                         lob::time_in_force tif = lob::time_in_force::rest) {
+  lob::request request{};
+  request.type = static_cast<std::uint8_t>(lob::request_type::add);
+  request.instrument = instrument;
+  request.side = static_cast<std::uint8_t>(order_side);
+  request.price = price;
+  request.qty = qty;
+  request.owner = owner;
+  request.tif = static_cast<std::uint8_t>(tif);
+  return request;
+}
+lob::request cancel_request(u64 handle_value, u32 instrument_hint = 0,
+                            lob::side side_hint = lob::side::buy) {
+  lob::request request{};
+  request.type = static_cast<std::uint8_t>(lob::request_type::cancel);
+  request.handle = handle_value;
+  request.instrument = instrument_hint;
+  request.side = static_cast<std::uint8_t>(side_hint);
+  return request;
+}
+lob::request amend_request(u64 handle_value, u32 instrument_hint,
+                           lob::side side_hint, u32 price, u32 qty) {
+  lob::request request{};
+  request.type = static_cast<std::uint8_t>(lob::request_type::amend);
+  request.handle = handle_value;
+  request.instrument = instrument_hint;
+  request.side = static_cast<std::uint8_t>(side_hint);
+  request.price = price;
+  request.qty = qty;
+  return request;
+}
+
+template <class E>
+Res as_res(const typename E::result& outcome) {
+  return Res{outcome.resting.value(), outcome.filled, outcome.remaining,
+             outcome.rejected, outcome.stale};
+}
+
+// A fill, or the end of a request, as the caller of process() sees them.
+struct Event {
+  bool is_fill = false;
+  Fill fill{};
+  std::size_t request_index = 0;  // a completion: which request
+  Res result{};                   // a completion: what it returned
+  u64 lots_in_book = 0;           // a completion: lots resting when it came
+  bool operator==(const Event&) const = default;
+};
+
+// Applies a block with process() and returns every fill and completion in the
+// order they came. A completion carries the lots resting at that moment.
+// `Block` is anything process() takes.
+template <class E, class Block>
+std::vector<Event> run_block(E& engine, const Block& block) {
+  std::vector<Event> events;
+  engine.process(
+      block,
+      [&](u32 ticket, u32 owner, u32 qty, u32 price, u32 leaves) {
+        events.push_back(Event{true, Fill{ticket, owner, qty, price, leaves}});
+      },
+      [&](std::size_t request_index, const typename E::result& outcome) {
+        events.push_back(Event{false, Fill{}, request_index, as_res<E>(outcome),
+                               engine.resting_lots()});
+      });
+  return events;
+}
+
+// The same requests as direct add, cancel and amend calls, one at a time, in
+// the same form: what each call filled, then its completion.
+template <class E>
+std::vector<Event> run_one_at_a_time(E& engine,
+                                     const std::vector<lob::request>& block) {
+  std::vector<Event> events;
+  const auto record = [&](u32 ticket, u32 owner, u32 qty, u32 price, u32 leaves) {
+    events.push_back(Event{true, Fill{ticket, owner, qty, price, leaves}});
+  };
+  for (std::size_t request_index = 0; request_index < block.size(); ++request_index) {
+    const lob::request& request = block[request_index];
+    typename E::result outcome{};
+    switch (static_cast<lob::request_type>(request.type)) {
+      case lob::request_type::add:
+        outcome = engine.add(request.instrument,
+                             static_cast<typename E::side>(request.side),
+                             request.price, request.qty, request.owner, record,
+                             static_cast<typename E::time_in_force>(request.tif));
+        break;
+      case lob::request_type::cancel:
+        outcome = typename E::result{typename E::handle{}, 0, 0, false,
+                                     !engine.cancel(typename E::handle{request.handle})};
+        break;
+      case lob::request_type::amend:
+        outcome = engine.amend(typename E::handle{request.handle}, request.price,
+                               request.qty, record);
+        break;
+    }
+    events.push_back(Event{false, Fill{}, request_index, as_res<E>(outcome),
+                           engine.resting_lots()});
+  }
+  return events;
+}
+
+// A request in a block sees what the requests before it did. With room for
+// one order in the book, a block cancels it, adds another that takes its
+// place, then trades against that one. Every request must succeed, and the
+// outcome must equal the same requests made one call at a time. The mistake:
+// deciding at the start of the block that no new order can be placed (the book
+// is full then), and so refusing the add that comes after the cancel.
+template <class E>
+bool block_sees_room_freed_earlier(const char* name) {
+  const auto no_fill = [](u32, u32, u32, u32, u32) {};
+  bool ok = true;
+  E blocked(1);
+  E single(1);
+  const auto resting = blocked.add(0, E::side::sell, 100, 5, 1, no_fill).resting;
+  const auto resting_single = single.add(0, E::side::sell, 100, 5, 1, no_fill).resting;
+  ok &= require(resting != typename E::handle{} && resting == resting_single,
+                "the first order rests");
+  const std::vector<lob::request> block{
+      cancel_request(resting.value(), 0, lob::side::sell),
+      add_request(0, lob::side::sell, 101, 7, 2),
+      add_request(0, lob::side::buy, 101, 2, 3)};
+  const std::vector<Event> events = run_block(blocked, block);
+  ok &= require(events == run_one_at_a_time(single, block),
+                "the block gives what the same calls one at a time give");
+  ok &= require(events.size() == 4, "three completions and one fill");
+  if (events.size() == 4) {
+    ok &= require(!events[0].is_fill && events[0].request_index == 0 &&
+                      !events[0].result.stale && events[0].lots_in_book == 0,
+                  "the cancel succeeds and leaves nothing resting");
+    const Res& placed = events[1].result;
+    ok &= require(!events[1].is_fill && events[1].request_index == 1 &&
+                      !placed.rejected && !placed.stale && placed.handle != 0 &&
+                      placed.filled == 0 && placed.remaining == 7 &&
+                      events[1].lots_in_book == 7,
+                  "the add after the cancel is not refused, and rests 7 lots");
+    ok &= require(events[2].is_fill &&
+                      events[2].fill ==
+                          Fill{static_cast<u32>(placed.handle), 2, 2, 101, 5},
+                  "the buy trades 2 lots against the new order, leaving 5");
+    ok &= require(!events[3].is_fill && events[3].request_index == 2 &&
+                      events[3].result.filled == 2 &&
+                      events[3].result.remaining == 0 &&
+                      events[3].lots_in_book == 5,
+                  "the buy completes with 5 lots resting");
+  }
+  ok &= require(blocked.level_total(0, E::side::sell, 101) == 5 &&
+                    blocked.level_total(0, E::side::sell, 100) == 0,
+                "the book holds the new order's 5 lots at 101");
+  std::printf("%-26s %s\n", name, ok ? "OK" : "FAILED");
+  return ok;
+}
+
+// One resting order of 3,000,000,000 lots (more than 2^31, so a signed 32-bit
+// compare sees a negative number) is traded by a taker of 4 lots, and a taker
+// of 3,000,000,000 trades against small orders. Only the lots asked for may
+// change hands. The mistake: comparing the taker's lots with the resting order's
+// as signed integers, so that the 3,000,000,000-lot order looks smaller than 4
+// lots and the whole of it is reported filled.
+template <class E>
+bool orders_above_2_pow_31_trade_exactly(const char* name) {
+  const auto no_fill = [](u32, u32, u32, u32, u32) {};
+  bool ok = true;
+  constexpr u32 huge = 3'000'000'000U;
+  {
+    E engine(1);
+    const auto big = engine.add(0, E::side::sell, 100, huge, 1, no_fill).resting;
+    const auto small = engine.add(0, E::side::sell, 100, 7, 2, no_fill).resting;
+    std::vector<Fill> fills;
+    const auto record = [&](u32 ticket, u32 owner, u32 qty, u32 price, u32 leaves) {
+      fills.push_back(Fill{ticket, owner, qty, price, leaves});
+    };
+    const auto taker = engine.add(0, E::side::buy, 100, 4, 3, record);
+    ok &= require(fills == std::vector<Fill>{{static_cast<u32>(big.value()), 1, 4, 100,
+                                              huge - 4}},
+                  "one fill: 4 lots of the big order, which keeps 2,999,999,996");
+    ok &= require(taker.filled == 4 && taker.remaining == 0 && !taker.rejected,
+                  "the taker's 4 lots all traded");
+    ok &= require(engine.level_total(0, E::side::sell, 100) == huge + 7 - 4 &&
+                      engine.resting_lots() == u64{huge} + 7 - 4,
+                  "the level holds 3,000,000,003 lots");
+    ok &= require(engine.cancel(big), "the big order is still live under its handle");
+    ok &= require(engine.level_total(0, E::side::sell, 100) == 7 &&
+                      engine.resting_lots() == 7 && engine.cancel(small),
+                  "cancelling the big order leaves the small one's 7 lots");
+  }
+  {
+    E engine(1);
+    engine.add(0, E::side::sell, 100, 4, 1, no_fill);
+    engine.add(0, E::side::sell, 101, 5, 2, no_fill);
+    std::vector<Fill> fills;
+    const auto record = [&](u32 ticket, u32 owner, u32 qty, u32 price, u32 leaves) {
+      fills.push_back(Fill{ticket, owner, qty, price, leaves});
+    };
+    const auto taker = engine.add(0, E::side::buy, 101, huge, 3, record,
+                                  E::time_in_force::immediate_or_cancel);
+    ok &= require(fills.size() == 2 && fills[0].qty == 4 && fills[0].price == 100 &&
+                      fills[0].leaves == 0 && fills[1].qty == 5 &&
+                      fills[1].price == 101 && fills[1].leaves == 0,
+                  "a taker of 3,000,000,000 trades 4 and 5 lots");
+    ok &= require(taker.filled == 9 && taker.remaining == huge - 9 &&
+                      engine.resting_lots() == 0,
+                  "9 lots traded, the rest of the taker dropped");
+  }
+  std::printf("%-26s %s\n", name, ok ? "OK" : "FAILED");
+  return ok;
+}
+
+// Each completion arrives right after its own request, before the next
+// request's fills, with the book as that request left it. The block's two
+// immediate-or-cancel buys trade against the same order, so a consumer that
+// got the first completion late would pair it with the second buy's fills.
+// All events go into one list, so the order between fills and completions is
+// what is checked. The mistake: holding completions back until the end of the
+// block.
+template <class E>
+bool completions_come_between_requests(const char* name) {
+  const auto no_fill = [](u32, u32, u32, u32, u32) {};
+  bool ok = true;
+  E engine(1);
+  const u32 ticket_a = static_cast<u32>(engine.add(0, E::side::sell, 100, 3, 11, no_fill).resting.value());
+  const u32 ticket_b = static_cast<u32>(engine.add(0, E::side::sell, 101, 4, 12, no_fill).resting.value());
+  const std::vector<lob::request> block{
+      add_request(0, lob::side::buy, 100, 2, 21, lob::time_in_force::immediate_or_cancel),
+      add_request(0, lob::side::buy, 101, 3, 22, lob::time_in_force::immediate_or_cancel)};
+  const std::vector<Event> expected{
+      Event{true, Fill{ticket_a, 11, 2, 100, 1}},
+      Event{false, Fill{}, 0, Res{0, 2, 0, false, false}, 5},
+      Event{true, Fill{ticket_a, 11, 1, 100, 0}},
+      Event{true, Fill{ticket_b, 12, 2, 101, 2}},
+      Event{false, Fill{}, 1, Res{0, 3, 0, false, false}, 2}};
+  ok &= require(run_block(engine, block) == expected,
+                "fill, completion 0 (5 lots resting), two fills, completion 1 (2 lots resting)");
+  std::printf("%-26s %s\n", name, ok ? "OK" : "FAILED");
+  return ok;
+}
+
+// A live order is found by its handle alone: the instrument and side a block's
+// amend or cancel carries are only hints for the look-ahead, and may be wrong.
+// Here an amend names instrument 0 and the buy side for an order that sells on
+// instrument 1; it must move that order, with its handle unchanged. The
+// mistake: taking a mismatch between the hint and the order for a stale handle.
+template <class E>
+bool wrong_hints_do_not_stale_a_live_order(const char* name) {
+  const auto no_fill = [](u32, u32, u32, u32, u32) {};
+  bool ok = true;
+  E engine(2);
+  const auto moved = engine.add(1, E::side::sell, 101, 5, 1, no_fill).resting;
+  const auto bystander = engine.add(0, E::side::sell, 101, 3, 2, no_fill).resting;
+  const std::vector<Event> amended = run_block(
+      engine, std::vector<lob::request>{
+                  amend_request(moved.value(), 0, lob::side::buy, 100, 4)});
+  ok &= require(amended.size() == 1 && !amended[0].is_fill &&
+                    amended[0].result == Res{moved.value(), 0, 4, false, false},
+                "the amend finds its order: no fill, not stale, not rejected, same handle");
+  ok &= require(engine.level_total(1, E::side::sell, 100) == 4 &&
+                    engine.level_total(1, E::side::sell, 101) == 0 &&
+                    engine.level_total(0, E::side::sell, 101) == 3,
+                "instrument 1 now offers 4 lots at 100; instrument 0 is untouched");
+  std::vector<Fill> fills;
+  const auto record = [&](u32 ticket, u32 owner, u32 qty, u32 price, u32 leaves) {
+    fills.push_back(Fill{ticket, owner, qty, price, leaves});
+  };
+  engine.add(1, E::side::buy, 100, 2, 3, record);
+  ok &= require(fills == std::vector<Fill>{{static_cast<u32>(moved.value()), 1, 2, 100, 2}},
+                "a buy of 2 at 100 on instrument 1 trades against the moved order");
+  // A cancel with wrong hints is found too, and so is a second amend.
+  const std::vector<Event> second = run_block(
+      engine, std::vector<lob::request>{
+                  amend_request(bystander.value(), 1, lob::side::buy, 102, 2),
+                  cancel_request(moved.value(), 0, lob::side::buy)});
+  ok &= require(second.size() == 2 && second[0].result.handle == bystander.value() &&
+                    !second[0].result.stale && !second[0].result.rejected &&
+                    !second[1].result.stale,
+                "a later amend and a cancel with wrong hints find their orders");
+  ok &= require(engine.level_total(0, E::side::sell, 102) == 2 &&
+                    engine.resting_lots() == 2,
+                "only the amended bystander's 2 lots are left");
+  std::printf("%-26s %s\n", name, ok ? "OK" : "FAILED");
+  return ok;
+}
+
+// A handle's ticket is 32 bits, and a block gives it back whole. With 65,537
+// tickets in use the new order's ticket is 65,536, which a 16-bit copy would
+// turn into ticket 0, another live order. Check what the block returns
+// against what a trade and a cancel then do with it: the order must be the
+// one that trades, and cancelling by the returned handle must empty its level
+// and leave the other 65,536 orders alone.
+template <class E>
+bool tickets_above_65535_come_back_whole(const char* name) {
+  const auto no_fill = [](u32, u32, u32, u32, u32) {};
+  constexpr u32 resting_orders = 65536;
+  bool ok = true;
+  E engine(1);
+  for (u32 owner = 0; owner < resting_orders; ++owner) {
+    engine.add(0, E::side::sell, 101, 1, owner, no_fill);
+  }
+  const std::vector<Event> placed = run_block(
+      engine, std::vector<lob::request>{add_request(0, lob::side::sell, 100, 3, 7)});
+  ok &= require(placed.size() == 1 && !placed[0].result.rejected &&
+                    placed[0].result.handle != 0,
+                "the add in the block rests");
+  const typename E::handle returned{placed.empty() ? 0 : placed[0].result.handle};
+  ok &= require((returned.value() >> 32) == 1 &&
+                    static_cast<u32>(returned.value()) == resting_orders,
+                "a new ticket: number 65,536, first generation");
+  std::vector<Fill> fills;
+  const auto record = [&](u32 ticket, u32 owner, u32 qty, u32 price, u32 leaves) {
+    fills.push_back(Fill{ticket, owner, qty, price, leaves});
+  };
+  engine.add(0, E::side::buy, 100, 2, 8, record);
+  ok &= require(fills == std::vector<Fill>{{resting_orders, 7, 2, 100, 1}},
+                "a buy of 2 trades against ticket 65,536, which keeps 1 lot");
+  ok &= require(engine.cancel(returned), "the returned handle cancels its order");
+  ok &= require(engine.level_total(0, E::side::sell, 100) == 0 &&
+                    engine.level_total(0, E::side::sell, 101) == resting_orders &&
+                    engine.resting_lots() == resting_orders,
+                "level 100 is empty and level 101 still holds 65,536 lots");
+  std::printf("%-26s %s\n", name, ok ? "OK" : "FAILED");
+  return ok;
+}
+
+// Fills are priced from the book's price ladder, which converts a price to a
+// position and back. Prices above 65,535 must come back as themselves, on both
+// sides of the book, and the order of the ladder must still be the order of
+// the prices: with 140,000 levels, a sell at 65,536 sits at position 65,536 and
+// a buy at 65,535 at position 74,464. The mistake: a 16-bit result in the
+// conversion, turning tick 65,536 into 0 so that it trades first, at tick 0.
+template <class E>
+bool prices_above_65535_trade_at_their_own_price(const char* name) {
+  const auto no_fill = [](u32, u32, u32, u32, u32) {};
+  bool ok = true;
+  const auto trade = [](E& engine, typename E::side taker_side, u32 price, u32 qty,
+                        std::vector<Fill>& fills) {
+    return engine.add(0, taker_side, price, qty, 9,
+                      [&](u32 ticket, u32 owner, u32 trade_qty, u32 trade_price, u32 leaves) {
+                        fills.push_back(Fill{ticket, owner, trade_qty, trade_price, leaves});
+                      });
+  };
+  {  // Asks at 65,536 and 65,535: the lower trades first.
+    E engine(1);
+    const auto far = engine.add(0, E::side::sell, 65536, 3, 1, no_fill).resting;
+    const auto near = engine.add(0, E::side::sell, 65535, 4, 2, no_fill).resting;
+    std::vector<Fill> fills;
+    const auto taker = trade(engine, E::side::buy, 65536, 5, fills);
+    ok &= require(fills == std::vector<Fill>{{static_cast<u32>(near.value()), 2, 4, 65535, 0},
+                                             {static_cast<u32>(far.value()), 1, 1, 65536, 2}},
+                  "a buy of 5 trades 4 at 65,535 then 1 at 65,536");
+    ok &= require(taker.filled == 5 && taker.remaining == 0, "the buy is filled in full");
+    ok &= require(engine.level_total(0, E::side::sell, 65536) == 2 &&
+                      engine.level_total(0, E::side::sell, 65535) == 0,
+                  "2 lots are left at 65,536");
+  }
+  {  // Bids at 65,536 and 65,535: the higher trades first.
+    E engine(1);
+    const auto high = engine.add(0, E::side::buy, 65536, 3, 1, no_fill).resting;
+    const auto low = engine.add(0, E::side::buy, 65535, 4, 2, no_fill).resting;
+    std::vector<Fill> fills;
+    const auto taker = trade(engine, E::side::sell, 65536, 4, fills);
+    ok &= require(fills == std::vector<Fill>{{static_cast<u32>(high.value()), 1, 3, 65536, 0}},
+                  "a sell of 4 with limit 65,536 trades only the 3 lots at 65,536");
+    ok &= require(taker.filled == 3 && taker.remaining == 1 &&
+                      taker.resting != typename E::handle{},
+                  "its last lot rests");
+    ok &= require(engine.level_total(0, E::side::sell, 65536) == 1 &&
+                      engine.level_total(0, E::side::buy, 65535) == 4 &&
+                      engine.level_total(0, E::side::buy, 65536) == 0,
+                  "an ask for 1 lot at 65,536 and the bid for 4 at 65,535");
+    fills.clear();
+    trade(engine, E::side::buy, 65536, 1, fills);
+    ok &= require(fills.size() == 1 && fills[0].price == 65536 && fills[0].qty == 1,
+                  "a buy of 1 at 65,536 trades the new ask at 65,536");
+    (void)low;
+  }
+  {  // The last tick of the book, and the first.
+    E engine(1);
+    engine.add(0, E::side::sell, 139999, 3, 1, no_fill);
+    engine.add(0, E::side::buy, 0, 3, 2, no_fill);
+    std::vector<Fill> fills;
+    trade(engine, E::side::buy, 139999, 1, fills);
+    trade(engine, E::side::sell, 0, 1, fills);
+    ok &= require(fills.size() == 2 && fills[0].price == 139999 &&
+                      fills[1].price == 0,
+                  "the ends of the book trade at their own prices");
+  }
+  std::printf("%-26s %s\n", name, ok ? "OK" : "FAILED");
+  return ok;
+}
+
+// Two resting orders from one owner stay two orders: each has its own handle
+// and its own place in the queue. The owner is an account, not an order. Here
+// A and B belong to account 7, C to account 9, all at one price, and A is
+// grown, which sends it to the back of the queue behind C. The mistake:
+// merging a new order into the last one at its level when both have the same
+// owner, which would lose B's handle and A's place in the queue.
+template <class E>
+bool same_owner_orders_stay_separate(const char* name) {
+  const auto no_fill = [](u32, u32, u32, u32, u32) {};
+  bool ok = true;
+  E engine(1);
+  const auto order_a = engine.add(0, E::side::sell, 100, 3, 7, no_fill).resting;
+  const auto order_b = engine.add(0, E::side::sell, 100, 4, 7, no_fill).resting;
+  const auto order_c = engine.add(0, E::side::sell, 100, 5, 9, no_fill).resting;
+  ok &= require(order_a != typename E::handle{} && order_b != typename E::handle{} &&
+                    order_c != typename E::handle{} && order_a != order_b &&
+                    order_b != order_c && order_a != order_c,
+                "three orders, three different handles");
+  const auto grown = engine.amend(order_a, 100, 6, no_fill);
+  ok &= require(grown.resting == order_a && grown.filled == 0 && !grown.rejected &&
+                    !grown.stale,
+                "growing A keeps its handle");
+  ok &= require(engine.level_total(0, E::side::sell, 100) == 15, "15 lots rest at 100");
+  std::vector<Fill> fills;
+  engine.add(0, E::side::buy, 100, 6, 8,
+             [&](u32 ticket, u32 owner, u32 qty, u32 price, u32 leaves) {
+               fills.push_back(Fill{ticket, owner, qty, price, leaves});
+             });
+  ok &= require(fills == std::vector<Fill>{{static_cast<u32>(order_b.value()), 7, 4, 100, 0},
+                                           {static_cast<u32>(order_c.value()), 9, 2, 100, 3}},
+                "a buy of 6 trades B (4 lots) then C (2 lots, 3 left): A went to the back");
+  ok &= require(engine.cancel(order_a) && engine.level_total(0, E::side::sell, 100) == 3,
+                "cancelling A removes its 6 lots and leaves C's 3");
+  std::printf("%-26s %s\n", name, ok ? "OK" : "FAILED");
+  return ok;
+}
+
+// A block need not be laid out as a packed array: Aeron frames put each request
+// behind a header, and the distance between requests is the caller's. Three
+// requests at three different distances must give what a packed block of the
+// same requests gives, completion by completion; the iterator must walk the
+// same distance in steps, differences and indexing. The mistake: stepping a fixed
+// 64 bytes whatever the stride that was passed in.
+template <class E>
+bool strided_blocks_follow_their_stride(const char* name) {
+  bool ok = true;
+  const std::vector<lob::request> requests{
+      add_request(0, lob::side::sell, 100, 3, 1),
+      add_request(0, lob::side::sell, 101, 4, 2),
+      add_request(0, lob::side::buy, 101, 5, 3)};
+  E packed_engine(1);
+  const std::vector<Event> expected =
+      run_block(packed_engine, std::span<const lob::request>(requests));
+  E single_engine(1);
+  ok &= require(expected == run_one_at_a_time(single_engine, requests),
+                "a packed block gives what calls one at a time give");
+  ok &= require(expected.size() == 5 && expected[0].result.remaining == 3 &&
+                    expected[3].fill == Fill{expected[3].fill.ticket, 2, 2, 101, 2} &&
+                    expected[4].result.filled == 5,
+                "the requests do what they should: the buy trades 3 at 100 and 2 at 101");
+  for (const std::size_t stride : {std::size_t{40}, std::size_t{96}, std::size_t{200}}) {
+    // The requests are 8-aligned, stride bytes apart; the bytes between them
+    // are filled with garbage that would be a different request.
+    std::vector<u64> storage((stride * requests.size() + 7) / 8 + 8, 0x0101010101010101ULL);
+    std::byte* const first = reinterpret_cast<std::byte*>(storage.data());
+    for (std::size_t index = 0; index < requests.size(); ++index) {
+      std::memcpy(first + index * stride, &requests[index], sizeof(lob::request));
+    }
+    const lob::strided_requests view(first, stride, requests.size());
+    ok &= require(view.size() == 3 && view.end() - view.begin() == 3 &&
+                      (view.begin() + 2)->price == 101 && view.begin()[1].price == 101 &&
+                      view.begin()->price == 100 &&
+                      reinterpret_cast<const std::byte*>(&*(view.begin() + 2)) ==
+                          first + 2 * stride &&
+                      view.begin() + 3 == view.end(),
+                  "the iterator steps by the stride");
+    E engine(1);
+    const std::vector<Event> events = run_block(engine, view);
+    ok &= require(events == expected, "a strided block gives what the packed block gives");
+    ok &= require(engine.level_total(0, E::side::sell, 101) == 2 &&
+                      engine.level_total(0, E::side::sell, 100) == 0,
+                  "2 lots are left at 101");
+  }
+  std::printf("%-26s %s\n", name, ok ? "OK" : "FAILED");
+  return ok;
+}
+
 // A marketable resting order with no usable ticket is refused before it
 // matches: no fills, nothing changed. With 1-bit generations every ticket
 // serves one order, so after two cancels the free list holds only retired
@@ -936,6 +1508,214 @@ bool full_table_accepts(const char* name) {
   return ok;
 }
 
+// ---- What the callbacks are handed, and what the headers promise about it.
+
+// The view over a buffer that ends right after its last record. Two 32-byte
+// requests 64 bytes apart fit in 96 bytes; the old iterator formed a pointer
+// at byte 128 for end(). Here the iterator counts records, so the loop below
+// never leaves the 96 bytes, and the compiler can check it (constant
+// evaluation rejects a pointer beyond one past the end).
+constexpr bool strided_view_ends_with_the_last_record() {
+  std::array<std::byte, 96> buffer{};
+  const lob::strided_requests view(buffer.data(), 64, 2);
+  const auto first = view.begin();
+  const auto last = view.end();
+  bool ok = view.size() == 2 && last - first == 2 && first - last == -2;
+  auto forward = first;
+  ++forward;
+  ok = ok && forward - first == 1 && forward != last;
+  ++forward;
+  ok = ok && forward == last && first < last && last > first;
+  auto backward = last;
+  --backward;
+  ok = ok && backward - first == 1 && (backward + 1) == last;
+  backward -= 1;
+  ok = ok && backward == first && (first + 2) == last && (2 + first) == last &&
+       (last - 2) == first;
+  const lob::strided_requests::iterator unset;
+  ok = ok && unset == lob::strided_requests::iterator{} &&
+       lob::strided_requests().begin() == lob::strided_requests().end() &&
+       std::ranges::distance(view) == 2;
+  return ok;
+}
+static_assert(strided_view_ends_with_the_last_record());
+static_assert(std::random_access_iterator<lob::strided_requests::iterator>);
+
+// The same view read for real, from a buffer of exactly 96 bytes.
+bool strided_view_reads_a_buffer_that_ends_after_the_last_record() {
+  alignas(8) std::byte buffer[96] = {};
+  lob::request first_request = add_request(0, lob::side::sell, 100, 3, 1);
+  lob::request second_request = add_request(0, lob::side::buy, 101, 4, 2);
+  std::memcpy(buffer, &first_request, sizeof(lob::request));
+  std::memcpy(buffer + 64, &second_request, sizeof(lob::request));
+  const lob::strided_requests view(buffer, 64, 2);
+  bool ok = view.begin()->price == 100 && view.begin()[1].price == 101 &&
+            (view.end() - 1)->price == 101 && (view.end() - 2)->price == 100;
+  u32 forward_sum = 0;
+  for (auto it = view.begin(); it != view.end(); ++it) forward_sum += it->price;
+  u32 backward_sum = 0;
+  for (auto it = view.end(); it != view.begin();) backward_sum += (--it)->price;
+  ok = ok && forward_sum == 201 && backward_sum == 201;
+  std::printf("%-26s %s\n", "strided view at buffer end", ok ? "OK" : "FAILED");
+  return ok;
+}
+
+// The huge-page resource must give the alignment asked for, or refuse with
+// std::bad_alloc. mmap alone promises only a page.
+bool huge_page_resource_honours_alignment() {
+  bool ok = true;
+  for (const std::size_t alignment :
+       {std::size_t{64}, std::size_t{4096}, std::size_t{8192},
+        std::size_t{1} << 22, std::size_t{1} << 26, std::size_t{1} << 30}) {
+    void* memory = nullptr;
+    try {
+      memory = lob::huge_page_resource().allocate(4096, alignment);
+    } catch (const std::bad_alloc&) {
+      ok &= alignment > 4096;  // only an over-aligned request may be refused
+      continue;
+    }
+    ok &= reinterpret_cast<std::uintptr_t>(memory) % alignment == 0;
+    lob::huge_page_resource().deallocate(memory, 4096, alignment);
+  }
+  std::printf("%-26s %s\n", "huge page alignment", ok ? "OK" : "FAILED");
+  return ok;
+}
+
+// Policy numbers the engine stores as 32 bits must fit 32 bits. A look-ahead
+// of 2^32 + 4 would be stored as 4 and pass the "table > node" test on the
+// original values. A value that fits stays accepted, whatever its type.
+struct wide_lookahead_rt : lob::rt16_default_policy {
+  static constexpr std::uint64_t lookahead_table = (std::uint64_t{1} << 32) + 4;
+  static constexpr std::uint32_t lookahead_node = 4;
+};
+struct wide_levels_rt : lob::rt16_default_policy {
+  static constexpr std::uint64_t levels_per_book = (std::uint64_t{1} << 32) + 128;
+};
+struct wide_merge_delay_rt : lob::rt16_default_policy {
+  static constexpr std::uint64_t merge_delay = (std::uint64_t{1} << 32) + 2;
+};
+struct narrow_value_in_wide_type_rt : lob::rt16_default_policy {
+  static constexpr std::uint64_t lookahead_table = 8;
+};
+struct wide_lookahead_classic : lob::classic_default_policy {
+  static constexpr std::uint64_t lookahead_table = (std::uint64_t{1} << 32) + 4;
+  static constexpr std::uint32_t lookahead_node = 4;
+};
+struct wide_levels_classic : lob::classic_default_policy {
+  static constexpr std::uint64_t levels_per_book = (std::uint64_t{1} << 32) + 128;
+};
+struct narrow_value_in_wide_type_classic : lob::classic_default_policy {
+  static constexpr std::uint64_t lookahead_table = 8;
+};
+static_assert(!lob::rt_policy<wide_lookahead_rt>);
+static_assert(!lob::rt_policy<wide_levels_rt>);
+static_assert(!lob::rt_policy<wide_merge_delay_rt>);
+static_assert(lob::rt_policy<narrow_value_in_wide_type_rt>);
+static_assert(!lob::classic_policy<wide_lookahead_classic>);
+static_assert(!lob::classic_policy<wide_levels_classic>);
+static_assert(lob::classic_policy<narrow_value_in_wide_type_classic>);
+
+// A fill receiver whose overloads tell what it was handed: the first argument
+// only binds a prvalue (u32&&), and the last has an int and a u32 version.
+// Used by every engine in debug and release alike, so the counts must be the
+// same in both.
+struct overload_fill {
+  u32 last_as_int = 0;
+  u32 last_as_u32 = 0;
+  void operator()(u32&&, u32, u32, u32, int) { ++last_as_int; }
+  void operator()(u32&&, u32, u32, u32, u32) { ++last_as_u32; }
+};
+// A done receiver overloaded on const result& and result&&.
+struct overload_done {
+  u32 got_const_reference = 0;
+  u32 got_rvalue = 0;
+  void operator()(std::size_t, const lob::result&) { ++got_const_reference; }
+  void operator()(std::size_t, lob::result&&) { ++got_rvalue; }
+};
+
+// Fills by every path (a part fill, a whole-node fill, a wide order) and the
+// completions of a block, then the counts. Every fill must reach the u32
+// overload and every completion the const reference one.
+template <class E>
+bool callbacks_get_the_same_arguments_in_every_build(const char* name) {
+  E engine(1);
+  overload_fill fills;
+  overload_done completions;
+  engine.add(0, E::side::sell, 100, 3, 1, fills);
+  engine.add(0, E::side::sell, 100, 4, 2, fills);
+  engine.add(0, E::side::sell, 101, 70000, 3, fills);
+  engine.add(0, E::side::buy, 100, 5, 4, fills);  // 3 whole, then 2 of 4: 2 fills
+  engine.add(0, E::side::buy, 100, 100, 5, fills,  // the 2 left, a whole node: 1
+             E::time_in_force::immediate_or_cancel);
+  engine.add(0, E::side::buy, 101, 70000, 6, fills);  // the big order whole: 1
+  const std::vector<lob::request> block{
+      add_request(0, lob::side::sell, 100, 1, 7),
+      add_request(0, lob::side::buy, 100, 1, 8),  // 1 fill
+      cancel_request(0)};
+  engine.process(std::span<const lob::request>(block), fills, completions);
+  std::printf("%-26s fills as u32 %u as int %u, done as const& %u as && %u\n",
+              name, fills.last_as_u32, fills.last_as_int,
+              completions.got_const_reference, completions.got_rvalue);
+  const bool ok = fills.last_as_int == 0 && fills.last_as_u32 == 5 &&
+                  completions.got_const_reference == 3 &&
+                  completions.got_rvalue == 0;
+  std::printf("%-26s %s\n", name, ok ? "OK" : "FAILED");
+  return ok;
+}
+
+// Four of the five amend outcomes, reached through a real engine.
+template <class E>
+bool amend_outcomes_are_named(const char* name) {
+  using lob::amend_outcome;
+  E engine(1);
+  auto no_fill = [](u32, u32, u32, u32, u32) {};
+  const auto resting_buy = engine.add(0, E::side::buy, 50, 10, 1, no_fill);
+  engine.add(0, E::side::sell, 60, 4, 2, no_fill);
+  bool ok = true;
+  // stale: a handle that names no order.
+  ok &= lob::amend_outcome_of(
+            engine.amend(typename E::handle{12345}, 51, 10, no_fill)) ==
+        amend_outcome::stale;
+  // refused_kept: the price is outside the book and the order stays as it was.
+  const auto outside =
+      engine.amend(resting_buy.resting, E::levels_per_book, 10, no_fill);
+  ok &= lob::amend_outcome_of(outside) == amend_outcome::refused_kept &&
+        outside.resting == resting_buy.resting &&
+        engine.level_total(0, E::side::buy, 50) == 10;
+  // resting: a size cut in place keeps the handle...
+  const auto shrunk = engine.amend(resting_buy.resting, 50, 6, no_fill);
+  ok &= lob::amend_outcome_of(shrunk) == amend_outcome::resting &&
+        shrunk.resting == resting_buy.resting;
+  // ...and a move to a price that crosses nothing re-adds the order.
+  const auto moved = engine.amend(resting_buy.resting, 52, 6, no_fill);
+  ok &= lob::amend_outcome_of(moved) == amend_outcome::resting &&
+        moved.resting != typename E::handle{};
+  // filled: a buy of 4 moved up to 60 trades the sell's 4 and has nothing left.
+  const auto low_buy = engine.add(0, E::side::buy, 40, 4, 3, no_fill);
+  const auto crossing = engine.amend(low_buy.resting, 60, 4, no_fill);
+  ok &= lob::amend_outcome_of(crossing) == amend_outcome::filled &&
+        crossing.filled == 4 && crossing.resting == typename E::handle{};
+  std::printf("%-26s %s\n", name, ok ? "OK" : "FAILED");
+  return ok;
+}
+
+// refused_removed: rt takes an order out to re-add it at a new price, finds no
+// free node, and the order is gone. One node in the pool holds two orders at
+// 100, so moving one to 101 needs a node that does not exist.
+template <class E>
+bool amend_without_room_removes_the_order(const char* name) {
+  E engine(1);
+  auto no_fill = [](u32, u32, u32, u32, u32) {};
+  const auto first = engine.add(0, E::side::sell, 100, 5, 1, no_fill);
+  const auto second = engine.add(0, E::side::sell, 100, 5, 2, no_fill);
+  const auto moved = engine.amend(first.resting, 101, 5, no_fill);
+  const bool ok = lob::amend_outcome_of(moved) == lob::amend_outcome::refused_removed &&
+                  !engine.cancel(first.resting) && engine.cancel(second.resting) &&
+                  engine.resting_lots() == 0;
+  std::printf("%-26s %s\n", name, ok ? "OK" : "FAILED");
+  return ok;
+}
+
 // `quick` as the first argument runs one seed with a quarter of the ops (for
 // `make quick`); the directed tests run in full either way.
 int main(int argc, char** argv) {
@@ -950,10 +1730,48 @@ int main(int argc, char** argv) {
   ok &= bad_price_refused<lob::classic_engine<>>("classic bad prices");
   ok &= bad_price_refused<lob::rt_engine<>>("rt16 bad prices");
   ok &= bad_price_refused<lob::rt32_engine<>>("rt32 bad prices");
+  ok &= callbacks_cannot_change_the_book<lob::classic_engine<>>("classic callback writes");
+  ok &= callbacks_cannot_change_the_book<lob::rt_engine<>>("rt16 callback writes");
+  ok &= callbacks_cannot_change_the_book<lob::rt32_engine<>>("rt32 callback writes");
+  using Small = EnginesOf<128, 64, 64>;
+  ok &= block_sees_room_freed_earlier<EnginesOf<128, 1, 8>::classic>("classic block room");
+  ok &= block_sees_room_freed_earlier<EnginesOf<128, 1, 8>::rt16>("rt16 block room");
+  ok &= block_sees_room_freed_earlier<EnginesOf<128, 1, 8>::rt32>("rt32 block room");
+  ok &= orders_above_2_pow_31_trade_exactly<Small::classic>("classic huge orders");
+  ok &= orders_above_2_pow_31_trade_exactly<Small::rt16>("rt16 huge orders");
+  ok &= orders_above_2_pow_31_trade_exactly<Small::rt32>("rt32 huge orders");
+  ok &= completions_come_between_requests<Small::classic>("classic completions");
+  ok &= completions_come_between_requests<Small::rt16>("rt16 completions");
+  ok &= completions_come_between_requests<Small::rt32>("rt32 completions");
+  ok &= wrong_hints_do_not_stale_a_live_order<Small::classic>("classic wrong hints");
+  ok &= wrong_hints_do_not_stale_a_live_order<Small::rt16>("rt16 wrong hints");
+  ok &= wrong_hints_do_not_stale_a_live_order<Small::rt32>("rt32 wrong hints");
+  ok &= tickets_above_65535_come_back_whole<EnginesOf<128, 70000, 70000>::classic>("classic big tickets");
+  ok &= tickets_above_65535_come_back_whole<EnginesOf<128, 70000, 70000>::rt16>("rt16 big tickets");
+  ok &= tickets_above_65535_come_back_whole<EnginesOf<128, 70000, 70000>::rt32>("rt32 big tickets");
+  ok &= prices_above_65535_trade_at_their_own_price<EnginesOf<140000, 64, 64>::classic>("classic high prices");
+  ok &= prices_above_65535_trade_at_their_own_price<EnginesOf<140000, 64, 64>::rt16>("rt16 high prices");
+  ok &= prices_above_65535_trade_at_their_own_price<EnginesOf<140000, 64, 64>::rt32>("rt32 high prices");
+  ok &= same_owner_orders_stay_separate<Small::classic>("classic same owner");
+  ok &= same_owner_orders_stay_separate<Small::rt16>("rt16 same owner");
+  ok &= same_owner_orders_stay_separate<Small::rt32>("rt32 same owner");
+  ok &= strided_blocks_follow_their_stride<Small::classic>("classic strided blocks");
+  ok &= strided_blocks_follow_their_stride<Small::rt16>("rt16 strided blocks");
+  ok &= strided_blocks_follow_their_stride<Small::rt32>("rt32 strided blocks");
   ok &= garbage_hints_stale<lob::classic_engine<>>("classic garbage hints");
   ok &= garbage_hints_stale<lob::rt_engine<>>("rt16 garbage hints");
   ok &= garbage_hints_stale<lob::rt32_engine<>>("rt32 garbage hints");
   ok &= high_water_bytes_exact();
+  ok &= strided_view_reads_a_buffer_that_ends_after_the_last_record();
+  ok &= huge_page_resource_honours_alignment();
+  ok &= callbacks_get_the_same_arguments_in_every_build<lob::classic_engine<>>("classic callback args");
+  ok &= callbacks_get_the_same_arguments_in_every_build<lob::rt_engine<>>("rt16 callback args");
+  ok &= callbacks_get_the_same_arguments_in_every_build<lob::rt32_engine<>>("rt32 callback args");
+  ok &= amend_outcomes_are_named<lob::classic_engine<>>("classic amend outcomes");
+  ok &= amend_outcomes_are_named<lob::rt_engine<>>("rt16 amend outcomes");
+  ok &= amend_outcomes_are_named<lob::rt32_engine<>>("rt32 amend outcomes");
+  ok &= amend_without_room_removes_the_order<EnginesOf<128, 1, 8>::rt16>("rt16 amend no room");
+  ok &= amend_without_room_removes_the_order<EnginesOf<128, 1, 8>::rt32>("rt32 amend no room");
   const u64 seeds[] = {1, 2, 3, 0xC0FFEE};
   const size_t N = quick ? 10000 : 40000;
   for (u64 seed : seeds) {

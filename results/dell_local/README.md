@@ -5,7 +5,7 @@ Matcher on CPU 4, producer on CPU 5, Aeron's media driver on CPU 8. Do not compa
 with the laptop's. The final code is the working tree built that evening on top of `3ec90f2`.
 
 **Read `latency/report/index.html` first.** It is the full report: the in-process, load, Aeron and real ES runs at
--O3 with link-time optimisation, memory locked, with the look-ahead fix. 0 failed runs.
+-O3 with link-time optimisation, with the look-ahead fix; memory locked in the Aeron runs. 0 failed runs.
 
 | rt16 against classic | rt16 | classic |
 |---|---|---|
@@ -16,7 +16,20 @@ with the laptop's. The final code is the working tree built that evening on top 
 | Aeron 10M/s single, mixed sizes, p50 | 261 ns | 276 ns (passes overlap) |
 | same, p99 | 1.04 us | 5.27 us |
 | same, worst message (median of 5 passes) | 5.6 us | 19.1 us |
+| same, worst message over all 5 passes | 6.5 us | 20.2 us |
 | Aeron 10M/s, bursts of 100, large sizes, p99 | 5.66 us | 5.31 us |
+
+**Pauses.** No message took more than 150 us in the Aeron runs (180 here, 360 in `stalls/`). Elsewhere some did, up to 0.6 ms:
+
+| Runs with a message over 150 us | rt16 | classic | no book |
+|---|---|---|---|
+| ES replay at real time and 10x | 7 of 18 | 7 of 18 | 17 of 18 |
+| In-process load test | 2 of 120 | 1 of 120 | 1 of 120 |
+
+They happen with no book at all, so they come from the machine or the harness, not the engines. The cause is not known. Runs
+differ in length, so do not read these counts as rates.
+
+The "flat out" ES rate includes one clock read per message, for both engines.
 
 CPU 4 was thermally throttled during the first Aeron pass only (the counts in `latency/run.log` grow once). That pass
 agrees with the other four, so it was kept.

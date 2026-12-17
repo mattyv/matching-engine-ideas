@@ -138,7 +138,17 @@ concept rt_policy =
       // Required so that a policy that forgets it fails here, with this
       // name, rather than deep inside the engine at the first counter.
       { Policy::collect_stats } -> std::convertible_to<bool>;
-    } && Policy::levels_per_book > 0 &&
+    } &&
+    // The engine stores these six as 32-bit numbers, so a larger value (a
+    // 64-bit look-ahead of 2^32 + 4 would become 4) or a negative one is
+    // refused here instead of being silently changed.
+    detail::policy_value_fits<std::uint32_t>(Policy::levels_per_book) &&
+    detail::policy_value_fits<std::uint32_t>(Policy::merge_delay) &&
+    detail::policy_value_fits<std::uint32_t>(Policy::lookahead_table) &&
+    detail::policy_value_fits<std::uint32_t>(Policy::lookahead_node) &&
+    detail::policy_value_fits<std::uint32_t>(Policy::generation_bits) &&
+    detail::policy_value_fits<std::uint32_t>(Policy::total_bits) &&
+    Policy::levels_per_book > 0 &&
     // The waiting list for tidy-ups is indexed with a mask, not a modulo.
     Policy::merge_delay >= 1 &&
     std::has_single_bit(static_cast<std::uint32_t>(Policy::merge_delay)) &&
@@ -186,8 +196,9 @@ struct rt16_default_policy {
   //
   static constexpr std::uint32_t levels_per_book = 128;
 
-  // How many cancels and amends pass between a node asking to be tidied up
-  // and the tidy-up running (see merge_waiting_node()).
+  // How many orders are taken out (by a cancel, or by an amend that re-adds)
+  // between a node asking to be tidied up and the tidy-up running (see
+  // merge_waiting_node()).
   //
   // Why wait at all. The tidy-up reads the node beside the half-empty one,
   // which is probably not in cache. The cancel that found the gap asks the
@@ -216,9 +227,10 @@ struct rt16_default_policy {
   //
   // Too small and a load has not arrived when its request is applied. Too
   // large and the line may be pushed out of cache again first, and more of
-  // each block's tail (its last lookahead_table requests) gets less or no
-  // look-ahead. Only process() uses these; add(), cancel() and amend()
-  // called one at a time get none. 8 and 4 are not tuned.
+  // each block gets no look-ahead: its first lookahead_table requests miss
+  // stage 1, and its first lookahead_node miss stage 2 as well. Only
+  // process() uses these; add(), cancel() and amend() called one at a time get
+  // none. 8 and 4 are not tuned.
   static constexpr std::uint32_t lookahead_table = 8;
   static constexpr std::uint32_t lookahead_node = 4;
 
@@ -249,9 +261,9 @@ struct rt16_default_policy {
 
   // Whether the engine keeps running counts of what it does: how often a
   // half-empty node asks for a tidy-up and how that ends, how many nodes each
-  // match reads, rejected and stale requests, and the most nodes ever in use
-  // (see rt_stats). They answer questions such as "do tidy-ups usually
-  // succeed?" for tuning the other settings here.
+  // match reads, rejected and stale requests (see rt_stats). The most
+  // nodes ever in use is always kept: see node_high_water(). The counts answer questions such
+  // as "do tidy-ups usually succeed?" for tuning the other settings here.
   //
   // Off by default and free when off: every counter update sits inside an
   // `if constexpr` on this setting, so with it false the engine's code is
@@ -268,8 +280,9 @@ struct rt16_default_policy {
   //
   // 32 holds 8 orders per node, so a long sweep reads about twice the nodes,
   // but there are no wide nodes: an order is a u32 and every u32 fits in a
-  // total. Running totals still overflow a node (two orders of 3,000,000,000),
-  // so an order that does not fit opens a new node, as at 16 bits. Costs: the level
+  // total. The caller keeps each price level's total within a u32, so a node's
+  // total cannot overflow either; the engine checks the node all the same and
+  // opens a new one for an order that does not fit. Costs: the level
   // array doubles (32-byte entries) and the tail cache is a u64. See
   // rt32_default_policy.
   static constexpr std::uint32_t total_bits = 16;
@@ -326,9 +339,8 @@ class rt_engine {
   // at 32 bits every u32 order size fits in a total, so no order needs a node
   // to itself. The code that reads or writes a wide node sits inside
   // `if constexpr (has_wide_nodes)`, so without wide nodes it is not compiled.
-  // A node's running total can still overflow at 32 bits (two orders of
-  // 3,000,000,000 sharing a node), so an order that does not fit opens a new
-  // node, as at 16 bits.
+  // The check that an order fits the node's total stays at 32 bits too, though
+  // no caller who keeps each price level within a u32 can fail it.
   static constexpr bool has_wide_nodes = narrow_totals && Policy::allow_wide_orders;
   // True when any size a resting order may have fits a node's total, so the
   // caller has no size limit to keep: wide nodes take the big orders at 16
@@ -361,8 +373,9 @@ class rt_engine {
   using handle = lob::handle;
   using result = lob::result;
 
-  // Requires: 0 < instrument_count <= 2^32 / 2 / levels_per_book, so that
-  //   every level has a u32 index.
+  // Requires: 0 < instrument_count <= (2^32 - 1) / 2 / levels_per_book, so
+  //   that every level has a u32 index below 2^32 - 1, the value that means
+  //   "none".
   // Ensures: every book is empty and every node is free.
   // On refusal: there is none; a caller that breaks the first line has a bug.
   //
@@ -423,11 +436,14 @@ class rt_engine {
   // is called once for each resting order traded. `ticket` is the low half of
   // that order's handle (the full handle would cost an extra read of the
   // ticket table for every order swept). `leaves` is what remains of that
-  // order: 0 means it is gone and its handle is dead. fill must not call back
-  // into the engine, and if it throws, std::terminate runs.
+  // order: 0 means it is gone and its handle is dead. fill cannot change the
+  // book through its arguments, and must not call back into the engine. If it
+  // throws, std::terminate runs.
   //
-  // When there is no room. A full node pool or ticket table gives
-  // result::rejected, not an assert, with no fills and nothing changed. A
+  // When there is no room. An order that should rest but finds no node to
+  // join or open, or no ticket, gets result::rejected, not an assert, with no
+  // fills and nothing changed. (A full pool alone refuses nothing: the order
+  // may fit in the last node at its price.) A
   // trade cannot be undone, so an order that is going to trade and then rest
   // is checked for a ticket before it trades. A full ticket table alone does
   // not refuse it, because its own trade frees tickets (an order no larger than
@@ -559,8 +575,9 @@ class rt_engine {
   // Instrument and side come from the resting order.
   //
   // Keeping its place. Same price and a smaller size: the order is reduced in
-  // place and keeps its place in the queue. Same price and same size changes
-  // nothing. Any other change loses the place: the order is cancelled and
+  // place and keeps its place in the queue. Same price and same size leaves
+  // every order as it is, though like any amend it may run a waiting tidy-up
+  // first, which can free a node. Any other change loses the place: the order is cancelled and
   // added again at the back of the queue at the new price, and that re-add
   // may trade.
   //
@@ -721,7 +738,11 @@ class rt_engine {
   // the block, so the first request in a burst does not wait for the rest. A
   // cancel reports a default handle and zero filled and remaining, with
   // `stale` set if the handle named no live order. An amend's result is
-  // amend()'s.
+  // amend()'s. done gets a fresh std::size_t and a const result& (the same in
+  // debug and release builds). done must not throw: if it does, std::terminate
+  // runs, and by then the request has already taken effect (a resting order
+  // is in the book, fills were made) and the rest of the block never runs, so
+  // a failed acknowledgement cannot be retried by sending the block again.
   //
   // Look-ahead. While it works, it looks ahead in the block and asks the CPU
   // to start loading what later requests will need, so their data has arrived
@@ -770,17 +791,21 @@ class rt_engine {
       const request& req = first[static_cast<std::ptrdiff_t>(req_index)];
       switch (static_cast<request_type>(req.type)) {
         case request_type::add:
-          done(req_index,
-               add(req.instrument, static_cast<side>(req.side), req.price,
-                   req.qty, req.owner, fill,
-                   static_cast<time_in_force>(req.tif)));
+          done(auto(req_index),
+               static_cast<const result&>(
+                   add(req.instrument, static_cast<side>(req.side), req.price,
+                       req.qty, req.owner, fill,
+                       static_cast<time_in_force>(req.tif))));
           break;
         case request_type::cancel:
-          done(req_index,
-               result{handle{}, 0, 0, false, !cancel(handle{req.handle})});
+          done(auto(req_index),
+               static_cast<const result&>(
+                   result{handle{}, 0, 0, false, !cancel(handle{req.handle})}));
           break;
         case request_type::amend:
-          done(req_index, amend(handle{req.handle}, req.price, req.qty, fill));
+          done(auto(req_index),
+               static_cast<const result&>(
+                   amend(handle{req.handle}, req.price, req.qty, fill)));
           break;
         default:
           LOB_PRE(false && "unknown request type");
@@ -1181,9 +1206,10 @@ class rt_engine {
   }
 
   // Decides whether an add that is going to trade must be refused for lack of
-  // a ticket. It is asked only when no ticket can be handed out now. `level`
-  // is the best level on the opposite side, the one the add trades with
-  // first. Returns true to refuse.
+  // a ticket. It is asked only once every ticket has been handed out at least
+  // once, and first looks for one that has come back. `level` is the best
+  // level on the opposite side, the one the add trades with first. Returns
+  // true to refuse.
   //
   // How it decides. The trade starts with the first resting order at that
   // level. If the add is no larger than that order, it fills inside it or
@@ -1250,8 +1276,9 @@ class rt_engine {
   // neighbour has arrived, and this function does the fold cheaply.
   //
   // Why it runs first. Folding moves orders from one node to another, so an
-  // order's recorded location can change here. Every cancel and amend calls
-  // this before looking up its own order, so it never acts on a location
+  // order's recorded location can change here. Every cancel and amend of a
+  // live order (at a price inside the book) calls this before looking up where
+  // that order is, so it never acts on a location
   // that is about to go stale.
   //
   // When there is nothing to do. By the time its turn comes, the node may
@@ -1360,8 +1387,9 @@ class rt_engine {
   // `reuse` is the handle to keep when an amend re-adds an order (its ticket
   // and generation stay), or the default handle to get a new ticket.
   //
-  // The input must pass the checks add() asserts: valid instrument, side and
-  // tif, price in range, quantity at least 1, level total not overflowing. A
+  // The input must be as add() requires (valid instrument, side and tif,
+  // quantity at least 1, level total not overflowing), and the price must
+  // already have been found to be inside the book. A
   // level's total is 32 bits; widen it if quantities become base units rather
   // than lots. (A node's total is checked separately: an order that would
   // overflow it opens a new node.)
@@ -1748,7 +1776,8 @@ class rt_engine {
           const auto ids = id_row(node_idx);
           const u32 order_qty = node.wide_qty();
           const u32 taken = remaining < order_qty ? remaining : order_qty;
-          fill(ids[0].ticket, ids[0].owner, taken, price, order_qty - taken);
+          fill(auto(ids[0].ticket), auto(ids[0].owner), auto(taken), auto(price),
+               u32{order_qty - taken});
           level.total -= taken;
           total_lots_ -= taken;
           remaining -= taken;
@@ -1776,8 +1805,9 @@ class rt_engine {
         u32 prev = 0;
         for (u32 slot = 0; slot < count; ++slot) {
           const u32 running_total = node.totals[slot];
-          fill(ids[node.tags[slot]].ticket, ids[node.tags[slot]].owner,
-               running_total - prev, price, 0);
+          fill(auto(ids[node.tags[slot]].ticket),
+               auto(ids[node.tags[slot]].owner), u32{running_total - prev},
+               auto(price), u32{0});
           release_filled(ids[node.tags[slot]]);
           prev = running_total;
         }
@@ -1793,13 +1823,14 @@ class rt_engine {
         }
       } else {
         // The trade stops inside this node: whole_slots orders fill whole,
-        // then one order fills in part.
+        // then the next fills in part if any quantity is left.
         const u32 whole_slots = node.count_at_or_below(remaining);
         u32 prev = 0;
         for (u32 slot = 0; slot < whole_slots; ++slot) {
           const u32 running_total = node.totals[slot];
-          fill(ids[node.tags[slot]].ticket, ids[node.tags[slot]].owner,
-               running_total - prev, price, 0);
+          fill(auto(ids[node.tags[slot]].ticket),
+               auto(ids[node.tags[slot]].owner), u32{running_total - prev},
+               auto(price), u32{0});
           release_filled(ids[node.tags[slot]]);
           node.free_tags = static_cast<free_tags_type>(
               node.free_tags | (1U << node.tags[slot]));
@@ -1811,8 +1842,9 @@ class rt_engine {
         }
         if (partial_qty != 0) {
           const u32 leaves = (node.totals[whole_slots] - prev) - partial_qty;
-          fill(ids[node.tags[whole_slots]].ticket,
-               ids[node.tags[whole_slots]].owner, partial_qty, price, leaves);
+          fill(auto(ids[node.tags[whole_slots]].ticket),
+               auto(ids[node.tags[whole_slots]].owner), auto(partial_qty),
+               auto(price), auto(leaves));
         }
         node.drop_first_k_slots(whole_slots, remaining);
         if (whole_slots != 0) {
@@ -2334,7 +2366,7 @@ class rt_engine {
 #endif  // NDEBUG
 
   std::pmr::vector<node_type> nodes_;  // the pool of nodes
-  std::pmr::vector<row_entry> id_rows_;  // one entry per slot, same order
+  std::pmr::vector<row_entry> id_rows_;  // one entry per tag, node by node
   ticket_table_type tickets_;
   std::vector<level_entry> levels_;  // every level of every book
   detail::occupancy<levels_per_book> occ_;

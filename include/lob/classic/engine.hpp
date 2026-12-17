@@ -18,7 +18,10 @@
 // the most recently freed entry first, then never-used ones, and tickets get
 // the same generation raising and retirement as rt_engine's. So the two
 // engines return identical handle values and results on identical input,
-// stale refusals included.
+// stale refusals included, as long as neither runs out of room. When one does
+// they can differ, because rt_engine's pool is counted in nodes: an amend to
+// an empty price needs a new node there, and is refused (and the order lost)
+// if none is free, while here it reuses the order's own slot.
 //
 // Running out of room. An order that finds no free pool entry or ticket is
 // not rested. It gets result::rejected, with no fills and nothing changed. A
@@ -27,7 +30,8 @@
 // check for a pool entry: a remainder exists only if the trade freed one.
 //
 // What differs from rt_engine, by design.
-//  - No node packing: one order, one cache line.
+//  - No node packing: each order has its own 32 bytes, so filling one reads
+//    one cache line.
 //  - No tail cache and no tidy-up merging. Adding to a list needs the level's
 //    last order, which process() loads ahead of time.
 //  - The pool is counted in orders (node_capacity), where rt_engine counts
@@ -71,7 +75,15 @@ concept classic_policy =
       { Policy::node_capacity } -> std::convertible_to<std::size_t>;
       { Policy::max_live_orders } -> std::convertible_to<std::size_t>;
       { Policy::generation_bits } -> std::convertible_to<std::uint32_t>;
-    } && Policy::levels_per_book > 0 && Policy::lookahead_node > 0 &&
+    } &&
+    // The engine stores these four as 32-bit numbers, so a larger value (a
+    // 64-bit look-ahead of 2^32 + 4 would become 4) or a negative one is
+    // refused here instead of being silently changed.
+    detail::policy_value_fits<std::uint32_t>(Policy::levels_per_book) &&
+    detail::policy_value_fits<std::uint32_t>(Policy::lookahead_table) &&
+    detail::policy_value_fits<std::uint32_t>(Policy::lookahead_node) &&
+    detail::policy_value_fits<std::uint32_t>(Policy::generation_bits) &&
+    Policy::levels_per_book > 0 && Policy::lookahead_node > 0 &&
     Policy::lookahead_table > Policy::lookahead_node &&
     Policy::node_capacity > 0 &&
     Policy::node_capacity <= max_tickets &&
@@ -128,8 +140,9 @@ class classic_engine {
   using handle = lob::handle;
   using result = lob::result;
 
-  // Requires: 0 < instrument_count <= 2^32 / 2 / levels_per_book, so that
-  //   every level has a u32 index.
+  // Requires: 0 < instrument_count <= (2^32 - 1) / 2 / levels_per_book, so
+  //   that every level has a u32 index below 2^32 - 1, the value that means
+  //   "none".
   // Ensures: every book is empty and every order slot is free.
   // On refusal: there is none; a caller that breaks the first line has a bug.
   //
@@ -170,11 +183,12 @@ class classic_engine {
   // is called once for each resting order traded. `ticket` is the low half of
   // that order's handle, as in rt_engine, so both engines report fills the
   // same way. `leaves` is what remains of that order: 0 means it is gone and
-  // its handle is dead. fill must not call back into the engine, and if it
-  // throws, std::terminate runs.
+  // its handle is dead. fill cannot change the book through its arguments, and
+  // must not call back into the engine. If it throws, std::terminate runs.
   //
-  // When there is no room. A full pool or ticket table gives
-  // result::rejected, not an assert, with no fills and nothing changed. A
+  // When there is no room. An order that should rest but finds no order slot
+  // or no ticket gets result::rejected, not an assert, with no fills and
+  // nothing changed. A
   // trade cannot be undone, so an order that is going to trade and then rest
   // is checked for a ticket before it trades. A full ticket table alone does
   // not refuse it, because its own trade frees tickets (an order no larger than
@@ -264,15 +278,15 @@ class classic_engine {
   //   lots leave first when that is its own level); `fill` does not call back
   //   into the engine and does not throw. The handle may be anything.
   // Ensures: stale, or rejected with the order still live and untouched
-  //   (resting is its handle), or rejected with the order gone for want of
-  //   room, or done: the order rests under the same handle with new_qty less
+  //   (resting is its handle), or done: the order rests under the same handle with new_qty less
   //   what it traded, or it traded in full and its handle is dead. The lots
   //   in the book, the live orders and the order's old level change by exactly
   //   that, the fills add up to `filled`, and the instrument's best buy stays
   //   below its best sell with its remembered best prices matching the bitmap.
   // On refusal: result::stale for a handle that names no live order; and
   //   result::rejected for a price at or above levels_per_book (the order
-  //   stays live) or when the re-add finds no order slot (the order is gone).
+  //   stays live). A re-add always finds room: the order's own slot and
+  //   ticket are free for it.
   //
   // Changes the price or size of the resting order the handle names.
   // Instrument and side come from the resting order.
@@ -288,9 +302,7 @@ class classic_engine {
   // handle, which is still live.
   //
   // The handle. It stays the same while the order rests. If the re-add fills
-  // in full, or is rejected, the handle is dead afterwards. A rejected re-add
-  // made no fills. It can only be a re-add that crossed nothing, because after
-  // a fill the amend's own ticket and a freed order guarantee the rest.
+  // in full, the handle is dead afterwards.
   //
   // A handle that names no live order gives result::stale and changes
   // nothing.
@@ -376,7 +388,11 @@ class classic_engine {
   // the block, so the first request in a burst does not wait for the rest. A
   // cancel reports a default handle and zero filled and remaining, with
   // `stale` set if the handle named no live order. An amend's result is
-  // amend()'s.
+  // amend()'s. done gets a fresh std::size_t and a const result& (the same in
+  // debug and release builds). done must not throw: if it does, std::terminate
+  // runs, and by then the request has already taken effect (a resting order
+  // is in the book, fills were made) and the rest of the block never runs, so
+  // a failed acknowledgement cannot be retried by sending the block again.
   //
   // Look-ahead. While it works, it looks ahead in the block and asks the CPU
   // to start loading what later requests will need, so their data has arrived
@@ -415,17 +431,21 @@ class classic_engine {
       const request& req = first[static_cast<std::ptrdiff_t>(req_index)];
       switch (static_cast<request_type>(req.type)) {
         case request_type::add:
-          done(req_index,
-               add(req.instrument, static_cast<side>(req.side), req.price,
-                   req.qty, req.owner, fill,
-                   static_cast<time_in_force>(req.tif)));
+          done(auto(req_index),
+               static_cast<const result&>(
+                   add(req.instrument, static_cast<side>(req.side), req.price,
+                       req.qty, req.owner, fill,
+                       static_cast<time_in_force>(req.tif))));
           break;
         case request_type::cancel:
-          done(req_index,
-               result{handle{}, 0, 0, false, !cancel(handle{req.handle})});
+          done(auto(req_index),
+               static_cast<const result&>(
+                   result{handle{}, 0, 0, false, !cancel(handle{req.handle})}));
           break;
         case request_type::amend:
-          done(req_index, amend(handle{req.handle}, req.price, req.qty, fill));
+          done(auto(req_index),
+               static_cast<const result&>(
+                   amend(handle{req.handle}, req.price, req.qty, fill)));
           break;
         default:
           LOB_PRE(false && "unknown request type");
@@ -550,7 +570,7 @@ class classic_engine {
   // and a fill reads one line. `level` is the level it rests in; next and prev
   // link it to its neighbours there. With a u32 owner, 8 bytes are spare.
   static constexpr std::size_t order_bytes = 32;
-  // A level: 16 bytes aligned to 16 (as rt_engine's level entry).
+  // A level: 16 bytes aligned to 16.
   static constexpr std::size_t level_bytes = 16;
   struct alignas(order_bytes) order_type {
     u32 next, prev, qty, level;
@@ -583,9 +603,10 @@ class classic_engine {
   }
 
   // Decides whether an add that is going to trade must be refused for lack of
-  // a ticket. It is asked only when no ticket can be handed out now. `level`
-  // is the best level on the opposite side, the one the add trades with
-  // first. Returns true to refuse.
+  // a ticket. It is asked only once every ticket has been handed out at least
+  // once, and first looks for one that has come back. `level` is the best
+  // level on the opposite side, the one the add trades with first. Returns
+  // true to refuse.
   //
   // How it decides. The trade starts with the first resting order at that
   // level. If the add is no larger than that order, it fills inside it or
@@ -735,7 +756,8 @@ class classic_engine {
         order_type& order = orders_[order_idx];
         const u32 order_qty = order.qty;
         const u32 taken = remaining < order_qty ? remaining : order_qty;
-        fill(order.ticket, order.owner, taken, price, order_qty - taken);
+        fill(auto(order.ticket), auto(order.owner), auto(taken), auto(price),
+             u32{order_qty - taken});
         level.total -= taken;
         total_lots_ -= taken;
         remaining -= taken;
