@@ -1,0 +1,105 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+
+-- The specification of an exchange order book: the words (this file), what a trade does (Matching), what a request
+-- does (Step) and what a request may be (Rules). It is meant to be read, and to be slow and obvious, not fast.
+-- Prices are the numbers 0 to levels - 1. A lot is one unit of quantity. Everything is a natural number.
+
+-- A side of the book. A buyer wants a low price and a seller a high one.
+pub data Side : Type 0 where
+  Buy : Side
+  Sell : Side
+
+-- How long an order may live. Rest: what is not filled stays in the book. Ioc (immediate or cancel): what is not
+-- filled at once is dropped.
+pub data Tif : Type 0 where
+  Rest : Tif
+  Ioc : Tif
+
+-- The size of the exchange.
+-- instruments: how many instruments there are. levels: prices go from 0 to levels - 1.
+-- max_live: how many orders may rest at once.
+-- max_qty: the largest size of an order that may rest. generations: how many times a ticket is used before it
+-- is retired for good.
+pub record Config : Type 0 where
+  pub instruments : ℕ
+  pub levels : ℕ
+  pub max_live : ℕ
+  pub max_qty : ℕ
+  pub generations : ℕ
+
+-- The size this specification chooses for the default exchange: 128 prices, 2^20 live orders, resting orders of up to
+-- 4,095 lots, and a ticket handed out at most 2^32 - 1 times. These are this specification's own caps, chosen so that
+-- 16 orders of 4,095 lots total at most 65,535 (a 16-bit node total) and 2^20 orders of 4,095 lots total less than
+-- 2^32 (a 32-bit total). They are NOT the C++ engine's default sizes. (The count of instruments does not matter to
+-- any theorem.)
+--
+-- ASSUMPTION about the later engine, not proved here: it must have room for max_live orders in the book, that is,
+-- node_capacity >= max_live (and as many tickets). The C++ default policy (2^20 nodes, 2^22 tickets) does NOT meet
+-- it: there a non-crossing add can be refused, and an amend can lose its order, for want of a node. This
+-- specification never refuses for want of room except through the ticket table (see Allowed); an engine used as its
+-- refinement must be built with 2^20 nodes and 2^20 tickets or more.
+abbrev pub default_config : Config
+default_config = record { instruments = 1; levels = 128; max_live = 2 ^ 20; max_qty = 4095; generations = 2 ^ 32 - 1 }
+
+-- A resting order. The handle is the exchange's name for it (unique); the owner is the client's own account number.
+-- Example: handle 7, owner 12, instrument 0, a sell of 5 lots at price 101.
+pub record Order : Type 0 where
+  pub handle : ℕ
+  pub owner : ℕ
+  pub instrument : ℕ
+  pub side : Side
+  pub price : ℕ
+  pub qty : ℕ
+
+-- The whole book of every instrument as one list, oldest order first. There are no price levels: an order's
+-- turn at its price is simply its place in this list. `issued` holds every handle ever given out, live or dead.
+pub record State : Type 0 where
+  pub orders : List Order
+  pub issued : List ℕ
+
+abbrev pub empty_state : State
+empty_state = record { orders = []; issued = [] }
+
+-- What a client may ask.
+-- Add: a new order (instrument, side, limit price, size, owner, how long it lives).
+-- Cancel: take the order with this handle out of the book.
+-- Amend: change the price and size of the order with this handle.
+pub data Request : Type 0 where
+  Add : (instrument : ℕ) → (side : Side) → (price : ℕ) → (qty : ℕ) → (owner : ℕ) → (tif : Tif) → Request
+  Cancel : (handle : ℕ) → Request
+  Amend : (handle : ℕ) → (price : ℕ) → (qty : ℕ) → Request
+
+-- One trade against a resting order: its handle and owner, the lots traded, the price (the resting order's own)
+-- and the lots the resting order has left afterwards.
+pub record Fill : Type 0 where
+  pub handle : ℕ
+  pub owner : ℕ
+  pub qty : ℕ
+  pub price : ℕ
+  pub leaves : ℕ
+
+-- What the client is told. resting: the handle of the order if (part of) it rests. filled: lots traded.
+-- remaining: lots not traded (for a refused or stale request see Step). rejected: the request was refused.
+-- stale: the handle named no live order.
+pub record Result : Type 0 where
+  pub resting : Option ℕ
+  pub filled : ℕ
+  pub remaining : ℕ
+  pub rejected : Bool
+  pub stale : Bool
+
+-- Everything a request does: the book afterwards, the fills in the order they happened, and the result.
+pub record Outcome : Type 0 where
+  pub state : State
+  pub fills : List Fill
+  pub result : Result
+
+-- What a run of trades leaves: the orders, the fills so far, and the lots still wanted.
+pub record Traded : Type 0 where
+  pub orders : List Order
+  pub fills : List Fill
+  pub left : ℕ

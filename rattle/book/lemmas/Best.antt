@@ -1,0 +1,124 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Matching use better, best, eligible, winner
+from Rattle.book.specs.Terms use BestIs, Each
+from Rattle.book.specs.Types use Buy, Order, Sell, Side
+from Rattle.book.specs.Lemmas.Lists use each_append, each_imp, each_left, each_right
+
+pub best_none : (instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order)
+    → best instrument side limit orders ≡ None
+    → Each (λ other. eligible instrument side limit other ≡ false) orders
+unfolding best
+best_none instrument side limit [] e = tt
+best_none instrument side limit (order ∷ later) e =
+    go (eligible instrument side limit order) refl (best_none instrument side limit later)
+  where
+    go : (flag : Bool) → eligible instrument side limit order ≡ flag
+      → (best instrument side limit later ≡ None → Each (λ other. eligible instrument side limit other ≡ false) later)
+      → Each (λ other. eligible instrument side limit other ≡ false) (order ∷ later)
+    go true eq ih = absurd grind_qf
+    go false eq ih =
+      let later_none : best instrument side limit later ≡ None = grind_qf in
+      (eq, ih later_none)
+
+pub better_chain_one : (side : Side) (first second third : ℕ)
+    → better side first second ≡ true → better side first third ≡ false → better side second third ≡ false
+better_chain_one Buy first second third strictly not_third = grind
+better_chain_one Sell first second third strictly not_third = grind
+
+pub better_chain_two : (side : Side) (first second third : ℕ)
+    → better side second first ≡ false → better side first third ≡ false → better side second third ≡ false
+better_chain_two Buy first second third not_first not_third = grind
+better_chain_two Sell first second third not_first not_third = grind
+
+-- The first order is eligible and nothing after it is: it is the best.
+pub best_none_eligible : (instrument : ℕ) (side : Side) (limit : ℕ) (first : Order) (later : List Order) (order : Order)
+    → eligible instrument side limit first ≡ true
+    → best instrument side limit later ≡ None
+    → order ≡ first
+    → BestIs instrument side limit (first ∷ later) order
+unfolding BestIs
+best_none_eligible instrument side limit first later order el none same =
+    ([], later, ap (λ chosen. chosen ∷ later) (sym same), rw same el,
+     tt,
+     each_imp (λ other. eligible instrument side limit other ≡ false)
+       (λ other. eligible instrument side limit other ≡ true → better side other.price order.price ≡ false)
+       later (λ other nope yes. absurd grind_qf) (best_none instrument side limit later none))
+
+-- A later order beats the first one, so it stays the best: the first order joins the ones before it.
+pub best_later_wins : (instrument : ℕ) (side : Side) (limit : ℕ) (first : Order) (later : List Order) (order : Order)
+    → eligible instrument side limit first ≡ true
+    → better side order.price first.price ≡ true
+    → BestIs instrument side limit later order
+    → BestIs instrument side limit (first ∷ later) order
+unfolding BestIs
+best_later_wins instrument side limit first later order el wins found =
+    (first ∷ found.0, found.1, ap (λ rest. first ∷ rest) found.2, found.3,
+     ((λ yes. wins), found.4), found.5)
+
+-- The first order is eligible and no better than every later one: it stays the best.
+pub best_first_wins : (instrument : ℕ) (side : Side) (limit : ℕ) (first : Order) (later : List Order) (order : Order)
+    → eligible instrument side limit first ≡ true
+    → better side order.price first.price ≡ false
+    → BestIs instrument side limit later order
+    → BestIs instrument side limit (first ∷ later) first
+unfolding BestIs
+best_first_wins instrument side limit first later order el loses found =
+    ([], later, refl, el, tt,
+     let split : later ≡ found.0 ++ order ∷ found.1 = found.2 in
+     rw split
+       (each_append (λ other. eligible instrument side limit other ≡ true → better side other.price first.price ≡ false)
+         found.0 (order ∷ found.1)
+         (each_imp
+           (λ other. eligible instrument side limit other ≡ true → better side order.price other.price ≡ true)
+           (λ other. eligible instrument side limit other ≡ true → better side other.price first.price ≡ false)
+           found.0
+           (λ other before_ok yes. better_chain_one side order.price other.price first.price (before_ok yes) loses)
+           found.4)
+         ((λ yes. loses), each_imp
+           (λ other. eligible instrument side limit other ≡ true → better side other.price order.price ≡ false)
+           (λ other. eligible instrument side limit other ≡ true → better side other.price first.price ≡ false)
+           found.1
+           (λ other after_ok yes. better_chain_two side order.price other.price first.price (after_ok yes) loses)
+           found.5)))
+
+-- The first order is eligible and the best of the later ones is `found`.
+pub best_is_found : (instrument : ℕ) (side : Side) (limit : ℕ) (first : Order) (later : List Order) (found order : Order)
+    → eligible instrument side limit first ≡ true
+    → best instrument side limit later ≡ Some found
+    → BestIs instrument side limit later found
+    → best instrument side limit (first ∷ later) ≡ Some order
+    → (flag : Bool) → better side found.price first.price ≡ flag
+    → BestIs instrument side limit (first ∷ later) order
+unfolding best
+best_is_found instrument side limit first later found order el later_best later_is e true wins =
+    let same : order ≡ found = grind_qf in
+    rw same (best_later_wins instrument side limit first later found el wins later_is)
+best_is_found instrument side limit first later found order el later_best later_is e false loses =
+    let same : order ≡ first = grind_qf in
+    rw same (best_first_wins instrument side limit first later found el loses later_is)
+
+pub best_is : (instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (order : Order)
+    → best instrument side limit orders ≡ Some order → BestIs instrument side limit orders order
+unfolding best
+best_is instrument side limit [] order e = absurd grind_qf
+best_is instrument side limit (first ∷ later) order e =
+    by_eligible (eligible instrument side limit first) refl (best instrument side limit later) refl
+      (best_is instrument side limit later)
+  where
+    by_eligible : (flag : Bool) → eligible instrument side limit first ≡ flag
+      → (later_best : Option Order) → best instrument side limit later ≡ later_best
+      → ((found : Order) → best instrument side limit later ≡ Some found → BestIs instrument side limit later found)
+      → BestIs instrument side limit (first ∷ later) order
+    by_eligible false el later_best lb ih =
+      let later_is : BestIs instrument side limit later order = ih order grind_qf in
+      (first ∷ later_is.0, later_is.1, ap (λ rest. first ∷ rest) later_is.2, later_is.3,
+       ((λ yes. absurd grind_qf), later_is.4), later_is.5)
+    by_eligible true el None lb ih =
+      best_none_eligible instrument side limit first later order el lb grind_qf
+    by_eligible true el (Some found) lb ih =
+      best_is_found instrument side limit first later found order el lb (ih found lb) e
+        (better side found.price first.price) refl

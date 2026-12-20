@@ -1,0 +1,174 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Lemmas.Facts use trades_limit
+from Rattle.book.specs.Lemmas.Lists use each_imp
+from Rattle.book.specs.Lemmas.Remove use distinct_after_fill, in_elem, in_split, remove_absent, resize_absent
+from Rattle.book.specs.Matching use after_fill, better, eligible, fill_of, remove, resize, same_side
+from Rattle.book.specs.Rules use member
+from Rattle.book.specs.Terms use In,
+    BestIs, CanTrade, CheaperFor, Distinct, Each, FirstInLine, NoWorseFor, PlainTrades, Trades, fill_best, handles, nothing_eligible,
+    nothing_tradable, nothing_wanted, nothing_wanted_plain, fill_first
+from Rattle.book.specs.Types use Buy, Fill, Order, Sell, Side
+from std.Path use subst
+
+-- From the matching code's own form of a trade (`Trades`) to the plain form (`PlainTrades`).
+
+pub remove_split : (before : List Order) (order : Order) (after : List Order)
+    → Distinct (before ++ order ∷ after) → remove order.handle (before ++ order ∷ after) ≡ before ++ after
+unfolding remove Distinct
+remove_split [] order after distinct =
+    let self : eqb order.handle order.handle ≡ true = grind_qf in
+    rw self (remove_absent order.handle after distinct.0)
+remove_split (first ∷ before) order after distinct =
+    by_match (eqb first.handle order.handle) refl (remove_split before order after distinct.1)
+  where
+    by_match : (flag : Bool) → eqb first.handle order.handle ≡ flag
+      → remove order.handle (before ++ order ∷ after) ≡ before ++ after
+      → remove order.handle (first ∷ before ++ order ∷ after) ≡ first ∷ before ++ after
+    by_match true eq ih =
+      let same_handle : first.handle ≡ order.handle = grind_qf in
+      let there : member order.handle (handles (before ++ order ∷ after)) ≡ true = in_elem order (before ++ order ∷ after) (in_split before after order) in
+      absurd (grind_qf (distinct.0, there, same_handle))
+    by_match false eq ih = rw eq (rw ih refl)
+
+pub resize_split : (before : List Order) (order : Order) (after : List Order) (qty : ℕ)
+    → Distinct (before ++ order ∷ after)
+    → resize order.handle qty (before ++ order ∷ after) ≡ before ++ record order { qty = qty } ∷ after
+unfolding resize Distinct
+resize_split [] order after qty distinct =
+    let self : eqb order.handle order.handle ≡ true = grind_qf in
+    rw self (rw (resize_absent order.handle qty after distinct.0) refl)
+resize_split (first ∷ before) order after qty distinct =
+    by_match (eqb first.handle order.handle) refl (resize_split before order after qty distinct.1)
+  where
+    by_match : (flag : Bool) → eqb first.handle order.handle ≡ flag
+      → resize order.handle qty (before ++ order ∷ after) ≡ before ++ record order { qty = qty } ∷ after
+      → resize order.handle qty (first ∷ before ++ order ∷ after) ≡ first ∷ before ++ record order { qty = qty } ∷ after
+    by_match true eq ih =
+      let same_handle : first.handle ≡ order.handle = grind_qf in
+      let there : member order.handle (handles (before ++ order ∷ after)) ≡ true = in_elem order (before ++ order ∷ after) (in_split before after order) in
+      absurd (grind_qf (distinct.0, there, same_handle))
+    by_match false eq ih = rw eq (rw ih refl)
+
+pub sell_of : (kind : Side) → same_side kind Sell ≡ true → kind ≡ Sell
+sell_of Sell known = refl
+sell_of Buy known = absurd grind_qf
+
+pub buy_of : (kind : Side) → same_side kind Buy ≡ true → kind ≡ Buy
+buy_of Buy known = refl
+buy_of Sell known = absurd grind_qf
+
+pub same_of_sell : (kind : Side) → kind ≡ Sell → same_side kind Sell ≡ true
+same_of_sell Sell known = refl
+same_of_sell Buy known = absurd grind_qf
+
+pub same_of_buy : (kind : Side) → kind ≡ Buy → same_side kind Buy ≡ true
+same_of_buy Buy known = refl
+same_of_buy Sell known = absurd grind_qf
+
+pub can_of_eligible : (instrument : ℕ) (side : Side) (limit : ℕ) (order : Order)
+    → eligible instrument side limit order ≡ true → CanTrade instrument side limit order
+can_of_eligible instrument Buy limit order el = (grind_qf, sell_of order.side grind_qf, grind_qf)
+can_of_eligible instrument Sell limit order el = (grind_qf, buy_of order.side grind_qf, grind_qf)
+
+pub eligible_of_can : (instrument : ℕ) (side : Side) (limit : ℕ) (order : Order)
+    → CanTrade instrument side limit order → eligible instrument side limit order ≡ true
+eligible_of_can instrument Buy limit order can = grind_qf (can.0, same_of_sell order.side can.1, can.2)
+eligible_of_can instrument Sell limit order can = grind_qf (can.0, same_of_buy order.side can.1, can.2)
+
+pub cheaper_of_better : (side : Side) (chosen other : Order)
+    → better side chosen.price other.price ≡ true → CheaperFor side chosen other
+cheaper_of_better Buy chosen other known = grind_qf
+cheaper_of_better Sell chosen other known = grind_qf
+
+pub no_worse_of_not_better : (side : Side) (chosen other : Order)
+    → better side other.price chosen.price ≡ false → NoWorseFor side chosen other
+no_worse_of_not_better Buy chosen other known = grind_qf
+no_worse_of_not_better Sell chosen other known = grind_qf
+
+pub first_in_line : (instrument : ℕ) (side : Side) (limit : ℕ) (before : List Order) (chosen : Order) (after : List Order)
+    → eligible instrument side limit chosen ≡ true
+    → Each (λ other. eligible instrument side limit other ≡ true → better side chosen.price other.price ≡ true) before
+    → Each (λ other. eligible instrument side limit other ≡ true → better side other.price chosen.price ≡ false) after
+    → FirstInLine instrument side limit before chosen after
+first_in_line instrument side limit before chosen after chosen_ok earlier later =
+    (can_of_eligible instrument side limit chosen chosen_ok,
+     each_imp (λ other. eligible instrument side limit other ≡ true → better side chosen.price other.price ≡ true)
+       (λ other. CanTrade instrument side limit other → CheaperFor side chosen other) before
+       (λ other known can. cheaper_of_better side chosen other (known (eligible_of_can instrument side limit other can))) earlier,
+     each_imp (λ other. eligible instrument side limit other ≡ true → better side other.price chosen.price ≡ false)
+       (λ other. CanTrade instrument side limit other → NoWorseFor side chosen other) after
+       (λ other known can. no_worse_of_not_better side chosen other (known (eligible_of_can instrument side limit other can))) later)
+
+-- One step of a trade, when the book is shown split around the chosen order.
+pub plain_step : (instrument : ℕ) (side : Side) (limit : ℕ) (before : List Order) (chosen : Order) (after : List Order)
+    (wanted : ℕ) (more : List Fill) (final : List Order) (left : ℕ)
+    → Distinct (before ++ chosen ∷ after) → FirstInLine instrument side limit before chosen after → 0 < wanted
+    → PlainTrades instrument side limit (after_fill chosen (min wanted chosen.qty) (before ++ chosen ∷ after))
+        (wanted - min wanted chosen.qty) more final left
+    → PlainTrades instrument side limit (before ++ chosen ∷ after) wanted (fill_of chosen (min wanted chosen.qty) ∷ more) final left
+plain_step instrument side limit before chosen after wanted more final left distinct line positive rest =
+    by_full (eqb (min wanted chosen.qty) chosen.qty) refl rest
+  where
+    by_full : (flag : Bool) → eqb (min wanted chosen.qty) chosen.qty ≡ flag
+      → PlainTrades instrument side limit (after_fill chosen (min wanted chosen.qty) (before ++ chosen ∷ after))
+          (wanted - min wanted chosen.qty) more final left
+      → PlainTrades instrument side limit (before ++ chosen ∷ after) wanted (fill_of chosen (min wanted chosen.qty) ∷ more) final left
+    by_full true eq rest' =
+      fill_first before chosen after wanted (before ++ after) more final left line positive
+        (inl (grind_qf, refl))
+        (rw (← remove_split before chosen after distinct)
+          (subst (λ flag. PlainTrades instrument side limit
+                   (cond flag (remove chosen.handle (before ++ chosen ∷ after))
+                     (resize chosen.handle (chosen.qty - min wanted chosen.qty) (before ++ chosen ∷ after)))
+                   (wanted - min wanted chosen.qty) more final left) eq rest'))
+    by_full false eq rest' =
+      fill_first before chosen after wanted (before ++ record chosen { qty = chosen.qty - min wanted chosen.qty } ∷ after)
+        more final left line positive
+        (inr (grind_qf, refl))
+        (rw (← resize_split before chosen after (chosen.qty - min wanted chosen.qty) distinct)
+          (subst (λ flag. PlainTrades instrument side limit
+                   (cond flag (remove chosen.handle (before ++ chosen ∷ after))
+                     (resize chosen.handle (chosen.qty - min wanted chosen.qty) (before ++ chosen ∷ after)))
+                   (wanted - min wanted chosen.qty) more final left) eq rest'))
+
+pub trades_plain : (instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (wanted : ℕ)
+    (fills : List Fill) (final : List Order) (left : ℕ)
+    → Trades instrument side limit orders wanted fills final left → Distinct orders
+    → PlainTrades instrument side limit orders wanted fills final left
+trades_plain instrument side limit _ _ _ _ _ (nothing_wanted orders) distinct = nothing_wanted_plain orders
+trades_plain instrument side limit _ _ _ _ _ (nothing_eligible orders wanted none) distinct =
+    nothing_tradable orders wanted
+      (each_imp (λ other. eligible instrument side limit other ≡ false) (λ other. CanTrade instrument side limit other → ⊥) orders
+        (λ other no can. absurd grind_qf) none)
+trades_plain instrument side limit _ _ _ _ _ (fill_best orders wanted order more final left is positive rest) distinct =
+    let ih = trades_plain instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty)
+      more final left rest (distinct_after_fill order (min wanted order.qty) orders distinct) in
+    subst (λ book. PlainTrades instrument side limit book wanted (fill_of order (min wanted order.qty) ∷ more) final left)
+      (sym is.2)
+      (plain_step instrument side limit is.0 order is.1 wanted more final left
+        (rw (← is.2) distinct)
+        (first_in_line instrument side limit is.0 order is.1 is.3 is.4 is.5) positive
+        (rw (← is.2) ih))
+
+pub in_exists_split : (order : Order) (orders : List Order) → In order orders
+    → (before : List Order) × (after : List Order) × (orders ≡ before ++ order ∷ after)
+unfolding In
+in_exists_split order [] present = absurd present
+in_exists_split order (first ∷ later) (inl same) = ([], later, rw same refl)
+in_exists_split order (first ∷ later) (inr deeper) =
+    let found = in_exists_split order later deeper in
+    (first ∷ found.0, found.1, ap (λ rest. first ∷ rest) found.2)
+
+pub remove_found : (orders : List Order) (order : Order) (before after : List Order)
+    → orders ≡ before ++ order ∷ after → Distinct orders → remove order.handle orders ≡ before ++ after
+remove_found orders order before after eq distinct = rw eq (remove_split before order after (rw (← eq) distinct))
+
+pub resized_found : {handle : ℕ} (orders : List Order) (order : Order) (before after : List Order) (qty : ℕ)
+    → orders ≡ before ++ order ∷ after → Distinct orders → order.handle ≡ handle
+    → resize handle qty orders ≡ before ++ record order { qty = qty } ∷ after
+resized_found orders order before after qty eq distinct same =
+    rw (← same) (rw eq (resize_split before order after qty (rw (← eq) distinct)))

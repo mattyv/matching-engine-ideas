@@ -1,0 +1,193 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Lemmas.Append use member_remove_self
+from Rattle.book.specs.Lemmas.Dead use false_of_not_true, find_of_member, member_of_find
+from Rattle.book.specs.Lemmas.Lists use each_imp
+from Rattle.book.specs.Lemmas.Facts use trades_handles, trades_zero
+from Rattle.book.specs.Lemmas.Remove use distinct_after_fill, in_elem, in_split
+from Rattle.book.specs.Lemmas.Select use keep_first, later_of
+from std.Path use subst
+from Rattle.book.specs.Matching use after_fill, fill_of, remove, resize
+from Rattle.book.specs.Rules use member
+from Rattle.book.specs.Step use find_order
+from Rattle.book.specs.Terms use Distinct, Each, In, Trades, fill_best, handles, nothing_eligible, nothing_wanted
+from Rattle.book.specs.Types use Fill, Order, Side
+
+-- Truthful fills, for a trade: what each fill says about its order, and what the book holds for it afterwards.
+
+pub in_remove_head : (handle : ℕ) (order first : Order) (later : List Order) → eqb first.handle handle ≡ false
+    → (In order (remove handle later) → In order later × (eqb order.handle handle ≡ false))
+    → (first ≡ order) ⊎ In order (remove handle later) → In order (first ∷ later) × (eqb order.handle handle ≡ false)
+unfolding In
+in_remove_head handle order first later eq ih (inl same) = (inl same, rw (← same) eq)
+in_remove_head handle order first later eq ih (inr deeper) = let found = ih deeper in (inr found.0, found.1)
+
+pub in_remove : (handle : ℕ) (order : Order) (orders : List Order)
+    → In order (remove handle orders) → In order orders × (eqb order.handle handle ≡ false)
+unfolding remove In
+in_remove handle order [] present = absurd present
+in_remove handle order (first ∷ later) present =
+    by_match (eqb first.handle handle) refl (in_remove handle order later) present
+  where
+    by_match : (flag : Bool) → eqb first.handle handle ≡ flag
+      → (In order (remove handle later) → In order later × (eqb order.handle handle ≡ false))
+      → In order (remove handle (first ∷ later)) → In order (first ∷ later) × (eqb order.handle handle ≡ false)
+    by_match true eq ih present' =
+      let deeper = ih (subst (λ flag. In order (cond flag (remove handle later) (first ∷ remove handle later))) eq present') in
+      (inr deeper.0, deeper.1)
+    by_match false eq ih present' = in_remove_head handle order first later eq ih (subst (λ flag. In order (cond flag (remove handle later) (first ∷ remove handle later))) eq present')
+
+pub first_is_order : (first order : Order) (later : List Order)
+    → member first.handle (handles later) ≡ false → In order (first ∷ later) → eqb first.handle order.handle ≡ true → first ≡ order
+unfolding In
+first_is_order first order later absent (inl same) eq = same
+first_is_order first order later absent (inr deeper) eq =
+    let same_handle : first.handle ≡ order.handle = grind_qf in
+    let there : member order.handle (handles later) ≡ true = in_elem order later deeper in
+    let here : member order.handle (handles later) ≡ false = rw (← same_handle) absent in
+    absurd grind_qf
+
+-- The order with this handle, found by its handle, is the order itself.
+pub find_in_list : (order : Order) (orders : List Order) → Distinct orders → In order orders
+    → find_order order.handle orders ≡ Some order
+unfolding find_order Distinct In
+find_in_list order [] distinct present = absurd present
+find_in_list order (first ∷ later) distinct present =
+    by_match (eqb first.handle order.handle) refl (λ deeper. find_in_list order later distinct.1 deeper)
+  where
+    by_match : (flag : Bool) → eqb first.handle order.handle ≡ flag
+      → (In order later → find_order order.handle later ≡ Some order)
+      → find_order order.handle (first ∷ later) ≡ Some order
+    by_match true eq ih =
+      let same : first ≡ order = first_is_order first order later distinct.0 present eq in
+      rw eq (rw same refl)
+    by_match false eq ih = rw eq (ih (later_of first order later present eq))
+
+
+pub find_resized : (order : Order) (qty : ℕ) (orders : List Order) → Distinct orders → In order orders
+    → find_order order.handle (resize order.handle qty orders) ≡ Some (record order { qty = qty })
+unfolding find_order resize Distinct In
+find_resized order qty [] distinct present = absurd present
+find_resized order qty (first ∷ later) distinct present =
+    by_match (eqb first.handle order.handle) refl (λ deeper. find_resized order qty later distinct.1 deeper)
+  where
+    by_match : (flag : Bool) → eqb first.handle order.handle ≡ flag
+      → (In order later → find_order order.handle (resize order.handle qty later) ≡ Some (record order { qty = qty }))
+      → find_order order.handle (resize order.handle qty (first ∷ later)) ≡ Some (record order { qty = qty })
+    by_match true eq ih =
+      let same : first ≡ order = first_is_order first order later distinct.0 present eq in
+      let self : eqb order.handle order.handle ≡ true = grind_qf in
+      rw (eq, same, self) refl
+    by_match false eq ih = rw (eq, eq) (ih (later_of first order later present eq))
+
+abbrev pub TruthfulFill : List Order → List Order → Fill → Type 0
+TruthfulFill base final fill =
+    (order : Order) × In order base
+      × (fill.handle ≡ order.handle) × (fill.owner ≡ order.owner) × (fill.price ≡ order.price)
+      × (fill.qty + fill.leaves ≡ order.qty)
+      × (fill.leaves ≡ 0 → find_order fill.handle final ≡ None)
+      × (0 < fill.leaves → find_order fill.handle final ≡ Some (record order { qty = fill.leaves }))
+
+pub emptied_case : (instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (wanted : ℕ) (order : Order)
+    (more : List Fill) (final : List Order) (left : ℕ)
+    → Distinct orders → In order orders → eqb (min wanted order.qty) order.qty ≡ true
+    → Trades instrument side limit (remove order.handle orders) (wanted - min wanted order.qty) more final left
+    → Each (TruthfulFill (remove order.handle orders) final) more
+    → Each (TruthfulFill orders final) (fill_of order (min wanted order.qty) ∷ more)
+emptied_case instrument side limit orders wanted order more final left distinct present eq rest ih =
+    let amount_full : min wanted order.qty ≡ order.qty = grind_qf in
+    let inside : member order.handle (handles final) ≡ true → member order.handle (handles (remove order.handle orders)) ≡ true =
+      trades_handles instrument side limit (remove order.handle orders) (wanted - min wanted order.qty) more final left rest order.handle in
+    let gone : member order.handle (handles final) ≡ false =
+      false_of_not_true _ (λ found. absurd (grind_qf (inside found, member_remove_self order.handle orders))) in
+    ((order, present, refl, refl, refl, omega,
+      (λ empty. find_of_member order.handle final gone),
+      (λ positive. absurd grind_qf)),
+     each_imp (TruthfulFill (remove order.handle orders) final) (TruthfulFill orders final) more
+       (λ fill known. (known.0, (in_remove order.handle known.0 orders known.1).0, known.2, known.3, known.4, known.5, known.6, known.7)) ih)
+
+pub part_case : (instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (wanted : ℕ) (order : Order)
+    (more : List Fill) (final : List Order) (left : ℕ)
+    → Distinct orders → In order orders → eqb (min wanted order.qty) order.qty ≡ false
+    → Trades instrument side limit (resize order.handle (order.qty - min wanted order.qty) orders) (wanted - min wanted order.qty) more final left
+    → Each (TruthfulFill orders final) (fill_of order (min wanted order.qty) ∷ more)
+part_case instrument side limit orders wanted order more final left distinct present eq rest =
+    let spent : wanted - min wanted order.qty ≡ 0 = grind_qf in
+    let ended = trades_zero instrument side limit (resize order.handle (order.qty - min wanted order.qty) orders) more final left
+      (subst (λ remaining. Trades instrument side limit (resize order.handle (order.qty - min wanted order.qty) orders) remaining more final left) spent rest) in
+    let located = find_resized order (order.qty - min wanted order.qty) orders distinct present in
+    ((order, present, refl, refl, refl, omega,
+      (λ empty. absurd grind_qf),
+      (λ positive. rw ended.1 located)),
+     rw ended.0 tt)
+pub trades_truthful : (instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (wanted : ℕ)
+    (fills : List Fill) (final : List Order) (left : ℕ)
+    → Trades instrument side limit orders wanted fills final left → Distinct orders
+    → Each (TruthfulFill orders final) fills
+trades_truthful instrument side limit _ _ _ _ _ (nothing_wanted orders) distinct = tt
+trades_truthful instrument side limit _ _ _ _ _ (nothing_eligible orders wanted none) distinct = tt
+trades_truthful instrument side limit _ _ _ _ _ (fill_best orders wanted order more final left is positive rest) distinct =
+    let present : In order orders = rw is.2 (in_split is.0 is.1 order) in
+    let ih = trades_truthful instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty)
+      more final left rest (distinct_after_fill order (min wanted order.qty) orders distinct) in
+    by_full (eqb (min wanted order.qty) order.qty) refl present rest ih
+  where
+    by_full : (flag : Bool) → eqb (min wanted order.qty) order.qty ≡ flag → In order orders
+      → Trades instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty) more final left
+      → Each (TruthfulFill (after_fill order (min wanted order.qty) orders) final) more
+      → Each (TruthfulFill orders final) (fill_of order (min wanted order.qty) ∷ more)
+    by_full true eq present rest' ih =
+      emptied_case instrument side limit orders wanted order more final left distinct present eq
+        (subst (λ flag. Trades instrument side limit (cond flag (remove order.handle orders) (resize order.handle (order.qty - min wanted order.qty) orders)) (wanted - min wanted order.qty) more final left) eq rest')
+        (subst (λ flag. Each (TruthfulFill (cond flag (remove order.handle orders) (resize order.handle (order.qty - min wanted order.qty) orders)) final) more) eq ih)
+    by_full false eq present rest' ih =
+      part_case instrument side limit orders wanted order more final left distinct present eq
+        (subst (λ flag. Trades instrument side limit (cond flag (remove order.handle orders) (resize order.handle (order.qty - min wanted order.qty) orders)) (wanted - min wanted order.qty) more final left) eq rest')
+
+pub find_snoc_some : (handle : ℕ) (orders : List Order) (found newcomer : Order)
+    → find_order handle orders ≡ Some found → find_order handle (orders ++ [ newcomer ]) ≡ Some found
+unfolding find_order
+find_snoc_some handle [] found newcomer present = absurd grind_qf
+find_snoc_some handle (first ∷ later) found newcomer present =
+    by_match (eqb first.handle handle) refl (find_snoc_some handle later found newcomer)
+  where
+    by_match : (flag : Bool) → eqb first.handle handle ≡ flag
+      → (find_order handle later ≡ Some found → find_order handle (later ++ [ newcomer ]) ≡ Some found)
+      → find_order handle (first ∷ later ++ [ newcomer ]) ≡ Some found
+    by_match true eq ih = rw eq grind_qf
+    by_match false eq ih = rw eq (ih grind_qf)
+
+pub find_snoc_none : (handle : ℕ) (orders : List Order) (newcomer : Order)
+    → find_order handle orders ≡ None → eqb newcomer.handle handle ≡ false → find_order handle (orders ++ [ newcomer ]) ≡ None
+unfolding find_order
+find_snoc_none handle [] newcomer none apart = rw apart refl
+find_snoc_none handle (first ∷ later) newcomer none apart =
+    by_match (eqb first.handle handle) refl (find_snoc_none handle later newcomer)
+  where
+    by_match : (flag : Bool) → eqb first.handle handle ≡ flag
+      → (find_order handle later ≡ None → eqb newcomer.handle handle ≡ false → find_order handle (later ++ [ newcomer ]) ≡ None)
+      → find_order handle (first ∷ later ++ [ newcomer ]) ≡ None
+    by_match true eq ih = absurd grind_qf
+    by_match false eq ih = rw eq (ih grind_qf apart)
+
+pub truthful_snoc : (base final : List Order) (newcomer : Order) (fill : Fill)
+    → TruthfulFill base final fill → eqb newcomer.handle fill.handle ≡ false → TruthfulFill base (final ++ [ newcomer ]) fill
+truthful_snoc base final newcomer fill known apart =
+    (known.0, known.1, known.2, known.3, known.4, known.5,
+     (λ empty. find_snoc_none fill.handle final newcomer (known.6 empty) apart),
+     (λ positive. find_snoc_some fill.handle final (record known.0 { qty = fill.leaves }) newcomer (known.7 positive)))
+
+pub truthful_unremove : (handle : ℕ) (orders final : List Order) (fill : Fill)
+    → TruthfulFill (remove handle orders) final fill → TruthfulFill orders final fill
+truthful_unremove handle orders final fill known =
+    (known.0, (in_remove handle known.0 orders known.1).0, known.2, known.3, known.4, known.5, known.6, known.7)
+
+pub new_apart : (handle : ℕ) (orders : List Order) (fill : Fill) (issued : List ℕ)
+    → member handle issued ≡ false → (member fill.handle (handles orders) ≡ true → member fill.handle issued ≡ true)
+    → (order : Order) → In order orders → fill.handle ≡ order.handle → eqb handle fill.handle ≡ false
+new_apart handle orders fill issued fresh subset order present same =
+    let known : member fill.handle (handles orders) ≡ true = rw same (in_elem order orders present) in
+    false_of_not_true _ (λ equal. absurd grind_qf)

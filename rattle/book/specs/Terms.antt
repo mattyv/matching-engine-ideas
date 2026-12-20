@@ -1,0 +1,189 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Matching use after_fill, better, eligible, fill_of, option_case
+from Rattle.book.specs.Rules use Allowed, Reachable, Valid, member
+from Rattle.book.specs.Step use step
+from Rattle.book.specs.Types use Amend, Buy, Cancel, Config, Fill, Order, Outcome, Request, Result, Sell, Side, State
+
+-- The words that the theorems are stated in.
+
+-- Every element of a list has a property.
+abbrev pub Each : {A : Type 0} → (A → Type 0) → List A → Type 0
+Each check [] = ⊤
+Each check (item ∷ later) = check item × Each check later
+
+-- The orders of the list that a test keeps, in their order.
+unfoldable pub select : (Order → Bool) → List Order → List Order
+select keep [] = []
+select keep (order ∷ later) = cond (keep order) (order ∷ select keep later) (select keep later)
+
+-- Membership of an order in a list.
+unfoldable pub In : Order → List Order → Type 0
+In wanted [] = ⊥
+In wanted (order ∷ later) = (order ≡ wanted) ⊎ In wanted later
+
+-- The handles of the orders, in order.
+unfoldable pub handles : List Order → List ℕ
+handles [] = []
+handles (order ∷ later) = order.handle ∷ handles later
+
+-- The lots in a list of orders, and the lots in a list of fills.
+unfoldable pub total : List Order → ℕ
+total [] = 0
+total (order ∷ later) = order.qty + total later
+
+unfoldable pub traded : List Fill → ℕ
+traded [] = 0
+traded (fill ∷ later) = fill.qty + traded later
+
+-- The lots that a result says now rest: its remainder, if it rests.
+abbrev pub rested_lots : Result → ℕ
+rested_lots result = option_case result.resting 0 (λ handle. result.remaining)
+
+-- No two orders have the same handle.
+unfoldable pub Distinct : List Order → Type 0
+Distinct [] = ⊤
+Distinct (order ∷ later) = (member order.handle (handles later) ≡ false) × Distinct later
+
+-- Would a buy at one price and a sell at another, of one instrument, trade with each other?
+abbrev pub crossed_sides : Side → ℕ → Side → ℕ → Bool
+crossed_sides Buy buy_price Sell sell_price = leb sell_price buy_price
+crossed_sides Sell sell_price Buy buy_price = leb sell_price buy_price
+crossed_sides Buy first Buy second = false
+crossed_sides Sell first Sell second = false
+
+abbrev pub crossed : Order → Order → Bool
+crossed first second =
+    eqb first.instrument second.instrument && crossed_sides first.side first.price second.side second.price
+
+-- No buy is at or above a sell of the same instrument: no two orders of the book could trade with each other.
+unfoldable pub Uncrossed : List Order → Type 0
+Uncrossed [] = ⊤
+Uncrossed (order ∷ later) = Each (λ other. crossed order other ≡ false) later × Uncrossed later
+
+-- Every fill but the last empties its order.
+unfoldable pub Finished : List Fill → Type 0
+Finished [] = ⊤
+Finished (fill ∷ []) = ⊤
+Finished (fill ∷ next ∷ later) = (fill.leaves ≡ 0) × Finished (next ∷ later)
+
+-- `order` is what an incoming order trades with, among `orders`: it is in the list, it is eligible, no eligible
+-- order that comes before it is as good or better, and no eligible order that comes after it is better. So it has
+-- the best price, and of the orders at that price it is the oldest.
+abbrev pub BestIs : ℕ → Side → ℕ → List Order → Order → Type 0
+BestIs instrument side limit orders order =
+    (before : List Order) × (after : List Order)
+      × (orders ≡ before ++ order ∷ after)
+      × (eligible instrument side limit order ≡ true)
+      × Each (λ other. eligible instrument side limit other ≡ true → better side order.price other.price ≡ true) before
+      × Each (λ other. eligible instrument side limit other ≡ true → better side other.price order.price ≡ false) after
+
+-- (Working form, used inside the proofs; the claims state the same thing with `PlainTrades` below.)
+-- A trade of `wanted` lots against `orders`, as the exchange must carry it out, with the fills it makes, the orders
+-- that are left and the lots that nobody took. It is a record of the trade, written without `best` or `trade`:
+-- it stops when nothing more is wanted, or when no order is eligible, and every other step is a fill against the
+-- order that has price-time priority in the book as it is at that moment (BestIs), for the smaller of the lots
+-- wanted and the lots the order has, at the order's own price.
+-- The five indices after the three parameters are: the book before, the lots wanted, the fills made, the book
+-- after, and the lots nobody took.
+pub data Trades (instrument : ℕ) (side : Side) (limit : ℕ) : List Order → ℕ → List Fill → List Order → ℕ → Type 0 where
+  nothing_wanted : (orders : List Order) → Trades instrument side limit orders 0 [] orders 0
+  nothing_eligible : (orders : List Order) → (wanted : ℕ)
+    → Each (λ other. eligible instrument side limit other ≡ false) orders
+    → Trades instrument side limit orders wanted [] orders wanted
+  fill_best : (orders : List Order) → (wanted : ℕ) → (order : Order) → (fills : List Fill) → (final : List Order) → (left : ℕ)
+    → BestIs instrument side limit orders order
+    → 0 < wanted
+    → Trades instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty) fills final left
+    → Trades instrument side limit orders wanted (fill_of order (min wanted order.qty) ∷ fills) final left
+
+-- A request that is legal: the book is one that legal requests lead to, the request is valid and the ticket allowed.
+abbrev pub Legit : Config → State → Request → Option ℕ → Type 0
+Legit config state request ticket = Reachable config state × Valid config request × Allowed config state request ticket
+
+-- A property of what a request does, claimed for every legal request.
+abbrev pub ForEveryStep : (Config → State → Request → Outcome → Type 0) → Type 0
+ForEveryStep holds =
+    (config : Config) → (state : State) → (request : Request) → (ticket : Option ℕ)
+      → Legit config state request ticket → holds config state request (step config state request ticket)
+
+-- The same, for a property that also names the ticket the table offered (a claim about when a request is refused
+-- needs to see it).
+abbrev pub ForEveryStepWithTicket : (Config → State → Request → Option ℕ → Outcome → Type 0) → Type 0
+ForEveryStepWithTicket holds =
+    (config : Config) → (state : State) → (request : Request) → (ticket : Option ℕ)
+      → Legit config state request ticket → holds config state request ticket (step config state request ticket)
+
+-- A property of a book, claimed for every book that legal requests lead to.
+abbrev pub ForReachable : (Config → State → Type 0) → Type 0
+ForReachable holds = (config : Config) → (state : State) → Reachable config state → holds config state
+
+-- The independent form of a trade, written on plain order fields with `<`, `≤` and `≡` and nothing from the
+-- matching code (no `best`, `eligible`, `better`, `allows`, `remove` or `resize`). The claims on priority use this.
+
+-- Can an incoming order (this instrument, side and limit price) trade with `order`? It must rest on the same
+-- instrument, on the other side, at a price within the limit: a buy takes sells at or below its limit, a sell takes
+-- buys at or above its limit.
+abbrev pub CanTrade : ℕ → Side → ℕ → Order → Type 0
+CanTrade instrument Buy limit order = (order.instrument ≡ instrument) × (order.side ≡ Sell) × (order.price ≤ limit)
+CanTrade instrument Sell limit order = (order.instrument ≡ instrument) × (order.side ≡ Buy) × (limit ≤ order.price)
+
+-- `chosen` is strictly better priced than `other` for an incoming order on this side: a buy likes the lower price,
+-- a sell the higher.
+abbrev pub CheaperFor : Side → Order → Order → Type 0
+CheaperFor Buy chosen other = chosen.price < other.price
+CheaperFor Sell chosen other = other.price < chosen.price
+
+-- `chosen` is priced at least as well as `other`.
+abbrev pub NoWorseFor : Side → Order → Order → Type 0
+NoWorseFor Buy chosen other = chosen.price ≤ other.price
+NoWorseFor Sell chosen other = other.price ≤ chosen.price
+
+-- `chosen` has price-time priority in the book `before ++ chosen ∷ after`: it can trade; of the orders that can,
+-- every earlier one is strictly worse priced (nobody cheaper, and nobody at the same price who came first), and
+-- every later one is no better priced.
+abbrev pub FirstInLine : ℕ → Side → ℕ → List Order → Order → List Order → Type 0
+FirstInLine instrument side limit before chosen after =
+    CanTrade instrument side limit chosen
+      × Each (λ other. CanTrade instrument side limit other → CheaperFor side chosen other) before
+      × Each (λ other. CanTrade instrument side limit other → NoWorseFor side chosen other) after
+
+-- A trade of `wanted` lots, written plainly. The indices after the book are: the lots wanted, the fills made, the
+-- book afterwards, and the lots nobody took. It stops when nothing more is wanted, or when no order can be traded
+-- with; every other step takes the order that is first in line, for the smaller of the lots wanted and the lots it
+-- has, at its own price; if that empties the order it leaves the book, and if not it stays where it was with the
+-- lots it has left (and then nothing more is wanted).
+pub data PlainTrades (instrument : ℕ) (side : Side) (limit : ℕ) : List Order → ℕ → List Fill → List Order → ℕ → Type 0 where
+  nothing_wanted_plain : (book : List Order) → PlainTrades instrument side limit book 0 [] book 0
+  nothing_tradable : (book : List Order) → (wanted : ℕ)
+    → Each (λ other. CanTrade instrument side limit other → ⊥) book
+    → PlainTrades instrument side limit book wanted [] book wanted
+  fill_first : (before : List Order) → (chosen : Order) → (after : List Order) → (wanted : ℕ)
+    → (next : List Order) → (fills : List Fill) → (final : List Order) → (left : ℕ)
+    → FirstInLine instrument side limit before chosen after
+    → 0 < wanted
+    → (((min wanted chosen.qty ≡ chosen.qty) × (next ≡ before ++ after))
+        ⊎ ((min wanted chosen.qty < chosen.qty)
+            × (next ≡ before ++ record chosen { qty = chosen.qty - min wanted chosen.qty } ∷ after)))
+    → PlainTrades instrument side limit next (wanted - min wanted chosen.qty) fills final left
+    → PlainTrades instrument side limit (before ++ chosen ∷ after) wanted
+        (record { handle = chosen.handle; owner = chosen.owner; qty = min wanted chosen.qty; price = chosen.price;
+                  leaves = chosen.qty - min wanted chosen.qty } ∷ fills)
+        final left
+
+-- `after` is `before` with some orders taken out or made smaller, and every order left in the same relative place:
+-- an order of `before` either leaves, stays as it is, or stays in its place with fewer lots. Only orders that the
+-- test `changeable` accepts may leave or shrink. Example: [A 3, B 5, C 4] to [A 3, C 4] (B left) or to
+-- [A 1, B 5, C 4] (A shrank); never [C 4, A 3] (reordered) and never a new order.
+pub data Place (changeable : Order → Bool) : List Order → List Order → Type 0 where
+  place_end : Place changeable [] []
+  place_leaves : (order : Order) → (older : List Order) → (newer : List Order)
+    → changeable order ≡ true → Place changeable older newer → Place changeable (order ∷ older) newer
+  place_stays : (order : Order) → (older : List Order) → (newer : List Order)
+    → Place changeable older newer → Place changeable (order ∷ older) (order ∷ newer)
+  place_shrinks : (order : Order) → (qty : ℕ) → (older : List Order) → (newer : List Order)
+    → changeable order ≡ true → qty < order.qty → Place changeable older newer
+    → Place changeable (order ∷ older) (record order { qty = qty } ∷ newer)

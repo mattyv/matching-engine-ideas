@@ -1,0 +1,119 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Lemmas.Cases use
+    StepIs, add_dropped, add_refused, add_rested, amend_dropped, amend_refused, amend_rested, amend_same, amend_shrink,
+    amend_stale, cancel_live, cancel_stale, step_is
+from Rattle.book.specs.Matching use remove, resize
+from Rattle.book.specs.Step use find_order, step
+from Rattle.book.specs.Terms use Each, Legit
+from Rattle.book.specs.Types use Config, Fill, Order, Outcome, Request, State
+from Rattle.book.specs.Claims use DeadStaysDead
+from Rattle.book.specs.Lemmas.Append use member_found, member_handles_append
+from Rattle.book.specs.Lemmas.Facts use trades_handles
+from Rattle.book.specs.Lemmas.Remove use elem_remove, handles_resize
+from Rattle.book.specs.Lemmas.Offer use offer_none, offer_some
+from Rattle.book.specs.Rules use Allowed, member
+from Rattle.book.specs.Terms use handles
+from Rattle.book.specs.Types use Add, Amend, Cancel, Side
+from std.Path use subst
+
+-- Dead stays dead: a handle that is issued but in no live order never names an order again.
+
+pub member_of_find : (handle : ℕ) (orders : List Order) → find_order handle orders ≡ None → member handle (handles orders) ≡ false
+unfolding find_order member handles
+member_of_find handle [] none = refl
+member_of_find handle (first ∷ later) none = grind_qf (member_of_find handle later)
+
+pub find_of_member : (handle : ℕ) (orders : List Order) → member handle (handles orders) ≡ false → find_order handle orders ≡ None
+unfolding find_order member handles
+find_of_member handle [] absent = refl
+find_of_member handle (first ∷ later) absent = grind_qf (find_of_member handle later)
+
+pub member_after_rest : (instrument : ℕ) (side : Side) (price qty owner handle left : ℕ) (final : List Order) (number : ℕ)
+    → member number (handles (final ++ [ record { handle = handle; owner = owner; instrument = instrument; side = side; price = price; qty = left } ])) ≡ true
+    → (member number (handles final) ≡ true) ⊎ (eqb handle number ≡ true)
+unfolding member handles
+member_after_rest instrument side price qty owner handle left final number found =
+    grind_qf (member_handles_append number final [ record { handle = handle; owner = owner; instrument = instrument; side = side; price = price; qty = left } ])
+
+pub false_of_not_true : (flag : Bool) → (flag ≡ true → ⊥) → flag ≡ false
+false_of_not_true true refute = absurd (refute refl)
+false_of_not_true false refute = refl
+
+-- A number issued before, and in no live order, is not in the book after an add that rests.
+pub rested_absent : (number handle : ℕ) (issued : List ℕ) (orders final : List Order) (rest : List Order)
+    → member number issued ≡ true → member number (handles orders) ≡ false → member handle issued ≡ false
+    → (member number (handles final) ≡ true → member number (handles orders) ≡ true)
+    → ((member number (handles (final ++ rest)) ≡ true) → (member number (handles final) ≡ true) ⊎ (eqb handle number ≡ true))
+    → member number (handles (final ++ rest)) ≡ false
+rested_absent number handle issued orders final rest known before fresh subset split =
+    false_of_not_true _ (λ found.
+      elim (split found)
+        [ inl inside ↦ absurd grind_qf
+        | inr same ↦ absurd grind_qf ])
+
+-- The same for an amend that takes the order out and adds it again under its own handle.
+pub readd_absent : (number handle : ℕ) (orders final removed rest : List Order)
+    → member handle (handles orders) ≡ true → member number (handles orders) ≡ false
+    → (member number (handles final) ≡ true → member number (handles removed) ≡ true)
+    → (member number (handles removed) ≡ true → member number (handles orders) ≡ true)
+    → ((member number (handles (final ++ rest)) ≡ true) → (member number (handles final) ≡ true) ⊎ (eqb handle number ≡ true))
+    → member number (handles (final ++ rest)) ≡ false
+readd_absent number handle orders final removed rest named before subsetF subsetR split =
+    false_of_not_true _ (λ found.
+      elim (split found)
+        [ inl inside ↦ absurd grind_qf
+        | inr same ↦ absurd grind_qf ])
+
+pub dead_cases : (config : Config) (state : State) (request : Request) (ticket : Option ℕ) (outcome : Outcome)
+    → Allowed config state request ticket → StepIs config state request ticket outcome
+    → (number : ℕ) → member number state.issued ≡ true → find_order number state.orders ≡ None
+    → find_order number outcome.state.orders ≡ None
+dead_cases config state _ ticket _ allowed (add_refused instrument side price qty owner tif ticket' why) = λ number issued none. none
+dead_cases config state _ ticket _ allowed
+    (add_rested instrument side price qty owner tif ticket' handle fills final left levels rests given positive trade) =
+    λ number issued none.
+      let a2 = offer_some config state instrument side price qty owner tif handle
+      (subst (λ given_ticket. Allowed config state (Add instrument side price qty owner tif) given_ticket) given allowed) levels rests in
+      let before : member number (handles state.orders) ≡ false = member_of_find number state.orders none in
+      find_of_member number _ (rested_absent number handle state.issued state.orders final [ record { handle = handle; owner = owner; instrument = instrument; side = side; price = price; qty = left } ]
+        issued before a2.0
+        (trades_handles instrument side price state.orders qty fills final left trade number)
+        (member_after_rest instrument side price qty owner handle left final number))
+dead_cases config state _ ticket _ allowed (add_dropped instrument side price qty owner tif ticket' fills final left levels asked ends trade) =
+    λ number issued none.
+      find_of_member number final
+        (grind_qf (trades_handles instrument side price state.orders qty fills final left trade number, member_of_find number state.orders none))
+dead_cases config state _ ticket _ allowed (cancel_stale handle ticket' none) = λ number issued absent. absent
+dead_cases config state _ ticket _ allowed (cancel_live handle ticket' order found) =
+    λ number issued none.
+      find_of_member number (remove handle state.orders)
+        (grind_qf (elem_remove number handle state.orders, member_of_find number state.orders none))
+dead_cases config state _ ticket _ allowed (amend_stale handle price qty ticket' none) = λ number issued absent. absent
+dead_cases config state _ ticket _ allowed (amend_refused handle price qty ticket' order found levels) = λ number issued none. none
+dead_cases config state _ ticket _ allowed (amend_same handle price qty ticket' order found levels same) = λ number issued none. none
+dead_cases config state _ ticket _ allowed (amend_shrink handle price qty ticket' order found levels shrink) =
+    λ number issued none.
+      find_of_member number (resize handle qty state.orders)
+        (rw (handles_resize handle qty state.orders) (member_of_find number state.orders none))
+dead_cases config state _ ticket _ allowed (amend_rested handle price qty ticket' order fills final left found levels readd positive trade) =
+    λ number issued none.
+      find_of_member number _
+        (readd_absent number handle state.orders final (remove handle state.orders)
+          [ record { handle = handle; owner = order.owner; instrument = order.instrument; side = order.side; price = price; qty = left } ]
+          (member_found handle state.orders order found) (member_of_find number state.orders none)
+          (trades_handles order.instrument order.side price (remove handle state.orders) qty fills final left trade number)
+          (elem_remove number handle state.orders)
+          (member_after_rest order.instrument order.side price qty order.owner handle left final number))
+dead_cases config state _ ticket _ allowed (amend_dropped handle price qty ticket' order fills final left found levels readd ends trade) =
+    λ number issued none.
+      find_of_member number final
+        (grind_qf (trades_handles order.instrument order.side price (remove handle state.orders) qty fills final left trade number,
+                   elem_remove number handle state.orders, member_of_find number state.orders none))
+
+pub dead_stays_dead : DeadStaysDead
+dead_stays_dead config state request ticket legit =
+    dead_cases config state request ticket (step config state request ticket) legit.2 (step_is config state request ticket)

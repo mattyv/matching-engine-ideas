@@ -1,0 +1,54 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Lemmas.Cases use
+    StepIs, add_dropped, add_refused, add_rested, amend_dropped, amend_refused, amend_rested, amend_same, amend_shrink,
+    amend_stale, cancel_live, cancel_stale, step_is
+from Rattle.book.specs.Matching use remove, resize
+from Rattle.book.specs.Step use find_order, step
+from Rattle.book.specs.Terms use Each, Legit
+from Rattle.book.specs.Types use Config, Fill, Order, Outcome, Request, State
+from Rattle.book.specs.Claims use Limit, LimitHolds
+from Rattle.book.specs.Lemmas.Facts use trades_limit
+from Rattle.book.specs.Lemmas.Lists use each_imp
+from Rattle.book.specs.Matching use allows
+from Rattle.book.specs.Types use Buy, Sell, Side
+
+-- Theorem 1, limit: no fill is worse than the order's limit price.
+
+pub limit_pair : (side : Side) (price : ℕ) (fills : List Fill)
+    → Each (λ fill. allows side price fill.price ≡ true) fills
+    → ((side ≡ Buy) → Each (λ fill. fill.price ≤ price) fills) × ((side ≡ Sell) → Each (λ fill. price ≤ fill.price) fills)
+limit_pair Buy price fills known =
+    (λ is_buy. each_imp (λ fill. allows Buy price fill.price ≡ true) (λ fill. fill.price ≤ price) fills (λ fill ok. grind_qf) known,
+     λ is_sell. absurd grind_qf)
+limit_pair Sell price fills known =
+    (λ is_buy. absurd grind_qf,
+     λ is_sell. each_imp (λ fill. allows Sell price fill.price ≡ true) (λ fill. price ≤ fill.price) fills (λ fill ok. grind_qf) known)
+
+pub limit_cases : (config : Config) (state : State) (request : Request) (ticket : Option ℕ) (outcome : Outcome)
+    → StepIs config state request ticket outcome → LimitHolds config state request outcome
+limit_cases config state _ ticket _ (add_refused instrument side price qty owner tif ticket' why) = limit_pair side price [] tt
+limit_cases config state _ ticket _ (add_rested instrument side price qty owner tif ticket' handle fills final left levels rests given positive trade) =
+    limit_pair side price fills (trades_limit instrument side price state.orders qty fills final left trade)
+limit_cases config state _ ticket _ (add_dropped instrument side price qty owner tif ticket' fills final left levels asked ends trade) =
+    limit_pair side price fills (trades_limit instrument side price state.orders qty fills final left trade)
+limit_cases config state _ ticket _ (cancel_stale handle ticket' none) = refl
+limit_cases config state _ ticket _ (cancel_live handle ticket' order found) = refl
+limit_cases config state _ ticket _ (amend_stale handle price qty ticket' none) = λ order found. absurd grind_qf
+limit_cases config state _ ticket _ (amend_refused handle price qty ticket' order found levels) = λ other again. limit_pair other.side price [] tt
+limit_cases config state _ ticket _ (amend_same handle price qty ticket' order found levels same) = λ other again. limit_pair other.side price [] tt
+limit_cases config state _ ticket _ (amend_shrink handle price qty ticket' order found levels shrink) = λ other again. limit_pair other.side price [] tt
+limit_cases config state _ ticket _ (amend_rested handle price qty ticket' order fills final left found levels readd positive trade) =
+    λ other again.
+      let same : order ≡ other = grind_qf in
+      rw (← same) (limit_pair order.side price fills (trades_limit order.instrument order.side price (remove handle state.orders) qty fills final left trade))
+limit_cases config state _ ticket _ (amend_dropped handle price qty ticket' order fills final left found levels readd ends trade) =
+    λ other again.
+      let same : order ≡ other = grind_qf in
+      rw (← same) (limit_pair order.side price fills (trades_limit order.instrument order.side price (remove handle state.orders) qty fills final left trade))
+
+pub limit : Limit
+limit config state request ticket legit = limit_cases config state request ticket (step config state request ticket) (step_is config state request ticket)

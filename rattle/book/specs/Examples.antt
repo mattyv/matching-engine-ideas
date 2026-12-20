@@ -1,0 +1,179 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Matching use best, remove, resize, trade
+from Rattle.book.specs.Rules use Allowed
+from Rattle.book.specs.Step use find_order, step
+from Rattle.book.specs.Types use
+    Add, Amend, Buy, Cancel, Config, Fill, Ioc, Order, Outcome, Request, Rest, Result, Sell, State, default_config
+
+-- Worked examples, checked by computation (each proof is `refl`: both sides evaluate to the same value).
+-- One instrument, 0. Three sellers rest: A with 3 lots at 101 (handle 1, it arrived first), B with 5 lots at 101
+-- (handle 2), C with 4 lots at 102 (handle 3). Owners are 11, 12 and 13. (The same book as in book_contracts.hpp.)
+
+abbrev pub order_a : Order
+order_a = record { handle = 1; owner = 11; instrument = 0; side = Sell; price = 101; qty = 3 }
+
+abbrev pub order_b : Order
+order_b = record { handle = 2; owner = 12; instrument = 0; side = Sell; price = 101; qty = 5 }
+
+abbrev pub order_c : Order
+order_c = record { handle = 3; owner = 13; instrument = 0; side = Sell; price = 102; qty = 4 }
+
+abbrev pub sellers : State
+sellers = record { orders = [ order_a, order_b, order_c ]; issued = [ 3, 2, 1 ] }
+
+-- A buy of 10 at limit 102 (Ioc) takes A whole (3 at 101), B whole (5 at 101) and 2 of C's 4 (at 102, C's price).
+-- Nothing is left to drop. C stays, with 2 lots, and the buyer's own handle (100) is never issued.
+pub buy_10_at_102 :
+    step default_config sellers (Add 0 Buy 102 10 99 Ioc) (Some 100)
+      ≡ record {
+          state = record { orders = [ record order_c { qty = 2 } ]; issued = [ 3, 2, 1 ] };
+          fills = [
+            record { handle = 1; owner = 11; qty = 3; price = 101; leaves = 0 },
+            record { handle = 2; owner = 12; qty = 5; price = 101; leaves = 0 },
+            record { handle = 3; owner = 13; qty = 2; price = 102; leaves = 2 } ];
+          result = record { resting = None; filled = 10; remaining = 0; rejected = false; stale = false } }
+unfolding step trade best remove resize
+buy_10_at_102 = refl
+
+-- A buy of 10 at limit 101 (Ioc) takes A and B (8 lots, all at 101) and cannot reach C at 102. The 2 lots
+-- left are dropped: `remaining` still says 2, and nothing rests.
+pub buy_10_at_101_ioc :
+    step default_config sellers (Add 0 Buy 101 10 99 Ioc) (Some 100)
+      ≡ record {
+          state = record { orders = [ order_c ]; issued = [ 3, 2, 1 ] };
+          fills = [
+            record { handle = 1; owner = 11; qty = 3; price = 101; leaves = 0 },
+            record { handle = 2; owner = 12; qty = 5; price = 101; leaves = 0 } ];
+          result = record { resting = None; filled = 8; remaining = 2; rejected = false; stale = false } }
+unfolding step trade best remove resize
+buy_10_at_101_ioc = refl
+
+-- The same buy as a Rest order: the 2 lots rest at the back of the book, as handle 100, which is now issued.
+pub buy_10_at_101_rest :
+    step default_config sellers (Add 0 Buy 101 10 99 Rest) (Some 100)
+      ≡ record {
+          state = record {
+            orders = [ order_c, record { handle = 100; owner = 99; instrument = 0; side = Buy; price = 101; qty = 2 } ];
+            issued = [ 100, 3, 2, 1 ] };
+          fills = [
+            record { handle = 1; owner = 11; qty = 3; price = 101; leaves = 0 },
+            record { handle = 2; owner = 12; qty = 5; price = 101; leaves = 0 } ];
+          result = record { resting = Some 100; filled = 8; remaining = 2; rejected = false; stale = false } }
+unfolding step trade best remove resize
+buy_10_at_101_rest = refl
+
+-- A buy of 6 at 101 takes A whole (3) and part of B (3 of 5). B keeps its place at the front, with 2 lots left.
+pub buy_6_at_101 :
+    step default_config sellers (Add 0 Buy 101 6 99 Ioc) (Some 100)
+      ≡ record {
+          state = record { orders = [ record order_b { qty = 2 }, order_c ]; issued = [ 3, 2, 1 ] };
+          fills = [
+            record { handle = 1; owner = 11; qty = 3; price = 101; leaves = 0 },
+            record { handle = 2; owner = 12; qty = 3; price = 101; leaves = 2 } ];
+          result = record { resting = None; filled = 6; remaining = 0; rejected = false; stale = false } }
+unfolding step trade best remove resize
+buy_6_at_101 = refl
+
+-- A buy of 4 at 101 takes A (3) and then 1 lot of B, whose 4 other lots stay: the oldest order at the price trades first.
+pub buy_4_at_101 :
+    step default_config sellers (Add 0 Buy 101 4 99 Ioc) (Some 100)
+      ≡ record {
+          state = record { orders = [ record order_b { qty = 4 }, order_c ]; issued = [ 3, 2, 1 ] };
+          fills = [
+            record { handle = 1; owner = 11; qty = 3; price = 101; leaves = 0 },
+            record { handle = 2; owner = 12; qty = 1; price = 101; leaves = 4 } ];
+          result = record { resting = None; filled = 4; remaining = 0; rejected = false; stale = false } }
+unfolding step trade best remove resize
+buy_4_at_101 = refl
+
+-- B amended from 5 to 3 lots at the same price shrinks where it stands: it stays between A and C.
+pub shrink_keeps_place :
+    step default_config sellers (Amend 2 101 3) (Some 100)
+      ≡ record {
+          state = record { orders = [ order_a, record order_b { qty = 3 }, order_c ]; issued = [ 3, 2, 1 ] };
+          fills = [];
+          result = record { resting = Some 2; filled = 0; remaining = 3; rejected = false; stale = false } }
+unfolding step trade best remove resize find_order
+shrink_keeps_place = refl
+
+-- B amended from 5 to 9 lots at the same price goes to the back of the queue, behind C, and keeps its handle.
+pub grow_loses_place :
+    step default_config sellers (Amend 2 101 9) (Some 100)
+      ≡ record {
+          state = record { orders = [ order_a, order_c, record order_b { qty = 9 } ]; issued = [ 3, 2, 1 ] };
+          fills = [];
+          result = record { resting = Some 2; filled = 0; remaining = 9; rejected = false; stale = false } }
+unfolding step trade best remove resize find_order
+grow_loses_place = refl
+
+-- A table that is really full. A small exchange: one live order at most, so one ticket, and the order A (handle 1)
+-- holds it. A Rest buy that trades with nothing and is offered no ticket is refused, and nothing changes. `Allowed`
+-- agrees that this offer is possible (the table has no ticket for it).
+abbrev pub tiny_config : Config
+tiny_config = record { instruments = 1; levels = 128; max_live = 1; max_qty = 4095; generations = 4294967295 }
+
+abbrev pub tiny_state : State
+tiny_state = record { orders = [ order_a ]; issued = [ 1 ] }
+
+pub no_ticket_allowed : Allowed tiny_config tiny_state (Add 0 Buy 100 4 99 Rest) None
+unfolding best
+no_ticket_allowed = (omega, tt)
+
+pub no_ticket_refused :
+    step tiny_config tiny_state (Add 0 Buy 100 4 99 Rest) None
+      ≡ record {
+          state = tiny_state;
+          fills = [];
+          result = record { resting = None; filled = 0; remaining = 4; rejected = true; stale = false } }
+unfolding step
+no_ticket_refused = refl
+
+-- A same-side order does not trade, even at a crossing price. Buyer X (handle 5, 3 lots at 100) rests; a new buy at
+-- limit 105 is not matched against it (both are buys) and rests behind it.
+abbrev pub buyer_x : Order
+buyer_x = record { handle = 5; owner = 21; instrument = 0; side = Buy; price = 100; qty = 3 }
+
+pub same_side_does_not_trade :
+    step default_config (record { orders = [ buyer_x ]; issued = [ 5 ] }) (Add 0 Buy 105 2 99 Rest) (Some 6)
+      ≡ record {
+          state = record {
+            orders = [ buyer_x, record { handle = 6; owner = 99; instrument = 0; side = Buy; price = 105; qty = 2 } ];
+            issued = [ 6, 5 ] };
+          fills = [];
+          result = record { resting = Some 6; filled = 0; remaining = 2; rejected = false; stale = false } }
+unfolding step trade best
+same_side_does_not_trade = refl
+
+-- A cancel of a handle that names no live order is stale, and changes nothing.
+pub stale_cancel :
+    step default_config sellers (Cancel 42) (Some 100)
+      ≡ record {
+          state = sellers;
+          fills = [];
+          result = record { resting = None; filled = 0; remaining = 0; rejected = false; stale = true } }
+unfolding step find_order
+stale_cancel = refl
+
+-- The sellers, with a buyer D (handle 4) resting 4 lots at 100, below every seller.
+abbrev pub order_d : Order
+order_d = record { handle = 4; owner = 14; instrument = 0; side = Buy; price = 100; qty = 4 }
+
+abbrev pub with_buyer : State
+with_buyer = record { orders = [ order_a, order_b, order_c, order_d ]; issued = [ 4, 3, 2, 1 ] }
+
+-- D amended to price 101 now crosses A and B. D comes out of the book, trades 3 with A and 1 with B, and is
+-- filled, so it rests nothing and its handle 4 stays issued but dead.
+pub amend_trades :
+    step default_config with_buyer (Amend 4 101 4) (Some 100)
+      ≡ record {
+          state = record { orders = [ record order_b { qty = 4 }, order_c ]; issued = [ 4, 3, 2, 1 ] };
+          fills = [
+            record { handle = 1; owner = 11; qty = 3; price = 101; leaves = 0 },
+            record { handle = 2; owner = 12; qty = 1; price = 101; leaves = 4 } ];
+          result = record { resting = None; filled = 4; remaining = 0; rejected = false; stale = false } }
+unfolding step trade best remove resize find_order
+amend_trades = refl

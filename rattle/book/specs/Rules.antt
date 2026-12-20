@@ -1,0 +1,99 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Matching use best
+from Rattle.book.specs.Step use is_rest, step
+from Rattle.book.specs.Types use Add, Amend, Cancel, Config, Ioc, Order, Request, Rest, Side, State, Tif, empty_state
+
+-- What a request may be (Valid, the gateway's duty), what the ticket table may offer (Allowed), and which books
+-- can be reached by legal requests (Reachable).
+
+-- Is this handle in the list?
+unfoldable pub member : ℕ → List ℕ → Bool
+member handle [] = false
+member handle (other ∷ later) = eqb other handle || member handle later
+
+-- Is there an order the incoming order would trade with?
+abbrev pub is_some : Option Order → Bool
+is_some None = false
+is_some (Some order) = true
+
+-- The size a request may have: a resting order at most max_qty lots (so that a level's total cannot overflow);
+-- an Ioc order never rests, so it may be bigger, but below 2^32.
+abbrev pub SizeOk : Config → Tif → ℕ → Type 0
+SizeOk config Rest qty = qty ≤ config.max_qty
+SizeOk config Ioc qty = qty < 2 ^ 32
+
+-- What a client must send for the book to be defined (the gateway checks it; the engine does not): every size
+-- at least 1 and not too big, and an instrument that exists. Nothing is asked of a price or of a handle: a price
+-- outside the book is refused, and a handle that names no order is stale.
+abbrev pub Valid : Config → Request → Type 0
+Valid config (Add instrument side price qty owner tif) = (1 ≤ qty) × (instrument < config.instruments) × SizeOk config tif qty
+Valid config (Cancel handle) = ⊤
+Valid config (Amend handle price qty) = (1 ≤ qty) × (qty ≤ config.max_qty)
+
+-- When the table has no ticket and an order would trade first with `first`, the engine refuses it (before any
+-- trade) only if the ticket that `first` frees could not be used again. That needs `generations` handles to have
+-- been issued, and the order to be bigger than `first`, since otherwise it fills inside `first` and needs no ticket.
+-- If the order trades with nothing, no ticket is freed, so the engine refuses it.
+abbrev pub FreesNoTicket : Config → State → ℕ → Option Order → Type 0
+FreesNoTicket config state qty None = ⊤
+FreesNoTicket config state qty (Some first) = (config.generations ≤ length state.issued) × (first.qty < qty)
+
+-- The tickets that the table may offer. The table is the one thing this specification leaves open, so this says
+-- what it may do, and every theorem holds for every offer that is allowed. Where `step` ignores the ticket (a cancel
+-- or an amend, an Ioc add, and an add at a price outside the book, which is refused for its price before any ticket
+-- is looked at) every offer is allowed, `None` included.
+-- Some handle (a Rest add inside the book): a handle never given out before (a ticket's generation goes up each time
+-- it is used, so a new handle is never an old one). It is offered only if the order can rest: there is a free place,
+-- or it trades with an order and so frees one (an order that trades with an order and still rests takes the place of
+-- the one it emptied, and one that rests nothing needs no place).
+-- So the engine may refuse a Rest add inside the book only where `None` is allowed, and in no other case.
+-- None (a Rest add inside the book): the table has all of its max_live tickets in use or retired. Each ticket
+-- retires after `generations` uses, so the retired ones are at most the handles issued divided by `generations`.
+-- So no ticket needs max_live <= live orders + issued / generations. Then, if the order trades, FreesNoTicket.
+-- (In the C++ a handle of 0 means "none".)
+abbrev pub AllowedAdd : Bool → Tif → Config → State → ℕ → Side → ℕ → ℕ → Option ℕ → Type 0
+AllowedAdd true tif config state instrument side price qty ticket = ⊤
+AllowedAdd false Ioc config state instrument side price qty ticket = ⊤
+AllowedAdd false Rest config state instrument side price qty None =
+    (config.max_live ≤ length state.orders + length state.issued / config.generations)
+      × FreesNoTicket config state qty (best instrument side price state.orders)
+AllowedAdd false Rest config state instrument side price qty (Some handle) =
+    (member handle state.issued ≡ false)
+      × ((length state.orders < config.max_live) ⊎ (is_some (best instrument side price state.orders) ≡ true))
+
+abbrev pub Allowed : Config → State → Request → Option ℕ → Type 0
+Allowed config state (Add instrument side price qty owner tif) ticket =
+    AllowedAdd (leb config.levels price) tif config state instrument side price qty ticket
+Allowed config state (Cancel handle) None = ⊤
+Allowed config state (Cancel handle) (Some fresh) = ⊤
+Allowed config state (Amend handle price qty) None = ⊤
+Allowed config state (Amend handle price qty) (Some fresh) = ⊤
+
+-- The books that legal requests lead to, starting from the empty book. Each theorem is stated for these.
+pub data Reachable (config : Config) : State → Type 0 where
+  start : Reachable config empty_state
+  next : (state : State) → (request : Request) → (ticket : Option ℕ)
+    → Reachable config state → Valid config request → Allowed config state request ticket
+    → Reachable config (step config state request ticket).state
+
+-- A request with the ticket the table offers for it.
+pub record Event : Type 0 where
+  pub request : Request
+  pub ticket : Option ℕ
+
+-- The book after a list of requests.
+unfoldable pub run : Config → State → List Event → State
+run config state [] = state
+run config state (event ∷ events) = run config (step config state event.request event.ticket).state events
+
+-- A list of events is legal from a book if each is valid and allowed where it happens.
+unfoldable pub Legal : Config → State → List Event → Type 0
+Legal config state [] = ⊤
+Legal config state (event ∷ events) =
+    Valid config event.request
+      × Allowed config state event.request event.ticket
+      × Legal config (step config state event.request event.ticket).state events

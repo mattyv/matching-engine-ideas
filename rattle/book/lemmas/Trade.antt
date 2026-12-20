@@ -1,0 +1,203 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Lemmas.Best use best_is, best_none
+from Rattle.book.specs.Lemmas.Remove use elem_in_split, length_remove_lt, length_resize
+from Rattle.book.specs.Matching use after_fill, best, eligible, extend, fill_of, remove, resize, trade
+from Rattle.book.specs.Rules use member
+from Rattle.book.specs.Terms use BestIs, Each, Trades, fill_best, handles, nothing_eligible, nothing_wanted
+from Rattle.book.specs.Types use Fill, Order, Side, Traded
+
+-- What `trade` does, one step at a time.
+
+pub trade_nothing_wanted : (fuel instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order)
+    → trade fuel instrument side limit orders 0 ≡ record { orders = orders; fills = []; left = 0 }
+unfolding trade
+trade_nothing_wanted zero instrument side limit orders = refl
+trade_nothing_wanted (suc fuel) instrument side limit orders = refl
+
+pub trade_none : (fuel instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (wanted : ℕ)
+    → best instrument side limit orders ≡ None
+    → trade (suc fuel) instrument side limit orders wanted ≡ record { orders = orders; fills = []; left = wanted }
+unfolding trade
+trade_none fuel instrument side limit orders wanted none = grind_qf
+
+pub trade_some : (fuel instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (wanted : ℕ) (order : Order)
+    → eqb wanted 0 ≡ false
+    → best instrument side limit orders ≡ Some order
+    → trade (suc fuel) instrument side limit orders wanted
+        ≡ extend (fill_of order (min wanted order.qty))
+            (trade fuel instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty))
+unfolding trade
+trade_some fuel instrument side limit orders wanted order positive some = grind_qf
+
+pub present_of_best : (instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (order : Order)
+    → BestIs instrument side limit orders order → member order.handle (handles orders) ≡ true
+present_of_best instrument side limit orders order is = rw is.2 (elem_in_split is.0 is.1 order)
+
+pub after_fill_full : (order : Order) (amount : ℕ) (orders : List Order)
+    → eqb amount order.qty ≡ true → after_fill order amount orders ≡ remove order.handle orders
+after_fill_full order amount orders full = grind_qf
+
+-- After the first fill, the rest of the trade is a trade of the book that is left.
+pub trade_after_fill : (fuel instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (wanted : ℕ) (order : Order)
+    → ((more_orders : List Order) → (more_wanted : ℕ) → length more_orders ≤ fuel
+        → Trades instrument side limit more_orders more_wanted
+            (trade fuel instrument side limit more_orders more_wanted).fills
+            (trade fuel instrument side limit more_orders more_wanted).orders
+            (trade fuel instrument side limit more_orders more_wanted).left)
+    → length orders ≤ suc fuel
+    → eqb wanted 0 ≡ false
+    → member order.handle (handles orders) ≡ true
+    → Trades instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty)
+        (trade fuel instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty)).fills
+        (trade fuel instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty)).orders
+        (trade fuel instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty)).left
+trade_after_fill fuel instrument side limit orders wanted order ih fits positive present =
+    by_full (eqb (min wanted order.qty) order.qty) refl
+  where
+    by_full : (flag : Bool) → eqb (min wanted order.qty) order.qty ≡ flag
+      → Trades instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty)
+          (trade fuel instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty)).fills
+          (trade fuel instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty)).orders
+          (trade fuel instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty)).left
+    by_full true full =
+      rw (after_fill_full order (min wanted order.qty) orders full)
+        (ih (remove order.handle orders) (wanted - min wanted order.qty)
+          (let shorter : length (remove order.handle orders) < length orders = length_remove_lt order.handle orders present in
+           omega))
+    by_full false partial =
+      let nothing_left : wanted - min wanted order.qty ≡ 0 = grind_qf in
+      rw nothing_left
+        (rw (trade_nothing_wanted fuel instrument side limit (after_fill order (min wanted order.qty) orders))
+          (nothing_wanted (after_fill order (min wanted order.qty) orders)))
+
+-- The recursion of `trade_trades`: the case of one more unit of fuel, given the case of less fuel.
+pub trade_trades_suc : (fuel instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (wanted : ℕ)
+    → ((more_orders : List Order) → (more_wanted : ℕ) → length more_orders ≤ fuel
+        → Trades instrument side limit more_orders more_wanted
+            (trade fuel instrument side limit more_orders more_wanted).fills
+            (trade fuel instrument side limit more_orders more_wanted).orders
+            (trade fuel instrument side limit more_orders more_wanted).left)
+    → length orders ≤ suc fuel
+    → Trades instrument side limit orders wanted
+        (trade (suc fuel) instrument side limit orders wanted).fills
+        (trade (suc fuel) instrument side limit orders wanted).orders
+        (trade (suc fuel) instrument side limit orders wanted).left
+trade_trades_suc fuel instrument side limit orders wanted ih fits =
+    by_wanted (eqb wanted 0) refl
+  where
+    by_wanted : (flag : Bool) → eqb wanted 0 ≡ flag
+      → Trades instrument side limit orders wanted
+          (trade (suc fuel) instrument side limit orders wanted).fills
+          (trade (suc fuel) instrument side limit orders wanted).orders
+          (trade (suc fuel) instrument side limit orders wanted).left
+    by_wanted true eq =
+      let nothing : wanted ≡ 0 = grind_qf in
+      rw nothing (rw (trade_nothing_wanted (suc fuel) instrument side limit orders) (nothing_wanted orders))
+    by_wanted false eq = by_best (best instrument side limit orders) refl
+      where
+        by_best : (found : Option Order) → best instrument side limit orders ≡ found
+          → Trades instrument side limit orders wanted
+              (trade (suc fuel) instrument side limit orders wanted).fills
+              (trade (suc fuel) instrument side limit orders wanted).orders
+              (trade (suc fuel) instrument side limit orders wanted).left
+        by_best None found =
+          rw (trade_none fuel instrument side limit orders wanted found)
+            (nothing_eligible orders wanted (best_none instrument side limit orders found))
+        by_best (Some order) found =
+          rw (trade_some fuel instrument side limit orders wanted order eq found)
+            (fill_best orders wanted order _ _ _ (best_is instrument side limit orders order found) grind_qf
+              (trade_after_fill fuel instrument side limit orders wanted order ih fits eq
+                (present_of_best instrument side limit orders order (best_is instrument side limit orders order found))))
+
+-- After a fill, either the order left (and the list got shorter) or all the lots wanted are gone.
+pub trade_trades : (fuel instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (wanted : ℕ)
+    → length orders ≤ fuel
+    → Trades instrument side limit orders wanted
+        (trade fuel instrument side limit orders wanted).fills
+        (trade fuel instrument side limit orders wanted).orders
+        (trade fuel instrument side limit orders wanted).left
+unfolding trade
+trade_trades zero instrument side limit [] wanted fits = nothing_eligible [] wanted tt
+trade_trades zero instrument side limit (first ∷ later) wanted fits = absurd omega
+trade_trades (suc fuel) instrument side limit orders wanted fits =
+    trade_trades_suc fuel instrument side limit orders wanted
+      (trade_trades fuel instrument side limit) fits
+
+-- After the first fill, the rest of the trade is the same with either amount of fuel.
+pub same_after_fill : (first_fuel second_fuel instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (wanted : ℕ) (order : Order)
+    → ((more_orders : List Order) → (more_wanted : ℕ) → length more_orders ≤ first_fuel → length more_orders ≤ second_fuel
+        → trade first_fuel instrument side limit more_orders more_wanted ≡ trade second_fuel instrument side limit more_orders more_wanted)
+    → length orders ≤ suc first_fuel
+    → length orders ≤ suc second_fuel
+    → member order.handle (handles orders) ≡ true
+    → trade first_fuel instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty)
+        ≡ trade second_fuel instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty)
+same_after_fill first_fuel second_fuel instrument side limit orders wanted order ih first_fits second_fits present =
+    by_full (eqb (min wanted order.qty) order.qty) refl
+  where
+    by_full : (flag : Bool) → eqb (min wanted order.qty) order.qty ≡ flag
+      → trade first_fuel instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty)
+          ≡ trade second_fuel instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty)
+    by_full true full =
+      rw (after_fill_full order (min wanted order.qty) orders full)
+        (ih (remove order.handle orders) (wanted - min wanted order.qty)
+          (let shorter : length (remove order.handle orders) < length orders = length_remove_lt order.handle orders present in
+           omega)
+          (let shorter : length (remove order.handle orders) < length orders = length_remove_lt order.handle orders present in
+           omega))
+    by_full false partial =
+      let nothing_left : wanted - min wanted order.qty ≡ 0 = grind_qf in
+      rw nothing_left
+        (trade_nothing_wanted first_fuel instrument side limit (after_fill order (min wanted order.qty) orders)
+          ∙ sym (trade_nothing_wanted second_fuel instrument side limit (after_fill order (min wanted order.qty) orders)))
+
+-- One more unit of fuel on each side: given that less fuel agrees.
+pub trade_same_suc : (first_fuel second_fuel instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (wanted : ℕ)
+    → ((more_orders : List Order) → (more_wanted : ℕ) → length more_orders ≤ first_fuel → length more_orders ≤ second_fuel
+        → trade first_fuel instrument side limit more_orders more_wanted ≡ trade second_fuel instrument side limit more_orders more_wanted)
+    → length orders ≤ suc first_fuel
+    → length orders ≤ suc second_fuel
+    → trade (suc first_fuel) instrument side limit orders wanted ≡ trade (suc second_fuel) instrument side limit orders wanted
+trade_same_suc first_fuel second_fuel instrument side limit orders wanted ih first_fits second_fits =
+    by_wanted (eqb wanted 0) refl
+  where
+    by_wanted : (flag : Bool) → eqb wanted 0 ≡ flag
+      → trade (suc first_fuel) instrument side limit orders wanted ≡ trade (suc second_fuel) instrument side limit orders wanted
+    by_wanted true eq =
+      let nothing : wanted ≡ 0 = grind_qf in
+      rw nothing
+        (trade_nothing_wanted (suc first_fuel) instrument side limit orders
+          ∙ sym (trade_nothing_wanted (suc second_fuel) instrument side limit orders))
+    by_wanted false eq = by_best (best instrument side limit orders) refl
+      where
+        by_best : (found : Option Order) → best instrument side limit orders ≡ found
+          → trade (suc first_fuel) instrument side limit orders wanted ≡ trade (suc second_fuel) instrument side limit orders wanted
+        by_best None found =
+          trade_none first_fuel instrument side limit orders wanted found
+            ∙ sym (trade_none second_fuel instrument side limit orders wanted found)
+        by_best (Some order) found =
+          trade_some first_fuel instrument side limit orders wanted order eq found
+            ∙ ap (extend (fill_of order (min wanted order.qty)))
+                (same_after_fill first_fuel second_fuel instrument side limit orders wanted order ih first_fits second_fits
+                  (present_of_best instrument side limit orders order (best_is instrument side limit orders order found)))
+            ∙ sym (trade_some second_fuel instrument side limit orders wanted order eq found)
+
+-- Any fuel that is at least the number of orders gives the same trade.
+pub trade_same : (first_fuel second_fuel instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (wanted : ℕ)
+    → length orders ≤ first_fuel → length orders ≤ second_fuel
+    → trade first_fuel instrument side limit orders wanted ≡ trade second_fuel instrument side limit orders wanted
+unfolding trade best
+trade_same zero zero instrument side limit orders wanted first_fits second_fits = refl
+trade_same zero (suc second_fuel) instrument side limit [] wanted first_fits second_fits =
+    sym (trade_none second_fuel instrument side limit [] wanted refl)
+trade_same zero (suc second_fuel) instrument side limit (first ∷ later) wanted first_fits second_fits = absurd omega
+trade_same (suc first_fuel) zero instrument side limit [] wanted first_fits second_fits =
+    trade_none first_fuel instrument side limit [] wanted refl
+trade_same (suc first_fuel) zero instrument side limit (first ∷ later) wanted first_fits second_fits = absurd omega
+trade_same (suc first_fuel) (suc second_fuel) instrument side limit orders wanted first_fits second_fits =
+    trade_same_suc first_fuel second_fuel instrument side limit orders wanted
+      (trade_same first_fuel second_fuel instrument side limit) first_fits second_fits

@@ -1,0 +1,446 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.book.specs.Claims use
+    AmendKeepsOrderHolds, EditsExactHolds, IssuedGrowsHolds, PriorityHolds, RefusalHolds, RefusedExactlyHolds, ResultsExactHolds
+from Rattle.book.specs.Examples use buyer_x, order_a, order_b, order_c, sellers, tiny_config, tiny_state
+from Rattle.book.specs.Lemmas.Refute use chosen_sells, earlier_loses, one_split, plain_first_fill, snoc_last, three_split, two_split
+from Rattle.book.specs.Rules use Reachable, member, next, start
+from Rattle.book.specs.Matching use best, remove, resize, trade
+from Rattle.book.specs.Step use find_order, step
+from Rattle.book.specs.Terms use CanTrade, CheaperFor, FirstInLine, Legit
+from Rattle.book.specs.Types use
+    Add, Amend, Buy, Cancel, Config, Fill, Ioc, Order, Outcome, Rest, Result, Sell, State, default_config, empty_state
+
+-- What the claims rule out, shown on small books.
+-- Each section below describes a bug as a wrong outcome of one request on a small book, written out by hand, and
+-- proves that the claim that is meant to catch it cannot hold of that outcome (`Claim ... → ⊥`). So an engine with
+-- that bug could never be shown to satisfy the claim. The books are ones that legal requests lead to (the last
+-- section shows it for each), so the claims are not being refuted on an impossible book.
+-- The books: `sellers` has three sells on instrument 0, A (handle 1, 3 lots at 101), B (handle 2, 5 lots at 101) and
+-- C (handle 3, 4 lots at 102), in that order of arrival (see Examples).
+
+-- 1. The remainder of a resting order is dropped.
+-- A buy of 10 at 101 (Rest) takes A (3) and B (5); the right outcome rests the 2 lots left, under handle 100. This
+-- outcome tells the client 2 lots remain, but nothing rests: the book is just C.
+abbrev pub sellers_fills : List Fill
+sellers_fills = [ record { handle = 1; owner = 11; qty = 3; price = 101; leaves = 0 },
+                  record { handle = 2; owner = 12; qty = 5; price = 101; leaves = 0 } ]
+
+abbrev pub dropped_remainder : Outcome
+dropped_remainder = record {
+    state = record { orders = [ order_c ]; issued = [ 100, 3, 2, 1 ] };
+    fills = sellers_fills;
+    result = record { resting = None; filled = 8; remaining = 2; rejected = false; stale = false } }
+
+pub dropped_remainder_refuted : PriorityHolds default_config sellers (Add 0 Buy 101 10 99 Rest) dropped_remainder → ⊥
+dropped_remainder_refuted holds =
+    let rested = (holds refl).2 in
+    let resting = (rested.0 refl omega) in
+    let none_is_some : dropped_remainder.result.resting ≡ Some resting.0 = resting.1 in
+    absurd grind_qf
+
+-- 2. The remainder rests with the wrong owner (98, not 99).
+abbrev pub wrong_owner : Outcome
+wrong_owner = record {
+    state = record {
+      orders = [ order_c, record { handle = 100; owner = 98; instrument = 0; side = Buy; price = 101; qty = 2 } ];
+      issued = [ 100, 3, 2, 1 ] };
+    fills = sellers_fills;
+    result = record { resting = Some 100; filled = 8; remaining = 2; rejected = false; stale = false } }
+
+pub wrong_owner_refuted : PriorityHolds default_config sellers (Add 0 Buy 101 10 99 Rest) wrong_owner → ⊥
+wrong_owner_refuted holds =
+    let rested = (holds refl).2 in
+    let resting = (rested.0 refl omega) in
+    let same = snoc_last (holds refl).0 [ order_c ] (record { handle = resting.0; owner = 99; instrument = 0; side = Buy; price = 101; qty = 2 })
+                 (record { handle = 100; owner = 98; instrument = 0; side = Buy; price = 101; qty = 2 }) (sym resting.2) in
+    let owners : 99 ≡ 98 = ap (λ order. order.owner) same in
+    absurd grind_qf
+
+-- 3. The remainder rests at the wrong price (102, not 101).
+abbrev pub wrong_price : Outcome
+wrong_price = record {
+    state = record {
+      orders = [ order_c, record { handle = 100; owner = 99; instrument = 0; side = Buy; price = 102; qty = 2 } ];
+      issued = [ 100, 3, 2, 1 ] };
+    fills = sellers_fills;
+    result = record { resting = Some 100; filled = 8; remaining = 2; rejected = false; stale = false } }
+
+pub wrong_price_refuted : PriorityHolds default_config sellers (Add 0 Buy 101 10 99 Rest) wrong_price → ⊥
+wrong_price_refuted holds =
+    let rested = (holds refl).2 in
+    let resting = (rested.0 refl omega) in
+    let same = snoc_last (holds refl).0 [ order_c ] (record { handle = resting.0; owner = 99; instrument = 0; side = Buy; price = 101; qty = 2 })
+                 (record { handle = 100; owner = 99; instrument = 0; side = Buy; price = 102; qty = 2 }) (sym resting.2) in
+    let prices : 101 ≡ 102 = ap (λ order. order.price) same in
+    absurd grind_qf
+
+-- 4. An immediate-or-cancel order rests its small remainder (2 lots) instead of dropping it.
+abbrev pub ioc_rests : Outcome
+ioc_rests = record {
+    state = record {
+      orders = [ order_c, record { handle = 100; owner = 99; instrument = 0; side = Buy; price = 101; qty = 2 } ];
+      issued = [ 100, 3, 2, 1 ] };
+    fills = sellers_fills;
+    result = record { resting = Some 100; filled = 8; remaining = 2; rejected = false; stale = false } }
+
+pub ioc_rests_refuted : PriorityHolds default_config sellers (Add 0 Buy 101 10 99 Ioc) ioc_rests → ⊥
+ioc_rests_refuted holds =
+    let dropped = ((holds refl).2.1 (inl refl)) in
+    let some_is_none : ioc_rests.result.resting ≡ None = dropped.0 in
+    absurd grind_qf
+
+-- 5. A cancelled order's handle is removed from the list of handles ever issued, so it could be handed out again.
+-- Cancel of B (handle 2): the book loses B, but `issued` loses 2 as well.
+abbrev pub cancel_forgets : Outcome
+cancel_forgets = record {
+    state = record { orders = [ order_a, order_c ]; issued = [ 3, 1 ] };
+    fills = [];
+    result = record { resting = None; filled = 0; remaining = 0; rejected = false; stale = false } }
+
+pub cancel_forgets_refuted : IssuedGrowsHolds default_config sellers (Cancel 2) cancel_forgets → ⊥
+unfolding member
+cancel_forgets_refuted holds =
+    let still : member 2 [ 3, 1 ] ≡ true = holds 2 refl in
+    absurd grind_qf
+
+-- 6. A cancel removes the wrong order, one of the same size, so the lots in the book come out right.
+-- Two sells of 3 lots: A (handle 1) and a twin (handle 2). Cancel of handle 1 must leave the twin; this outcome
+-- leaves A instead.
+abbrev pub twin : Order
+twin = record order_b { qty = 3 }
+
+abbrev pub twins : State
+twins = record { orders = [ order_a, twin ]; issued = [ 2, 1 ] }
+
+abbrev pub cancel_wrong_one : Outcome
+cancel_wrong_one = record {
+    state = record { orders = [ order_a ]; issued = [ 2, 1 ] };
+    fills = [];
+    result = record { resting = None; filled = 0; remaining = 0; rejected = false; stale = false } }
+
+pub cancel_wrong_one_refuted : EditsExactHolds default_config twins (Cancel 1) cancel_wrong_one → ⊥
+unfolding find_order
+cancel_wrong_one_refuted holds =
+    let removed = holds order_a refl in
+    elim (two_split order_a twin removed.0 order_a removed.1 removed.2) [
+      inl found ↦
+        let before_empty : removed.0 ≡ [] = found.0 in
+        let after_twin : removed.1 ≡ [ twin ] = found.2 in
+        let outcome_is : [ order_a ] ≡ removed.0 ++ removed.1 = removed.3 in
+        absurd grind_qf
+    | inr found ↦
+        let chosen_twin : order_a ≡ twin = found.1 in
+        absurd grind_qf ]
+
+-- 7. A shrink goes to the back of the queue instead of keeping its place.
+-- B is cut from 5 to 3 lots, at the same price. It must stay between A and C; this outcome moves it behind C.
+abbrev pub shrink_goes_last : Outcome
+shrink_goes_last = record {
+    state = record { orders = [ order_a, order_c, record order_b { qty = 3 } ]; issued = [ 3, 2, 1 ] };
+    fills = [];
+    result = record { resting = Some 2; filled = 0; remaining = 3; rejected = false; stale = false } }
+
+pub shrink_goes_last_refuted : EditsExactHolds default_config sellers (Amend 2 101 3) shrink_goes_last → ⊥
+unfolding find_order
+shrink_goes_last_refuted holds =
+    let shrunk = (holds order_b refl refl).1 refl omega in
+    elim (three_split order_a order_b order_c shrunk.0 order_b shrunk.1 shrunk.2) [
+      inl found ↦
+        let chosen_a : order_b ≡ order_a = found.1 in
+        absurd grind_qf
+    | inr rest ↦ elim rest [
+        inl found ↦
+          let before_a : shrunk.0 ≡ [ order_a ] = found.0 in
+          let after_c : shrunk.1 ≡ [ order_c ] = found.2 in
+          let outcome_is : [ order_a, order_c, record order_b { qty = 3 } ]
+              ≡ shrunk.0 ++ record order_b { qty = 3 } ∷ shrunk.1 = shrunk.3 in
+          absurd grind_qf
+      | inr found ↦
+          let chosen_c : order_b ≡ order_c = found.1 in
+          absurd grind_qf ] ]
+
+-- 8. A grown order keeps its place instead of going to the back.
+-- B is raised from 5 to 9 lots, which is a new order behind C. This outcome leaves it between A and C.
+abbrev pub grow_keeps_place : Outcome
+grow_keeps_place = record {
+    state = record { orders = [ order_a, record order_b { qty = 9 }, order_c ]; issued = [ 3, 2, 1 ] };
+    fills = [];
+    result = record { resting = Some 2; filled = 0; remaining = 9; rejected = false; stale = false } }
+
+pub grow_keeps_place_refuted : PriorityHolds default_config sellers (Amend 2 101 9) grow_keeps_place → ⊥
+unfolding find_order
+grow_keeps_place_refuted holds =
+    let grown = holds order_b refl refl refl in
+    let resting = (grown.5.0 refl omega) in
+    let same = snoc_last grown.3 [ order_a, record order_b { qty = 9 } ]
+        (record { handle = resting.0; owner = 12; instrument = 0; side = Sell; price = 101; qty = 9 }) order_c (sym resting.2) in
+    let handles : resting.0 ≡ 3 = ap (λ order. order.handle) same in
+    let named : grow_keeps_place.result.resting ≡ Some resting.0 = resting.1 in
+    absurd grind_qf
+
+-- 9. The newest order is filled first, though it came later than an order at the same price.
+-- A buy of 3 at 101 (Ioc) must fill A, which has waited longest at 101. This outcome fills B (3 of its 5 lots).
+abbrev pub newest_first : Outcome
+newest_first = record {
+    state = record { orders = [ order_a, record order_b { qty = 2 }, order_c ]; issued = [ 3, 2, 1 ] };
+    fills = [ record { handle = 2; owner = 12; qty = 3; price = 101; leaves = 2 } ];
+    result = record { resting = None; filled = 3; remaining = 0; rejected = false; stale = false } }
+
+pub newest_first_refuted : PriorityHolds default_config sellers (Add 0 Buy 101 3 99 Ioc) newest_first → ⊥
+newest_first_refuted holds =
+    let first = plain_first_fill 0 Buy 101 sellers.orders 3 (record { handle = 2; owner = 12; qty = 3; price = 101; leaves = 2 })
+        [] (holds refl).0 0 (holds refl).1 in
+    elim (three_split order_a order_b order_c first.0 first.1 first.2 first.3) [
+      inl found ↦
+        let chosen_a : first.1 ≡ order_a = found.1 in
+        let same_handle : 2 ≡ first.1.handle = first.5 in
+        absurd grind_qf
+    | inr rest ↦ elim rest [
+        inl found ↦
+          let before_a : first.0 ≡ [ order_a ] = found.0 in
+          let chosen_b : first.1 ≡ order_b = found.1 in
+          let older : CheaperFor Buy order_b order_a = earlier_loses 0 Buy 101 first.0 first.1 first.2 order_a order_b first.4 before_a chosen_b (refl, refl, omega) in
+          absurd grind_qf
+      | inr found ↦
+          let chosen_c : first.1 ≡ order_c = found.1 in
+          let same_handle : 2 ≡ first.1.handle = first.5 in
+          absurd grind_qf ] ]
+
+-- 10. A worse-priced order is filled first, ahead of a better-priced one.
+-- A buy of 3 at 102 (Ioc) must fill A, the cheapest. This outcome fills C (at 102), 3 of its 4 lots.
+abbrev pub worse_price_first : Outcome
+worse_price_first = record {
+    state = record { orders = [ order_a, order_b, record order_c { qty = 1 } ]; issued = [ 3, 2, 1 ] };
+    fills = [ record { handle = 3; owner = 13; qty = 3; price = 102; leaves = 1 } ];
+    result = record { resting = None; filled = 3; remaining = 0; rejected = false; stale = false } }
+
+pub worse_price_first_refuted : PriorityHolds default_config sellers (Add 0 Buy 102 3 99 Ioc) worse_price_first → ⊥
+worse_price_first_refuted holds =
+    let first = plain_first_fill 0 Buy 102 sellers.orders 3 (record { handle = 3; owner = 13; qty = 3; price = 102; leaves = 1 })
+        [] (holds refl).0 0 (holds refl).1 in
+    elim (three_split order_a order_b order_c first.0 first.1 first.2 first.3) [
+      inl found ↦
+        let chosen_a : first.1 ≡ order_a = found.1 in
+        let same_handle : 3 ≡ first.1.handle = first.5 in
+        absurd grind_qf
+    | inr rest ↦ elim rest [
+        inl found ↦
+          let chosen_b : first.1 ≡ order_b = found.1 in
+          let same_handle : 3 ≡ first.1.handle = first.5 in
+          absurd grind_qf
+      | inr found ↦
+          let before_ab : first.0 ≡ [ order_a, order_b ] = found.0 in
+          let chosen_c : first.1 ≡ order_c = found.1 in
+          let line = subst (λ list. FirstInLine 0 Buy 102 list first.1 first.2) before_ab first.4 in
+          let older : CheaperFor Buy order_c order_a = subst (λ item. CheaperFor Buy item order_a) chosen_c (line.1.0 (refl, refl, omega)) in
+          absurd grind_qf ] ]
+
+-- 11. A buy fills a buy: an order on the same side is traded with.
+-- The book holds one buyer, X (handle 5, 3 lots at 100). A buy of 2 at 105 (Ioc) must trade with no one; this
+-- outcome fills X for 2 lots.
+abbrev pub buyers : State
+buyers = record { orders = [ buyer_x ]; issued = [ 5 ] }
+
+abbrev pub buy_fills_buy : Outcome
+buy_fills_buy = record {
+    state = record { orders = [ record buyer_x { qty = 1 } ]; issued = [ 5 ] };
+    fills = [ record { handle = 5; owner = 21; qty = 2; price = 100; leaves = 1 } ];
+    result = record { resting = None; filled = 2; remaining = 0; rejected = false; stale = false } }
+
+pub buy_fills_buy_refuted : PriorityHolds default_config buyers (Add 0 Buy 105 2 99 Ioc) buy_fills_buy → ⊥
+buy_fills_buy_refuted holds =
+    let first = plain_first_fill 0 Buy 105 buyers.orders 2 (record { handle = 5; owner = 21; qty = 2; price = 100; leaves = 1 })
+        [] (holds refl).0 0 (holds refl).1 in
+    let chosen_x : first.1 ≡ buyer_x = one_split buyer_x first.0 first.1 first.2 first.3 in
+    let sells : buyer_x.side ≡ Sell = chosen_sells 0 105 first.0 first.1 first.2 buyer_x first.4 chosen_x in
+    absurd grind_qf
+
+-- 12. An add that is refused still trades. A table that has no ticket to give refuses a Rest order before anything
+-- trades: nothing is traded and the book is as it was. This outcome says "rejected" but also reports the fills and
+-- the book of a trade.
+-- The table offers no ticket to a buy of 10 at 101 (Rest). (`scarce_config`: three live orders at most, and handles
+-- run out after three.)
+abbrev pub scarce_config : Config
+scarce_config = record { instruments = 1; levels = 128; max_live = 3; max_qty = 4095; generations = 3 }
+
+abbrev pub refused_yet_traded : Outcome
+refused_yet_traded = record {
+    state = record { orders = [ order_c ]; issued = [ 3, 2, 1 ] };
+    fills = sellers_fills;
+    result = record { resting = None; filled = 8; remaining = 2; rejected = true; stale = false } }
+
+pub refused_yet_traded_refuted : RefusalHolds scarce_config sellers (Add 0 Buy 101 10 99 Rest) refused_yet_traded → ⊥
+refused_yet_traded_refuted holds =
+    let nothing : refused_yet_traded.fills ≡ [] = (holds.0 refl).1 in
+    absurd grind_qf
+
+-- 13. A live amend is refused. B is amended to 9 lots at 101, a price inside the book; a live order is never
+-- refused for that. This outcome refuses it (the book is unchanged).
+abbrev pub amend_refused_wrongly : Outcome
+amend_refused_wrongly = record {
+    state = sellers;
+    fills = [];
+    result = record { resting = Some 2; filled = 0; remaining = 9; rejected = true; stale = false } }
+
+pub amend_refused_wrongly_refuted : AmendKeepsOrderHolds default_config sellers (Amend 2 101 9) amend_refused_wrongly → ⊥
+unfolding find_order
+amend_refused_wrongly_refuted holds =
+    let kept : amend_refused_wrongly.result.rejected ≡ false = holds order_b refl refl in
+    absurd grind_qf
+
+-- The next six are about what the client is told, and about refusals. They use the claims that also see the ticket.
+
+-- 14. An immediate-or-cancel order at a price outside the book (the book has levels 0 to 127; this is 200) trades,
+-- instead of being refused.
+abbrev pub outside_trades : Outcome
+outside_trades = record {
+    state = record { orders = [ record order_a { qty = 0 }, order_b, order_c ]; issued = [ 3, 2, 1 ] };
+    fills = [ record { handle = 1; owner = 11; qty = 3; price = 101; leaves = 0 } ];
+    result = record { resting = None; filled = 3; remaining = 0; rejected = false; stale = false } }
+
+pub outside_trades_refuted : RefusedExactlyHolds default_config sellers (Add 0 Buy 200 3 99 Ioc) None outside_trades → ⊥
+outside_trades_refuted holds =
+    let must_reject : outside_trades.result.rejected ≡ true = holds.1 (inl omega) in
+    absurd grind_qf
+
+-- 15. A marketable Ioc order is rejected once `generations` (here 3) handles have been issued: the engine confuses
+-- running out of tickets with a refusal that only Rest orders can get.
+abbrev pub marketable_ioc_rejected : Outcome
+marketable_ioc_rejected = record {
+    state = sellers;
+    fills = [];
+    result = record { resting = None; filled = 0; remaining = 10; rejected = true; stale = false } }
+
+pub marketable_ioc_rejected_refuted : RefusedExactlyHolds scarce_config sellers (Add 0 Buy 101 10 99 Ioc) None marketable_ioc_rejected → ⊥
+marketable_ioc_rejected_refuted holds =
+    elim (holds.0 refl) [
+      inl outside ↦
+        let inside : 128 ≤ 101 = outside in
+        absurd omega
+    | inr missing ↦
+        let rest : Ioc ≡ Rest = missing.0 in
+        absurd grind_qf ]
+
+-- 16. A stale amend (no live order has handle 42) reports a resting order, as if something had been done.
+abbrev pub stale_amend_reports : Outcome
+stale_amend_reports = record {
+    state = sellers;
+    fills = [];
+    result = record { resting = Some 42; filled = 0; remaining = 5; rejected = false; stale = true } }
+
+pub stale_amend_reports_refuted : ResultsExactHolds default_config sellers (Amend 42 101 5) None stale_amend_reports → ⊥
+unfolding find_order
+stale_amend_reports_refuted holds =
+    let told : stale_amend_reports.result ≡ record { resting = None; filled = 0; remaining = 0; rejected = false; stale = true } = holds.0 refl in
+    absurd grind_qf
+
+-- 17. A live amend at a price outside the book reports `resting = None`, which a client reads as "my order is gone",
+-- though the order stays as it was.
+abbrev pub bad_price_amend_loses : Outcome
+bad_price_amend_loses = record {
+    state = sellers;
+    fills = [];
+    result = record { resting = None; filled = 0; remaining = 5; rejected = true; stale = false } }
+
+pub bad_price_amend_loses_refuted : ResultsExactHolds default_config sellers (Amend 2 200 5) None bad_price_amend_loses → ⊥
+unfolding find_order
+bad_price_amend_loses_refuted holds =
+    let told : bad_price_amend_loses.result
+        ≡ record { resting = Some 2; filled = 0; remaining = 5; rejected = true; stale = false } = holds.1 order_b refl omega in
+    absurd grind_qf
+
+-- 18. An in-place shrink (B from 5 to 3 lots at 101) reports someone else's handle (1, which is A's).
+abbrev pub shrink_reports_other : Outcome
+shrink_reports_other = record {
+    state = record { orders = [ order_a, record order_b { qty = 3 }, order_c ]; issued = [ 3, 2, 1 ] };
+    fills = [];
+    result = record { resting = Some 1; filled = 0; remaining = 3; rejected = false; stale = false } }
+
+pub shrink_reports_other_refuted : ResultsExactHolds default_config sellers (Amend 2 101 3) None shrink_reports_other → ⊥
+unfolding find_order
+shrink_reports_other_refuted holds =
+    let told : shrink_reports_other.result
+        ≡ record { resting = Some 2; filled = 0; remaining = 3; rejected = false; stale = false } = holds.2 order_b refl omega refl omega in
+    absurd grind_qf
+
+-- 19. A live cancel (of B) reports lots filled, though a cancel trades nothing.
+abbrev pub cancel_reports_filled : Outcome
+cancel_reports_filled = record {
+    state = record { orders = [ order_a, order_c ]; issued = [ 3, 2, 1 ] };
+    fills = [];
+    result = record { resting = None; filled = 5; remaining = 0; rejected = false; stale = false } }
+
+pub cancel_reports_filled_refuted : ResultsExactHolds default_config sellers (Cancel 2) None cancel_reports_filled → ⊥
+unfolding find_order
+cancel_reports_filled_refuted holds =
+    let told : cancel_reports_filled.result
+        ≡ record { resting = None; filled = 0; remaining = 0; rejected = false; stale = false } = holds.1 order_b refl in
+    absurd grind_qf
+
+-- 20. The books and requests above are legal, so none of these refutations is about an impossible case.
+-- The sellers: three adds of Rest sells, each offered a fresh handle, from the empty book.
+pub sellers_reachable : Reachable default_config sellers
+unfolding step trade best remove resize member
+sellers_reachable =
+    next _ (Add 0 Sell 102 4 13 Rest) (Some 3)
+      (next _ (Add 0 Sell 101 5 12 Rest) (Some 2)
+        (next empty_state (Add 0 Sell 101 3 11 Rest) (Some 1) start (omega, omega, omega) (refl, inl omega))
+        (omega, omega, omega) (refl, inl omega))
+      (omega, omega, omega) (refl, inl omega)
+
+pub twins_reachable : Reachable default_config twins
+unfolding step trade best remove resize member
+twins_reachable =
+    next _ (Add 0 Sell 101 3 12 Rest) (Some 2)
+      (next empty_state (Add 0 Sell 101 3 11 Rest) (Some 1) start (omega, omega, omega) (refl, inl omega))
+      (omega, omega, omega) (refl, inl omega)
+
+pub buyers_reachable : Reachable default_config buyers
+unfolding step trade best remove resize member
+buyers_reachable = next empty_state (Add 0 Buy 100 3 21 Rest) (Some 5) start (omega, omega, omega) (refl, inl omega)
+
+pub scarce_sellers_reachable : Reachable scarce_config sellers
+unfolding step trade best remove resize member
+scarce_sellers_reachable =
+    next _ (Add 0 Sell 102 4 13 Rest) (Some 3)
+      (next _ (Add 0 Sell 101 5 12 Rest) (Some 2)
+        (next empty_state (Add 0 Sell 101 3 11 Rest) (Some 1) start (omega, omega, omega) (refl, inl omega))
+        (omega, omega, omega) (refl, inl omega))
+      (omega, omega, omega) (refl, inl omega)
+
+-- Every request used above is valid and its ticket allowed, on a book that legal requests lead to.
+pub legit_requests :
+    (Legit default_config sellers (Add 0 Buy 101 10 99 Rest) (Some 100))
+      × (Legit default_config sellers (Add 0 Buy 101 10 99 Ioc) (Some 100))
+      × (Legit default_config sellers (Add 0 Buy 101 3 99 Ioc) None)
+      × (Legit default_config sellers (Add 0 Buy 102 3 99 Ioc) None)
+      × (Legit default_config sellers (Add 0 Buy 200 3 99 Ioc) None)
+      × (Legit default_config sellers (Cancel 2) None)
+      × (Legit default_config sellers (Amend 2 101 3) None)
+      × (Legit default_config sellers (Amend 2 101 9) None)
+      × (Legit default_config sellers (Amend 2 200 5) None)
+      × (Legit default_config sellers (Amend 42 101 5) None)
+      × (Legit default_config twins (Cancel 1) None)
+      × (Legit default_config buyers (Add 0 Buy 105 2 99 Ioc) None)
+      × (Legit scarce_config sellers (Add 0 Buy 101 10 99 Rest) None)
+      × (Legit scarce_config sellers (Add 0 Buy 101 10 99 Ioc) None)
+unfolding best member
+legit_requests =
+    ((sellers_reachable, (omega, omega, omega), (refl, inl omega)),
+     (sellers_reachable, (omega, omega, omega), tt),
+     (sellers_reachable, (omega, omega, omega), tt),
+     (sellers_reachable, (omega, omega, omega), tt),
+     (sellers_reachable, (omega, omega, omega), tt),
+     (sellers_reachable, tt, tt),
+     (sellers_reachable, (omega, omega), tt),
+     (sellers_reachable, (omega, omega), tt),
+     (sellers_reachable, (omega, omega), tt),
+     (sellers_reachable, (omega, omega), tt),
+     (twins_reachable, tt, tt),
+     (buyers_reachable, (omega, omega, omega), tt),
+     (scarce_sellers_reachable, (omega, omega, omega), (omega, (omega, omega))),
+     (scarce_sellers_reachable, (omega, omega, omega), tt))

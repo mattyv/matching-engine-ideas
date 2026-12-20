@@ -1,0 +1,95 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Types use Buy, Fill, Order, Sell, Side, Traded
+
+-- Which order an incoming order trades with, and what a trade does to the book.
+
+abbrev pub option_case : {A : Type 0} → {B : Type 0} → Option A → B → (A → B) → B
+option_case None none_case some_case = none_case
+option_case (Some value) none_case some_case = some_case value
+
+abbrev pub opposite : Side → Side
+opposite Buy = Sell
+opposite Sell = Buy
+
+abbrev pub same_side : Side → Side → Bool
+same_side Buy Buy = true
+same_side Buy Sell = false
+same_side Sell Buy = false
+same_side Sell Sell = true
+
+-- Would an incoming order on this side, with this limit price, trade at `price`?
+-- A buyer with limit 101 trades at 101 or lower; a seller with limit 101 trades at 101 or higher.
+abbrev pub allows : Side → ℕ → ℕ → Bool
+allows Buy limit price = leb price limit
+allows Sell limit price = leb limit price
+
+-- Is price `first` strictly better than price `second` for an incoming order on this side?
+-- A buyer prefers the lower price, a seller the higher.
+abbrev pub better : Side → ℕ → ℕ → Bool
+better Buy first second = ltb first second
+better Sell first second = ltb second first
+
+-- May an incoming order (this instrument, this side, this limit price) trade with `order`?
+-- Yes if it rests on the other side of the same instrument at a price the limit allows.
+abbrev pub eligible : ℕ → Side → ℕ → Order → Bool
+eligible instrument side limit order =
+    eqb order.instrument instrument && same_side order.side (opposite side) && allows side limit order.price
+
+-- Of an order and the best of the orders that come after it, which one wins? The older (this one) unless the
+-- other is strictly better.
+abbrev pub winner : Side → Order → Option Order → Order
+winner side order None = order
+winner side order (Some other) = cond (better side other.price order.price) other order
+
+-- The order that an incoming order trades with first: of the eligible orders the one with the best price
+-- (lowest sell for a buyer, highest buy for a seller), and of those the oldest. None if no order is eligible.
+-- Example: sells A 3 @101, B 5 @101, C 4 @102 and a buy with limit 102: A (B is as cheap but newer, C dearer).
+unfoldable pub best : ℕ → Side → ℕ → List Order → Option Order
+best instrument side limit [] = None
+best instrument side limit (order ∷ later) =
+    cond (eligible instrument side limit order)
+      (Some (winner side order (best instrument side limit later)))
+      (best instrument side limit later)
+
+-- The list without the orders that have this handle.
+unfoldable pub remove : ℕ → List Order → List Order
+remove handle [] = []
+remove handle (order ∷ later) =
+    cond (eqb order.handle handle) (remove handle later) (order ∷ remove handle later)
+
+-- The list with the order of this handle given a new size, in the same place.
+unfoldable pub resize : ℕ → ℕ → List Order → List Order
+resize handle qty [] = []
+resize handle qty (order ∷ later) =
+    cond (eqb order.handle handle) (record order { qty = qty } ∷ resize handle qty later) (order ∷ resize handle qty later)
+
+-- The book after `amount` lots of `order` were traded: an emptied order leaves, a part-filled one keeps its place.
+abbrev pub after_fill : Order → ℕ → List Order → List Order
+after_fill order amount orders =
+    cond (eqb amount order.qty) (remove order.handle orders) (resize order.handle (order.qty - amount) orders)
+
+-- The report of trading `amount` lots with `order`, at the order's own price.
+abbrev pub fill_of : Order → ℕ → Fill
+fill_of order amount =
+    record { handle = order.handle; owner = order.owner; qty = amount; price = order.price; leaves = order.qty - amount }
+
+-- The trades so far, with one more fill in front.
+abbrev pub extend : Fill → Traded → Traded
+extend fill rest = record { orders = rest.orders; fills = fill ∷ rest.fills; left = rest.left }
+
+-- Trades while lots are wanted and an order is eligible: each time with the best order, for the smaller of the
+-- lots wanted and the lots it has, at its price. The first number is fuel, one unit per trade; it is the number of
+-- orders in the book, and `fuel_enough` proves that is always enough.
+unfoldable pub trade : ℕ → ℕ → Side → ℕ → List Order → ℕ → Traded
+trade zero instrument side limit orders wanted = record { orders = orders; fills = []; left = wanted }
+trade (suc fuel) instrument side limit orders wanted =
+    cond (eqb wanted 0) (record { orders = orders; fills = []; left = wanted })
+      (option_case (best instrument side limit orders) (record { orders = orders; fills = []; left = wanted })
+        (λ order.
+          let amount : ℕ = min wanted order.qty in
+          extend (fill_of order amount)
+            (trade fuel instrument side limit (after_fill order amount orders) (wanted - amount))))

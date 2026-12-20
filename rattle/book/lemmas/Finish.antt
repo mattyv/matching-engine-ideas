@@ -1,0 +1,39 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Lemmas.Cases use
+    StepIs, add_dropped, add_refused, add_rested, amend_dropped, amend_refused, amend_rested, amend_same, amend_shrink,
+    amend_stale, cancel_live, cancel_stale, step_is
+from Rattle.book.specs.Matching use remove, resize
+from Rattle.book.specs.Step use find_order, step
+from Rattle.book.specs.Terms use Each, Legit
+from Rattle.book.specs.Types use Config, Fill, Order, Outcome, Request, State
+from Rattle.book.specs.Claims use Finish
+from Rattle.book.specs.Lemmas.Facts use trades_finished
+from Rattle.book.specs.Terms use Finished
+
+-- Theorem 3, finish: every fill but the last of a call leaves its order empty.
+
+pub finish_cases : (config : Config) (state : State) (request : Request) (ticket : Option ℕ) (outcome : Outcome)
+    → StepIs config state request ticket outcome → Finished outcome.fills
+unfolding Finished
+finish_cases config state _ ticket _ (add_refused instrument side price qty owner tif ticket' why) = tt
+finish_cases config state _ ticket _ (add_rested instrument side price qty owner tif ticket' handle fills final left levels rests given positive trade) =
+    trades_finished instrument side price state.orders qty fills final left trade
+finish_cases config state _ ticket _ (add_dropped instrument side price qty owner tif ticket' fills final left levels asked ends trade) =
+    trades_finished instrument side price state.orders qty fills final left trade
+finish_cases config state _ ticket _ (cancel_stale handle ticket' none) = tt
+finish_cases config state _ ticket _ (cancel_live handle ticket' order found) = tt
+finish_cases config state _ ticket _ (amend_stale handle price qty ticket' none) = tt
+finish_cases config state _ ticket _ (amend_refused handle price qty ticket' order found levels) = tt
+finish_cases config state _ ticket _ (amend_same handle price qty ticket' order found levels same) = tt
+finish_cases config state _ ticket _ (amend_shrink handle price qty ticket' order found levels shrink) = tt
+finish_cases config state _ ticket _ (amend_rested handle price qty ticket' order fills final left found levels readd positive trade) =
+    trades_finished order.instrument order.side price (remove handle state.orders) qty fills final left trade
+finish_cases config state _ ticket _ (amend_dropped handle price qty ticket' order fills final left found levels readd ends trade) =
+    trades_finished order.instrument order.side price (remove handle state.orders) qty fills final left trade
+
+pub finish : Finish
+finish config state request ticket legit = finish_cases config state request ticket (step config state request ticket) (step_is config state request ticket)

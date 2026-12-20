@@ -1,0 +1,108 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Matching use option_case, remove, resize, trade
+from Rattle.book.specs.Types use
+    Add, Amend, Cancel, Config, Fill, Ioc, Order, Outcome, Request, Rest, Result, Side, State, Tif, Traded
+
+-- What a request does to the book. `ticket` is what the exchange's ticket table offers for a new order: a fresh
+-- handle, or None when it has none to give. It is the one thing this specification leaves open (see Rules).
+
+abbrev pub is_rest : Tif → Bool
+is_rest Rest = true
+is_rest Ioc = false
+
+abbrev pub is_none : Option ℕ → Bool
+is_none None = true
+is_none (Some handle) = false
+
+-- The handle to give a new order; 0 is never used, because without a ticket a resting order is refused first.
+abbrev pub ticket_handle : Option ℕ → ℕ
+ticket_handle None = 0
+ticket_handle (Some handle) = handle
+
+-- The order with this handle, if it is in the book.
+unfoldable pub find_order : ℕ → List Order → Option Order
+find_order handle [] = None
+find_order handle (order ∷ later) = cond (eqb order.handle handle) (Some order) (find_order handle later)
+
+-- A result that has traded nothing.
+abbrev pub idle : Option ℕ → ℕ → Bool → Bool → Result
+idle resting remaining rejected stale =
+    record { resting = resting; filled = 0; remaining = remaining; rejected = rejected; stale = stale }
+
+-- An add that was refused: the book is as it was, no lot traded, all `qty` lots remaining.
+abbrev pub refused : State → ℕ → Outcome
+refused state qty = record { state = state; fills = []; result = idle None qty true false }
+
+-- A request that names no live order: nothing happens.
+abbrev pub stale_outcome : State → Outcome
+stale_outcome state = record { state = state; fills = []; result = idle None 0 false true }
+
+-- What an order does once its trade is known: the remainder of a Rest order goes at the END of the list, behind
+-- every older order, under `handle`; the remainder of an Ioc order is dropped. `issued` is not touched here.
+abbrev pub after_trade : State → ℕ → Side → ℕ → ℕ → ℕ → Tif → ℕ → Traded → Outcome
+after_trade state instrument side price qty owner tif handle traded =
+    cond (is_rest tif && ltb 0 traded.left)
+      (record {
+        state = record {
+          orders = traded.orders ++
+            [ record { handle = handle; owner = owner; instrument = instrument; side = side; price = price; qty = traded.left } ];
+          issued = state.issued };
+        fills = traded.fills;
+        result = record { resting = Some handle; filled = qty - traded.left; remaining = traded.left; rejected = false; stale = false } })
+      (record {
+        state = record { orders = traded.orders; issued = state.issued };
+        fills = traded.fills;
+        result = record { resting = None; filled = qty - traded.left; remaining = traded.left; rejected = false; stale = false } })
+
+-- Trades an order against the book, then rests what is left (a Rest order) or drops it (an Ioc order).
+abbrev pub place : State → ℕ → Side → ℕ → ℕ → ℕ → Tif → ℕ → Outcome
+place state instrument side price qty owner tif handle =
+    after_trade state instrument side price qty owner tif handle
+      (trade (length state.orders) instrument side price state.orders qty)
+
+-- A new handle that came to rest joins `issued`.
+abbrev pub issue : Outcome → Outcome
+issue outcome =
+    record outcome {
+      state = record {
+        orders = outcome.state.orders;
+        issued = option_case outcome.result.resting outcome.state.issued (λ handle. handle ∷ outcome.state.issued) } }
+
+-- The book without the order of this handle.
+abbrev pub without_order : ℕ → State → State
+without_order handle state = record { orders = remove handle state.orders; issued = state.issued }
+
+-- The whole specification: what `request` does to `state`, given the ticket the table offers.
+-- Add: a price outside the book, or a Rest order for which the table has no ticket, is refused before anything
+-- trades. Otherwise the order trades and the remainder of a Rest order rests under the offered handle.
+-- Cancel: removes the order, or is stale if there is none.
+-- Amend, in this order: no such order: stale. Price outside the book: refused, the order stays as it is (it is
+-- still resting, and `remaining` is the new size). Same price and same size: nothing changes. Same price and a
+-- smaller size: the size changes where the order stands, so it keeps its place in the queue. Anything else: the
+-- order is taken out and added again as a Rest order with its own handle, so it goes to the back and may trade;
+-- it needs no new ticket, because it keeps its own, so it is never refused.
+unfoldable pub step : Config → State → Request → Option ℕ → Outcome
+step config state (Add instrument side price qty owner tif) ticket =
+    cond (leb config.levels price) (refused state qty)
+      (cond (is_rest tif && is_none ticket) (refused state qty)
+        (issue (place state instrument side price qty owner tif (ticket_handle ticket))))
+step config state (Cancel handle) ticket =
+    option_case (find_order handle state.orders) (stale_outcome state)
+      (λ order. record { state = without_order handle state; fills = []; result = idle None 0 false false })
+step config state (Amend handle price qty) ticket =
+    option_case (find_order handle state.orders) (stale_outcome state)
+      (λ order.
+        cond (leb config.levels price)
+          (record { state = state; fills = []; result = idle (Some handle) qty true false })
+          (cond (eqb price order.price && eqb qty order.qty)
+            (record { state = state; fills = []; result = idle (Some handle) qty false false })
+            (cond (eqb price order.price && ltb qty order.qty)
+              (record {
+                state = record { orders = resize handle qty state.orders; issued = state.issued };
+                fills = [];
+                result = idle (Some handle) qty false false })
+              (place (without_order handle state) order.instrument order.side price qty order.owner Rest handle))))

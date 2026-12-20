@@ -1,0 +1,194 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.book.specs.Lemmas.Append use
+    distinct_snoc, eligible_false_crossed, member_found, member_handles_append, member_remove_self, uncrossed_snoc
+from Rattle.book.specs.Lemmas.Cases use
+    StepIs, add_dropped, add_refused, add_rested, amend_dropped, amend_refused, amend_rested, amend_same, amend_shrink,
+    amend_stale, cancel_live, cancel_stale
+from Rattle.book.specs.Lemmas.Facts use
+    trades_bound, trades_distinct, trades_handles, trades_idle, trades_left, trades_length, trades_room, trades_uncrossed
+from Rattle.book.specs.Lemmas.Lists use each_append, each_imp
+from Rattle.book.specs.Lemmas.Remove use
+    distinct_remove, distinct_resize, each_remove, each_resize, elem_remove, handles_resize, length_remove_le, length_remove_lt,
+    length_resize, uncrossed_remove, uncrossed_resize
+from Rattle.book.specs.Matching use eligible, remove, resize
+from Rattle.book.specs.Lemmas.Cases use step_is
+from Rattle.book.specs.Lemmas.Offer use offer_none, offer_some
+from Rattle.book.specs.Rules use Allowed, Reachable, SizeOk, Valid, is_some, member, next, start
+from Rattle.book.specs.Step use find_order, is_rest, step
+from Rattle.book.specs.Types use empty_state, Add, Amend, Cancel, Config, Ioc, Outcome, Request, Rest, State, Tif
+from Rattle.book.specs.Terms use Distinct, Each, Trades, Uncrossed, crossed, handles, traded
+from Rattle.book.specs.Types use Fill, Order, Side
+
+-- A trade followed by an order that rests what is left, at the end: the book stays sound.
+
+pub rested_distinct : (instrument : ℕ) (side : Side) (price : ℕ) (base : List Order) (qty : ℕ) (fills : List Fill)
+    (final : List Order) (left handle owner : ℕ)
+    → Trades instrument side price base qty fills final left → Distinct base → member handle (handles base) ≡ false
+    → Distinct (final ++ [ record { handle = handle; owner = owner; instrument = instrument; side = side; price = price; qty = left } ])
+rested_distinct instrument side price base qty fills final left handle owner trade distinct absent =
+    distinct_snoc final (record { handle = handle; owner = owner; instrument = instrument; side = side; price = price; qty = left })
+      (trades_distinct instrument side price base qty fills final left trade distinct)
+      (let inside : member handle (handles final) ≡ true → member handle (handles base) ≡ true =
+         trades_handles instrument side price base qty fills final left trade handle in
+       grind_qf)
+
+pub rested_uncrossed : (instrument : ℕ) (side : Side) (price : ℕ) (base : List Order) (qty : ℕ) (fills : List Fill)
+    (final : List Order) (left handle owner : ℕ)
+    → Trades instrument side price base qty fills final left → Uncrossed base → 0 < left
+    → Uncrossed (final ++ [ record { handle = handle; owner = owner; instrument = instrument; side = side; price = price; qty = left } ])
+rested_uncrossed instrument side price base qty fills final left handle owner trade fine positive =
+    uncrossed_snoc final (record { handle = handle; owner = owner; instrument = instrument; side = side; price = price; qty = left })
+      (trades_uncrossed instrument side price base qty fills final left trade fine)
+      (each_imp (λ other. eligible instrument side price other ≡ false) (λ other. crossed other
+          (record { handle = handle; owner = owner; instrument = instrument; side = side; price = price; qty = left }) ≡ false)
+        final
+        (λ other none. eligible_false_crossed instrument side price other handle owner left none)
+        (trades_idle instrument side price base qty fills final left trade positive))
+
+pub rested_bound : (instrument : ℕ) (side : Side) (price : ℕ) (base : List Order) (qty : ℕ) (fills : List Fill)
+    (final : List Order) (left handle owner cap : ℕ)
+    → Trades instrument side price base qty fills final left → Each (λ other. other.qty ≤ cap) base → qty ≤ cap
+    → Each (λ other. other.qty ≤ cap)
+        (final ++ [ record { handle = handle; owner = owner; instrument = instrument; side = side; price = price; qty = left } ])
+rested_bound instrument side price base qty fills final left handle owner cap trade bounded small =
+    each_append (λ other. other.qty ≤ cap) final
+      [ record { handle = handle; owner = owner; instrument = instrument; side = side; price = price; qty = left } ]
+      (trades_bound instrument side price base qty fills final left cap trade bounded)
+      (let known : left + traded fills ≡ qty = trades_left instrument side price base qty fills final left trade in
+       (omega, tt))
+
+-- What every reachable book satisfies.
+abbrev pub Invariant : Config → State → Type 0
+Invariant config state =
+    Distinct state.orders
+      × ((number : ℕ) → member number (handles state.orders) ≡ true → member number state.issued ≡ true)
+      × Uncrossed state.orders
+      × (length state.orders ≤ config.max_live)
+      × Each (λ order. order.qty ≤ config.max_qty) state.orders
+
+pub issued_after_rest : (instrument : ℕ) (side : Side) (price : ℕ) (qty owner handle left : ℕ) (final : List Order) (issued : List ℕ) (number : ℕ)
+    → (member number (handles final) ≡ true → member number issued ≡ true)
+    → member number (handles final) || member number (handles [ record { handle = handle; owner = owner; instrument = instrument; side = side; price = price; qty = left } ]) ≡ true
+    → member number (handle ∷ issued) ≡ true
+unfolding member handles
+issued_after_rest instrument side price qty owner handle left final issued number old found = grind_qf
+
+-- The five facts, for any list of orders against a list of issued handles.
+abbrev pub Sound : Config → List ℕ → List Order → Type 0
+Sound config issued orders =
+    Distinct orders
+      × ((number : ℕ) → member number (handles orders) ≡ true → member number issued ≡ true)
+      × Uncrossed orders
+      × (length orders ≤ config.max_live)
+      × Each (λ order. order.qty ≤ config.max_qty) orders
+
+pub sound_remove : (config : Config) (issued : List ℕ) (orders : List Order) (handle : ℕ)
+    → Sound config issued orders → Sound config issued (remove handle orders)
+sound_remove config issued orders handle sound =
+    (distinct_remove handle orders sound.0,
+     (λ number found. sound.1 number (elem_remove number handle orders found)),
+     uncrossed_remove handle orders sound.2,
+     omega (length_remove_le handle orders, sound.3),
+     each_remove (λ order. order.qty ≤ config.max_qty) handle orders sound.4)
+
+pub sound_resize : (config : Config) (issued : List ℕ) (orders : List Order) (handle qty : ℕ)
+    → qty ≤ config.max_qty → Sound config issued orders → Sound config issued (resize handle qty orders)
+sound_resize config issued orders handle qty small sound =
+    (distinct_resize handle qty orders sound.0,
+     (λ number found. sound.1 number (rw (← handles_resize handle qty orders) found)),
+     uncrossed_resize handle qty orders sound.2,
+     omega (length_resize handle qty orders, sound.3),
+     each_resize (λ order. order.qty ≤ config.max_qty) handle qty orders (λ order ok. small) sound.4)
+
+pub sound_trade : (config : Config) (issued : List ℕ) (instrument : ℕ) (side : Side) (price : ℕ) (base : List Order) (qty : ℕ)
+    (fills : List Fill) (final : List Order) (left : ℕ)
+    → Trades instrument side price base qty fills final left → Sound config issued base → Sound config issued final
+sound_trade config issued instrument side price base qty fills final left trade sound =
+    (trades_distinct instrument side price base qty fills final left trade sound.0,
+     (λ number found. sound.1 number (trades_handles instrument side price base qty fills final left trade number found)),
+     trades_uncrossed instrument side price base qty fills final left trade sound.2,
+     omega (trades_length instrument side price base qty fills final left trade, sound.3),
+     trades_bound instrument side price base qty fills final left config.max_qty trade sound.4)
+
+pub issued_after_readd : (instrument : ℕ) (side : Side) (price : ℕ) (qty owner handle left : ℕ) (final : List Order) (issued : List ℕ) (number : ℕ)
+    → member handle issued ≡ true
+    → (member number (handles final) ≡ true → member number issued ≡ true)
+    → member number (handles final) || member number (handles [ record { handle = handle; owner = owner; instrument = instrument; side = side; price = price; qty = left } ]) ≡ true
+    → member number issued ≡ true
+unfolding member handles
+issued_after_readd instrument side price qty owner handle left final issued number known old found = grind_qf
+
+pub length_snoc : (before : List Order) (newcomer : Order) → length (before ++ [ newcomer ]) ≡ length before + 1
+length_snoc [] newcomer = refl
+length_snoc (first ∷ later) newcomer = grind_qf (length_snoc later newcomer)
+
+pub size_of_rest : (config : Config) (tif : Tif) (qty : ℕ) → is_rest tif ≡ true → SizeOk config tif qty → qty ≤ config.max_qty
+size_of_rest config Rest qty rests size = size
+size_of_rest config Ioc qty rests size = absurd grind_qf
+
+pub invariant_step : (config : Config) (state : State) (request : Request) (ticket : Option ℕ) (outcome : Outcome)
+    → Invariant config state → Valid config request → Allowed config state request ticket
+    → StepIs config state request ticket outcome → Invariant config outcome.state
+invariant_step config state _ ticket _ inv valid allowed (add_refused instrument side price qty owner tif ticket' why) = inv
+invariant_step config state _ ticket _ inv valid allowed
+    (add_rested instrument side price qty owner tif ticket' handle fills final left levels rests given positive trade) =
+    let a2 = offer_some config state instrument side price qty owner tif handle
+      (subst (λ given_ticket. Allowed config state (Add instrument side price qty owner tif) given_ticket) given allowed) levels rests in
+    let absent : member handle (handles state.orders) ≡ false = grind_qf (inv.1 handle, a2.0) in
+    let len : length final + 1 ≤ config.max_live =
+      elim (a2.1 rests)
+        [ inl room ↦ omega (trades_length instrument side price state.orders qty fills final left trade)
+        | inr crossing ↦ omega (trades_room instrument side price state.orders qty fills final left trade crossing positive) ] in
+    (rested_distinct instrument side price state.orders qty fills final left handle owner trade inv.0 absent,
+     (λ number found.
+       issued_after_rest instrument side price qty owner handle left final state.issued number
+         (λ inside. inv.1 number (trades_handles instrument side price state.orders qty fills final left trade number inside))
+         (rw (← member_handles_append number final [ record { handle = handle; owner = owner; instrument = instrument; side = side; price = price; qty = left } ]) found)),
+     rested_uncrossed instrument side price state.orders qty fills final left handle owner trade inv.2 positive,
+     rw (length_snoc final (record { handle = handle; owner = owner; instrument = instrument; side = side; price = price; qty = left })) len,
+     rested_bound instrument side price state.orders qty fills final left handle owner config.max_qty trade inv.4
+       (size_of_rest config tif qty rests valid.2))
+invariant_step config state _ ticket _ inv valid allowed
+    (add_dropped instrument side price qty owner tif ticket' fills final left levels asked ends trade) =
+    sound_trade config state.issued instrument side price state.orders qty fills final left trade inv
+invariant_step config state _ ticket _ inv valid allowed (cancel_stale handle ticket' none) = inv
+invariant_step config state _ ticket _ inv valid allowed (cancel_live handle ticket' order found) =
+    sound_remove config state.issued state.orders handle inv
+invariant_step config state _ ticket _ inv valid allowed (amend_stale handle price qty ticket' none) = inv
+invariant_step config state _ ticket _ inv valid allowed (amend_refused handle price qty ticket' order found levels) = inv
+invariant_step config state _ ticket _ inv valid allowed (amend_same handle price qty ticket' order found levels same) = inv
+invariant_step config state _ ticket _ inv valid allowed (amend_shrink handle price qty ticket' order found levels shrink) =
+    sound_resize config state.issued state.orders handle qty valid.1 inv
+invariant_step config state _ ticket _ inv valid allowed
+    (amend_rested handle price qty ticket' order fills final left found levels readd positive trade) =
+    let base = sound_remove config state.issued state.orders handle inv in
+    let shorter : length (remove handle state.orders) < length state.orders =
+      length_remove_lt handle state.orders (member_found handle state.orders order found) in
+    let len : length final + 1 ≤ config.max_live =
+      omega (trades_length order.instrument order.side price (remove handle state.orders) qty fills final left trade, inv.3) in
+    (rested_distinct order.instrument order.side price (remove handle state.orders) qty fills final left handle order.owner trade base.0
+       (member_remove_self handle state.orders),
+     (λ number found_after.
+       issued_after_readd order.instrument order.side price qty order.owner handle left final state.issued number
+         (inv.1 handle (member_found handle state.orders order found))
+         (λ inside. base.1 number (trades_handles order.instrument order.side price (remove handle state.orders) qty fills final left trade number inside))
+         (rw (← member_handles_append number final [ record { handle = handle; owner = order.owner; instrument = order.instrument; side = order.side; price = price; qty = left } ]) found_after)),
+     rested_uncrossed order.instrument order.side price (remove handle state.orders) qty fills final left handle order.owner trade base.2 positive,
+     rw (length_snoc final (record { handle = handle; owner = order.owner; instrument = order.instrument; side = order.side; price = price; qty = left })) len,
+     rested_bound order.instrument order.side price (remove handle state.orders) qty fills final left handle order.owner config.max_qty trade base.4 valid.1)
+invariant_step config state _ ticket _ inv valid allowed
+    (amend_dropped handle price qty ticket' order fills final left found levels readd ends trade) =
+    sound_trade config state.issued order.instrument order.side price (remove handle state.orders) qty fills final left trade
+      (sound_remove config state.issued state.orders handle inv)
+
+-- Every book that legal requests lead to satisfies the invariant.
+pub reachable_invariant : (config : Config) (state : State) → Reachable config state → Invariant config state
+unfolding Distinct Uncrossed Each handles member
+reachable_invariant config _ start = (tt, (λ number found. absurd grind_qf), tt, omega, tt)
+reachable_invariant config _ (next state request ticket reach valid allowed) =
+    invariant_step config state request ticket (step config state request ticket)
+      (reachable_invariant config state reach) valid allowed (step_is config state request ticket)

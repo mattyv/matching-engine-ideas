@@ -1,0 +1,157 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Lemmas.Cases use
+    StepIs, add_dropped, add_refused, add_rested, amend_dropped, amend_refused, amend_rested, amend_same, amend_shrink,
+    amend_stale, cancel_live, cancel_stale, step_is
+from Rattle.book.specs.Matching use remove, resize
+from Rattle.book.specs.Step use find_order, step
+from Rattle.book.specs.Terms use CanTrade, Each, Legit
+from Rattle.book.specs.Types use Config, Fill, Order, Outcome, Request, State
+from Rattle.book.specs.Claims use EarlyRefusalHolds, AmendKeepsOrderHolds, AmendNeverRefused, EarlyRefusal, NewHandle, NewHandleHolds, RefusalHolds, Refusals
+from Rattle.book.specs.Lemmas.Invariant use reachable_invariant
+from Rattle.book.specs.Matching use best, eligible
+from Rattle.book.specs.Lemmas.Best use best_none
+from Rattle.book.specs.Lemmas.Lists use each_imp
+from Rattle.book.specs.Lemmas.Plain use eligible_of_can
+from Rattle.book.specs.Lemmas.Offer use offer_none, offer_some
+from Rattle.book.specs.Rules use Allowed, FreesNoTicket, Reachable, is_some, member
+from Rattle.book.specs.Step use is_none, is_rest
+from Rattle.book.specs.Types use Add, Amend, Cancel, Side, Tif, Rest, Ioc
+from std.Path use subst
+
+pub small_quotient : (count generations : ℕ) → count < generations → count / generations ≡ 0
+small_quotient count generations small = grind
+
+pub refusal_cases : (config : Config) (state : State) (request : Request) (ticket : Option ℕ) (outcome : Outcome)
+    → StepIs config state request ticket outcome → RefusalHolds config state request outcome
+refusal_cases config state _ ticket _ (add_refused instrument side price qty owner tif ticket' why) =
+    (λ rejected. (refl, refl), (λ stale. absurd grind_qf), refl)
+refusal_cases config state _ ticket _ (add_rested instrument side price qty owner tif ticket' handle fills final left levels rests given positive trade) =
+    ((λ rejected. absurd grind_qf), (λ stale. absurd grind_qf), refl)
+refusal_cases config state _ ticket _ (add_dropped instrument side price qty owner tif ticket' fills final left levels asked ends trade) =
+    ((λ rejected. absurd grind_qf), (λ stale. absurd grind_qf), refl)
+refusal_cases config state _ ticket _ (cancel_stale handle ticket' none) =
+    ((λ rejected. absurd grind_qf), (λ stale. (refl, refl)), ((λ stale. none), (λ again. refl)))
+refusal_cases config state _ ticket _ (cancel_live handle ticket' order found) =
+    ((λ rejected. absurd grind_qf), (λ stale. absurd grind_qf), ((λ stale. absurd grind_qf), (λ none. absurd grind_qf)))
+refusal_cases config state _ ticket _ (amend_stale handle price qty ticket' none) =
+    ((λ rejected. absurd grind_qf), (λ stale. (refl, refl)), ((λ stale. none), (λ again. refl)))
+refusal_cases config state _ ticket _ (amend_refused handle price qty ticket' order found levels) =
+    ((λ rejected. (refl, refl)), (λ stale. absurd grind_qf), ((λ stale. absurd grind_qf), (λ none. absurd grind_qf)))
+refusal_cases config state _ ticket _ (amend_same handle price qty ticket' order found levels same) =
+    ((λ rejected. absurd grind_qf), (λ stale. absurd grind_qf), ((λ stale. absurd grind_qf), (λ none. absurd grind_qf)))
+refusal_cases config state _ ticket _ (amend_shrink handle price qty ticket' order found levels shrink) =
+    ((λ rejected. absurd grind_qf), (λ stale. absurd grind_qf), ((λ stale. absurd grind_qf), (λ none. absurd grind_qf)))
+refusal_cases config state _ ticket _ (amend_rested handle price qty ticket' order fills final left found levels readd positive trade) =
+    ((λ rejected. absurd grind_qf), (λ stale. absurd grind_qf), ((λ stale. absurd grind_qf), (λ none. absurd grind_qf)))
+refusal_cases config state _ ticket _ (amend_dropped handle price qty ticket' order fills final left found levels readd ends trade) =
+    ((λ rejected. absurd grind_qf), (λ stale. absurd grind_qf), ((λ stale. absurd grind_qf), (λ none. absurd grind_qf)))
+
+pub refusals : Refusals
+refusals config state request ticket legit =
+    refusal_cases config state request ticket (step config state request ticket) (step_is config state request ticket)
+
+pub amend_keeps_cases : (config : Config) (state : State) (request : Request) (ticket : Option ℕ) (outcome : Outcome)
+    → StepIs config state request ticket outcome → AmendKeepsOrderHolds config state request outcome
+amend_keeps_cases config state _ ticket _ (add_refused instrument side price qty owner tif ticket' why) = tt
+amend_keeps_cases config state _ ticket _ (add_rested instrument side price qty owner tif ticket' handle fills final left levels rests given positive trade) = tt
+amend_keeps_cases config state _ ticket _ (add_dropped instrument side price qty owner tif ticket' fills final left levels asked ends trade) = tt
+amend_keeps_cases config state _ ticket _ (cancel_stale handle ticket' none) = tt
+amend_keeps_cases config state _ ticket _ (cancel_live handle ticket' order found) = tt
+amend_keeps_cases config state _ ticket _ (amend_stale handle price qty ticket' none) = λ order found ok. absurd grind_qf
+amend_keeps_cases config state _ ticket _ (amend_refused handle price qty ticket' order found levels) = λ other again ok. absurd grind_qf
+amend_keeps_cases config state _ ticket _ (amend_same handle price qty ticket' order found levels same) = λ other again ok. refl
+amend_keeps_cases config state _ ticket _ (amend_shrink handle price qty ticket' order found levels shrink) = λ other again ok. refl
+amend_keeps_cases config state _ ticket _ (amend_rested handle price qty ticket' order fills final left found levels readd positive trade) = λ other again ok. refl
+amend_keeps_cases config state _ ticket _ (amend_dropped handle price qty ticket' order fills final left found levels readd ends trade) = λ other again ok. refl
+
+pub amend_never_refused : AmendNeverRefused
+amend_never_refused config state request ticket legit =
+    amend_keeps_cases config state request ticket (step config state request ticket) (step_is config state request ticket)
+
+pub new_handle_cases : (config : Config) (state : State) (request : Request) (ticket : Option ℕ) (outcome : Outcome)
+    → Allowed config state request ticket → StepIs config state request ticket outcome → NewHandleHolds config state request outcome
+new_handle_cases config state _ ticket _ allowed (add_refused instrument side price qty owner tif ticket' why) = λ handle resting. absurd grind_qf
+new_handle_cases config state _ ticket _ allowed (add_rested instrument side price qty owner tif ticket' handle fills final left levels rests given positive trade) =
+    λ other resting.
+      let a2 = offer_some config state instrument side price qty owner tif handle
+      (subst (λ given_ticket. Allowed config state (Add instrument side price qty owner tif) given_ticket) given allowed) levels rests in
+      let same : handle ≡ other = grind_qf in
+      rw (← same) a2.0
+new_handle_cases config state _ ticket _ allowed (add_dropped instrument side price qty owner tif ticket' fills final left levels asked ends trade) = λ handle resting. absurd grind_qf
+new_handle_cases config state _ ticket _ allowed (cancel_stale handle ticket' none) = tt
+new_handle_cases config state _ ticket _ allowed (cancel_live handle ticket' order found) = tt
+new_handle_cases config state _ ticket _ allowed (amend_stale handle price qty ticket' none) = tt
+new_handle_cases config state _ ticket _ allowed (amend_refused handle price qty ticket' order found levels) = tt
+new_handle_cases config state _ ticket _ allowed (amend_same handle price qty ticket' order found levels same) = tt
+new_handle_cases config state _ ticket _ allowed (amend_shrink handle price qty ticket' order found levels shrink) = tt
+new_handle_cases config state _ ticket _ allowed (amend_rested handle price qty ticket' order fills final left found levels readd positive trade) = tt
+new_handle_cases config state _ ticket _ allowed (amend_dropped handle price qty ticket' order fills final left found levels readd ends trade) = tt
+
+pub new_handle : NewHandle
+new_handle config state request ticket legit =
+    new_handle_cases config state request ticket (step config state request ticket) legit.2 (step_is config state request ticket)
+
+pub free_none : (config : Config) (state : State) (qty : ℕ) (found : Option Order)
+    → FreesNoTicket config state qty found → length state.issued < config.generations → is_some found ≡ false
+free_none config state qty None frees fewer = refl
+free_none config state qty (Some first) frees fewer = absurd grind_qf
+
+pub early_refused : (config : Config) (state : State) (instrument : ℕ) (side : Side) (price qty owner : ℕ) (tif : Tif) (ticket : Option ℕ)
+    → Reachable config state
+    → Allowed config state (Add instrument side price qty owner tif) ticket
+    → leb config.levels price ≡ false → is_rest tif && is_none ticket ≡ true → length state.issued < config.generations
+    → (is_rest tif ≡ true) × (is_some (best instrument side price state.orders) ≡ false) × (length state.orders ≡ config.max_live)
+early_refused config state instrument side price qty owner tif None reach allowed levels rests fewer =
+    let offer = offer_none config state instrument side price qty owner tif allowed levels grind_qf in
+    (grind_qf,
+     free_none config state qty (best instrument side price state.orders) offer.1 fewer,
+     omega (small_quotient (length state.issued) config.generations fewer, offer.0, (reachable_invariant config state reach).3))
+early_refused config state instrument side price qty owner tif (Some handle) reach allowed levels rests fewer = absurd grind_qf
+
+pub rest_of : (tif : Tif) → is_rest tif ≡ true → tif ≡ Rest
+rest_of Rest known = refl
+rest_of Ioc known = absurd grind_qf
+
+pub none_of : (found : Option Order) → is_some found ≡ false → found ≡ None
+none_of None known = refl
+none_of (Some order) known = absurd grind_qf
+
+-- No order of the book can be traded with, when `best` finds none.
+pub nothing_to_trade : (instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order)
+    → is_some (best instrument side limit orders) ≡ false
+    → Each (λ order. CanTrade instrument side limit order → ⊥) orders
+nothing_to_trade instrument side limit orders none =
+    each_imp (λ other. eligible instrument side limit other ≡ false) (λ order. CanTrade instrument side limit order → ⊥) orders
+      (λ order false_eq can. let el : eligible instrument side limit order ≡ true = eligible_of_can instrument side limit order can in absurd grind_qf)
+      (best_none instrument side limit orders (none_of (best instrument side limit orders) none))
+
+pub early_cases : (config : Config) (state : State) (request : Request) (ticket : Option ℕ) (outcome : Outcome)
+    → Reachable config state → Allowed config state request ticket
+    → StepIs config state request ticket outcome → EarlyRefusalHolds config state request outcome
+early_cases config state _ ticket _ reach allowed (add_refused instrument side price qty owner tif ticket' why) =
+    λ levels fewer rejected.
+      elim why
+        [ inl bad ↦ absurd grind_qf
+        | inr good ↦
+            let early = early_refused config state instrument side price qty owner tif ticket reach allowed good.0 good.1 fewer in
+            (rest_of tif early.0, nothing_to_trade instrument side price state.orders early.1, early.2) ]
+early_cases config state _ ticket _ reach allowed (add_rested instrument side price qty owner tif ticket' handle fills final left levels rests given positive trade) =
+    λ levels fewer rejected. absurd grind_qf
+early_cases config state _ ticket _ reach allowed (add_dropped instrument side price qty owner tif ticket' fills final left levels asked ends trade) =
+    λ levels fewer rejected. absurd grind_qf
+early_cases config state _ ticket _ reach allowed (cancel_stale handle ticket' none) = tt
+early_cases config state _ ticket _ reach allowed (cancel_live handle ticket' order found) = tt
+early_cases config state _ ticket _ reach allowed (amend_stale handle price qty ticket' none) = tt
+early_cases config state _ ticket _ reach allowed (amend_refused handle price qty ticket' order found levels) = tt
+early_cases config state _ ticket _ reach allowed (amend_same handle price qty ticket' order found levels same) = tt
+early_cases config state _ ticket _ reach allowed (amend_shrink handle price qty ticket' order found levels shrink) = tt
+early_cases config state _ ticket _ reach allowed (amend_rested handle price qty ticket' order fills final left found levels readd positive trade) = tt
+early_cases config state _ ticket _ reach allowed (amend_dropped handle price qty ticket' order fills final left found levels readd ends trade) = tt
+
+pub early_refusal : EarlyRefusal
+early_refusal config state request ticket legit =
+    early_cases config state request ticket (step config state request ticket) legit.0 legit.2 (step_is config state request ticket)

@@ -1,0 +1,194 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Matching use after_fill, allows, best, eligible, fill_of
+from Rattle.book.specs.Rules use is_some, member
+from Rattle.book.specs.Lemmas.Best use best_is
+from Rattle.book.specs.Lemmas.Remove use
+    bound_after_fill, distinct_after_fill, each_in, elem_after_fill, in_split, length_after_fill_le, length_after_fill_lt,
+    elem_in_split, total_after_fill, uncrossed_after_fill
+from Rattle.book.specs.Terms use
+    BestIs, Distinct, Each, Finished, In, Trades, Uncrossed, fill_best, handles, nothing_eligible, nothing_wanted, total, traded
+from Rattle.book.specs.Types use Fill, Order, Side
+
+-- What follows from a trade being as `Trades` says. Each fact is proved by induction on the trade.
+
+pub eligible_allows : (instrument : ℕ) (side : Side) (limit : ℕ) (order : Order)
+    → eligible instrument side limit order ≡ true → allows side limit order.price ≡ true
+eligible_allows instrument side limit order el = grind_qf
+
+pub trades_limit : (instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (wanted : ℕ)
+    (fills : List Fill) (final : List Order) (left : ℕ)
+    → Trades instrument side limit orders wanted fills final left
+    → Each (λ fill. allows side limit fill.price ≡ true) fills
+trades_limit instrument side limit _ _ _ _ _ (nothing_wanted orders) = tt
+trades_limit instrument side limit _ _ _ _ _ (nothing_eligible orders wanted none) = tt
+trades_limit instrument side limit _ _ _ _ _ (fill_best orders wanted order more final left is positive rest) =
+    (eligible_allows instrument side limit order is.3,
+     trades_limit instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty) more final left rest)
+
+pub trades_zero : (instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (fills : List Fill)
+    (final : List Order) (left : ℕ)
+    → Trades instrument side limit orders 0 fills final left
+    → (fills ≡ []) × (final ≡ orders) × (left ≡ 0)
+trades_zero instrument side limit _ _ _ _ (nothing_wanted orders) = (refl, refl, refl)
+trades_zero instrument side limit _ _ _ _ (nothing_eligible orders wanted none) = (refl, refl, refl)
+trades_zero instrument side limit _ _ _ _ (fill_best orders wanted order more final left is positive rest) = absurd omega
+
+pub trades_nonempty : (instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (wanted : ℕ)
+    (first : Fill) (more : List Fill) (final : List Order) (left : ℕ)
+    → Trades instrument side limit orders wanted (first ∷ more) final left → 0 < wanted
+trades_nonempty instrument side limit _ _ first more _ _ (fill_best orders wanted order fills final left is positive rest) =
+    positive
+
+pub finished_after : (instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (wanted : ℕ) (order : Order)
+    (more : List Fill) (final : List Order) (left : ℕ)
+    → Finished more
+    → Trades instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty) more final left
+    → Finished (fill_of order (min wanted order.qty) ∷ more)
+unfolding Finished
+finished_after instrument side limit orders wanted order [] final left done rest = tt
+finished_after instrument side limit orders wanted order (first ∷ more) final left done rest =
+    let positive : 0 < wanted - min wanted order.qty =
+      trades_nonempty instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty)
+        first more final left rest in
+    (grind_qf, done)
+
+pub trades_finished : (instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (wanted : ℕ)
+    (fills : List Fill) (final : List Order) (left : ℕ)
+    → Trades instrument side limit orders wanted fills final left → Finished fills
+unfolding Finished
+trades_finished instrument side limit _ _ _ _ _ (nothing_wanted orders) = tt
+trades_finished instrument side limit _ _ _ _ _ (nothing_eligible orders wanted none) = tt
+trades_finished instrument side limit _ _ _ _ _ (fill_best orders wanted order more final left is positive rest) =
+    finished_after instrument side limit orders wanted order more final left
+      (trades_finished instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty) more final left rest)
+      rest
+
+pub trades_left : (instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (wanted : ℕ)
+    (fills : List Fill) (final : List Order) (left : ℕ)
+    → Trades instrument side limit orders wanted fills final left → left + traded fills ≡ wanted
+unfolding traded
+trades_left instrument side limit _ _ _ _ _ (nothing_wanted orders) = refl
+trades_left instrument side limit _ _ _ _ _ (nothing_eligible orders wanted none) = grind
+trades_left instrument side limit _ _ _ _ _ (fill_best orders wanted order more final left is positive rest) =
+    grind_qf (trades_left instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty) more final left rest)
+
+pub trades_length : (instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (wanted : ℕ)
+    (fills : List Fill) (final : List Order) (left : ℕ)
+    → Trades instrument side limit orders wanted fills final left → length final ≤ length orders
+trades_length instrument side limit _ _ _ _ _ (nothing_wanted orders) = omega
+trades_length instrument side limit _ _ _ _ _ (nothing_eligible orders wanted none) = omega
+trades_length instrument side limit _ _ _ _ _ (fill_best orders wanted order more final left is positive rest) =
+    let shorter : length (after_fill order (min wanted order.qty) orders) ≤ length orders =
+      length_after_fill_le order (min wanted order.qty) orders in
+    let later : length final ≤ length (after_fill order (min wanted order.qty) orders) =
+      trades_length instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty) more final left rest in
+    omega
+
+pub trades_handles : (instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (wanted : ℕ)
+    (fills : List Fill) (final : List Order) (left : ℕ)
+    → Trades instrument side limit orders wanted fills final left
+    → (number : ℕ) → member number (handles final) ≡ true → member number (handles orders) ≡ true
+trades_handles instrument side limit _ _ _ _ _ (nothing_wanted orders) number found = found
+trades_handles instrument side limit _ _ _ _ _ (nothing_eligible orders wanted none) number found = found
+trades_handles instrument side limit _ _ _ _ _ (fill_best orders wanted order more final left is positive rest) number found =
+    elem_after_fill number order (min wanted order.qty) orders
+      (trades_handles instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty) more final left rest number found)
+
+pub trades_distinct : (instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (wanted : ℕ)
+    (fills : List Fill) (final : List Order) (left : ℕ)
+    → Trades instrument side limit orders wanted fills final left → Distinct orders → Distinct final
+trades_distinct instrument side limit _ _ _ _ _ (nothing_wanted orders) distinct = distinct
+trades_distinct instrument side limit _ _ _ _ _ (nothing_eligible orders wanted none) distinct = distinct
+trades_distinct instrument side limit _ _ _ _ _ (fill_best orders wanted order more final left is positive rest) distinct =
+    trades_distinct instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty) more final left rest
+      (distinct_after_fill order (min wanted order.qty) orders distinct)
+
+pub trades_uncrossed : (instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (wanted : ℕ)
+    (fills : List Fill) (final : List Order) (left : ℕ)
+    → Trades instrument side limit orders wanted fills final left → Uncrossed orders → Uncrossed final
+trades_uncrossed instrument side limit _ _ _ _ _ (nothing_wanted orders) fine = fine
+trades_uncrossed instrument side limit _ _ _ _ _ (nothing_eligible orders wanted none) fine = fine
+trades_uncrossed instrument side limit _ _ _ _ _ (fill_best orders wanted order more final left is positive rest) fine =
+    trades_uncrossed instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty) more final left rest
+      (uncrossed_after_fill order (min wanted order.qty) orders fine)
+
+pub trades_total : (instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (wanted : ℕ)
+    (fills : List Fill) (final : List Order) (left : ℕ)
+    → Trades instrument side limit orders wanted fills final left → Distinct orders
+    → total final + traded fills ≡ total orders
+unfolding traded total
+trades_total instrument side limit _ _ _ _ _ (nothing_wanted orders) distinct = omega
+trades_total instrument side limit _ _ _ _ _ (nothing_eligible orders wanted none) distinct = grind
+trades_total instrument side limit _ _ _ _ _ (fill_best orders wanted order more final left is positive rest) distinct =
+    let present : In order orders = rw is.2 (in_split is.0 is.1 order) in
+    let first_step : total (after_fill order (min wanted order.qty) orders) + min wanted order.qty ≡ total orders =
+      total_after_fill order (min wanted order.qty) orders distinct present (grind_qf) in
+    let later : total final + traded more ≡ total (after_fill order (min wanted order.qty) orders) =
+      trades_total instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty) more final left rest
+        (distinct_after_fill order (min wanted order.qty) orders distinct) in
+    omega
+
+pub trades_idle : (instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (wanted : ℕ)
+    (fills : List Fill) (final : List Order) (left : ℕ)
+    → Trades instrument side limit orders wanted fills final left → 0 < left
+    → Each (λ other. eligible instrument side limit other ≡ false) final
+trades_idle instrument side limit _ _ _ _ _ (nothing_wanted orders) positive = absurd omega
+trades_idle instrument side limit _ _ _ _ _ (nothing_eligible orders wanted none) positive = none
+trades_idle instrument side limit _ _ _ _ _ (fill_best orders wanted order more final left is positive_wanted rest) positive =
+    trades_idle instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty) more final left rest positive
+
+pub trades_bound : (instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (wanted : ℕ)
+    (fills : List Fill) (final : List Order) (left : ℕ) (cap : ℕ)
+    → Trades instrument side limit orders wanted fills final left
+    → Each (λ other. other.qty ≤ cap) orders → Each (λ other. other.qty ≤ cap) final
+trades_bound instrument side limit _ _ _ _ _ cap (nothing_wanted orders) bounded = bounded
+trades_bound instrument side limit _ _ _ _ _ cap (nothing_eligible orders wanted none) bounded = bounded
+trades_bound instrument side limit _ _ _ _ _ cap (fill_best orders wanted order more final left is positive rest) bounded =
+    trades_bound instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty) more final left cap rest
+      (bound_after_fill cap order (min wanted order.qty) orders bounded (rw is.2 (in_split is.0 is.1 order)))
+
+-- If an incoming order would trade with something, then some order of the book is eligible.
+pub crossing_eligible : (instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order)
+    → is_some (best instrument side limit orders) ≡ true
+    → (order : Order) × In order orders × (eligible instrument side limit order ≡ true)
+crossing_eligible instrument side limit orders crossing =
+    by_best (best instrument side limit orders) refl
+  where
+    by_best : (found : Option Order) → best instrument side limit orders ≡ found
+      → (order : Order) × In order orders × (eligible instrument side limit order ≡ true)
+    by_best None eq = absurd grind_qf
+    by_best (Some order) eq =
+      let is : BestIs instrument side limit orders order = best_is instrument side limit orders order eq in
+      (order, rw is.2 (in_split is.0 is.1 order), is.3)
+
+-- A trade that stops with lots left, from a book where an order is eligible, has removed an order.
+pub trades_room : (instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (wanted : ℕ)
+    (fills : List Fill) (final : List Order) (left : ℕ)
+    → Trades instrument side limit orders wanted fills final left
+    → is_some (best instrument side limit orders) ≡ true → 0 < left
+    → length final < length orders
+trades_room instrument side limit _ _ _ _ _ (nothing_wanted orders) crossing positive = absurd omega
+trades_room instrument side limit _ _ _ _ _ (nothing_eligible orders wanted none) crossing positive =
+    let found = crossing_eligible instrument side limit orders crossing in
+    absurd (grind_qf (each_in (λ other. eligible instrument side limit other ≡ false) orders found.0 none found.1, found.2))
+trades_room instrument side limit _ _ _ _ _ (fill_best orders wanted order more final left is positive_wanted rest) crossing positive =
+    by_full (eqb (min wanted order.qty) order.qty) refl
+  where
+    by_full : (flag : Bool) → eqb (min wanted order.qty) order.qty ≡ flag → length final < length orders
+    by_full true full =
+      let present : member order.handle (handles orders) ≡ true = rw is.2 (elem_in_split is.0 is.1 order) in
+      let shorter : length (after_fill order (min wanted order.qty) orders) < length orders =
+        length_after_fill_lt order (min wanted order.qty) orders full present in
+      let later : length final ≤ length (after_fill order (min wanted order.qty) orders) =
+        trades_length instrument side limit (after_fill order (min wanted order.qty) orders) (wanted - min wanted order.qty) more final left rest in
+      omega
+    by_full false partial =
+      let nothing_left : wanted - min wanted order.qty ≡ 0 = grind_qf in
+      let ended : left ≡ 0 =
+        (trades_zero instrument side limit (after_fill order (min wanted order.qty) orders) more final left
+          (rw (← nothing_left) rest)).2 in
+      absurd omega

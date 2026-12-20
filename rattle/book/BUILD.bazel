@@ -1,0 +1,7 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The order book specification and its proofs. No code: src/lib.rt is empty apart from comments.
+rattle_library(
+    name = "book",
+    deps = ["@rattle//library/std"],
+)

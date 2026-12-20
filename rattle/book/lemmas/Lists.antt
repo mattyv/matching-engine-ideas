@@ -1,0 +1,28 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Terms use Each
+
+-- Facts about `Each` and lists that the proofs use.
+
+pub each_imp : {A : Type 0} (check : A → Type 0) (then : A → Type 0) (items : List A)
+    → ((item : A) → check item → then item) → Each check items → Each then items
+each_imp check then [] step tt = tt
+each_imp check then (item ∷ later) step (here, rest) = (step item here, each_imp check then later step rest)
+
+pub each_append : {A : Type 0} (check : A → Type 0) (first second : List A)
+    → Each check first → Each check second → Each check (first ++ second)
+each_append check [] second tt both = both
+each_append check (item ∷ later) second (here, rest) both = (here, each_append check later second rest both)
+
+pub each_left : {A : Type 0} (check : A → Type 0) (first second : List A)
+    → Each check (first ++ second) → Each check first
+each_left check [] second all = tt
+each_left check (item ∷ later) second (here, rest) = (here, each_left check later second rest)
+
+pub each_right : {A : Type 0} (check : A → Type 0) (first second : List A)
+    → Each check (first ++ second) → Each check second
+each_right check [] second all = all
+each_right check (item ∷ later) second (here, rest) = each_right check later second rest

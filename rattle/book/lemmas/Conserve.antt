@@ -1,0 +1,87 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Lemmas.Cases use
+    StepIs, add_dropped, add_refused, add_rested, amend_dropped, amend_refused, amend_rested, amend_same, amend_shrink,
+    amend_stale, cancel_live, cancel_stale, step_is
+from Rattle.book.specs.Matching use remove, resize
+from Rattle.book.specs.Step use find_order, step
+from Rattle.book.specs.Terms use Each, Legit
+from Rattle.book.specs.Types use Config, Fill, Order, Outcome, Request, State
+from Rattle.book.specs.Claims use Conservation, ConservationHolds
+from Rattle.book.specs.Lemmas.Append use find_in
+from Rattle.book.specs.Lemmas.Facts use trades_left, trades_total
+from Rattle.book.specs.Lemmas.Invariant use reachable_invariant
+from Rattle.book.specs.Lemmas.Remove use distinct_remove, total_remove, total_resize
+from Rattle.book.specs.Terms use Distinct, In, handles, rested_lots, total, traded
+from Rattle.book.specs.Types use Add, Amend, Cancel
+
+-- Conservation: no lot is made or lost.
+
+pub total_snoc : (before : List Order) (newcomer : Order) → total (before ++ [ newcomer ]) ≡ total before + newcomer.qty
+unfolding total
+total_snoc [] newcomer = omega
+total_snoc (first ∷ later) newcomer = grind_qf (total_snoc later newcomer)
+
+pub conservation_cases : (config : Config) (state : State) (request : Request) (ticket : Option ℕ) (outcome : Outcome)
+    → Distinct state.orders → StepIs config state request ticket outcome → ConservationHolds config state request outcome
+unfolding rested_lots traded total
+conservation_cases config state _ ticket _ distinct (add_refused instrument side price qty owner tif ticket' why) = (omega, refl, refl)
+conservation_cases config state _ ticket _ distinct
+    (add_rested instrument side price qty owner tif ticket' handle fills final left levels rests given positive trade) =
+    let kept = trades_total instrument side price state.orders qty fills final left trade distinct in
+    let spent = trades_left instrument side price state.orders qty fills final left trade in
+    (omega, omega,
+     rw (total_snoc final (record { handle = handle; owner = owner; instrument = instrument; side = side; price = price; qty = left })) omega)
+conservation_cases config state _ ticket _ distinct
+    (add_dropped instrument side price qty owner tif ticket' fills final left levels asked ends trade) =
+    let kept = trades_total instrument side price state.orders qty fills final left trade distinct in
+    let spent = trades_left instrument side price state.orders qty fills final left trade in
+    (omega, omega, omega)
+conservation_cases config state _ ticket _ distinct (cancel_stale handle ticket' none) = λ order found. absurd grind_qf
+conservation_cases config state _ ticket _ distinct (cancel_live handle ticket' order found) =
+    λ other again.
+      let same : order ≡ other = grind_qf in
+      let inside = find_in handle state.orders order found in
+      rw (← same) (rw (← inside.1) (total_remove order state.orders distinct inside.0))
+conservation_cases config state _ ticket _ distinct (amend_stale handle price qty ticket' none) = λ order found rejected. absurd grind_qf
+conservation_cases config state _ ticket _ distinct (amend_refused handle price qty ticket' order found levels) = λ other again rejected. absurd grind_qf
+conservation_cases config state _ ticket _ distinct (amend_same handle price qty ticket' order found levels same) =
+    λ other again rejected.
+      let same_order : order ≡ other = grind_qf in
+      (omega, refl, rw (← same_order) grind_qf)
+conservation_cases config state _ ticket _ distinct (amend_shrink handle price qty ticket' order found levels shrink) =
+    λ other again rejected.
+      let same_order : order ≡ other = grind_qf in
+      let inside = find_in handle state.orders order found in
+      let small : qty ≤ order.qty = grind_qf in
+      let kept = total_resize order qty state.orders distinct inside.0 small in
+      (omega, refl, rw (← same_order) (rw (← inside.1) omega))
+conservation_cases config state _ ticket _ distinct
+    (amend_rested handle price qty ticket' order fills final left found levels readd positive trade) =
+    λ other again rejected.
+      let same_order : order ≡ other = grind_qf in
+      let inside = find_in handle state.orders order found in
+      let removed : total (remove handle state.orders) + order.qty ≡ total state.orders =
+        rw (← inside.1) (total_remove order state.orders distinct inside.0) in
+      let kept = trades_total order.instrument order.side price (remove handle state.orders) qty fills final left trade (distinct_remove handle state.orders distinct) in
+      let spent = trades_left order.instrument order.side price (remove handle state.orders) qty fills final left trade in
+      (omega, omega,
+       rw (← same_order) (rw (total_snoc final (record { handle = handle; owner = order.owner; instrument = order.instrument; side = order.side; price = price; qty = left })) omega))
+conservation_cases config state _ ticket _ distinct
+    (amend_dropped handle price qty ticket' order fills final left found levels readd ends trade) =
+    λ other again rejected.
+      let same_order : order ≡ other = grind_qf in
+      let inside = find_in handle state.orders order found in
+      let removed : total (remove handle state.orders) + order.qty ≡ total state.orders =
+        rw (← inside.1) (total_remove order state.orders distinct inside.0) in
+      let kept = trades_total order.instrument order.side price (remove handle state.orders) qty fills final left trade (distinct_remove handle state.orders distinct) in
+      let spent = trades_left order.instrument order.side price (remove handle state.orders) qty fills final left trade in
+      (omega, omega, rw (← same_order) omega)
+
+pub conservation : Conservation
+conservation config state request ticket legit =
+    conservation_cases config state request ticket (step config state request ticket)
+      (reachable_invariant config state legit.0).0 (step_is config state request ticket)

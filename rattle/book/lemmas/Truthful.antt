@@ -1,0 +1,77 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Lemmas.Cases use
+    StepIs, add_dropped, add_refused, add_rested, amend_dropped, amend_refused, amend_rested, amend_same, amend_shrink,
+    amend_stale, cancel_live, cancel_stale, step_is
+from Rattle.book.specs.Matching use remove, resize
+from Rattle.book.specs.Step use find_order, step
+from Rattle.book.specs.Terms use Each, Legit
+from Rattle.book.specs.Types use Config, Fill, Order, Outcome, Request, State
+from Rattle.book.specs.Claims use Truthful, TruthfulHolds
+from Rattle.book.specs.Lemmas.Invariant use reachable_invariant
+from Rattle.book.specs.Lemmas.Lists use each_imp
+from Rattle.book.specs.Lemmas.Remove use distinct_remove
+from Rattle.book.specs.Lemmas.Truth use
+    TruthfulFill, in_remove, new_apart, trades_truthful, truthful_snoc, truthful_unremove
+from Rattle.book.specs.Lemmas.Offer use offer_none, offer_some
+from Rattle.book.specs.Rules use Allowed, member
+from Rattle.book.specs.Terms use Distinct, In, handles
+from Rattle.book.specs.Types use Add, Amend, Cancel
+from std.Path use subst
+
+-- Truthful fills, for every request.
+
+pub truthful_cases : (config : Config) (state : State) (request : Request) (ticket : Option ℕ) (outcome : Outcome)
+    → Allowed config state request ticket → ((number : ℕ) → member number (handles state.orders) ≡ true → member number state.issued ≡ true)
+    → Distinct state.orders → StepIs config state request ticket outcome → TruthfulHolds config state request outcome
+truthful_cases config state _ ticket _ allowed subset distinct (add_refused instrument side price qty owner tif ticket' why) = tt
+truthful_cases config state _ ticket _ allowed subset distinct
+    (add_rested instrument side price qty owner tif ticket' handle fills final left levels rests given positive trade) =
+    let a2 = offer_some config state instrument side price qty owner tif handle
+      (subst (λ given_ticket. Allowed config state (Add instrument side price qty owner tif) given_ticket) given allowed) levels rests in
+    each_imp (TruthfulFill state.orders final)
+      (TruthfulFill state.orders (final ++ [ record { handle = handle; owner = owner; instrument = instrument; side = side; price = price; qty = left } ]))
+      fills
+      (λ fill known.
+        truthful_snoc state.orders final
+          (record { handle = handle; owner = owner; instrument = instrument; side = side; price = price; qty = left }) fill known
+          (new_apart handle state.orders fill state.issued a2.0 (subset fill.handle) known.0 known.1 known.2))
+      (trades_truthful instrument side price state.orders qty fills final left trade distinct)
+truthful_cases config state _ ticket _ allowed subset distinct
+    (add_dropped instrument side price qty owner tif ticket' fills final left levels asked ends trade) =
+    trades_truthful instrument side price state.orders qty fills final left trade distinct
+truthful_cases config state _ ticket _ allowed subset distinct (cancel_stale handle ticket' none) = tt
+truthful_cases config state _ ticket _ allowed subset distinct (cancel_live handle ticket' order found) = tt
+truthful_cases config state _ ticket _ allowed subset distinct (amend_stale handle price qty ticket' none) = tt
+truthful_cases config state _ ticket _ allowed subset distinct (amend_refused handle price qty ticket' order found levels) = tt
+truthful_cases config state _ ticket _ allowed subset distinct (amend_same handle price qty ticket' order found levels same) = tt
+truthful_cases config state _ ticket _ allowed subset distinct (amend_shrink handle price qty ticket' order found levels shrink) = tt
+truthful_cases config state _ ticket _ allowed subset distinct
+    (amend_rested handle price qty ticket' order fills final left found levels readd positive trade) =
+    each_imp (TruthfulFill (remove handle state.orders) final)
+      (TruthfulFill state.orders (final ++ [ record { handle = handle; owner = order.owner; instrument = order.instrument; side = order.side; price = price; qty = left } ]))
+      fills
+      (λ fill known.
+        truthful_unremove handle state.orders _ fill
+          (truthful_snoc (remove handle state.orders) final
+            (record { handle = handle; owner = order.owner; instrument = order.instrument; side = order.side; price = price; qty = left }) fill known
+            (let apart : eqb known.0.handle handle ≡ false = (in_remove handle known.0 state.orders known.1).1 in
+             let same : fill.handle ≡ known.0.handle = known.2 in
+             grind_qf)))
+      (trades_truthful order.instrument order.side price (remove handle state.orders) qty fills final left trade
+        (distinct_remove handle state.orders distinct))
+truthful_cases config state _ ticket _ allowed subset distinct
+    (amend_dropped handle price qty ticket' order fills final left found levels readd ends trade) =
+    each_imp (TruthfulFill (remove handle state.orders) final) (TruthfulFill state.orders final) fills
+      (λ fill known. truthful_unremove handle state.orders final fill known)
+      (trades_truthful order.instrument order.side price (remove handle state.orders) qty fills final left trade
+        (distinct_remove handle state.orders distinct))
+
+pub truthful : Truthful
+truthful config state request ticket legit =
+    let inv = reachable_invariant config state legit.0 in
+    truthful_cases config state request ticket (step config state request ticket) legit.2 inv.1 inv.0
+      (step_is config state request ticket)

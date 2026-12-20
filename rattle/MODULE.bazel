@@ -1,0 +1,7 @@
+"""A formal specification of an exchange order book in Rattle/AnTT, with machine-checked proofs that it trades fairly. A Bazel module that uses Rattle's rules, as rattle/tests/outside does."""
+
+bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    path = "../../rattle/rattle",  # a Rattle checkout beside this repository
+)

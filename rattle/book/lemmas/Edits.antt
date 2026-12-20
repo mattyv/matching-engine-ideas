@@ -1,0 +1,65 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Lemmas.Cases use
+    StepIs, add_dropped, add_refused, add_rested, amend_dropped, amend_refused, amend_rested, amend_same, amend_shrink,
+    amend_stale, cancel_live, cancel_stale, step_is
+from Rattle.book.specs.Matching use remove, resize
+from Rattle.book.specs.Step use find_order, step
+from Rattle.book.specs.Terms use Each, Legit
+from Rattle.book.specs.Types use Config, Fill, Order, Outcome, Request, State
+from Rattle.book.specs.Claims use EditsExact, EditsExactHolds
+from Rattle.book.specs.Lemmas.Append use find_in
+from Rattle.book.specs.Lemmas.Invariant use reachable_invariant
+from Rattle.book.specs.Lemmas.Plain use in_exists_split, remove_found, resized_found
+from Rattle.book.specs.Terms use Distinct
+from Rattle.book.specs.Types use Add, Amend, Cancel
+
+-- The edits that change one order, exactly.
+
+pub edits_cases : (config : Config) (state : State) (request : Request) (ticket : Option ℕ) (outcome : Outcome)
+    → Distinct state.orders → StepIs config state request ticket outcome → EditsExactHolds config state request outcome
+edits_cases config state _ ticket _ distinct (add_refused instrument side price qty owner tif ticket' why) = tt
+edits_cases config state _ ticket _ distinct
+    (add_rested instrument side price qty owner tif ticket' handle fills final left levels rests given positive trade) = tt
+edits_cases config state _ ticket _ distinct
+    (add_dropped instrument side price qty owner tif ticket' fills final left levels asked ends trade) = tt
+edits_cases config state _ ticket _ distinct (cancel_stale handle ticket' none) = λ order found. absurd grind_qf
+edits_cases config state _ ticket _ distinct (cancel_live handle ticket' order found) =
+    λ claim again.
+      let same : order ≡ claim = grind_qf in
+      let inside = find_in handle state.orders order found in
+      let split = in_exists_split order state.orders inside.0 in
+      rw (← same)
+        (split.0, split.1, split.2,
+         rw (← inside.1) (remove_found state.orders order split.0 split.1 split.2 distinct), refl)
+edits_cases config state _ ticket _ distinct (amend_stale handle price qty ticket' none) = λ order found levels. absurd grind_qf
+edits_cases config state _ ticket _ distinct (amend_refused handle price qty ticket' order found levels) =
+    λ claim again inside_book. absurd grind_qf
+edits_cases config state _ ticket _ distinct (amend_same handle price qty ticket' order found levels same) =
+    λ claim again inside_book.
+      ((λ price_same qty_same. (refl, refl)), (λ price_same smaller. absurd grind_qf))
+edits_cases config state _ ticket _ distinct (amend_shrink handle price qty ticket' order found levels shrink) =
+    λ claim again inside_book.
+      let same : order ≡ claim = grind_qf in
+      let inside = find_in handle state.orders order found in
+      let split = in_exists_split order state.orders inside.0 in
+      ((λ price_same qty_same. absurd grind_qf),
+       (λ price_same smaller.
+         rw (← same)
+           (split.0, split.1, split.2, resized_found state.orders order split.0 split.1 qty split.2 distinct inside.1, refl)))
+edits_cases config state _ ticket _ distinct
+    (amend_rested handle price qty ticket' order fills final left found levels readd positive trade) =
+    λ claim again inside_book.
+      ((λ price_same qty_same. absurd grind_qf), (λ price_same smaller. absurd grind_qf))
+edits_cases config state _ ticket _ distinct
+    (amend_dropped handle price qty ticket' order fills final left found levels readd ends trade) =
+    λ claim again inside_book.
+      ((λ price_same qty_same. absurd grind_qf), (λ price_same smaller. absurd grind_qf))
+
+pub edits_exact : EditsExact
+edits_exact config state request ticket legit =
+    edits_cases config state request ticket (step config state request ticket) (reachable_invariant config state legit.0).0
+      (step_is config state request ticket)

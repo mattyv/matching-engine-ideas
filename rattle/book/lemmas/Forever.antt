@@ -1,0 +1,52 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Lemmas.Cases use
+    StepIs, add_dropped, add_refused, add_rested, amend_dropped, amend_refused, amend_rested, amend_same, amend_shrink,
+    amend_stale, cancel_live, cancel_stale, step_is
+from Rattle.book.specs.Matching use remove, resize
+from Rattle.book.specs.Step use find_order, step
+from Rattle.book.specs.Terms use Each, Legit
+from Rattle.book.specs.Types use Config, Fill, Order, Outcome, Request, State
+from Rattle.book.specs.Claims use DeadStaysDeadForever, IssuedGrows
+from Rattle.book.specs.Lemmas.Dead use dead_stays_dead
+from Rattle.book.specs.Rules use Event, Legal, Reachable, member, next, run
+from Rattle.book.specs.Terms use Legit
+from Rattle.book.specs.Types use empty_state
+
+-- Handles are never forgotten.
+
+pub issued_cases : (config : Config) (state : State) (request : Request) (ticket : Option ℕ) (outcome : Outcome)
+    → StepIs config state request ticket outcome
+    → (handle : ℕ) → member handle state.issued ≡ true → member handle outcome.state.issued ≡ true
+unfolding member
+issued_cases config state _ ticket _ (add_refused instrument side price qty owner tif ticket' why) = λ handle known. known
+issued_cases config state _ ticket _
+    (add_rested instrument side price qty owner tif ticket' handle fills final left levels rests given positive trade) =
+    λ other known. grind_qf
+issued_cases config state _ ticket _ (add_dropped instrument side price qty owner tif ticket' fills final left levels asked ends trade) =
+    λ other known. known
+issued_cases config state _ ticket _ (cancel_stale handle ticket' none) = λ other known. known
+issued_cases config state _ ticket _ (cancel_live handle ticket' order found) = λ other known. known
+issued_cases config state _ ticket _ (amend_stale handle price qty ticket' none) = λ other known. known
+issued_cases config state _ ticket _ (amend_refused handle price qty ticket' order found levels) = λ other known. known
+issued_cases config state _ ticket _ (amend_same handle price qty ticket' order found levels same) = λ other known. known
+issued_cases config state _ ticket _ (amend_shrink handle price qty ticket' order found levels shrink) = λ other known. known
+issued_cases config state _ ticket _ (amend_rested handle price qty ticket' order fills final left found levels readd positive trade) = λ other known. known
+issued_cases config state _ ticket _ (amend_dropped handle price qty ticket' order fills final left found levels readd ends trade) = λ other known. known
+
+pub issued_grows : IssuedGrows
+issued_grows config state request ticket legit =
+    issued_cases config state request ticket (step config state request ticket) (step_is config state request ticket)
+
+pub dead_forever : DeadStaysDeadForever
+unfolding run Legal
+dead_forever config state [] reach legal handle issued none = none
+dead_forever config state (event ∷ events) reach legal handle issued none =
+    let legit : Legit config state event.request event.ticket = (reach, legal.0, legal.1) in
+    dead_forever config (step config state event.request event.ticket).state events
+      (next state event.request event.ticket reach legal.0 legal.1) legal.2 handle
+      (issued_grows config state event.request event.ticket legit handle issued)
+      (dead_stays_dead config state event.request event.ticket legit handle issued none)

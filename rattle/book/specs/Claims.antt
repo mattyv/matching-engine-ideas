@@ -1,0 +1,364 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Matching use allows, best, remove, resize, trade
+from Rattle.book.specs.Rules use Event, Legal, Reachable, Valid, Allowed, is_some, run, member
+from Rattle.book.specs.Step use find_order, is_rest, step
+from Rattle.book.specs.Terms use
+    BestIs, CanTrade, Place, Distinct, Each, Finished, ForEveryStep, ForEveryStepWithTicket, ForReachable, In, Legit, PlainTrades, Trades, Uncrossed, handles, rested_lots,
+    select, total, traded
+from Rattle.book.specs.Types use
+    Add, Amend, Buy, Cancel, Config, Fill, Order, Outcome, Request, Rest, Result, Sell, Side, State, default_config, empty_state
+
+-- The theorems, as statements. Each is a type; the proof is a value of it, in `lemmas/` (read these statements and
+-- the definitions of Types, Matching, Step, Rules and Terms, and nothing else). "Every legal request" means every
+-- request that is valid, with every ticket the table may offer, on every book that legal requests lead to
+-- (Legit, from Terms).
+
+-- 1. Limit: no fill is worse than the order's limit price. A buy at 101 never trades above 101; a sell at 101 never
+-- trades below 101. Plain prices and `≤` only.
+abbrev pub LimitHolds : Config → State → Request → Outcome → Type 0
+LimitHolds config state (Add instrument side price qty owner tif) outcome =
+    ((side ≡ Buy) → Each (λ fill. fill.price ≤ price) outcome.fills)
+      × ((side ≡ Sell) → Each (λ fill. price ≤ fill.price) outcome.fills)
+LimitHolds config state (Cancel handle) outcome = outcome.fills ≡ []
+LimitHolds config state (Amend handle price qty) outcome =
+    (order : Order) → find_order handle state.orders ≡ Some order
+      → ((order.side ≡ Buy) → Each (λ fill. fill.price ≤ price) outcome.fills)
+        × ((order.side ≡ Sell) → Each (λ fill. price ≤ fill.price) outcome.fills)
+
+abbrev pub Limit : Type 0
+Limit = ForEveryStep LimitHolds
+
+-- 2. Priority: each fill is against the order that has price-time priority at that moment. `PlainTrades` (Terms)
+-- says it on plain order fields: an order that can be traded with (same instrument, opposite side, price within the
+-- limit), such that no earlier such order is as well priced and no later such order is better priced. First, for the
+-- trade: whatever the (distinct-handled) book, `trade` does what `PlainTrades` says.
+abbrev pub PriorityOfTrade : Type 0
+PriorityOfTrade =
+    (instrument : ℕ) → (side : Side) → (limit : ℕ) → (orders : List Order) → Distinct orders → (wanted : ℕ)
+      → PlainTrades instrument side limit orders wanted
+          (trade (length orders) instrument side limit orders wanted).fills
+          (trade (length orders) instrument side limit orders wanted).orders
+          (trade (length orders) instrument side limit orders wanted).left
+
+-- Then, for a request: the fills it reports are such a trade from the book as it was (for a re-adding amend: the
+-- book without the amended order, shown as `before ++ after` where the old book is `before ++ order ∷ after`), and
+-- the book afterwards is exactly that trade's book plus, at the end, the remainder if there is one to rest:
+--   Rest order with lots remaining: it rests, as `h`, with exactly the asked price, side, instrument, the owner, and
+--   the lots remaining (for an amend: the old order's handle, owner, side and instrument, and the new price);
+--   an Ioc order, or one with nothing remaining: nothing rests and the book is the trade's book.
+abbrev pub RestsExactly : Bool → ℕ → Side → ℕ → ℕ → Outcome → List Order → Type 0
+RestsExactly rests instrument side price owner outcome middle =
+    ((rests ≡ true) → (0 < outcome.result.remaining)
+        → (handle : ℕ) × (outcome.result.resting ≡ Some handle)
+            × (outcome.state.orders
+                ≡ middle ++ [ record { handle = handle; owner = owner; instrument = instrument; side = side; price = price;
+                                       qty = outcome.result.remaining } ]))
+      × (((rests ≡ false) ⊎ (outcome.result.remaining ≡ 0))
+          → (outcome.result.resting ≡ None) × (outcome.state.orders ≡ middle))
+
+abbrev pub PriorityHolds : Config → State → Request → Outcome → Type 0
+PriorityHolds config state (Add instrument side price qty owner tif) outcome =
+    outcome.result.rejected ≡ false
+      → (middle : List Order)
+          × PlainTrades instrument side price state.orders qty outcome.fills middle outcome.result.remaining
+          × RestsExactly (is_rest tif) instrument side price owner outcome middle
+PriorityHolds config state (Cancel handle) outcome = ⊤
+PriorityHolds config state (Amend handle price qty) outcome =
+    (order : Order) → find_order handle state.orders ≡ Some order
+      → outcome.result.rejected ≡ false
+      → (eqb price order.price && leb qty order.qty ≡ false)
+      → (before : List Order) × (after : List Order) × (state.orders ≡ before ++ order ∷ after)
+          × (middle : List Order)
+          × PlainTrades order.instrument order.side price (before ++ after) qty outcome.fills middle outcome.result.remaining
+          × RestsExactly true order.instrument order.side price order.owner outcome middle
+          × ((0 < outcome.result.remaining) → outcome.result.resting ≡ Some handle)
+
+abbrev pub Priority : Type 0
+Priority = PriorityOfTrade × ForEveryStep PriorityHolds
+
+-- 2b. Rests as asked: the second half of PriorityHolds, by itself (a Rest remainder rests, exactly as asked; an Ioc
+-- remainder never rests). It is a projection of Priority, so it is the same theorem.
+abbrev pub RestsAsAsked : Type 0
+RestsAsAsked = ForEveryStep PriorityHolds
+
+-- 3. Finish: every fill but the last of a call leaves its order empty.
+abbrev pub Finish : Type 0
+Finish = ForEveryStep (λ config state request outcome. Finished outcome.fills)
+
+-- 4. Conservation: lots traded + remaining = lots asked; the lots in the book afterwards, plus the lots traded
+-- and the lots taken out, are the lots before plus the lots that rest.
+abbrev pub ConservationHolds : Config → State → Request → Outcome → Type 0
+ConservationHolds config state (Add instrument side price qty owner tif) outcome =
+    (outcome.result.filled + outcome.result.remaining ≡ qty)
+      × (traded outcome.fills ≡ outcome.result.filled)
+      × (total outcome.state.orders + outcome.result.filled ≡ total state.orders + rested_lots outcome.result)
+ConservationHolds config state (Cancel handle) outcome =
+    (order : Order) → find_order handle state.orders ≡ Some order
+      → total outcome.state.orders + order.qty ≡ total state.orders
+ConservationHolds config state (Amend handle price qty) outcome =
+    (order : Order) → find_order handle state.orders ≡ Some order
+      → outcome.result.rejected ≡ false
+      → (outcome.result.filled + outcome.result.remaining ≡ qty)
+          × (traded outcome.fills ≡ outcome.result.filled)
+          × (total outcome.state.orders + outcome.result.filled + order.qty ≡ total state.orders + rested_lots outcome.result)
+
+abbrev pub Conservation : Type 0
+Conservation = ForEveryStep ConservationHolds
+
+-- 5. Nothing missed: the book is never crossed.
+abbrev pub NeverCrossed : Type 0
+NeverCrossed = ForReachable (λ config state. Uncrossed state.orders)
+
+-- 6. Place kept. The handles that a request names (a cancel's or an amend's own) and the handles of its fills.
+abbrev pub named : Request → List ℕ
+named (Add instrument side price qty owner tif) = []
+named (Cancel handle) = [ handle ]
+named (Amend handle price qty) = [ handle ]
+
+unfoldable pub fill_handles : List Fill → List ℕ
+fill_handles [] = []
+fill_handles (fill ∷ later) = fill.handle ∷ fill_handles later
+
+-- The orders that were in the book before the step are in the book after it in the same relative order, except that
+-- an order a fill, cancel or amend names may have left, or have fewer lots (`Place`, Terms: a part-filled order
+-- keeps its place); and what is new (at most one order, the remainder that rests, or the amended order added
+-- again) is last, and its handle is in no other order of the book.
+abbrev pub PlaceHolds : Config → State → Request → Outcome → Type 0
+PlaceHolds config state request outcome =
+    (kept : List Order)
+      × Place (λ order. member order.handle (fill_handles outcome.fills ++ named request)) state.orders kept
+      × ((outcome.state.orders ≡ kept)
+          ⊎ ((newcomer : Order) × (outcome.state.orders ≡ kept ++ [ newcomer ]) × (member newcomer.handle (handles kept) ≡ false)))
+
+abbrev pub PlaceKept : Type 0
+PlaceKept = ForEveryStep PlaceHolds
+
+-- The edits that change one order, exactly. A live cancel: the book is the old book without that order, and
+-- nothing else. An amend to the same price and the same lots changes nothing. An amend to the same price and fewer
+-- lots keeps the order in its place with the new lots. Neither trades.
+abbrev pub EditsExactHolds : Config → State → Request → Outcome → Type 0
+EditsExactHolds config state (Add instrument side price qty owner tif) outcome = ⊤
+EditsExactHolds config state (Cancel handle) outcome =
+    (order : Order) → find_order handle state.orders ≡ Some order
+      → (before : List Order) × (after : List Order) × (state.orders ≡ before ++ order ∷ after)
+          × (outcome.state.orders ≡ before ++ after) × (outcome.fills ≡ [])
+EditsExactHolds config state (Amend handle price qty) outcome =
+    (order : Order) → find_order handle state.orders ≡ Some order → leb config.levels price ≡ false
+      → (((price ≡ order.price) → (qty ≡ order.qty) → (outcome.state.orders ≡ state.orders) × (outcome.fills ≡ []))
+          × ((price ≡ order.price) → (qty < order.qty)
+              → (before : List Order) × (after : List Order) × (state.orders ≡ before ++ order ∷ after)
+                  × (outcome.state.orders ≡ before ++ record order { qty = qty } ∷ after) × (outcome.fills ≡ [])))
+
+abbrev pub EditsExact : Type 0
+EditsExact = ForEveryStep EditsExactHolds
+
+-- 7. Truthful fills: each fill is about an order that was in the book before the step, and says its own handle,
+-- owner and price; the lots traded and the lots left add up to what it had; and afterwards the book holds that
+-- order with exactly the lots left, or no order of that handle if none are left.
+abbrev pub TruthfulHolds : Config → State → Request → Outcome → Type 0
+TruthfulHolds config state request outcome =
+    Each (λ fill.
+      (order : Order) × In order state.orders
+        × (fill.handle ≡ order.handle) × (fill.owner ≡ order.owner) × (fill.price ≡ order.price)
+        × (fill.qty + fill.leaves ≡ order.qty)
+        × (fill.leaves ≡ 0 → find_order fill.handle outcome.state.orders ≡ None)
+        × (0 < fill.leaves → find_order fill.handle outcome.state.orders ≡ Some (record order { qty = fill.leaves })))
+      outcome.fills
+
+abbrev pub Truthful : Type 0
+Truthful = ForEveryStep TruthfulHolds
+
+-- 8. Handles. Live handles are distinct and all issued.
+abbrev pub HandlesAreDistinct : Type 0
+HandlesAreDistinct = ForReachable (λ config state. Distinct state.orders × Each (λ order. member order.handle state.issued ≡ true) state.orders)
+
+-- A handle given to a new resting order was never issued before.
+abbrev pub NewHandleHolds : Config → State → Request → Outcome → Type 0
+NewHandleHolds config state (Add instrument side price qty owner tif) outcome =
+    (handle : ℕ) → outcome.result.resting ≡ Some handle → member handle state.issued ≡ false
+NewHandleHolds config state (Cancel handle) outcome = ⊤
+NewHandleHolds config state (Amend handle price qty) outcome = ⊤
+
+abbrev pub NewHandle : Type 0
+NewHandle = ForEveryStep NewHandleHolds
+
+-- A dead handle (issued, in no live order) is dead after any step: it never names an order again.
+abbrev pub DeadStaysDead : Type 0
+DeadStaysDead =
+    ForEveryStep (λ config state request outcome.
+      (handle : ℕ) → member handle state.issued ≡ true → find_order handle state.orders ≡ None
+        → find_order handle outcome.state.orders ≡ None)
+
+-- A handle once issued stays issued, for every step.
+abbrev pub IssuedGrowsHolds : Config → State → Request → Outcome → Type 0
+IssuedGrowsHolds config state request outcome =
+    (handle : ℕ) → member handle state.issued ≡ true → member handle outcome.state.issued ≡ true
+
+abbrev pub IssuedGrows : Type 0
+IssuedGrows = ForEveryStep IssuedGrowsHolds
+
+-- Dead stays dead for good: after any number of later legal steps (a run, as in `run`), a handle that was issued and
+-- named no live order still names none.
+abbrev pub DeadStaysDeadForever : Type 0
+DeadStaysDeadForever =
+    (config : Config) → (state : State) → (events : List Event) → Reachable config state → Legal config state events
+      → (handle : ℕ) → member handle state.issued ≡ true → find_order handle state.orders ≡ None
+      → find_order handle (run config state events).orders ≡ None
+
+-- 9. Refusals change nothing: a refused or stale request leaves the book as it was and makes no fill. A cancel or
+-- amend is stale exactly when no live order has the handle.
+abbrev pub StaleExactly : State → Request → Outcome → Type 0
+StaleExactly state (Add instrument side price qty owner tif) outcome = outcome.result.stale ≡ false
+StaleExactly state (Cancel handle) outcome =
+    (outcome.result.stale ≡ true → find_order handle state.orders ≡ None)
+      × (find_order handle state.orders ≡ None → outcome.result.stale ≡ true)
+StaleExactly state (Amend handle price qty) outcome =
+    (outcome.result.stale ≡ true → find_order handle state.orders ≡ None)
+      × (find_order handle state.orders ≡ None → outcome.result.stale ≡ true)
+
+abbrev pub RefusalHolds : Config → State → Request → Outcome → Type 0
+RefusalHolds config state request outcome =
+    (outcome.result.rejected ≡ true → (outcome.state ≡ state) × (outcome.fills ≡ []))
+      × (outcome.result.stale ≡ true → (outcome.state ≡ state) × (outcome.fills ≡ []))
+      × StaleExactly state request outcome
+
+abbrev pub Refusals : Type 0
+Refusals = ForEveryStep RefusalHolds
+
+-- An amend of a live order at a price inside the book is never refused, so it never loses its order for want of room.
+abbrev pub AmendKeepsOrderHolds : Config → State → Request → Outcome → Type 0
+AmendKeepsOrderHolds config state (Add instrument side price qty owner tif) outcome = ⊤
+AmendKeepsOrderHolds config state (Cancel handle) outcome = ⊤
+AmendKeepsOrderHolds config state (Amend handle price qty) outcome =
+    (order : Order) → find_order handle state.orders ≡ Some order
+      → leb config.levels price ≡ false → outcome.result.rejected ≡ false
+
+abbrev pub AmendNeverRefused : Type 0
+AmendNeverRefused = ForEveryStep AmendKeepsOrderHolds
+
+-- Every resting order is a real one: at least 1 lot and at most max_qty, at a price inside the book, on an
+-- instrument that exists. And every fill trades at least 1 lot.
+abbrev pub RestingOrder : Config → Order → Type 0
+RestingOrder config order =
+    (1 ≤ order.qty) × (order.qty ≤ config.max_qty) × (order.price < config.levels) × (order.instrument < config.instruments)
+
+abbrev pub OrdersAreSane : Type 0
+OrdersAreSane = ForReachable (λ config state. Each (RestingOrder config) state.orders)
+
+abbrev pub FillsAreReal : Type 0
+FillsAreReal = ForEveryStep (λ config state request outcome. Each (λ fill. 1 ≤ fill.qty) outcome.fills)
+
+-- 10. Room: no more than max_live orders are ever live.
+abbrev pub Room : Type 0
+Room = ForReachable (λ config state. length state.orders ≤ config.max_live)
+
+-- 11. No overflow, in the default configuration: the lots of any set of resting orders total less than 2^32, and
+-- any 16 of them total at most 65,535. (A set of orders is what a test keeps.)
+abbrev pub NoOverflow : Type 0
+NoOverflow =
+    (state : State) → Reachable default_config state → (keep : Order → Bool)
+      → (total (select keep state.orders) < 2 ^ 32)
+          × (length (select keep state.orders) ≤ 16 → total (select keep state.orders) ≤ 65535)
+
+-- 12. No interference: a request on one instrument leaves the orders of every other instrument as they were.
+abbrev pub of_instrument : ℕ → Order → Bool
+of_instrument instrument order = eqb order.instrument instrument
+
+abbrev pub NoInterferenceHolds : Config → State → Request → Outcome → Type 0
+NoInterferenceHolds config state (Add instrument side price qty owner tif) outcome =
+    (other : ℕ) → eqb other instrument ≡ false
+      → select (of_instrument other) outcome.state.orders ≡ select (of_instrument other) state.orders
+NoInterferenceHolds config state (Cancel handle) outcome =
+    (order : Order) → find_order handle state.orders ≡ Some order → (other : ℕ) → eqb other order.instrument ≡ false
+      → select (of_instrument other) outcome.state.orders ≡ select (of_instrument other) state.orders
+NoInterferenceHolds config state (Amend handle price qty) outcome =
+    (order : Order) → find_order handle state.orders ≡ Some order → (other : ℕ) → eqb other order.instrument ≡ false
+      → select (of_instrument other) outcome.state.orders ≡ select (of_instrument other) state.orders
+
+abbrev pub NoInterference : Type 0
+NoInterference = ForEveryStep NoInterferenceHolds
+
+-- 13. Early refusals: while fewer than `generations` handles have been issued, an add at a price inside the book is
+-- refused only if it is a Rest order, no order in the book can be traded with (`CanTrade`, plain fields), and
+-- max_live orders are live.
+abbrev pub EarlyRefusalHolds : Config → State → Request → Outcome → Type 0
+EarlyRefusalHolds config state (Add instrument side price qty owner tif) outcome =
+    price < config.levels → length state.issued < config.generations → outcome.result.rejected ≡ true
+      → (tif ≡ Rest) × Each (λ order. CanTrade instrument side price order → ⊥) state.orders × (length state.orders ≡ config.max_live)
+EarlyRefusalHolds config state (Cancel handle) outcome = ⊤
+EarlyRefusalHolds config state (Amend handle price qty) outcome = ⊤
+
+abbrev pub EarlyRefusal : Type 0
+EarlyRefusal = ForEveryStep EarlyRefusalHolds
+
+-- The fuel of `trade` (one unit per order) is always enough: any more gives the same trade.
+abbrev pub FuelEnough : Type 0
+FuelEnough =
+    (fuel : ℕ) → (instrument : ℕ) → (side : Side) → (limit : ℕ) → (orders : List Order) → (wanted : ℕ)
+      → length orders ≤ fuel
+      → trade fuel instrument side limit orders wanted ≡ trade (length orders) instrument side limit orders wanted
+
+-- A list of legal requests, run from the empty book, ends in a book that legal requests lead to.
+abbrev pub RunsAreLegal : Type 0
+RunsAreLegal =
+    (config : Config) → (events : List Event) → Legal config empty_state events → Reachable config (run config empty_state events)
+
+-- 14. When a request is refused, exactly. The claims below see the ticket the table offered.
+-- An add is rejected if and only if its price is outside the book (`levels ≤ price`), or it is a Rest order and the
+-- table offered no ticket. A live amend is rejected if and only if its price is outside the book. A cancel, and an
+-- amend of a handle that names no live order, are never rejected.
+abbrev pub RefusedExactlyHolds : Config → State → Request → Option ℕ → Outcome → Type 0
+RefusedExactlyHolds config state (Add instrument side price qty owner tif) ticket outcome =
+    (outcome.result.rejected ≡ true → (config.levels ≤ price) ⊎ ((tif ≡ Rest) × (ticket ≡ None)))
+      × (((config.levels ≤ price) ⊎ ((tif ≡ Rest) × (ticket ≡ None))) → outcome.result.rejected ≡ true)
+RefusedExactlyHolds config state (Cancel handle) ticket outcome = outcome.result.rejected ≡ false
+RefusedExactlyHolds config state (Amend handle price qty) ticket outcome =
+    (find_order handle state.orders ≡ None → outcome.result.rejected ≡ false)
+      × ((order : Order) → find_order handle state.orders ≡ Some order
+          → (outcome.result.rejected ≡ true → config.levels ≤ price) × (config.levels ≤ price → outcome.result.rejected ≡ true))
+
+abbrev pub RefusedExactly : Type 0
+RefusedExactly = ForEveryStepWithTicket RefusedExactlyHolds
+
+-- 15. The result a client is told, in every case where it does not depend on a trade, all five fields
+-- (resting, filled, remaining, rejected, stale), written out:
+--   an add that is refused:                      (None, 0, qty, true, false)
+--   a cancel or amend of a handle with no order:  (None, 0, 0, false, true)
+--   a live cancel:                               (None, 0, 0, false, false)
+--   a live amend at a price outside the book:     (Some handle, 0, qty, true, false)   (the order stays, as it was)
+--   a live amend that changes nothing, or only makes the order smaller where it stands: (Some handle, 0, qty, false, false)
+abbrev pub ResultsExactHolds : Config → State → Request → Option ℕ → Outcome → Type 0
+ResultsExactHolds config state (Add instrument side price qty owner tif) ticket outcome =
+    ((config.levels ≤ price) ⊎ ((tif ≡ Rest) × (ticket ≡ None)))
+      → outcome.result ≡ record { resting = None; filled = 0; remaining = qty; rejected = true; stale = false }
+ResultsExactHolds config state (Cancel handle) ticket outcome =
+    (find_order handle state.orders ≡ None
+        → outcome.result ≡ record { resting = None; filled = 0; remaining = 0; rejected = false; stale = true })
+      × ((order : Order) → find_order handle state.orders ≡ Some order
+          → outcome.result ≡ record { resting = None; filled = 0; remaining = 0; rejected = false; stale = false })
+ResultsExactHolds config state (Amend handle price qty) ticket outcome =
+    (find_order handle state.orders ≡ None
+        → outcome.result ≡ record { resting = None; filled = 0; remaining = 0; rejected = false; stale = true })
+      × ((order : Order) → find_order handle state.orders ≡ Some order → config.levels ≤ price
+          → outcome.result ≡ record { resting = Some handle; filled = 0; remaining = qty; rejected = true; stale = false })
+      × ((order : Order) → find_order handle state.orders ≡ Some order → price < config.levels → price ≡ order.price → qty ≤ order.qty
+          → outcome.result ≡ record { resting = Some handle; filled = 0; remaining = qty; rejected = false; stale = false })
+
+abbrev pub ResultsExact : Type 0
+ResultsExact = ForEveryStepWithTicket ResultsExactHolds
+
+-- 16. The handles ever issued change in one way only: an add that comes to rest as `handle` puts `handle` in front.
+-- Every other request, and an add that does not rest, leaves the list as it was.
+abbrev pub IssuedExactHolds : Config → State → Request → Option ℕ → Outcome → Type 0
+IssuedExactHolds config state (Add instrument side price qty owner tif) ticket outcome =
+    (outcome.result.resting ≡ None → outcome.state.issued ≡ state.issued)
+      × ((handle : ℕ) → outcome.result.resting ≡ Some handle → outcome.state.issued ≡ handle ∷ state.issued)
+IssuedExactHolds config state (Cancel handle) ticket outcome = outcome.state.issued ≡ state.issued
+IssuedExactHolds config state (Amend handle price qty) ticket outcome = outcome.state.issued ≡ state.issued
+
+abbrev pub IssuedExact : Type 0
+IssuedExact = ForEveryStepWithTicket IssuedExactHolds

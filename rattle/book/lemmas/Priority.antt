@@ -1,0 +1,90 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Lemmas.Cases use
+    StepIs, add_dropped, add_refused, add_rested, amend_dropped, amend_refused, amend_rested, amend_same, amend_shrink,
+    amend_stale, cancel_live, cancel_stale, step_is
+from Rattle.book.specs.Matching use remove, resize
+from Rattle.book.specs.Step use find_order, step
+from Rattle.book.specs.Terms use Each, Legit
+from Rattle.book.specs.Types use Config, Fill, Order, Outcome, Request, State
+from Rattle.book.specs.Claims use Priority, PriorityHolds, PriorityOfTrade, RestsAsAsked
+from Rattle.book.specs.Lemmas.Append use find_in
+from Rattle.book.specs.Lemmas.Invariant use reachable_invariant
+from Rattle.book.specs.Lemmas.Plain use in_exists_split, remove_found, trades_plain
+from Rattle.book.specs.Lemmas.Remove use distinct_remove
+from Rattle.book.specs.Lemmas.Trade use trade_trades
+from Rattle.book.specs.Matching use trade
+from Rattle.book.specs.Terms use Distinct, PlainTrades, Trades
+from Rattle.book.specs.Types use Side
+
+-- Theorem 2, priority, and rests as asked.
+
+pub priority_of_trade : PriorityOfTrade
+priority_of_trade instrument side limit orders distinct wanted =
+    trades_plain instrument side limit orders wanted _ _ _ (trade_trades (length orders) instrument side limit orders wanted omega) distinct
+
+pub priority_cases : (config : Config) (state : State) (request : Request) (ticket : Option ℕ) (outcome : Outcome)
+    → Distinct state.orders → StepIs config state request ticket outcome → PriorityHolds config state request outcome
+priority_cases config state _ ticket _ distinct (add_refused instrument side price qty owner tif ticket' why) = λ rejected. absurd grind_qf
+priority_cases config state _ ticket _ distinct
+    (add_rested instrument side price qty owner tif ticket' handle fills final left levels rests given positive trade) =
+    λ rejected.
+      (final, trades_plain instrument side price state.orders qty fills final left trade distinct,
+       ((λ is_rest pos. (handle, refl, refl)),
+        (λ ends. absurd grind_qf)))
+priority_cases config state _ ticket _ distinct
+    (add_dropped instrument side price qty owner tif ticket' fills final left levels asked ends trade) =
+    λ rejected.
+      (final, trades_plain instrument side price state.orders qty fills final left trade distinct,
+       ((λ is_rest pos. absurd grind_qf),
+        (λ stops. (refl, refl))))
+priority_cases config state _ ticket _ distinct (cancel_stale handle ticket' none) = tt
+priority_cases config state _ ticket _ distinct (cancel_live handle ticket' order found) = tt
+priority_cases config state _ ticket _ distinct (amend_stale handle price qty ticket' none) = λ order found. absurd grind_qf
+priority_cases config state _ ticket _ distinct (amend_refused handle price qty ticket' order found levels) =
+    λ other same rejected. absurd grind_qf
+priority_cases config state _ ticket _ distinct (amend_same handle price qty ticket' order found levels same) =
+    λ other again rejected readd. absurd grind_qf
+priority_cases config state _ ticket _ distinct (amend_shrink handle price qty ticket' order found levels shrink) =
+    λ other again rejected readd. absurd grind_qf
+priority_cases config state _ ticket _ distinct
+    (amend_rested handle price qty ticket' order fills final left found levels readd positive trade) =
+    λ other again rejected readds.
+      let same : order ≡ other = grind_qf in
+      let inside = find_in handle state.orders order found in
+      let split = in_exists_split order state.orders inside.0 in
+      let gone : remove handle state.orders ≡ split.0 ++ split.1 =
+        rw (← inside.1) (remove_found state.orders order split.0 split.1 split.2 distinct) in
+      let removed_distinct = distinct_remove handle state.orders distinct in
+      rw (← same)
+        (split.0, split.1, split.2, final,
+         rw (← gone) (trades_plain order.instrument order.side price (remove handle state.orders) qty fills final left trade removed_distinct),
+         ((λ rests pos. (handle, refl, refl)), (λ stops. absurd grind_qf)),
+         (λ pos. refl))
+priority_cases config state _ ticket _ distinct
+    (amend_dropped handle price qty ticket' order fills final left found levels readd ends trade) =
+    λ other again rejected readds.
+      let same : order ≡ other = grind_qf in
+      let inside = find_in handle state.orders order found in
+      let split = in_exists_split order state.orders inside.0 in
+      let gone : remove handle state.orders ≡ split.0 ++ split.1 =
+        rw (← inside.1) (remove_found state.orders order split.0 split.1 split.2 distinct) in
+      let removed_distinct = distinct_remove handle state.orders distinct in
+      rw (← same)
+        (split.0, split.1, split.2, final,
+         rw (← gone) (trades_plain order.instrument order.side price (remove handle state.orders) qty fills final left trade removed_distinct),
+         ((λ rests pos. absurd grind_qf), (λ stops. (refl, refl))),
+         (λ pos. absurd grind_qf))
+
+pub priority : Priority
+priority =
+    (priority_of_trade,
+     λ config state request ticket legit.
+       priority_cases config state request ticket (step config state request ticket)
+         (reachable_invariant config state legit.0).0 (step_is config state request ticket))
+
+pub rests_as_asked : RestsAsAsked
+rests_as_asked = priority.1

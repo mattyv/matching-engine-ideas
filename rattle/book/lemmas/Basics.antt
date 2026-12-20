@@ -1,0 +1,47 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Claims use
+    FuelEnough, HandlesAreDistinct, NeverCrossed, Room, RunsAreLegal
+from Rattle.book.specs.Lemmas.Append use each_of_in
+from Rattle.book.specs.Lemmas.Invariant use reachable_invariant
+from Rattle.book.specs.Lemmas.Remove use in_elem
+from Rattle.book.specs.Lemmas.Trade use trade_same
+from Rattle.book.specs.Rules use Event, Legal, Reachable, member, next, run, start
+from Rattle.book.specs.Step use step
+from Rattle.book.specs.Terms use Distinct, Each, handles
+from Rattle.book.specs.Types use Config, State, empty_state
+
+-- Theorem 5, nothing missed: the book is never crossed.
+pub never_crossed : NeverCrossed
+never_crossed config state reach = (reachable_invariant config state reach).2
+
+-- Theorem 10, room: no more than max_live orders are live.
+pub room : Room
+room config state reach = (reachable_invariant config state reach).3
+
+-- Theorem 8 (first part), handles: live handles are distinct and all issued.
+pub handles_are_distinct : HandlesAreDistinct
+handles_are_distinct config state reach =
+    let inv = reachable_invariant config state reach in
+    (inv.0, each_of_in (λ order. member order.handle state.issued ≡ true) state.orders
+              (λ order inside. inv.1 order.handle (in_elem order state.orders inside)))
+
+-- The fuel of `trade` always suffices.
+pub fuel_enough : FuelEnough
+fuel_enough fuel instrument side limit orders wanted fits =
+    trade_same fuel (length orders) instrument side limit orders wanted fits omega
+
+-- A run of legal requests from the empty book ends in a reachable book.
+pub run_reachable : (config : Config) (state : State) (events : List Event)
+    → Reachable config state → Legal config state events → Reachable config (run config state events)
+unfolding run Legal
+run_reachable config state [] reach legal = reach
+run_reachable config state (event ∷ events) reach legal =
+    run_reachable config (step config state event.request event.ticket).state events
+      (next state event.request event.ticket reach legal.0 legal.1) legal.2
+
+pub runs_are_legal : RunsAreLegal
+runs_are_legal config events legal = run_reachable config empty_state events start legal

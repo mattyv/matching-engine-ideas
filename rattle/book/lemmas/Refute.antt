@@ -1,0 +1,66 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.book.specs.Terms use CanTrade, CheaperFor, Each, FirstInLine, NoWorseFor, PlainTrades, fill_first, nothing_tradable, nothing_wanted_plain
+from Rattle.book.specs.Types use Buy, Fill, Order, Sell, Side
+
+-- Helpers for `Refuted`: facts about short lists, and one inversion of `PlainTrades`.
+
+pub snoc_last : (before other : List Order) (first second : Order) → before ++ [ first ] ≡ other ++ [ second ] → first ≡ second
+snoc_last [] [] first second same = grind_qf
+snoc_last [] (item ∷ later) first second same = absurd grind_qf
+snoc_last (item ∷ later) [] first second same = absurd grind_qf
+snoc_last (item ∷ later) (other ∷ rest) first second same =
+    snoc_last later rest first second grind_qf
+
+pub one_split : (only : Order) (before : List Order) (chosen : Order) (after : List Order)
+    → [ only ] ≡ before ++ chosen ∷ after → chosen ≡ only
+one_split only [] chosen after same = grind_qf
+one_split only (item ∷ later) chosen after same = absurd grind_qf
+
+-- A book of two orders split around a chosen one: the chosen one is the first, or the second.
+pub two_split : (first second : Order) (before : List Order) (chosen : Order) (after : List Order)
+    → [ first , second ] ≡ before ++ chosen ∷ after
+    → ((before ≡ []) × (chosen ≡ first) × (after ≡ [ second ])) ⊎ ((before ≡ [ first ]) × (chosen ≡ second) × (after ≡ []))
+two_split first second [] chosen after same = inl (refl, grind_qf, grind_qf)
+two_split first second (item ∷ []) chosen after same = inr (grind_qf, grind_qf, grind_qf)
+two_split first second (item ∷ (other ∷ later)) chosen after same = absurd grind_qf
+
+-- A book of three orders split around a chosen one: it is the first, the second or the third.
+pub three_split : (first second third : Order) (before : List Order) (chosen : Order) (after : List Order)
+    → [ first , second , third ] ≡ before ++ chosen ∷ after
+    → ((before ≡ []) × (chosen ≡ first) × (after ≡ [ second , third ]))
+      ⊎ (((before ≡ [ first ]) × (chosen ≡ second) × (after ≡ [ third ]))
+         ⊎ ((before ≡ [ first , second ]) × (chosen ≡ third) × (after ≡ [])))
+three_split first second third [] chosen after same = inl (refl, grind_qf, grind_qf)
+three_split first second third (item ∷ []) chosen after same = inr (inl (grind_qf, grind_qf, grind_qf))
+three_split first second third (item ∷ (other ∷ [])) chosen after same = inr (inr (grind_qf, grind_qf, grind_qf))
+three_split first second third (item ∷ (other ∷ (more ∷ later))) chosen after same = absurd grind_qf
+
+-- The first fill of a trade is against an order the book is split around, with its priority facts.
+pub plain_first_fill : (instrument : ℕ) (side : Side) (limit : ℕ) (book : List Order) (wanted : ℕ) (fill : Fill)
+    (fills : List Fill) (final : List Order) (left : ℕ)
+    → PlainTrades instrument side limit book wanted (fill ∷ fills) final left
+    → (before : List Order) × (chosen : Order) × (after : List Order) × (book ≡ before ++ chosen ∷ after)
+        × FirstInLine instrument side limit before chosen after × (fill.handle ≡ chosen.handle)
+plain_first_fill instrument side limit _ _ fill fills final left
+    (fill_first before chosen after wanted following more final' left' line positive shape rest) =
+    (before, chosen, after, refl, line, grind_qf)
+
+-- When the first in line is `chosen` and the only order before it is `earlier`, `earlier` is not one that could have
+-- been traded with, or `chosen` is strictly better priced than it.
+pub earlier_loses : (instrument : ℕ) (side : Side) (limit : ℕ) (before : List Order) (chosen : Order) (after : List Order)
+    (earlier chosen_is : Order)
+    → FirstInLine instrument side limit before chosen after → before ≡ [ earlier ] → chosen ≡ chosen_is
+    → CanTrade instrument side limit earlier → CheaperFor side chosen_is earlier
+earlier_loses instrument side limit before chosen after earlier chosen_is line before_eq chosen_eq can =
+    let line_here : FirstInLine instrument side limit [ earlier ] chosen after =
+        subst (λ list. FirstInLine instrument side limit list chosen after) before_eq line in
+    subst (λ item. CheaperFor side item earlier) chosen_eq (line_here.1.0 can)
+
+-- The first in line is on the other side of the incoming buy: it is a sell.
+pub chosen_sells : (instrument : ℕ) (limit : ℕ) (before : List Order) (chosen : Order) (after : List Order) (chosen_is : Order)
+    → FirstInLine instrument Buy limit before chosen after → chosen ≡ chosen_is → chosen_is.side ≡ Sell
+chosen_sells instrument limit before chosen after chosen_is line chosen_eq = subst (λ item. item.side ≡ Sell) chosen_eq line.0.1

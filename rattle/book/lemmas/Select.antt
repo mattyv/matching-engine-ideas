@@ -1,0 +1,104 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Lemmas.Remove use distinct_after_fill, in_elem, in_split, remove_absent, resize_absent
+from Rattle.book.specs.Matching use after_fill, eligible, remove, resize
+from Rattle.book.specs.Rules use member
+from Rattle.book.specs.Terms use BestIs, Distinct, Each, In, Trades, fill_best, handles, nothing_eligible, nothing_wanted, select
+from Rattle.book.specs.Types use Fill, Order, Side
+
+-- Facts about the orders a test keeps (`select`) when one order is taken out, resized, or added at the end.
+
+pub select_snoc : (keep : Order → Bool) (orders : List Order) (newcomer : Order)
+    → keep newcomer ≡ false → select keep (orders ++ [ newcomer ]) ≡ select keep orders
+unfolding select
+select_snoc keep [] newcomer unkept = rw unkept refl
+select_snoc keep (first ∷ later) newcomer unkept = grind_qf (select_snoc keep later newcomer unkept)
+
+pub keep_first : (keep : Order → Bool) (first order : Order) (later : List Order)
+    → member first.handle (handles later) ≡ false → In order (first ∷ later) → eqb first.handle order.handle ≡ true
+    → keep order ≡ false → keep first ≡ false
+unfolding In
+keep_first keep first order later absent (inl same) eq unkept = rw same unkept
+keep_first keep first order later absent (inr deeper) eq unkept =
+    let same_handle : first.handle ≡ order.handle = grind_qf in
+    let there : member order.handle (handles later) ≡ true = in_elem order later deeper in
+    let here : member order.handle (handles later) ≡ false = rw (← same_handle) absent in
+    absurd grind_qf
+
+pub later_of : (first order : Order) (later : List Order)
+    → In order (first ∷ later) → eqb first.handle order.handle ≡ false → In order later
+unfolding In
+later_of first order later (inl same) eq = absurd grind_qf
+later_of first order later (inr deeper) eq = deeper
+
+pub select_remove : (keep : Order → Bool) (order : Order) (orders : List Order)
+    → Distinct orders → In order orders → keep order ≡ false
+    → select keep (remove order.handle orders) ≡ select keep orders
+unfolding select remove Distinct In
+select_remove keep order [] distinct present unkept = refl
+select_remove keep order (first ∷ later) distinct present unkept =
+    by_match (eqb first.handle order.handle) refl (λ deeper. select_remove keep order later distinct.1 deeper unkept)
+  where
+    by_match : (flag : Bool) → eqb first.handle order.handle ≡ flag
+      → (In order later → select keep (remove order.handle later) ≡ select keep later)
+      → select keep (remove order.handle (first ∷ later)) ≡ select keep (first ∷ later)
+    by_match true eq ih =
+      let same_handle : first.handle ≡ order.handle = grind_qf in
+      let absent : member order.handle (handles later) ≡ false = rw (← same_handle) distinct.0 in
+      let gone : remove order.handle later ≡ later = remove_absent order.handle later absent in
+      let first_unkept : keep first ≡ false = keep_first keep first order later distinct.0 present eq unkept in
+      rw (eq, first_unkept, gone) refl
+    by_match false eq ih =
+      let deeper : In order later = later_of first order later present eq in
+      rw eq (rw (ih deeper) refl)
+
+pub select_resize : (keep : Order → Bool) (stable : (other : Order) (qty : ℕ) → keep (record other { qty = qty }) ≡ keep other)
+    (order : Order) (qty : ℕ) (orders : List Order)
+    → Distinct orders → In order orders → keep order ≡ false
+    → select keep (resize order.handle qty orders) ≡ select keep orders
+unfolding select resize Distinct In
+select_resize keep stable order qty [] distinct present unkept = refl
+select_resize keep stable order qty (first ∷ later) distinct present unkept =
+    by_match (eqb first.handle order.handle) refl (λ deeper. select_resize keep stable order qty later distinct.1 deeper unkept)
+  where
+    by_match : (flag : Bool) → eqb first.handle order.handle ≡ flag
+      → (In order later → select keep (resize order.handle qty later) ≡ select keep later)
+      → select keep (resize order.handle qty (first ∷ later)) ≡ select keep (first ∷ later)
+    by_match true eq ih =
+      let same_handle : first.handle ≡ order.handle = grind_qf in
+      let absent : member order.handle (handles later) ≡ false = rw (← same_handle) distinct.0 in
+      let gone : resize order.handle qty later ≡ later = resize_absent order.handle qty later absent in
+      let first_unkept : keep first ≡ false = keep_first keep first order later distinct.0 present eq unkept in
+      rw (eq, stable first qty, first_unkept, gone) refl
+    by_match false eq ih =
+      let deeper : In order later = later_of first order later present eq in
+      rw eq (rw (ih deeper) refl)
+
+pub select_after_fill : (keep : Order → Bool) (stable : (other : Order) (qty : ℕ) → keep (record other { qty = qty }) ≡ keep other)
+    (order : Order) (amount : ℕ) (orders : List Order)
+    → Distinct orders → In order orders → keep order ≡ false
+    → select keep (after_fill order amount orders) ≡ select keep orders
+select_after_fill keep stable order amount orders distinct present unkept =
+    by_full (eqb amount order.qty) refl
+  where
+    by_full : (flag : Bool) → eqb amount order.qty ≡ flag → select keep (after_fill order amount orders) ≡ select keep orders
+    by_full true eq = rw eq (select_remove keep order orders distinct present unkept)
+    by_full false eq = rw eq (select_resize keep stable order (order.qty - amount) orders distinct present unkept)
+
+-- A trade leaves alone the orders that a test keeps, if no order the trade could touch is kept.
+pub trades_select : (keep : Order → Bool) (stable : (other : Order) (qty : ℕ) → keep (record other { qty = qty }) ≡ keep other)
+    (instrument : ℕ) (side : Side) (limit : ℕ) (orders : List Order) (wanted : ℕ) (fills : List Fill) (final : List Order) (left : ℕ)
+    → ((other : Order) → eligible instrument side limit other ≡ true → keep other ≡ false)
+    → Trades instrument side limit orders wanted fills final left → Distinct orders
+    → select keep final ≡ select keep orders
+trades_select keep stable instrument side limit _ _ _ _ _ eligible_unkept (nothing_wanted orders) distinct = refl
+trades_select keep stable instrument side limit _ _ _ _ _ eligible_unkept (nothing_eligible orders wanted none) distinct = refl
+trades_select keep stable instrument side limit _ _ _ _ _ eligible_unkept
+    (fill_best orders wanted order more final left is positive rest) distinct =
+    let present : In order orders = rw is.2 (in_split is.0 is.1 order) in
+    (trades_select keep stable instrument side limit (after_fill order (min wanted order.qty) orders)
+        (wanted - min wanted order.qty) more final left eligible_unkept rest (distinct_after_fill order (min wanted order.qty) orders distinct))
+      ∙ select_after_fill keep stable order (min wanted order.qty) orders distinct present (eligible_unkept order is.3)

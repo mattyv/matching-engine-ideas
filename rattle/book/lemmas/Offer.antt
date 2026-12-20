@@ -1,0 +1,44 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Matching use best
+from Rattle.book.specs.Rules use Allowed, AllowedAdd, FreesNoTicket, is_some, member
+from Rattle.book.specs.Step use is_rest
+from Rattle.book.specs.Types use Add, Config, Ioc, Rest, Side, State, Tif
+
+-- What `Allowed` says for an add inside the book that is a Rest order, in the shape the proofs use.
+
+abbrev pub OfferSome : Config → State → ℕ → Side → ℕ → ℕ → ℕ → Type 0
+OfferSome config state instrument side price qty handle =
+    (member handle state.issued ≡ false)
+      × (is_rest Rest ≡ true → (length state.orders < config.max_live) ⊎ (is_some (best instrument side price state.orders) ≡ true))
+
+pub offer_some : (config : Config) (state : State) (instrument : ℕ) (side : Side) (price qty owner : ℕ) (tif : Tif) (handle : ℕ)
+    → Allowed config state (Add instrument side price qty owner tif) (Some handle)
+    → leb config.levels price ≡ false → is_rest tif ≡ true
+    → (member handle state.issued ≡ false)
+        × (is_rest tif ≡ true → (length state.orders < config.max_live) ⊎ (is_some (best instrument side price state.orders) ≡ true))
+offer_some config state instrument side price qty owner Rest handle allowed levels rests = by_levels (leb config.levels price) refl allowed
+  where
+    by_levels : (flag : Bool) → leb config.levels price ≡ flag → AllowedAdd flag Rest config state instrument side price qty (Some handle)
+      → (member handle state.issued ≡ false)
+          × (is_rest Rest ≡ true → (length state.orders < config.max_live) ⊎ (is_some (best instrument side price state.orders) ≡ true))
+    by_levels true eq known = absurd grind_qf
+    by_levels false eq known = (known.0, λ again. known.1)
+offer_some config state instrument side price qty owner Ioc handle allowed levels rests = absurd grind_qf
+
+pub offer_none : (config : Config) (state : State) (instrument : ℕ) (side : Side) (price qty owner : ℕ) (tif : Tif)
+    → Allowed config state (Add instrument side price qty owner tif) None
+    → leb config.levels price ≡ false → is_rest tif ≡ true
+    → (config.max_live ≤ length state.orders + length state.issued / config.generations)
+        × FreesNoTicket config state qty (best instrument side price state.orders)
+offer_none config state instrument side price qty owner Rest allowed levels rests = by_levels (leb config.levels price) refl allowed
+  where
+    by_levels : (flag : Bool) → leb config.levels price ≡ flag → AllowedAdd flag Rest config state instrument side price qty None
+      → (config.max_live ≤ length state.orders + length state.issued / config.generations)
+          × FreesNoTicket config state qty (best instrument side price state.orders)
+    by_levels true eq known = absurd grind_qf
+    by_levels false eq known = known
+offer_none config state instrument side price qty owner Ioc allowed levels rests = absurd grind_qf

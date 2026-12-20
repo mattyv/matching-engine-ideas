@@ -1,0 +1,117 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Claims use
+    IssuedExact, IssuedExactHolds, RefusedExactly, RefusedExactlyHolds, ResultsExact, ResultsExactHolds
+from Rattle.book.specs.Lemmas.Cases use
+    StepIs, add_dropped, add_refused, add_rested, amend_dropped, amend_refused, amend_rested, amend_same, amend_shrink,
+    amend_stale, cancel_live, cancel_stale, step_is
+from Rattle.book.specs.Step use find_order, is_none, is_rest, step
+from Rattle.book.specs.Types use Add, Amend, Cancel, Config, Ioc, Order, Outcome, Request, Rest, State, Tif
+
+-- The exact refusal, results and handle list of every step, by cases on what `step` did (see Cases).
+
+-- The two ways an add is refused, said on plain values.
+pub rest_without_ticket : (tif : Tif) (ticket : Option ℕ) → is_rest tif && is_none ticket ≡ true → (tif ≡ Rest) × (ticket ≡ None)
+rest_without_ticket Rest None known = (refl, refl)
+rest_without_ticket Rest (Some handle) known = absurd grind_qf
+rest_without_ticket Ioc ticket known = absurd grind_qf
+
+pub no_ticket_rest : (tif : Tif) (ticket : Option ℕ) → (tif ≡ Rest) × (ticket ≡ None) → is_rest tif && is_none ticket ≡ true
+no_ticket_rest Rest None both = refl
+no_ticket_rest Rest (Some handle) both = absurd grind_qf
+no_ticket_rest Ioc ticket both = absurd grind_qf
+
+pub refused_cases : (config : Config) (state : State) (request : Request) (ticket : Option ℕ) (outcome : Outcome)
+    → StepIs config state request ticket outcome → RefusedExactlyHolds config state request ticket outcome
+refused_cases config state _ ticket _ (add_refused instrument side price qty owner tif ticket' why) =
+    ((λ rejected.
+        elim why
+          [ inl outside ↦ inl grind_qf
+          | inr missing ↦ inr (rest_without_ticket tif ticket' missing.1) ]),
+     (λ reason. refl))
+refused_cases config state _ ticket _ (add_rested instrument side price qty owner tif ticket' handle fills final left levels rests given positive trade) =
+    ((λ rejected. absurd grind_qf),
+     (λ reason.
+        elim reason
+          [ inl outside ↦ absurd grind_qf
+          | inr missing ↦ absurd grind_qf ]))
+refused_cases config state _ ticket _ (add_dropped instrument side price qty owner tif ticket' fills final left levels asked ends trade) =
+    ((λ rejected. absurd grind_qf),
+     (λ reason.
+        elim reason
+          [ inl outside ↦ absurd grind_qf
+          | inr missing ↦ let wrong : is_rest tif && is_none ticket' ≡ true = no_ticket_rest tif ticket' missing in absurd grind_qf ]))
+refused_cases config state _ ticket _ (cancel_stale handle ticket' none) = refl
+refused_cases config state _ ticket _ (cancel_live handle ticket' order found) = refl
+refused_cases config state _ ticket _ (amend_stale handle price qty ticket' none) =
+    ((λ again. refl), (λ order found. absurd grind_qf))
+refused_cases config state _ ticket _ (amend_refused handle price qty ticket' order found levels) =
+    ((λ none. absurd grind_qf), (λ other again. ((λ rejected. grind_qf), (λ outside. refl))))
+refused_cases config state _ ticket _ (amend_same handle price qty ticket' order found levels same) =
+    ((λ none. absurd grind_qf), (λ other again. ((λ rejected. absurd grind_qf), (λ outside. absurd grind_qf))))
+refused_cases config state _ ticket _ (amend_shrink handle price qty ticket' order found levels shrink) =
+    ((λ none. absurd grind_qf), (λ other again. ((λ rejected. absurd grind_qf), (λ outside. absurd grind_qf))))
+refused_cases config state _ ticket _ (amend_rested handle price qty ticket' order fills final left found levels readd positive trade) =
+    ((λ none. absurd grind_qf), (λ other again. ((λ rejected. absurd grind_qf), (λ outside. absurd grind_qf))))
+refused_cases config state _ ticket _ (amend_dropped handle price qty ticket' order fills final left found levels readd ends trade) =
+    ((λ none. absurd grind_qf), (λ other again. ((λ rejected. absurd grind_qf), (λ outside. absurd grind_qf))))
+
+pub refused_exactly : RefusedExactly
+refused_exactly config state request ticket legit =
+    refused_cases config state request ticket (step config state request ticket) (step_is config state request ticket)
+
+pub results_cases : (config : Config) (state : State) (request : Request) (ticket : Option ℕ) (outcome : Outcome)
+    → StepIs config state request ticket outcome → ResultsExactHolds config state request ticket outcome
+results_cases config state _ ticket _ (add_refused instrument side price qty owner tif ticket' why) = λ reason. refl
+results_cases config state _ ticket _ (add_rested instrument side price qty owner tif ticket' handle fills final left levels rests given positive trade) =
+    λ reason.
+      elim reason
+        [ inl outside ↦ absurd grind_qf
+        | inr missing ↦ absurd grind_qf ]
+results_cases config state _ ticket _ (add_dropped instrument side price qty owner tif ticket' fills final left levels asked ends trade) =
+    λ reason.
+      elim reason
+        [ inl outside ↦ absurd grind_qf
+        | inr missing ↦ let wrong : is_rest tif && is_none ticket' ≡ true = no_ticket_rest tif ticket' missing in absurd grind_qf ]
+results_cases config state _ ticket _ (cancel_stale handle ticket' none) = ((λ again. refl), (λ order found. absurd grind_qf))
+results_cases config state _ ticket _ (cancel_live handle ticket' order found) = ((λ none. absurd grind_qf), (λ other again. refl))
+results_cases config state _ ticket _ (amend_stale handle price qty ticket' none) =
+    ((λ again. refl), (λ order found outside. absurd grind_qf), (λ order found inside same fewer. absurd grind_qf))
+results_cases config state _ ticket _ (amend_refused handle price qty ticket' order found levels) =
+    ((λ none. absurd grind_qf), (λ other again outside. refl), (λ other again inside same fewer. absurd grind_qf))
+results_cases config state _ ticket _ (amend_same handle price qty ticket' order found levels same) =
+    ((λ none. absurd grind_qf), (λ other again outside. absurd grind_qf), (λ other again inside same_price fewer. refl))
+results_cases config state _ ticket _ (amend_shrink handle price qty ticket' order found levels shrink) =
+    ((λ none. absurd grind_qf), (λ other again outside. absurd grind_qf), (λ other again inside same_price fewer. refl))
+results_cases config state _ ticket _ (amend_rested handle price qty ticket' order fills final left found levels readd positive trade) =
+    ((λ none. absurd grind_qf), (λ other again outside. absurd grind_qf), (λ other again inside same_price fewer. absurd grind_qf))
+results_cases config state _ ticket _ (amend_dropped handle price qty ticket' order fills final left found levels readd ends trade) =
+    ((λ none. absurd grind_qf), (λ other again outside. absurd grind_qf), (λ other again inside same_price fewer. absurd grind_qf))
+
+pub results_exact : ResultsExact
+results_exact config state request ticket legit =
+    results_cases config state request ticket (step config state request ticket) (step_is config state request ticket)
+
+pub issued_cases : (config : Config) (state : State) (request : Request) (ticket : Option ℕ) (outcome : Outcome)
+    → StepIs config state request ticket outcome → IssuedExactHolds config state request ticket outcome
+issued_cases config state _ ticket _ (add_refused instrument side price qty owner tif ticket' why) =
+    ((λ none. refl), (λ handle some. absurd grind_qf))
+issued_cases config state _ ticket _ (add_rested instrument side price qty owner tif ticket' handle fills final left levels rests given positive trade) =
+    ((λ none. absurd grind_qf), (λ other some. grind_qf))
+issued_cases config state _ ticket _ (add_dropped instrument side price qty owner tif ticket' fills final left levels asked ends trade) =
+    ((λ none. refl), (λ handle some. absurd grind_qf))
+issued_cases config state _ ticket _ (cancel_stale handle ticket' none) = refl
+issued_cases config state _ ticket _ (cancel_live handle ticket' order found) = refl
+issued_cases config state _ ticket _ (amend_stale handle price qty ticket' none) = refl
+issued_cases config state _ ticket _ (amend_refused handle price qty ticket' order found levels) = refl
+issued_cases config state _ ticket _ (amend_same handle price qty ticket' order found levels same) = refl
+issued_cases config state _ ticket _ (amend_shrink handle price qty ticket' order found levels shrink) = refl
+issued_cases config state _ ticket _ (amend_rested handle price qty ticket' order fills final left found levels readd positive trade) = refl
+issued_cases config state _ ticket _ (amend_dropped handle price qty ticket' order fills final left found levels readd ends trade) = refl
+
+pub issued_exact : IssuedExact
+issued_exact config state request ticket legit =
+    issued_cases config state request ticket (step config state request ticket) (step_is config state request ticket)

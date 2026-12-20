@@ -1,0 +1,130 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Lemmas.Cases use
+    StepIs, add_dropped, add_refused, add_rested, amend_dropped, amend_refused, amend_rested, amend_same, amend_shrink,
+    amend_stale, cancel_live, cancel_stale, step_is
+from Rattle.book.specs.Matching use remove, resize
+from Rattle.book.specs.Step use find_order, step
+from Rattle.book.specs.Terms use Each, Legit
+from Rattle.book.specs.Types use Config, Fill, Order, Outcome, Request, State
+from Rattle.book.specs.Claims use EditsExact, EditsExactHolds, PlaceHolds, PlaceKept, fill_handles, named
+from Rattle.book.specs.Lemmas.Append use find_in, member_found, member_remove_self
+from Rattle.book.specs.Lemmas.Dead use false_of_not_true
+from Rattle.book.specs.Lemmas.Facts use trades_handles
+from Rattle.book.specs.Lemmas.Invariant use reachable_invariant
+from Rattle.book.specs.Lemmas.Lists use each_imp
+from Rattle.book.specs.Lemmas.Place use place_of_plain, place_prefix, place_refl, place_remove_edit, place_shrink_edit, place_trans
+from Rattle.book.specs.Lemmas.Plain use in_exists_split, remove_found, resize_split, resized_found, trades_plain
+from Rattle.book.specs.Lemmas.Remove use distinct_remove, elem_remove
+from Rattle.book.specs.Lemmas.Offer use offer_none, offer_some
+from Rattle.book.specs.Rules use Allowed, member
+from Rattle.book.specs.Terms use Distinct, Each, Place, PlainTrades, handles, place_leaves, place_shrinks, place_stays
+from Rattle.book.specs.Types use Add, Amend, Cancel
+from std.Path use subst
+
+-- Place kept, and the edits that change one order.
+
+pub members_of_prefix : (fills : List Fill) (extra : List ℕ) → Each (λ fill. member fill.handle (fill_handles fills ++ extra) ≡ true) fills
+unfolding Each fill_handles member
+members_of_prefix [] extra = tt
+members_of_prefix (fill ∷ later) extra =
+    (grind_qf,
+     each_imp (λ other. member other.handle (fill_handles later ++ extra) ≡ true)
+       (λ other. member other.handle (fill.handle ∷ fill_handles later ++ extra) ≡ true) later
+       (λ other known. grind_qf) (members_of_prefix later extra))
+
+pub member_last : (number : ℕ) (before : List ℕ) → member number (before ++ [ number ]) ≡ true
+unfolding member
+member_last number [] = grind_qf
+member_last number (other ∷ later) = grind_qf (member_last number later)
+
+pub place_cases : (config : Config) (state : State) (request : Request) (ticket : Option ℕ) (outcome : Outcome)
+    → Allowed config state request ticket → ((number : ℕ) → member number (handles state.orders) ≡ true → member number state.issued ≡ true)
+    → Distinct state.orders → StepIs config state request ticket outcome → PlaceHolds config state request outcome
+unfolding fill_handles
+place_cases config state _ ticket _ allowed subset distinct (add_refused instrument side price qty owner tif ticket' why) =
+    (state.orders, place_refl _ state.orders, inl refl)
+place_cases config state _ ticket _ allowed subset distinct
+    (add_rested instrument side price qty owner tif ticket' handle fills final left levels rests given positive trade) =
+    let a2 = offer_some config state instrument side price qty owner tif handle
+      (subst (λ given_ticket. Allowed config state (Add instrument side price qty owner tif) given_ticket) given allowed) levels rests in
+    let inside : member handle (handles final) ≡ true → member handle (handles state.orders) ≡ true =
+      trades_handles instrument side price state.orders qty fills final left trade handle in
+    (final,
+     place_of_plain instrument side price state.orders qty fills final left (fill_handles fills ++ []) 
+       (trades_plain instrument side price state.orders qty fills final left trade distinct) (members_of_prefix fills []),
+     inr (record { handle = handle; owner = owner; instrument = instrument; side = side; price = price; qty = left }, refl,
+          false_of_not_true _ (λ found. absurd (grind_qf (inside found, subset handle, a2.0)))))
+place_cases config state _ ticket _ allowed subset distinct
+    (add_dropped instrument side price qty owner tif ticket' fills final left levels asked ends trade) =
+    (final,
+     place_of_plain instrument side price state.orders qty fills final left (fill_handles fills ++ [])
+       (trades_plain instrument side price state.orders qty fills final left trade distinct) (members_of_prefix fills []),
+     inl refl)
+place_cases config state _ ticket _ allowed subset distinct (cancel_stale handle ticket' none) =
+    (state.orders, place_refl _ state.orders, inl refl)
+place_cases config state _ ticket _ allowed subset distinct (cancel_live handle ticket' order found) =
+    let inside = find_in handle state.orders order found in
+    let split = in_exists_split order state.orders inside.0 in
+    let gone : remove handle state.orders ≡ split.0 ++ split.1 =
+      rw (← inside.1) (remove_found state.orders order split.0 split.1 split.2 distinct) in
+    let listed : member order.handle ([] ++ [ handle ]) ≡ true = rw inside.1 (member_last handle []) in
+    (remove handle state.orders,
+     rw gone (place_remove_edit _ state.orders split.0 split.1 order split.2 listed),
+     inl refl)
+place_cases config state _ ticket _ allowed subset distinct (amend_stale handle price qty ticket' none) =
+    (state.orders, place_refl _ state.orders, inl refl)
+place_cases config state _ ticket _ allowed subset distinct (amend_refused handle price qty ticket' order found levels) =
+    (state.orders, place_refl _ state.orders, inl refl)
+place_cases config state _ ticket _ allowed subset distinct (amend_same handle price qty ticket' order found levels same) =
+    (state.orders, place_refl _ state.orders, inl refl)
+place_cases config state _ ticket _ allowed subset distinct (amend_shrink handle price qty ticket' order found levels shrink) =
+    let inside = find_in handle state.orders order found in
+    let split = in_exists_split order state.orders inside.0 in
+    let small : qty < order.qty = grind_qf in
+    let listed : member order.handle ([] ++ [ handle ]) ≡ true = rw inside.1 (member_last handle []) in
+    (resize handle qty state.orders,
+     rw (resized_found state.orders order split.0 split.1 qty split.2 distinct inside.1)
+       (place_shrink_edit _ state.orders split.0 split.1 order qty split.2 listed small),
+     inl refl)
+place_cases config state _ ticket _ allowed subset distinct
+    (amend_rested handle price qty ticket' order fills final left found levels readd positive trade) =
+    let inside = find_in handle state.orders order found in
+    let split = in_exists_split order state.orders inside.0 in
+    let gone : remove handle state.orders ≡ split.0 ++ split.1 =
+      rw (← inside.1) (remove_found state.orders order split.0 split.1 split.2 distinct) in
+    let listed : member order.handle (fill_handles fills ++ [ handle ]) ≡ true = rw inside.1 (member_last handle (fill_handles fills)) in
+    let plain : PlainTrades order.instrument order.side price (split.0 ++ split.1) qty fills final left = rw (← gone) (trades_plain order.instrument order.side price (remove handle state.orders) qty fills final left trade
+      (distinct_remove handle state.orders distinct)) in
+    let inside_final : member handle (handles final) ≡ true → member handle (handles (remove handle state.orders)) ≡ true =
+      trades_handles order.instrument order.side price (remove handle state.orders) qty fills final left trade handle in
+    (final,
+     place_trans _ state.orders (split.0 ++ split.1) final
+       (place_remove_edit _ state.orders split.0 split.1 order split.2 listed)
+       (place_of_plain order.instrument order.side price (split.0 ++ split.1) qty fills final left (fill_handles fills ++ [ handle ])
+         plain (members_of_prefix fills [ handle ])),
+     inr (record { handle = handle; owner = order.owner; instrument = order.instrument; side = order.side; price = price; qty = left }, refl,
+          false_of_not_true _ (λ found_again. absurd (grind_qf (inside_final found_again, member_remove_self handle state.orders)))))
+place_cases config state _ ticket _ allowed subset distinct
+    (amend_dropped handle price qty ticket' order fills final left found levels readd ends trade) =
+    let inside = find_in handle state.orders order found in
+    let split = in_exists_split order state.orders inside.0 in
+    let gone : remove handle state.orders ≡ split.0 ++ split.1 =
+      rw (← inside.1) (remove_found state.orders order split.0 split.1 split.2 distinct) in
+    let listed : member order.handle (fill_handles fills ++ [ handle ]) ≡ true = rw inside.1 (member_last handle (fill_handles fills)) in
+    let plain : PlainTrades order.instrument order.side price (split.0 ++ split.1) qty fills final left = rw (← gone) (trades_plain order.instrument order.side price (remove handle state.orders) qty fills final left trade
+      (distinct_remove handle state.orders distinct)) in
+    (final,
+     place_trans _ state.orders (split.0 ++ split.1) final
+       (place_remove_edit _ state.orders split.0 split.1 order split.2 listed)
+       (place_of_plain order.instrument order.side price (split.0 ++ split.1) qty fills final left (fill_handles fills ++ [ handle ])
+         plain (members_of_prefix fills [ handle ])),
+     inl refl)
+
+pub place_kept : PlaceKept
+place_kept config state request ticket legit =
+    let inv = reachable_invariant config state legit.0 in
+    place_cases config state request ticket (step config state request ticket) legit.2 inv.1 inv.0 (step_is config state request ticket)

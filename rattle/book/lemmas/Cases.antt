@@ -1,0 +1,224 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Matching use remove, resize
+from Rattle.book.specs.Rules use Event
+from Rattle.book.specs.Lemmas.Trade use trade_trades
+from Rattle.book.specs.Matching use trade
+from Rattle.book.specs.Step use
+    after_trade, find_order, idle, is_none, is_rest, issue, place, refused, stale_outcome, step, ticket_handle, without_order
+from Rattle.book.specs.Terms use Trades
+from Rattle.book.specs.Types use
+    Add, Amend, Cancel, Config, Fill, Order, Outcome, Request, Rest, Result, Side, State, Tif, Traded
+
+-- The branches of `step`, each with the exact outcome it gives. A claim about every step is proved by cases on this,
+-- so `step` itself is unfolded only once (in `Cases`).
+
+pub data StepIs (config : Config) (state : State) : Request → Option ℕ → Outcome → Type 0 where
+  add_refused : (instrument : ℕ) → (side : Side) → (price qty owner : ℕ) → (tif : Tif) → (ticket : Option ℕ)
+    → ((leb config.levels price ≡ true) ⊎ ((leb config.levels price ≡ false) × (is_rest tif && is_none ticket ≡ true)))
+    → StepIs config state (Add instrument side price qty owner tif) ticket (refused state qty)
+  add_rested : (instrument : ℕ) → (side : Side) → (price qty owner : ℕ) → (tif : Tif) → (ticket : Option ℕ) → (handle : ℕ)
+    → (fills : List Fill) → (final : List Order) → (left : ℕ)
+    → leb config.levels price ≡ false → is_rest tif ≡ true → ticket ≡ Some handle → 0 < left
+    → Trades instrument side price state.orders qty fills final left
+    → StepIs config state (Add instrument side price qty owner tif) ticket
+        (record {
+          state = record {
+            orders = final ++ [ record { handle = handle; owner = owner; instrument = instrument; side = side; price = price; qty = left } ];
+            issued = handle ∷ state.issued };
+          fills = fills;
+          result = record { resting = Some handle; filled = qty - left; remaining = left; rejected = false; stale = false } })
+  add_dropped : (instrument : ℕ) → (side : Side) → (price qty owner : ℕ) → (tif : Tif) → (ticket : Option ℕ)
+    → (fills : List Fill) → (final : List Order) → (left : ℕ)
+    → leb config.levels price ≡ false → is_rest tif && is_none ticket ≡ false → (is_rest tif ≡ true → left ≡ 0)
+    → Trades instrument side price state.orders qty fills final left
+    → StepIs config state (Add instrument side price qty owner tif) ticket
+        (record {
+          state = record { orders = final; issued = state.issued };
+          fills = fills;
+          result = record { resting = None; filled = qty - left; remaining = left; rejected = false; stale = false } })
+  cancel_stale : (handle : ℕ) → (ticket : Option ℕ)
+    → find_order handle state.orders ≡ None
+    → StepIs config state (Cancel handle) ticket (stale_outcome state)
+  cancel_live : (handle : ℕ) → (ticket : Option ℕ) → (order : Order)
+    → find_order handle state.orders ≡ Some order
+    → StepIs config state (Cancel handle) ticket
+        (record { state = record { orders = remove handle state.orders; issued = state.issued }; fills = []; result = idle None 0 false false })
+  amend_stale : (handle price qty : ℕ) → (ticket : Option ℕ)
+    → find_order handle state.orders ≡ None
+    → StepIs config state (Amend handle price qty) ticket (stale_outcome state)
+  amend_refused : (handle price qty : ℕ) → (ticket : Option ℕ) → (order : Order)
+    → find_order handle state.orders ≡ Some order → leb config.levels price ≡ true
+    → StepIs config state (Amend handle price qty) ticket
+        (record { state = state; fills = []; result = idle (Some handle) qty true false })
+  amend_same : (handle price qty : ℕ) → (ticket : Option ℕ) → (order : Order)
+    → find_order handle state.orders ≡ Some order → leb config.levels price ≡ false
+    → eqb price order.price && eqb qty order.qty ≡ true
+    → StepIs config state (Amend handle price qty) ticket
+        (record { state = state; fills = []; result = idle (Some handle) qty false false })
+  amend_shrink : (handle price qty : ℕ) → (ticket : Option ℕ) → (order : Order)
+    → find_order handle state.orders ≡ Some order → leb config.levels price ≡ false
+    → eqb price order.price && ltb qty order.qty ≡ true
+    → StepIs config state (Amend handle price qty) ticket
+        (record { state = record { orders = resize handle qty state.orders; issued = state.issued };
+                  fills = []; result = idle (Some handle) qty false false })
+  amend_rested : (handle price qty : ℕ) → (ticket : Option ℕ) → (order : Order)
+    → (fills : List Fill) → (final : List Order) → (left : ℕ)
+    → find_order handle state.orders ≡ Some order → leb config.levels price ≡ false
+    → eqb price order.price && leb qty order.qty ≡ false → 0 < left
+    → Trades order.instrument order.side price (remove handle state.orders) qty fills final left
+    → StepIs config state (Amend handle price qty) ticket
+        (record {
+          state = record {
+            orders = final ++ [ record { handle = handle; owner = order.owner; instrument = order.instrument; side = order.side; price = price; qty = left } ];
+            issued = state.issued };
+          fills = fills;
+          result = record { resting = Some handle; filled = qty - left; remaining = left; rejected = false; stale = false } })
+  amend_dropped : (handle price qty : ℕ) → (ticket : Option ℕ) → (order : Order)
+    → (fills : List Fill) → (final : List Order) → (left : ℕ)
+    → find_order handle state.orders ≡ Some order → leb config.levels price ≡ false
+    → eqb price order.price && leb qty order.qty ≡ false → left ≡ 0
+    → Trades order.instrument order.side price (remove handle state.orders) qty fills final left
+    → StepIs config state (Amend handle price qty) ticket
+        (record {
+          state = record { orders = final; issued = state.issued };
+          fills = fills;
+          result = record { resting = None; filled = qty - left; remaining = left; rejected = false; stale = false } })
+
+-- What an order does after its trade, in each of the two cases.
+pub after_trade_rested : (state : State) (instrument : ℕ) (side : Side) (price qty owner : ℕ) (tif : Tif) (handle : ℕ) (traded : Traded)
+    → is_rest tif && ltb 0 traded.left ≡ true
+    → after_trade state instrument side price qty owner tif handle traded
+        ≡ record {
+            state = record {
+              orders = traded.orders ++
+                [ record { handle = handle; owner = owner; instrument = instrument; side = side; price = price; qty = traded.left } ];
+              issued = state.issued };
+            fills = traded.fills;
+            result = record { resting = Some handle; filled = qty - traded.left; remaining = traded.left; rejected = false; stale = false } }
+after_trade_rested state instrument side price qty owner tif handle traded rests = rw rests refl
+
+pub after_trade_dropped : (state : State) (instrument : ℕ) (side : Side) (price qty owner : ℕ) (tif : Tif) (handle : ℕ) (traded : Traded)
+    → is_rest tif && ltb 0 traded.left ≡ false
+    → after_trade state instrument side price qty owner tif handle traded
+        ≡ record {
+            state = record { orders = traded.orders; issued = state.issued };
+            fills = traded.fills;
+            result = record { resting = None; filled = qty - traded.left; remaining = traded.left; rejected = false; stale = false } }
+after_trade_dropped state instrument side price qty owner tif handle traded rests = rw rests refl
+
+-- An amend that takes the order out and adds it again.
+pub readd_is : (config : Config) (state : State) (handle price qty : ℕ) (ticket : Option ℕ) (order : Order)
+    → find_order handle state.orders ≡ Some order → leb config.levels price ≡ false
+    → eqb price order.price && eqb qty order.qty ≡ false → eqb price order.price && ltb qty order.qty ≡ false
+    → StepIs config state (Amend handle price qty) ticket (step config state (Amend handle price qty) ticket)
+unfolding step
+readd_is config state handle price qty ticket order eq lv same shrink =
+    rw (eq, lv, same, shrink)
+      (placed_cases (ltb 0 (trade (length (remove handle state.orders)) order.instrument order.side price (remove handle state.orders) qty).left) refl)
+  where
+    placed_cases : (flag : Bool)
+      → ltb 0 (trade (length (remove handle state.orders)) order.instrument order.side price (remove handle state.orders) qty).left ≡ flag
+      → StepIs config state (Amend handle price qty) ticket
+          (place (without_order handle state) order.instrument order.side price qty order.owner Rest handle)
+    placed_cases true positive =
+      rw (after_trade_rested (without_order handle state) order.instrument order.side price qty order.owner Rest handle
+            (trade (length (remove handle state.orders)) order.instrument order.side price (remove handle state.orders) qty) (rw positive refl))
+        (amend_rested handle price qty ticket order
+          (trade (length (remove handle state.orders)) order.instrument order.side price (remove handle state.orders) qty).fills
+          (trade (length (remove handle state.orders)) order.instrument order.side price (remove handle state.orders) qty).orders
+          (trade (length (remove handle state.orders)) order.instrument order.side price (remove handle state.orders) qty).left
+          eq lv grind_qf grind_qf
+          (trade_trades (length (remove handle state.orders)) order.instrument order.side price (remove handle state.orders) qty omega))
+    placed_cases false positive =
+      rw (after_trade_dropped (without_order handle state) order.instrument order.side price qty order.owner Rest handle
+            (trade (length (remove handle state.orders)) order.instrument order.side price (remove handle state.orders) qty) (rw positive refl))
+        (amend_dropped handle price qty ticket order
+          (trade (length (remove handle state.orders)) order.instrument order.side price (remove handle state.orders) qty).fills
+          (trade (length (remove handle state.orders)) order.instrument order.side price (remove handle state.orders) qty).orders
+          (trade (length (remove handle state.orders)) order.instrument order.side price (remove handle state.orders) qty).left
+          eq lv grind_qf grind_qf
+          (trade_trades (length (remove handle state.orders)) order.instrument order.side price (remove handle state.orders) qty omega))
+
+pub ticket_some : (ticket : Option ℕ) (tif : Tif) → is_rest tif ≡ true → is_rest tif && is_none ticket ≡ false
+    → ticket ≡ Some (ticket_handle ticket)
+ticket_some None tif rests some = absurd grind_qf
+ticket_some (Some handle) tif rests some = refl
+
+pub step_is : (config : Config) (state : State) (request : Request) (ticket : Option ℕ)
+    → StepIs config state request ticket (step config state request ticket)
+unfolding step
+step_is config state (Cancel handle) ticket = cancel_cases (find_order handle state.orders) refl
+  where
+    cancel_cases : (found : Option Order) → find_order handle state.orders ≡ found
+      → StepIs config state (Cancel handle) ticket (step config state (Cancel handle) ticket)
+    cancel_cases None eq = rw eq (cancel_stale handle ticket eq)
+    cancel_cases (Some order) eq = rw eq (cancel_live handle ticket order eq)
+step_is config state (Amend handle price qty) ticket = amend_cases (find_order handle state.orders) refl
+  where
+    amend_cases : (found : Option Order) → find_order handle state.orders ≡ found
+      → StepIs config state (Amend handle price qty) ticket (step config state (Amend handle price qty) ticket)
+    amend_cases None eq = rw eq (amend_stale handle price qty ticket eq)
+    amend_cases (Some order) eq = levels_cases order eq (leb config.levels price) refl
+      where
+        levels_cases : (order : Order) → find_order handle state.orders ≡ Some order → (flag : Bool) → leb config.levels price ≡ flag
+          → StepIs config state (Amend handle price qty) ticket (step config state (Amend handle price qty) ticket)
+        levels_cases order eq true lv = rw (eq, lv) (amend_refused handle price qty ticket order eq lv)
+        levels_cases order eq false lv = same_cases order eq lv (eqb price order.price && eqb qty order.qty) refl
+          where
+            same_cases : (order : Order) → find_order handle state.orders ≡ Some order → leb config.levels price ≡ false
+              → (flag : Bool) → eqb price order.price && eqb qty order.qty ≡ flag
+              → StepIs config state (Amend handle price qty) ticket (step config state (Amend handle price qty) ticket)
+            same_cases order eq lv true same = rw (eq, lv, same) (amend_same handle price qty ticket order eq lv same)
+            same_cases order eq lv false same = shrink_cases order eq lv same (eqb price order.price && ltb qty order.qty) refl
+              where
+                shrink_cases : (order : Order) → find_order handle state.orders ≡ Some order → leb config.levels price ≡ false
+                  → eqb price order.price && eqb qty order.qty ≡ false
+                  → (flag : Bool) → eqb price order.price && ltb qty order.qty ≡ flag
+                  → StepIs config state (Amend handle price qty) ticket (step config state (Amend handle price qty) ticket)
+                shrink_cases order eq lv same true shrink =
+                  rw (eq, lv, same, shrink) (amend_shrink handle price qty ticket order eq lv shrink)
+                shrink_cases order eq lv same false shrink = readd_is config state handle price qty ticket order eq lv same shrink
+step_is config state (Add instrument side price qty owner tif) ticket =
+    price_cases (leb config.levels price) refl
+  where
+    price_cases : (flag : Bool) → leb config.levels price ≡ flag
+      → StepIs config state (Add instrument side price qty owner tif) ticket
+          (step config state (Add instrument side price qty owner tif) ticket)
+    price_cases true lv =
+      rw lv (add_refused instrument side price qty owner tif ticket (inl lv))
+    price_cases false lv = ticket_cases lv (is_rest tif && is_none ticket) refl
+      where
+        ticket_cases : leb config.levels price ≡ false → (flag : Bool) → is_rest tif && is_none ticket ≡ flag
+          → StepIs config state (Add instrument side price qty owner tif) ticket
+              (step config state (Add instrument side price qty owner tif) ticket)
+        ticket_cases lv true none = rw (lv, none) (add_refused instrument side price qty owner tif ticket (inr (lv, none)))
+        ticket_cases lv false some =
+          rw (lv, some)
+            (placed_cases lv some (is_rest tif && ltb 0 (trade (length state.orders) instrument side price state.orders qty).left) refl)
+          where
+            placed_cases : leb config.levels price ≡ false → is_rest tif && is_none ticket ≡ false → (flag : Bool)
+              → is_rest tif && ltb 0 (trade (length state.orders) instrument side price state.orders qty).left ≡ flag
+              → StepIs config state (Add instrument side price qty owner tif) ticket
+                  (issue (place state instrument side price qty owner tif (ticket_handle ticket)))
+            placed_cases lv some true positive =
+              rw (after_trade_rested state instrument side price qty owner tif (ticket_handle ticket)
+                    (trade (length state.orders) instrument side price state.orders qty) positive)
+                (add_rested instrument side price qty owner tif ticket (ticket_handle ticket)
+                  (trade (length state.orders) instrument side price state.orders qty).fills
+                  (trade (length state.orders) instrument side price state.orders qty).orders
+                  (trade (length state.orders) instrument side price state.orders qty).left
+                  lv grind_qf (ticket_some ticket tif grind_qf some) grind_qf
+                  (trade_trades (length state.orders) instrument side price state.orders qty omega))
+            placed_cases lv some false positive =
+              rw (after_trade_dropped state instrument side price qty owner tif (ticket_handle ticket)
+                    (trade (length state.orders) instrument side price state.orders qty) positive)
+                (add_dropped instrument side price qty owner tif ticket
+                  (trade (length state.orders) instrument side price state.orders qty).fills
+                  (trade (length state.orders) instrument side price state.orders qty).orders
+                  (trade (length state.orders) instrument side price state.orders qty).left
+                  lv some grind_qf
+                  (trade_trades (length state.orders) instrument side price state.orders qty omega))

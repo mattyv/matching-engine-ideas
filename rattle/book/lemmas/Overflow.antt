@@ -1,0 +1,47 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Claims use NoOverflow
+from Rattle.book.specs.Lemmas.Invariant use reachable_invariant
+from Rattle.book.specs.Terms use Each, select, total
+from Rattle.book.specs.Types use Order, default_config
+
+-- No overflow, in the default configuration. Every order holds at most 4095 lots and at most 2^20 are live, so any
+-- set of them totals at most 4095 * 2^20 = 4,293,918,720, which is under 2^32; and any 16 total at most 65,520.
+
+pub total_bound : (orders : List Order) → Each (λ order. order.qty ≤ 4095) orders → total orders ≤ 4095 * length orders
+unfolding total Each
+total_bound [] all = omega
+total_bound (first ∷ later) all = omega (total_bound later all.1, all.0)
+
+pub each_select : (check : Order → Type 0) (keep : Order → Bool) (orders : List Order)
+    → Each check orders → Each check (select keep orders)
+unfolding Each select
+each_select check keep [] all = tt
+each_select check keep (first ∷ later) all =
+    by_keep (keep first) refl (each_select check keep later all.1)
+  where
+    by_keep : (flag : Bool) → keep first ≡ flag → Each check (select keep later)
+      → Each check (select keep (first ∷ later))
+    by_keep true eq ih = rw eq (all.0, ih)
+    by_keep false eq ih = rw eq ih
+
+pub length_select : (keep : Order → Bool) (orders : List Order) → length (select keep orders) ≤ length orders
+unfolding select
+length_select keep [] = omega
+length_select keep (first ∷ later) = by_keep (keep first) refl (length_select keep later)
+  where
+    by_keep : (flag : Bool) → keep first ≡ flag → length (select keep later) ≤ length later
+      → length (select keep (first ∷ later)) ≤ length (first ∷ later)
+    by_keep true eq ih = rw eq omega
+    by_keep false eq ih = rw eq omega
+
+pub no_overflow : NoOverflow
+no_overflow state reach keep =
+    let inv = reachable_invariant default_config state reach in
+    let bounded = each_select (λ order. order.qty ≤ 4095) keep state.orders inv.4 in
+    let sum = total_bound (select keep state.orders) bounded in
+    let shorter = length_select keep state.orders in
+    (omega (inv.3, sum, shorter), λ few. omega (sum, few))

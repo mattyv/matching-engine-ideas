@@ -1,0 +1,78 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Terms use
+    Each, Place, PlainTrades, fill_first, nothing_tradable, nothing_wanted_plain, place_end, place_leaves, place_shrinks, place_stays
+from Rattle.book.specs.Rules use member
+from Rattle.book.specs.Types use Fill, Order, Side
+
+-- Place kept: the lemmas about `Place` (Terms).
+
+pub place_refl : (changeable : Order → Bool) (book : List Order) → Place changeable book book
+place_refl changeable [] = place_end
+place_refl changeable (first ∷ later) = place_stays first later later (place_refl changeable later)
+
+pub place_prefix : (changeable : Order → Bool) (before older newer : List Order)
+    → Place changeable older newer → Place changeable (before ++ older) (before ++ newer)
+place_prefix changeable [] older newer step = step
+place_prefix changeable (first ∷ before) older newer step =
+    place_stays first (before ++ older) (before ++ newer) (place_prefix changeable before older newer step)
+
+pub place_trans : (changeable : Order → Bool) (first middle last : List Order)
+    → Place changeable first middle → Place changeable middle last → Place changeable first last
+place_trans changeable _ _ last place_end second = second
+place_trans changeable _ _ last (place_leaves order older newer ok rest) second =
+    place_leaves order older last ok (place_trans changeable older newer last rest second)
+place_trans changeable _ _ _ (place_stays order older newer rest) (place_leaves _ _ last ok2 rest2) =
+    place_leaves order older last ok2 (place_trans changeable older newer last rest rest2)
+place_trans changeable _ _ _ (place_stays order older newer rest) (place_stays _ _ last rest2) =
+    place_stays order older last (place_trans changeable older newer last rest rest2)
+place_trans changeable _ _ _ (place_stays order older newer rest) (place_shrinks _ qty _ last ok2 less2 rest2) =
+    place_shrinks order qty older last ok2 less2 (place_trans changeable older newer last rest rest2)
+place_trans changeable _ _ _ (place_shrinks order qty older newer ok less rest) (place_leaves _ _ last ok2 rest2) =
+    place_leaves order older last ok (place_trans changeable older newer last rest rest2)
+place_trans changeable _ _ _ (place_shrinks order qty older newer ok less rest) (place_stays _ _ last rest2) =
+    place_shrinks order qty older last ok less (place_trans changeable older newer last rest rest2)
+place_trans changeable _ _ _ (place_shrinks order qty older newer ok less rest) (place_shrinks _ smaller _ last ok2 less2 rest2) =
+    place_shrinks order smaller older last ok (omega) (place_trans changeable older newer last rest rest2)
+
+pub place_of_shape : (changeable : Order → Bool) (before : List Order) (chosen : Order) (after next : List Order) (wanted : ℕ)
+    → changeable chosen ≡ true → 0 < wanted
+    → (((min wanted chosen.qty ≡ chosen.qty) × (next ≡ before ++ after))
+        ⊎ ((min wanted chosen.qty < chosen.qty)
+            × (next ≡ before ++ record chosen { qty = chosen.qty - min wanted chosen.qty } ∷ after)))
+    → Place changeable (before ++ chosen ∷ after) next
+place_of_shape changeable before chosen after next wanted ok positive (inl emptied) =
+    rw emptied.1 (place_prefix changeable before (chosen ∷ after) after
+      (place_leaves chosen after after ok (place_refl changeable after)))
+place_of_shape changeable before chosen after next wanted ok positive (inr partial) =
+    rw partial.1 (place_prefix changeable before (chosen ∷ after) (record chosen { qty = chosen.qty - min wanted chosen.qty } ∷ after)
+      (place_shrinks chosen (chosen.qty - min wanted chosen.qty) after after ok omega (place_refl changeable after)))
+
+pub place_of_plain : (instrument : ℕ) (side : Side) (limit : ℕ) (book : List Order) (wanted : ℕ)
+    (fills : List Fill) (final : List Order) (left : ℕ) (handles_named : List ℕ)
+    → PlainTrades instrument side limit book wanted fills final left
+    → Each (λ fill. member fill.handle handles_named ≡ true) fills
+    → Place (λ order. member order.handle handles_named) book final
+unfolding Each
+place_of_plain instrument side limit _ _ _ _ _ handles_named (nothing_wanted_plain book) named = place_refl _ book
+place_of_plain instrument side limit _ _ _ _ _ handles_named (nothing_tradable book wanted none) named = place_refl _ book
+place_of_plain instrument side limit _ _ _ _ _ handles_named
+    (fill_first before chosen after wanted next fills final left line positive shape rest) named =
+    place_trans _ _ next final
+      (place_of_shape (λ order. member order.handle handles_named) before chosen after next wanted named.0 positive shape)
+      (place_of_plain instrument side limit next (wanted - min wanted chosen.qty) fills final left handles_named rest named.1)
+
+pub place_remove_edit : (changeable : Order → Bool) (orders : List Order) (before after : List Order) (order : Order)
+    → orders ≡ before ++ order ∷ after → changeable order ≡ true → Place changeable orders (before ++ after)
+place_remove_edit changeable orders before after order eq ok =
+    rw eq (place_prefix changeable before (order ∷ after) after (place_leaves order after after ok (place_refl changeable after)))
+
+pub place_shrink_edit : (changeable : Order → Bool) (orders : List Order) (before after : List Order) (order : Order) (qty : ℕ)
+    → orders ≡ before ++ order ∷ after → changeable order ≡ true → qty < order.qty
+    → Place changeable orders (before ++ record order { qty = qty } ∷ after)
+place_shrink_edit changeable orders before after order qty eq ok small =
+    rw eq (place_prefix changeable before (order ∷ after) (record order { qty = qty } ∷ after)
+      (place_shrinks order qty after after ok small (place_refl changeable after)))

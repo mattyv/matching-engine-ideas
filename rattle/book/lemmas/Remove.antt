@@ -1,0 +1,258 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Matching use after_fill, remove, resize
+from Rattle.book.specs.Rules use member
+from Rattle.book.specs.Terms use Distinct, Each, In, Uncrossed, crossed, handles, total
+from Rattle.book.specs.Types use Order
+
+-- Facts about taking an order out of a list and about changing its size.
+
+pub length_remove_le : (handle : ℕ) (orders : List Order) → length (remove handle orders) ≤ length orders
+unfolding remove
+length_remove_le handle [] = omega
+length_remove_le handle (order ∷ later) = grind_qf (length_remove_le handle later)
+
+pub length_remove_lt : (handle : ℕ) (orders : List Order)
+    → member handle (handles orders) ≡ true → length (remove handle orders) < length orders
+unfolding remove member handles
+length_remove_lt handle [] present = absurd grind_qf
+length_remove_lt handle (order ∷ later) present =
+    grind_qf (length_remove_le handle later, length_remove_lt handle later)
+
+pub length_resize : (handle qty : ℕ) (orders : List Order) → length (resize handle qty orders) ≡ length orders
+unfolding resize
+length_resize handle qty [] = refl
+length_resize handle qty (order ∷ later) = grind_qf (length_resize handle qty later)
+
+pub elem_in_split : (before after : List Order) (order : Order)
+    → member order.handle (handles (before ++ order ∷ after)) ≡ true
+unfolding member handles
+elem_in_split [] after order = grind_qf
+elem_in_split (first ∷ before) after order = grind_qf (elem_in_split before after order)
+
+pub in_elem : (order : Order) (orders : List Order) → In order orders → member order.handle (handles orders) ≡ true
+unfolding member handles In
+in_elem order [] present = absurd present
+in_elem order (first ∷ later) (inl same) =
+    let same_handle : first.handle ≡ order.handle = ap (λ chosen. chosen.handle) same in
+    grind_qf
+in_elem order (first ∷ later) (inr deeper) = grind_qf (in_elem order later deeper)
+
+pub elem_remove : (number handle : ℕ) (orders : List Order)
+    → member number (handles (remove handle orders)) ≡ true → member number (handles orders) ≡ true
+unfolding remove member handles
+elem_remove number handle [] present = present
+elem_remove number handle (first ∷ later) present = grind_qf (elem_remove number handle later)
+
+pub handles_resize : (handle qty : ℕ) (orders : List Order) → handles (resize handle qty orders) ≡ handles orders
+unfolding resize handles
+handles_resize handle qty [] = refl
+handles_resize handle qty (first ∷ later) = grind_qf (handles_resize handle qty later)
+
+pub remove_absent : (handle : ℕ) (orders : List Order) → member handle (handles orders) ≡ false → remove handle orders ≡ orders
+unfolding remove member handles
+remove_absent handle [] absent = refl
+remove_absent handle (first ∷ later) absent = grind_qf (remove_absent handle later)
+
+pub resize_absent : (handle qty : ℕ) (orders : List Order) → member handle (handles orders) ≡ false → resize handle qty orders ≡ orders
+unfolding resize member handles
+resize_absent handle qty [] absent = refl
+resize_absent handle qty (first ∷ later) absent = grind_qf (resize_absent handle qty later)
+
+pub distinct_remove : (handle : ℕ) (orders : List Order) → Distinct orders → Distinct (remove handle orders)
+unfolding remove Distinct
+distinct_remove handle [] distinct = tt
+distinct_remove handle (first ∷ later) distinct =
+    by_match (eqb first.handle handle) refl (distinct_remove handle later distinct.1)
+  where
+    by_match : (flag : Bool) → eqb first.handle handle ≡ flag → Distinct (remove handle later)
+      → Distinct (remove handle (first ∷ later))
+    by_match true eq ih = rw eq ih
+    by_match false eq ih =
+      rw eq (let absent : member first.handle (handles (remove handle later)) ≡ false =
+               grind_qf (elem_remove first.handle handle later, distinct.0) in
+             (absent, ih))
+
+pub distinct_resize : (handle qty : ℕ) (orders : List Order) → Distinct orders → Distinct (resize handle qty orders)
+unfolding resize Distinct
+distinct_resize handle qty [] distinct = tt
+distinct_resize handle qty (first ∷ later) distinct =
+    by_match (eqb first.handle handle) refl (distinct_resize handle qty later distinct.1)
+  where
+    by_match : (flag : Bool) → eqb first.handle handle ≡ flag → Distinct (resize handle qty later)
+      → Distinct (resize handle qty (first ∷ later))
+    by_match true eq ih =
+      rw eq (let same : handles (resize handle qty later) ≡ handles later = handles_resize handle qty later in
+             (rw same distinct.0, ih))
+    by_match false eq ih =
+      rw eq (let same : handles (resize handle qty later) ≡ handles later = handles_resize handle qty later in
+             (rw same distinct.0, ih))
+
+pub total_remove : (order : Order) (orders : List Order) → Distinct orders → In order orders
+    → total (remove order.handle orders) + order.qty ≡ total orders
+unfolding remove Distinct In total
+total_remove order [] distinct present = absurd present
+total_remove order (first ∷ later) distinct (inl same) =
+    let same_handle : first.handle ≡ order.handle = ap (λ chosen. chosen.handle) same in
+    let gone : remove order.handle later ≡ later = remove_absent order.handle later (rw (← same_handle) distinct.0) in
+    let same_qty : first.qty ≡ order.qty = ap (λ chosen. chosen.qty) same in
+    rw (same_handle, gone) grind_qf
+total_remove order (first ∷ later) distinct (inr deeper) =
+    let inside : member order.handle (handles later) ≡ true = in_elem order later deeper in
+    let apart : eqb first.handle order.handle ≡ false = grind_qf (distinct.0, inside) in
+    rw apart (grind_qf (total_remove order later distinct.1 deeper))
+
+pub total_resize : (order : Order) (qty : ℕ) (orders : List Order) → Distinct orders → In order orders → qty ≤ order.qty
+    → total (resize order.handle qty orders) + (order.qty - qty) ≡ total orders
+unfolding resize Distinct In total
+total_resize order qty [] distinct present fits = absurd present
+total_resize order qty (first ∷ later) distinct (inl same) fits =
+    let same_handle : first.handle ≡ order.handle = ap (λ chosen. chosen.handle) same in
+    let kept : resize order.handle qty later ≡ later = resize_absent order.handle qty later (rw (← same_handle) distinct.0) in
+    let same_qty : first.qty ≡ order.qty = ap (λ chosen. chosen.qty) same in
+    rw (same_handle, kept) grind_qf
+total_resize order qty (first ∷ later) distinct (inr deeper) fits =
+    let inside : member order.handle (handles later) ≡ true = in_elem order later deeper in
+    let apart : eqb first.handle order.handle ≡ false = grind_qf (distinct.0, inside) in
+    rw apart (grind_qf (total_resize order qty later distinct.1 deeper fits))
+
+pub each_remove : (check : Order → Type 0) (handle : ℕ) (orders : List Order)
+    → Each check orders → Each check (remove handle orders)
+unfolding remove
+each_remove check handle [] all = tt
+each_remove check handle (first ∷ later) (here, rest) =
+    by_match (eqb first.handle handle) refl (each_remove check handle later rest)
+  where
+    by_match : (flag : Bool) → eqb first.handle handle ≡ flag → Each check (remove handle later)
+      → Each check (remove handle (first ∷ later))
+    by_match true eq ih = rw eq ih
+    by_match false eq ih = rw eq (here, ih)
+
+pub each_resize : (check : Order → Type 0) (handle qty : ℕ) (orders : List Order)
+    → ((order : Order) → check order → check (record order { qty = qty }))
+    → Each check orders → Each check (resize handle qty orders)
+unfolding resize
+each_resize check handle qty [] stable all = tt
+each_resize check handle qty (first ∷ later) stable (here, rest) =
+    by_match (eqb first.handle handle) refl (each_resize check handle qty later stable rest)
+  where
+    by_match : (flag : Bool) → eqb first.handle handle ≡ flag → Each check (resize handle qty later)
+      → Each check (resize handle qty (first ∷ later))
+    by_match true eq ih = rw eq (stable first here, ih)
+    by_match false eq ih = rw eq (here, ih)
+
+pub uncrossed_remove : (handle : ℕ) (orders : List Order) → Uncrossed orders → Uncrossed (remove handle orders)
+unfolding remove Uncrossed
+uncrossed_remove handle [] fine = tt
+uncrossed_remove handle (first ∷ later) fine =
+    by_match (eqb first.handle handle) refl (uncrossed_remove handle later fine.1)
+  where
+    by_match : (flag : Bool) → eqb first.handle handle ≡ flag → Uncrossed (remove handle later)
+      → Uncrossed (remove handle (first ∷ later))
+    by_match true eq ih = rw eq ih
+    by_match false eq ih =
+      rw eq (each_remove (λ other. crossed first other ≡ false) handle later fine.0, ih)
+
+pub uncrossed_resize : (handle qty : ℕ) (orders : List Order) → Uncrossed orders → Uncrossed (resize handle qty orders)
+unfolding resize Uncrossed
+uncrossed_resize handle qty [] fine = tt
+uncrossed_resize handle qty (first ∷ later) fine =
+    by_match (eqb first.handle handle) refl (uncrossed_resize handle qty later fine.1)
+  where
+    by_match : (flag : Bool) → eqb first.handle handle ≡ flag → Uncrossed (resize handle qty later)
+      → Uncrossed (resize handle qty (first ∷ later))
+    by_match true eq ih =
+      rw eq (each_resize (λ other. crossed first other ≡ false) handle qty later (λ order same. same) fine.0, ih)
+    by_match false eq ih =
+      rw eq (each_resize (λ other. crossed first other ≡ false) handle qty later (λ order same. same) fine.0, ih)
+
+pub in_split : (before after : List Order) (order : Order) → In order (before ++ order ∷ after)
+unfolding In
+in_split [] after order = inl refl
+in_split (first ∷ before) after order = inr (in_split before after order)
+
+pub each_in : (check : Order → Type 0) (orders : List Order) (order : Order)
+    → Each check orders → In order orders → check order
+unfolding In
+each_in check [] order all present = absurd present
+each_in check (first ∷ later) order (here, rest) (inl same) = rw (← same) here
+each_in check (first ∷ later) order (here, rest) (inr deeper) = each_in check later order rest deeper
+
+-- The same facts about the book after a fill, which removes an emptied order and shrinks a part-filled one.
+
+pub length_after_fill_le : (order : Order) (amount : ℕ) (orders : List Order)
+    → length (after_fill order amount orders) ≤ length orders
+length_after_fill_le order amount orders =
+    by_full (eqb amount order.qty) refl
+  where
+    by_full : (flag : Bool) → eqb amount order.qty ≡ flag → length (after_fill order amount orders) ≤ length orders
+    by_full true eq = rw eq (length_remove_le order.handle orders)
+    by_full false eq = rw eq (let same : length (resize order.handle (order.qty - amount) orders) ≡ length orders =
+                                   length_resize order.handle (order.qty - amount) orders in omega)
+
+pub length_after_fill_lt : (order : Order) (amount : ℕ) (orders : List Order)
+    → eqb amount order.qty ≡ true → member order.handle (handles orders) ≡ true
+    → length (after_fill order amount orders) < length orders
+length_after_fill_lt order amount orders full present = rw full (length_remove_lt order.handle orders present)
+
+pub elem_after_fill : (number : ℕ) (order : Order) (amount : ℕ) (orders : List Order)
+    → member number (handles (after_fill order amount orders)) ≡ true → member number (handles orders) ≡ true
+elem_after_fill number order amount orders =
+    by_full (eqb amount order.qty) refl
+  where
+    by_full : (flag : Bool) → eqb amount order.qty ≡ flag
+      → member number (handles (after_fill order amount orders)) ≡ true → member number (handles orders) ≡ true
+    by_full true eq = rw eq (elem_remove number order.handle orders)
+    by_full false eq = rw eq (λ found. rw (← handles_resize order.handle (order.qty - amount) orders) found)
+
+pub distinct_after_fill : (order : Order) (amount : ℕ) (orders : List Order)
+    → Distinct orders → Distinct (after_fill order amount orders)
+distinct_after_fill order amount orders distinct =
+    by_full (eqb amount order.qty) refl
+  where
+    by_full : (flag : Bool) → eqb amount order.qty ≡ flag → Distinct (after_fill order amount orders)
+    by_full true eq = rw eq (distinct_remove order.handle orders distinct)
+    by_full false eq = rw eq (distinct_resize order.handle (order.qty - amount) orders distinct)
+
+pub uncrossed_after_fill : (order : Order) (amount : ℕ) (orders : List Order)
+    → Uncrossed orders → Uncrossed (after_fill order amount orders)
+uncrossed_after_fill order amount orders fine =
+    by_full (eqb amount order.qty) refl
+  where
+    by_full : (flag : Bool) → eqb amount order.qty ≡ flag → Uncrossed (after_fill order amount orders)
+    by_full true eq = rw eq (uncrossed_remove order.handle orders fine)
+    by_full false eq = rw eq (uncrossed_resize order.handle (order.qty - amount) orders fine)
+
+pub total_after_fill : (order : Order) (amount : ℕ) (orders : List Order)
+    → Distinct orders → In order orders → amount ≤ order.qty
+    → total (after_fill order amount orders) + amount ≡ total orders
+total_after_fill order amount orders distinct present fits =
+    by_full (eqb amount order.qty) refl
+  where
+    by_full : (flag : Bool) → eqb amount order.qty ≡ flag → total (after_fill order amount orders) + amount ≡ total orders
+    by_full true eq =
+      let same : amount ≡ order.qty = grind_qf in
+      rw eq (rw same (total_remove order orders distinct present))
+    by_full false eq =
+      rw eq (let small : order.qty - amount ≤ order.qty = omega in
+             let known : total (resize order.handle (order.qty - amount) orders) + (order.qty - (order.qty - amount)) ≡ total orders =
+               total_resize order (order.qty - amount) orders distinct present small in
+             grind_qf)
+
+pub bound_after_fill : (limit : ℕ) (order : Order) (amount : ℕ) (orders : List Order)
+    → Each (λ other. other.qty ≤ limit) orders → In order orders
+    → Each (λ other. other.qty ≤ limit) (after_fill order amount orders)
+bound_after_fill limit order amount orders bounded present =
+    by_full (eqb amount order.qty) refl
+  where
+    by_full : (flag : Bool) → eqb amount order.qty ≡ flag
+      → Each (λ other. other.qty ≤ limit) (after_fill order amount orders)
+    by_full true eq = rw eq (each_remove (λ other. other.qty ≤ limit) order.handle orders bounded)
+    by_full false eq =
+      let order_ok : order.qty ≤ limit = each_in (λ other. other.qty ≤ limit) orders order bounded present in
+      rw eq (each_resize (λ other. other.qty ≤ limit) order.handle (order.qty - amount) orders
+              (λ other small. omega order_ok)
+              bounded)

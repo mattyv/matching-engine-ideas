@@ -1,0 +1,106 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Matching use eligible
+from Rattle.book.specs.Lemmas.Remove use in_elem
+from Rattle.book.specs.Matching use remove
+from Rattle.book.specs.Rules use member
+from Rattle.book.specs.Step use find_order
+from Rattle.book.specs.Lemmas.Lists use each_append
+from Rattle.book.specs.Terms use Distinct, Each, In, Uncrossed, crossed, handles
+from Rattle.book.specs.Types use Buy, Order, Sell, Side
+
+-- Facts about appending one order at the end of a list.
+
+pub handles_append : (first second : List Order) → handles (first ++ second) ≡ handles first ++ handles second
+unfolding handles
+handles_append [] second = refl
+handles_append (order ∷ later) second = ap (λ rest. order.handle ∷ rest) (handles_append later second)
+
+pub member_append : (number : ℕ) (first second : List ℕ)
+    → member number (first ++ second) ≡ member number first || member number second
+unfolding member
+member_append number [] second = refl
+member_append number (other ∷ later) second = grind_qf (member_append number later second)
+
+pub member_handles_append : (number : ℕ) (first second : List Order)
+    → member number (handles (first ++ second)) ≡ member number (handles first) || member number (handles second)
+member_handles_append number first second =
+    rw (handles_append first second) (member_append number (handles first) (handles second))
+
+pub distinct_snoc : (before : List Order) (newcomer : Order)
+    → Distinct before → member newcomer.handle (handles before) ≡ false
+    → Distinct (before ++ [ newcomer ])
+unfolding Distinct handles member
+distinct_snoc [] newcomer distinct absent = (refl, tt)
+distinct_snoc (order ∷ later) newcomer distinct absent =
+    let tail_absent : member newcomer.handle (handles later) ≡ false = grind_qf in
+    let apart : member order.handle (handles (later ++ [ newcomer ])) ≡ false =
+      grind_qf (member_handles_append order.handle later [ newcomer ], distinct.0) in
+    (apart, distinct_snoc later newcomer distinct.1 tail_absent)
+
+pub uncrossed_snoc : (before : List Order) (newcomer : Order)
+    → Uncrossed before → Each (λ other. crossed other newcomer ≡ false) before
+    → Uncrossed (before ++ [ newcomer ])
+unfolding Uncrossed Each
+uncrossed_snoc [] newcomer fine apart = (tt, tt)
+uncrossed_snoc (order ∷ later) newcomer fine apart =
+    (each_append (λ other. crossed order other ≡ false) later [ newcomer ] fine.0 (apart.0, tt),
+     uncrossed_snoc later newcomer fine.1 apart.1)
+
+-- An order that is not eligible for the incoming order does not cross the order that rests from it.
+pub eligible_false_crossed : (instrument : ℕ) (side : Side) (limit : ℕ) (order : Order) (handle owner qty : ℕ)
+    → eligible instrument side limit order ≡ false
+    → crossed order (record { handle = handle; owner = owner; instrument = instrument; side = side; price = limit; qty = qty }) ≡ false
+eligible_false_crossed instrument side limit order handle owner qty none =
+    by_sides side order.side refl refl
+  where
+    by_sides : (incoming order_side : Side) → side ≡ incoming → order.side ≡ order_side
+      → crossed order (record { handle = handle; owner = owner; instrument = instrument; side = incoming; price = limit; qty = qty }) ≡ false
+    by_sides Buy Buy mine same = rw same grind_qf
+    by_sides Buy Sell mine same = rw same grind_qf
+    by_sides Sell Buy mine same = rw same grind_qf
+    by_sides Sell Sell mine same = rw same grind_qf
+
+pub find_in : (handle : ℕ) (orders : List Order) (order : Order)
+    → find_order handle orders ≡ Some order → In order orders × (order.handle ≡ handle)
+unfolding find_order In
+find_in handle [] order found = absurd grind_qf
+find_in handle (first ∷ later) order found =
+    by_match (eqb first.handle handle) refl (find_in handle later order)
+  where
+    by_match : (flag : Bool) → eqb first.handle handle ≡ flag
+      → (find_order handle later ≡ Some order → In order later × (order.handle ≡ handle))
+      → In order (first ∷ later) × (order.handle ≡ handle)
+    by_match true eq ih =
+      let same : first ≡ order = grind_qf in
+      (inl same, rw (← same) grind_qf)
+    by_match false eq ih =
+      let deeper = ih grind_qf in
+      (inr deeper.0, deeper.1)
+
+pub member_found : (handle : ℕ) (orders : List Order) (order : Order)
+    → find_order handle orders ≡ Some order → member handle (handles orders) ≡ true
+member_found handle orders order found =
+    let there = find_in handle orders order found in
+    rw (← there.1) (in_elem order orders there.0)
+
+pub member_remove_self : (handle : ℕ) (orders : List Order) → member handle (handles (remove handle orders)) ≡ false
+unfolding remove handles member
+member_remove_self handle [] = refl
+member_remove_self handle (first ∷ later) =
+    by_match (eqb first.handle handle) refl (member_remove_self handle later)
+  where
+    by_match : (flag : Bool) → eqb first.handle handle ≡ flag → member handle (handles (remove handle later)) ≡ false
+      → member handle (handles (remove handle (first ∷ later))) ≡ false
+    by_match true eq ih = rw eq ih
+    by_match false eq ih = rw eq grind_qf
+
+pub each_of_in : (check : Order → Type 0) (orders : List Order)
+    → ((order : Order) → In order orders → check order) → Each check orders
+unfolding In
+each_of_in check [] all = tt
+each_of_in check (first ∷ later) all =
+    (all first (inl refl), each_of_in check later (λ order deeper. all order (inr deeper)))

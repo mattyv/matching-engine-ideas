@@ -1,0 +1,99 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Lemmas.Cases use
+    StepIs, add_dropped, add_refused, add_rested, amend_dropped, amend_refused, amend_rested, amend_same, amend_shrink,
+    amend_stale, cancel_live, cancel_stale, step_is
+from Rattle.book.specs.Matching use remove, resize
+from Rattle.book.specs.Step use find_order, step
+from Rattle.book.specs.Terms use Each, Legit
+from Rattle.book.specs.Types use Config, Fill, Order, Outcome, Request, State
+from Rattle.book.specs.Claims use NoInterference, NoInterferenceHolds, of_instrument
+from Rattle.book.specs.Lemmas.Append use find_in
+from Rattle.book.specs.Lemmas.Invariant use reachable_invariant
+from Rattle.book.specs.Lemmas.Remove use distinct_remove
+from Rattle.book.specs.Lemmas.Select use select_remove, select_resize, select_snoc, trades_select
+from Rattle.book.specs.Matching use eligible
+from Rattle.book.specs.Terms use Distinct, In, select, Trades
+from Rattle.book.specs.Types use Add, Amend, Cancel, Side
+
+-- No interference: a request on one instrument leaves the orders of every other instrument as they were.
+
+pub of_instrument_stable : (other : ℕ) (order : Order) (qty : ℕ)
+    → of_instrument other (record order { qty = qty }) ≡ of_instrument other order
+of_instrument_stable other order qty = refl
+
+pub eligible_other : (other instrument : ℕ) (side : Side) (limit : ℕ) → eqb other instrument ≡ false
+    → (order : Order) → eligible instrument side limit order ≡ true → of_instrument other order ≡ false
+eligible_other other instrument side limit apart order el = grind_qf
+
+pub trade_apart : (other instrument : ℕ) (side : Side) (price : ℕ) (base : List Order) (qty : ℕ) (fills : List Fill)
+    (final : List Order) (left : ℕ)
+    → eqb other instrument ≡ false → Trades instrument side price base qty fills final left → Distinct base
+    → select (of_instrument other) final ≡ select (of_instrument other) base
+trade_apart other instrument side price base qty fills final left apart trade distinct =
+    trades_select (of_instrument other) (of_instrument_stable other) instrument side price base qty fills final left
+      (eligible_other other instrument side price apart) trade distinct
+
+pub interference_cases : (config : Config) (state : State) (request : Request) (ticket : Option ℕ) (outcome : Outcome)
+    → Distinct state.orders → StepIs config state request ticket outcome → NoInterferenceHolds config state request outcome
+unfolding of_instrument select
+interference_cases config state _ ticket _ distinct (add_refused instrument side price qty owner tif ticket' why) = λ other apart. refl
+interference_cases config state _ ticket _ distinct
+    (add_rested instrument side price qty owner tif ticket' handle fills final left levels rests given positive trade) =
+    λ other apart.
+      select_snoc (of_instrument other) final
+        (record { handle = handle; owner = owner; instrument = instrument; side = side; price = price; qty = left }) grind_qf
+        ∙ trade_apart other instrument side price state.orders qty fills final left apart trade distinct
+interference_cases config state _ ticket _ distinct
+    (add_dropped instrument side price qty owner tif ticket' fills final left levels asked ends trade) =
+    λ other apart. trade_apart other instrument side price state.orders qty fills final left apart trade distinct
+interference_cases config state _ ticket _ distinct (cancel_stale handle ticket' none) = λ order found. absurd grind_qf
+interference_cases config state _ ticket _ distinct (cancel_live handle ticket' order found) =
+    λ claim again other apart.
+      let same : order ≡ claim = grind_qf in
+      let inside = find_in handle state.orders order found in
+      let unkept : of_instrument other order ≡ false = rw same grind_qf in
+      rw (← inside.1) (select_remove (of_instrument other) order state.orders distinct inside.0 unkept)
+interference_cases config state _ ticket _ distinct (amend_stale handle price qty ticket' none) = λ order found. absurd grind_qf
+interference_cases config state _ ticket _ distinct (amend_refused handle price qty ticket' order found levels) = λ claim again other apart. refl
+interference_cases config state _ ticket _ distinct (amend_same handle price qty ticket' order found levels same) = λ claim again other apart. refl
+interference_cases config state _ ticket _ distinct (amend_shrink handle price qty ticket' order found levels shrink) =
+    λ claim again other apart.
+      let same : order ≡ claim = grind_qf in
+      let inside = find_in handle state.orders order found in
+      let unkept : of_instrument other order ≡ false = rw same grind_qf in
+      rw (← inside.1) (select_resize (of_instrument other) (of_instrument_stable other) order qty state.orders distinct inside.0 unkept)
+interference_cases config state _ ticket _ distinct
+    (amend_rested handle price qty ticket' order fills final left found levels readd positive trade) =
+    λ claim again other apart.
+      let same : order ≡ claim = grind_qf in
+      let inside = find_in handle state.orders order found in
+      let unkept : of_instrument other order ≡ false = rw same grind_qf in
+      let apart_trade : eqb other order.instrument ≡ false = rw same apart in
+      let removed : select (of_instrument other) (remove handle state.orders) ≡ select (of_instrument other) state.orders =
+        rw (← inside.1) (select_remove (of_instrument other) order state.orders distinct inside.0 unkept) in
+      select_snoc (of_instrument other) final
+        (record { handle = handle; owner = order.owner; instrument = order.instrument; side = order.side; price = price; qty = left }) grind_qf
+        ∙ trade_apart other order.instrument order.side price (remove handle state.orders) qty fills final left apart_trade trade
+            (distinct_remove handle state.orders distinct)
+        ∙ removed
+interference_cases config state _ ticket _ distinct
+    (amend_dropped handle price qty ticket' order fills final left found levels readd ends trade) =
+    λ claim again other apart.
+      let same : order ≡ claim = grind_qf in
+      let inside = find_in handle state.orders order found in
+      let unkept : of_instrument other order ≡ false = rw same grind_qf in
+      let apart_trade : eqb other order.instrument ≡ false = rw same apart in
+      let removed : select (of_instrument other) (remove handle state.orders) ≡ select (of_instrument other) state.orders =
+        rw (← inside.1) (select_remove (of_instrument other) order state.orders distinct inside.0 unkept) in
+      trade_apart other order.instrument order.side price (remove handle state.orders) qty fills final left apart_trade trade
+            (distinct_remove handle state.orders distinct)
+        ∙ removed
+
+pub no_interference : NoInterference
+no_interference config state request ticket legit =
+    interference_cases config state request ticket (step config state request ticket)
+      (reachable_invariant config state legit.0).0 (step_is config state request ticket)

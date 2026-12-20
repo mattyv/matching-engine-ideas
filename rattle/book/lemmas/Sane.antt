@@ -1,0 +1,116 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.book.specs.Lemmas.Cases use
+    StepIs, add_dropped, add_refused, add_rested, amend_dropped, amend_refused, amend_rested, amend_same, amend_shrink,
+    amend_stale, cancel_live, cancel_stale, step_is
+from Rattle.book.specs.Matching use remove, resize
+from Rattle.book.specs.Step use find_order, step
+from Rattle.book.specs.Terms use Each, Legit
+from Rattle.book.specs.Types use Config, Fill, Order, Outcome, Request, State
+from Rattle.book.specs.Claims use FillsAreReal, OrdersAreSane, RestingOrder
+from Rattle.book.specs.Lemmas.Append use find_in
+from Rattle.book.specs.Lemmas.Invariant use reachable_invariant, size_of_rest
+from Rattle.book.specs.Lemmas.Lists use each_append, each_left, each_right
+from Rattle.book.specs.Lemmas.Facts use trades_left
+from Rattle.book.specs.Lemmas.Plain use trades_plain
+from Rattle.book.specs.Lemmas.Remove use distinct_remove, each_in, each_remove, each_resize
+from Rattle.book.specs.Rules use Allowed, Reachable, SizeOk, Valid, next, start
+from Rattle.book.specs.Terms use Distinct, Each, In, PlainTrades, fill_first, nothing_tradable, nothing_wanted_plain, traded
+from Rattle.book.specs.Types use Add, Amend, Cancel, Side, empty_state
+
+-- Orders are sane, fills are real.
+
+pub shrunk_sane : (config : Config) (chosen : Order) (qty : ℕ)
+    → RestingOrder config chosen → 1 ≤ qty → qty ≤ chosen.qty → RestingOrder config (record chosen { qty = qty })
+shrunk_sane config chosen qty sane atleast atmost = (atleast, omega (sane.1, atmost), sane.2, sane.3)
+
+pub following_sane_of : (config : Config) (before : List Order) (chosen : Order) (after following : List Order) (wanted : ℕ)
+    → Each (RestingOrder config) before → RestingOrder config chosen → Each (RestingOrder config) after → 0 < wanted
+    → (((min wanted chosen.qty ≡ chosen.qty) × (following ≡ before ++ after))
+        ⊎ ((min wanted chosen.qty < chosen.qty)
+            × (following ≡ before ++ record chosen { qty = chosen.qty - min wanted chosen.qty } ∷ after)))
+    → Each (RestingOrder config) following
+following_sane_of config before chosen after following wanted sane_before sane_chosen sane_after positive (inl emptied) =
+    rw emptied.1 (each_append (RestingOrder config) before after sane_before sane_after)
+following_sane_of config before chosen after following wanted sane_before sane_chosen sane_after positive (inr partial) =
+    rw partial.1 (each_append (RestingOrder config) before (record chosen { qty = chosen.qty - min wanted chosen.qty } ∷ after) sane_before
+      (shrunk_sane config chosen (chosen.qty - min wanted chosen.qty) sane_chosen omega omega, sane_after))
+
+pub plain_sane : (config : Config) (instrument : ℕ) (side : Side) (limit : ℕ) (book : List Order) (wanted : ℕ)
+    (fills : List Fill) (final : List Order) (left : ℕ)
+    → PlainTrades instrument side limit book wanted fills final left → Each (RestingOrder config) book
+    → (Each (λ fill. 1 ≤ fill.qty) fills) × Each (RestingOrder config) final
+plain_sane config instrument side limit _ _ _ _ _ (nothing_wanted_plain book) sane = (tt, sane)
+plain_sane config instrument side limit _ _ _ _ _ (nothing_tradable book wanted none) sane = (tt, sane)
+plain_sane config instrument side limit _ _ _ _ _ (fill_first before chosen after wanted following fills final left line positive shape rest) sane =
+    let earlier = each_left (RestingOrder config) before (chosen ∷ after) sane in
+    let from_chosen = each_right (RestingOrder config) before (chosen ∷ after) sane in
+    let following_sane : Each (RestingOrder config) following = following_sane_of config before chosen after following wanted earlier from_chosen.0 from_chosen.1 positive shape in
+    let later = plain_sane config instrument side limit following (wanted - min wanted chosen.qty) fills final left rest following_sane in
+    ((omega (from_chosen.0.0, positive), later.0), later.1)
+
+
+pub sane_cases : (config : Config) (state : State) (request : Request) (ticket : Option ℕ) (outcome : Outcome)
+    → Valid config request → Distinct state.orders → Each (RestingOrder config) state.orders
+    → StepIs config state request ticket outcome
+    → (Each (RestingOrder config) outcome.state.orders) × (Each (λ fill. 1 ≤ fill.qty) outcome.fills)
+sane_cases config state _ ticket _ valid distinct sane (add_refused instrument side price qty owner tif ticket' why) = (sane, tt)
+sane_cases config state _ ticket _ valid distinct sane
+    (add_rested instrument side price qty owner tif ticket' handle fills final left levels rests given positive trade) =
+    let plain = plain_sane config instrument side price state.orders qty fills final left
+      (trades_plain instrument side price state.orders qty fills final left trade distinct) sane in
+    let spent = trades_left instrument side price state.orders qty fills final left trade in
+    let small : qty ≤ config.max_qty = size_of_rest config tif qty rests valid.2 in
+    (each_append (RestingOrder config) final
+       [ record { handle = handle; owner = owner; instrument = instrument; side = side; price = price; qty = left } ] plain.1
+       ((positive, omega, grind_qf, valid.1), tt),
+     plain.0)
+sane_cases config state _ ticket _ valid distinct sane
+    (add_dropped instrument side price qty owner tif ticket' fills final left levels asked ends trade) =
+    let plain = plain_sane config instrument side price state.orders qty fills final left
+      (trades_plain instrument side price state.orders qty fills final left trade distinct) sane in
+    (plain.1, plain.0)
+sane_cases config state _ ticket _ valid distinct sane (cancel_stale handle ticket' none) = (sane, tt)
+sane_cases config state _ ticket _ valid distinct sane (cancel_live handle ticket' order found) =
+    (each_remove (RestingOrder config) handle state.orders sane, tt)
+sane_cases config state _ ticket _ valid distinct sane (amend_stale handle price qty ticket' none) = (sane, tt)
+sane_cases config state _ ticket _ valid distinct sane (amend_refused handle price qty ticket' order found levels) = (sane, tt)
+sane_cases config state _ ticket _ valid distinct sane (amend_same handle price qty ticket' order found levels same) = (sane, tt)
+sane_cases config state _ ticket _ valid distinct sane (amend_shrink handle price qty ticket' order found levels shrink) =
+    (each_resize (RestingOrder config) handle qty state.orders (λ other ok. (valid.0, valid.1, ok.2, ok.3)) sane, tt)
+sane_cases config state _ ticket _ valid distinct sane
+    (amend_rested handle price qty ticket' order fills final left found levels readd positive trade) =
+    let inside = find_in handle state.orders order found in
+    let here = each_in (RestingOrder config) state.orders order sane inside.0 in
+    let plain = plain_sane config order.instrument order.side price (remove handle state.orders) qty fills final left
+      (trades_plain order.instrument order.side price (remove handle state.orders) qty fills final left trade (distinct_remove handle state.orders distinct))
+      (each_remove (RestingOrder config) handle state.orders sane) in
+    let spent = trades_left order.instrument order.side price (remove handle state.orders) qty fills final left trade in
+    (each_append (RestingOrder config) final
+       [ record { handle = handle; owner = order.owner; instrument = order.instrument; side = order.side; price = price; qty = left } ] plain.1
+       ((positive, omega (spent, valid.1), grind_qf, here.3), tt),
+     plain.0)
+sane_cases config state _ ticket _ valid distinct sane
+    (amend_dropped handle price qty ticket' order fills final left found levels readd ends trade) =
+    let plain = plain_sane config order.instrument order.side price (remove handle state.orders) qty fills final left
+      (trades_plain order.instrument order.side price (remove handle state.orders) qty fills final left trade (distinct_remove handle state.orders distinct))
+      (each_remove (RestingOrder config) handle state.orders sane) in
+    (plain.1, plain.0)
+
+pub sane_reachable : (config : Config) (state : State) → Reachable config state → Each (RestingOrder config) state.orders
+unfolding Each empty_state
+sane_reachable config _ start = tt
+sane_reachable config _ (next state request ticket reach valid allowed) =
+    (sane_cases config state request ticket (step config state request ticket) valid
+       (reachable_invariant config state reach).0 (sane_reachable config state reach) (step_is config state request ticket)).0
+
+pub orders_are_sane : OrdersAreSane
+orders_are_sane config state reach = sane_reachable config state reach
+
+pub fills_are_real : FillsAreReal
+fills_are_real config state request ticket legit =
+    (sane_cases config state request ticket (step config state request ticket) legit.1
+      (reachable_invariant config state legit.0).0 (sane_reachable config state legit.0) (step_is config state request ticket)).1
