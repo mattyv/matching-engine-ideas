@@ -2,9 +2,9 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.ticket.crate.given use impl-TicketTable-MAX_LIVE-GENERATION_BITS-alloc-given, impl-TicketTable-MAX_LIVE-GENERATION_BITS-can_alloc-given, impl-TicketTable-MAX_LIVE-GENERATION_BITS-new-given
-from Rattle.ticket.specs use Sound, blank, Dropped, gen_max, ChainOf
+from Rattle.ticket.specs use walk, Sound, blank, Dropped, gen_max, ChainOf
 from native.List use replicate
-from RattleGenerated.Prelude use ◌≡◌, ◌≤◌, List, ℕ
+from RattleGenerated.Prelude use ◌≡◌, ◌≤◌, ◌-◌, length, List, ℕ
 
 abbrev pub impl-TicketTable-MAX_LIVE-GENERATION_BITS-alloc {𝓁} : (generics : _) → impl-TicketTable-MAX_LIVE-GENERATION_BITS-alloc-given {𝓁, _} generics
 impl-TicketTable-MAX_LIVE-GENERATION_BITS-alloc generics = record {
@@ -12,6 +12,7 @@ impl-TicketTable-MAX_LIVE-GENERATION_BITS-alloc generics = record {
       Sound generics.MAX_LIVE now.fields_of-self.entries now.fields_of-self.free_head now.fields_of-self.fresh
       × ((tickets : List ℕ) → ChainOf now.fields_of-self-initial.entries now.fields_of-self-initial.fresh now.fields_of-self-initial.free_head tickets
           → Dropped now.fields_of-self-initial.entries now.fields_of-self-initial.fresh (gen_max generics.GENERATION_BITS) tickets now.fields_of-self.free_head);
+  loop-self-measure = λ now. walk now.fields_of-self.entries (length now.fields_of-self.entries) now.fields_of-self.free_head;
 }
 
 abbrev pub impl-TicketTable-MAX_LIVE-GENERATION_BITS-can_alloc {𝓁} : (generics : _) → impl-TicketTable-MAX_LIVE-GENERATION_BITS-can_alloc-given {𝓁, _} generics
@@ -20,9 +21,11 @@ impl-TicketTable-MAX_LIVE-GENERATION_BITS-can_alloc generics = record {
       Sound generics.MAX_LIVE now.fields_of-self.entries now.fields_of-self.free_head now.fields_of-self.fresh
       × ((tickets : List ℕ) → ChainOf now.fields_of-self-initial.entries now.fields_of-self-initial.fresh now.fields_of-self-initial.free_head tickets
           → Dropped now.fields_of-self-initial.entries now.fields_of-self-initial.fresh (gen_max generics.GENERATION_BITS) tickets now.fields_of-self.free_head);
+  loop-self-measure = λ now. walk now.fields_of-self.entries (length now.fields_of-self.entries) now.fields_of-self.free_head;
 }
 
 abbrev pub impl-TicketTable-MAX_LIVE-GENERATION_BITS-new {𝓁} : (generics : _) → impl-TicketTable-MAX_LIVE-GENERATION_BITS-new-given {𝓁, _} generics
 impl-TicketTable-MAX_LIVE-GENERATION_BITS-new generics = record {
   loop-at = λ now. (now.entries ≡ replicate now.at blank) × (now.at ≤ generics.MAX_LIVE);
+  loop-at-measure = λ now. generics.MAX_LIVE - now.at;
 }

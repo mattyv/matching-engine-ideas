@@ -1,4 +1,5 @@
 #![targets("x86_64-linux")]
+#![total]
 
 //! The ticket table (lob/common/ticket_table.hpp). Tickets name resting orders; a client's handle is
 //! `generation << 32 | ticket`. A ticket is reused, and each reuse raises its generation, so an old handle never

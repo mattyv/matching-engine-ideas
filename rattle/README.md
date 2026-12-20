@@ -69,9 +69,10 @@ Fast loop while editing: `bazel run //book:book.dev` (about a second, says "book
 - `replay/run.sh`: the ES replay benchmark. Its header says which variants may be compared. Never time on the laptop.
 
 **Decision (Matt, 20 Dec 2026): this project uses the patched Rattle compiler only.** Stock Rattle has no prefetch that
-source code can call. `patches/prefetch.patch` (39 added lines in the compiler and core library, on Rattle 3237c1496) adds
+source code can call. `patches/prefetch.patch` (48 added lines in the compiler and core library, on Rattle 3237c1496) adds
 `std::hint::prefetch`. The patched tree is
-expected at `../rattle-prefetch` beside this repo: a checkout of Matt's fork (`github.com/mattyv/rattle`), branch `prefetch`. So the proof will rest on a
+expected at `../rattle-prefetch` beside this repo: a checkout of Matt's fork (`github.com/mattyv/rattle`), branch `prefetch`, commit `7e11d23b9`.
+On that commit the compiler's own proofs and tests (840), its reference tests and the core and std proofs all pass. So the proof will rest on a
 compiler we changed; no theorem covers the stock compiler either.
 
 ## Performance runs

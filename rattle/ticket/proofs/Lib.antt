@@ -5,6 +5,7 @@ pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 pub mod Chain
 pub mod Bits
 pub mod Alloc
+pub mod Total
 
 from RattleGenerated.Prelude use List, ltb, true, ◌*◌, bit_or, bit_and, Some, ◌%◌, ◌≡◌, ◌≤◌, ◌<◌, ◌++◌, ◌∷◌, ◌+◌, [], inl, inr, refl, ℕ, ⊤
 from std.Path use ap, sym, subst, ◌∙◌
@@ -13,9 +14,12 @@ from native.Bits use two-pow-pos, two-pow-lt-two-pow
 from Rattle.ticket.specs use make_handle, Allocated, CanAllocated, Dropped, ChainOf, list_end, mk_tab, gen_max, HandleLive, ticket_of_handle, generation_of_handle, LiveTicket, Outside, mk_tab, Sound, blank, gen_max, released, located, entry_at
 from Rattle.ticket.crate.proofs.Chain use sound_new, sound_released, sound_located, entry_at_found
 from Rattle.ticket.crate.proofs.Bits use mask_is_mod, or_is_add, flag_clear_lt, lt_flag_clear
+from Rattle.ticket.crate.proofs.Total use walk_smaller
 from Rattle.ticket.crate.proofs.Alloc use dropped_start, dropped_step, can_alloc_found, can_alloc_end, allocated_none, allocated_fresh, allocated_recycled
 from Rattle.ticket.crate.proofs.Chain use head_in_bounds, sound_next, entry_unique, head_below_fresh, sound_taken, sound_fresh_taken
 from Rattle.ticket.crate.needs use
+    impl-TicketTable-MAX_LIVE-GENERATION_BITS-alloc-loop-self-smaller-goal,
+    impl-TicketTable-MAX_LIVE-GENERATION_BITS-can_alloc-loop-self-smaller-goal,
     impl-TicketTable-MAX_LIVE-GENERATION_BITS-alloc-loop-self-init-goal,
     impl-TicketTable-MAX_LIVE-GENERATION_BITS-alloc-in_bounds-value-goal,
     impl-TicketTable-MAX_LIVE-GENERATION_BITS-alloc-in_bounds-value-2-goal,
@@ -316,3 +320,17 @@ impl-TicketTable-MAX_LIVE-GENERATION_BITS-alloc-returns-then-last_generation-gen
     subst (λ result. Allocated generics.GENERATION_BITS generics.MAX_LIVE known.args.self.old known.args.self.new result) (sym result_is)
       (subst (λ tab. Allocated generics.GENERATION_BITS generics.MAX_LIVE tab known.args.self.new (make_handle head (known.element-value.value.generation + 1))) (sym known.fields_of-self.is)
         (subst (λ tab. Allocated generics.GENERATION_BITS generics.MAX_LIVE (mk_tab entries known.fields_of-self.free_head known.fields_of-self.fresh) tab (make_handle head (known.element-value.value.generation + 1))) (sym new_eq) proof))
+
+pub impl-TicketTable-MAX_LIVE-GENERATION_BITS-alloc-loop-self-smaller {𝓁} : impl-TicketTable-MAX_LIVE-GENERATION_BITS-alloc-loop-self-smaller-goal {𝓁}
+impl-TicketTable-MAX_LIVE-GENERATION_BITS-alloc-loop-self-smaller generics known =
+    let entries = known.fields_of-self.entries in
+    let found : get_elem? entries known.loop-self.self-free_head ≡ Some known.element-value.value =
+        rw (sym known.deref-link.ensures.value) known.element-value.is in
+    walk_smaller generics.MAX_LIVE entries known.loop-self.self-free_head known.fields_of-self.fresh known.element-value.value known.loop-self.invariant.0 known.loop-self-test.is found
+
+pub impl-TicketTable-MAX_LIVE-GENERATION_BITS-can_alloc-loop-self-smaller {𝓁} : impl-TicketTable-MAX_LIVE-GENERATION_BITS-can_alloc-loop-self-smaller-goal {𝓁}
+impl-TicketTable-MAX_LIVE-GENERATION_BITS-can_alloc-loop-self-smaller generics known =
+    let entries = known.fields_of-self.entries in
+    let found : get_elem? entries known.loop-self.self-free_head ≡ Some known.element-value.value =
+        rw (sym known.deref-link.ensures.value) known.element-value.is in
+    walk_smaller generics.MAX_LIVE entries known.loop-self.self-free_head known.fields_of-self.fresh known.element-value.value known.loop-self.invariant.0 known.loop-self-test.is found

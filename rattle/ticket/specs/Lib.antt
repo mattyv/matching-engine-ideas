@@ -150,3 +150,23 @@ abbrev pub located : Tab → ℕ → ℕ → Tab
 located tab ticket location =
     mk_tab (set tab.entries ticket (record { location = location; generation = (entry_at tab.entries ticket).generation }))
       tab.free_head tab.fresh
+
+-- How many tickets the free list holds, counted by following links from `head`, giving up after `fuel` steps.
+unfoldable pub walk : List TicketEntry → ℕ → ℕ → ℕ
+walk entries zero head = 0
+walk entries (suc fuel) head = cond (eqb head list_end) 0 (suc (walk entries fuel (link_of (entry_at entries head).location)))
+
+-- No ticket twice.
+unfoldable pub Distinct : List ℕ → Type 0
+Distinct [] = ⊤
+Distinct (ticket ∷ rest) = (member ticket rest ≡ false) × Distinct rest
+
+-- Every ticket is below the bound.
+unfoldable pub AllBelow : ℕ → List ℕ → Type 0
+AllBelow bound [] = ⊤
+AllBelow bound (ticket ∷ rest) = (ticket < bound) × AllBelow bound rest
+
+-- A list without the tickets equal to `value`.
+unfoldable pub drop_value : ℕ → List ℕ → List ℕ
+drop_value value [] = []
+drop_value value (ticket ∷ rest) = cond (eqb ticket value) (drop_value value rest) (ticket ∷ drop_value value rest)

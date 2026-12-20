@@ -1,0 +1,132 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Total ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use bit_and,
+    Bool, List, Some, [], cond, eqb, false, inl, inr, length, refl, true, ℕ, ⊤,
+    ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌||◌
+from std.Path use ap, sym, ◌∙◌
+from native.List use get_elem?
+from native.Bits use bit_and-two-pow-sub-one
+from Rattle.ticket.types use TicketEntry
+from Rattle.ticket.crate.proofs.Chain use chain_next
+from Rattle.ticket.specs use
+    AllBelow, ChainOf, Distinct, Sound, drop_value, entry_at, link_of, list_end, member, walk
+
+pub bool_cases : (value : Bool) → (value ≡ true) ⊎ (value ≡ false)
+bool_cases true = inl refl
+bool_cases false = inr refl
+
+-- Dropping a ticket that is not there changes nothing.
+pub drop_absent : (value : ℕ) (tickets : List ℕ) → member value tickets ≡ false → drop_value value tickets ≡ tickets
+unfolding member drop_value
+drop_absent value [] absent = refl
+drop_absent value (ticket ∷ rest) absent =
+    let differs : eqb ticket value ≡ false = grind_qf in
+    let rest_absent : member value rest ≡ false = grind_qf in
+    rw differs (ap (λ list. ticket ∷ list) (drop_absent value rest rest_absent))
+
+-- A ticket that is not in a list is not in the list with another ticket dropped.
+pub member_drop : (value other : ℕ) (tickets : List ℕ) → member other tickets ≡ false → member other (drop_value value tickets) ≡ false
+unfolding member drop_value
+member_drop value other [] absent = refl
+member_drop value other (ticket ∷ rest) absent =
+    let differs : eqb ticket other ≡ false = grind_qf in
+    let rest_absent : member other rest ≡ false = grind_qf in
+    let inner : member other (drop_value value rest) ≡ false = member_drop value other rest rest_absent in
+    elim (bool_cases (eqb ticket value)) [
+      inl same ↦ rw same inner
+    | inr other_ticket ↦ rw other_ticket (rw differs inner) ]
+
+-- Dropping a ticket that is there shortens a list without repeats by exactly one.
+pub length_drop : (value : ℕ) (tickets : List ℕ) → Distinct tickets → member value tickets ≡ true
+    → suc (length (drop_value value tickets)) ≡ length tickets
+unfolding member drop_value Distinct
+length_drop value [] distinct present = absurd grind_qf
+length_drop value (ticket ∷ rest) distinct present =
+    elim (bool_cases (eqb ticket value)) [
+      inl same ↦
+        let equal : ticket ≡ value = grind_qf in
+        let rest_absent : member value rest ≡ false = rw (sym equal) distinct.0 in
+        rw same (ap suc (ap length (drop_absent value rest rest_absent)))
+    | inr other ↦
+        let rest_present : member value rest ≡ true = grind_qf in
+        rw other (ap suc (length_drop value rest distinct.1 rest_present)) ]
+
+pub distinct_drop : (value : ℕ) (tickets : List ℕ) → Distinct tickets → Distinct (drop_value value tickets)
+unfolding drop_value Distinct
+distinct_drop value [] distinct = record {}
+distinct_drop value (ticket ∷ rest) distinct =
+    elim (bool_cases (eqb ticket value)) [
+      inl same ↦ rw same (distinct_drop value rest distinct.1)
+    | inr other ↦ rw other (member_drop value ticket rest distinct.0, distinct_drop value rest distinct.1) ]
+
+pub below_drop : (bound : ℕ) (tickets : List ℕ) → AllBelow (suc bound) tickets → AllBelow bound (drop_value bound tickets)
+unfolding drop_value AllBelow
+below_drop bound [] below = record {}
+below_drop bound (ticket ∷ rest) below =
+    elim (bool_cases (eqb ticket bound)) [
+      inl same ↦ rw same (below_drop bound rest below.1)
+    | inr other ↦
+        let differs : ticket ≢ bound = grind_qf in
+        rw other (omega only (below.0, differs), below_drop bound rest below.1) ]
+
+pub below_absent : (bound : ℕ) (tickets : List ℕ) → AllBelow (suc bound) tickets → member bound tickets ≡ false → AllBelow bound tickets
+unfolding member AllBelow
+below_absent bound [] below absent = record {}
+below_absent bound (ticket ∷ rest) below absent =
+    let differs : ticket ≢ bound = grind_qf in
+    let rest_absent : member bound rest ≡ false = grind_qf in
+    (omega only (below.0, differs), below_absent bound rest below.1 rest_absent)
+
+-- Pigeonhole: a list of different tickets, all below a bound, is no longer than the bound.
+pub no_longer_than_bound : (bound : ℕ) (tickets : List ℕ) → Distinct tickets → AllBelow bound tickets → length tickets ≤ bound
+unfolding AllBelow
+no_longer_than_bound zero [] distinct below = omega
+no_longer_than_bound zero (ticket ∷ rest) distinct below = absurd (omega only below.0)
+no_longer_than_bound (suc bound) tickets distinct below =
+    elim (bool_cases (member bound tickets)) [
+      inl present ↦
+        let shorter = no_longer_than_bound bound (drop_value bound tickets) (distinct_drop bound tickets distinct) (below_drop bound tickets below) in
+        omega only (shorter, length_drop bound tickets distinct present)
+    | inr absent ↦
+        omega only (no_longer_than_bound bound tickets distinct (below_absent bound tickets below absent)) ]
+
+-- A free list is a list of different tickets, all below `fresh`.
+pub chain_distinct : (entries : List TicketEntry) (fresh head : ℕ) (tickets : List ℕ)
+    → ChainOf entries fresh head tickets → Distinct tickets × AllBelow fresh tickets
+unfolding ChainOf Distinct AllBelow
+chain_distinct entries fresh head [] chain = (record {}, record {})
+chain_distinct entries fresh head (ticket ∷ rest) chain =
+    let inner = chain_distinct entries fresh (link_of (entry_at entries ticket).location) rest chain.4 in
+    ((chain.3, inner.0), (chain.1, inner.1))
+
+-- With enough steps to spare, `walk` counts the list.
+pub walk_counts : (entries : List TicketEntry) (fresh fuel head : ℕ) (tickets : List ℕ)
+    → ChainOf entries fresh head tickets → length tickets ≤ fuel → fresh ≤ list_end → walk entries fuel head ≡ length tickets
+unfolding ChainOf walk
+walk_counts entries fresh zero head [] chain enough small = refl
+walk_counts entries fresh zero head (ticket ∷ rest) chain enough small = absurd (omega only enough)
+walk_counts entries fresh (suc fuel) head [] chain enough small = rw chain refl
+walk_counts entries fresh (suc fuel) head (ticket ∷ rest) chain enough small =
+    let below : head < list_end = omega only (chain.0, chain.1, small) in
+    let not_end : eqb head list_end ≡ false = grind_qf in
+    let inner = walk_counts entries fresh fuel (link_of (entry_at entries ticket).location) rest chain.4 (omega only enough) small in
+    rw not_end (rw chain.0 (ap suc inner))
+
+-- Following the front link of a sound free list leaves a shorter one.
+pub walk_smaller : (max : ℕ) (entries : List TicketEntry) (head fresh : ℕ) (entry : TicketEntry)
+    → Sound max entries head fresh → head ≢ list_end → get_elem? entries head ≡ Some entry
+    → walk entries (length entries) (bit_and entry.location 2147483647) < walk entries (length entries) head
+unfolding Sound
+walk_smaller max entries head fresh entry sound notend found =
+    let tickets = sound.3.0 in
+    let chain = sound.3.1 in
+    let next = chain_next entries fresh head tickets entry chain notend found in
+    let parts = chain_distinct entries fresh head tickets chain in
+    let short : length tickets ≤ fresh = no_longer_than_bound fresh tickets parts.0 parts.1 in
+    let rest_length : length tickets ≡ suc (length next.0) = ap length next.1 in
+    let link : bit_and entry.location 2147483647 ≡ link_of entry.location = bit_and-two-pow-sub-one 31 entry.location in
+    let here = walk_counts entries fresh (length entries) head tickets chain (omega only (short, sound.0, sound.1)) (omega only (sound.1, sound.2)) in
+    let there = walk_counts entries fresh (length entries) (link_of entry.location) next.0 next.5 (omega only (short, sound.0, sound.1, rest_length)) (omega only (sound.1, sound.2)) in
+    rw link (omega only (here, there, rest_length))

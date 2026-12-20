@@ -22,6 +22,8 @@ look-ahead), about 8 ns of clock included.
   Its look-ahead skips a dead ticket's node instead of forming an address past the pool, which a proof could not allow; that
   costs about 4% on ES (14.24 before, same run) and 2% on the 500 books (34.15). The table above and the latency rows are
   from just before that change.
+- **With layer 1 proved** (ticket table, node operations, price bitmap; commit b87fa9d), same run, 5 passes: ES 14.84 against 14.85
+  for the unproved engine, 500 books 34.78 against 34.78 (`layer1.txt`, `timed9.sh`). No cost so far.
 - Rattle's latency rows are a little high: its call to the shared clock costs about 17 instructions more than the C++ one.
 - The longest single message is about 4.4 us in nearly every variant, so it is the machine's, not an engine's.
 - Rattle has no huge pages; the C++ does. **Chunked pools were tried and rejected** (`rattle_chunked`): they get huge pages

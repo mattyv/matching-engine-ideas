@@ -1,27 +1,64 @@
+diff --git a/rattle/compiler/lower/proofs/Answers/Emitter/Calls.antt b/rattle/compiler/lower/proofs/Answers/Emitter/Calls.antt
+index f851c3fd0..bc00a791b 100644
+--- a/rattle/compiler/lower/proofs/Answers/Emitter/Calls.antt
++++ b/rattle/compiler/lower/proofs/Answers/Emitter/Calls.antt
+@@ -629,7 +629,8 @@ emitter-calls-operation_named-returns-in_err-ty-3 known =
+         (differs known.eq-else-eq-15.ensures.value known.if-eq-else-eq-15.is,
+         (differs known.eq-else-eq-16.ensures.value known.if-eq-else-eq-16.is,
+         (differs known.eq-else-eq-17.ensures.value known.if-eq-else-eq-17.is,
+-        tt)))))))))))))))))) in
++        (differs known.eq-else-eq-18.ensures.value known.if-eq-else-eq-18.is,
++        tt))))))))))))))))))) in
+     rw (by_default _ _ _ is_other, known.in_err-ty-3.is)
+ 
+ pub emitter-calls-operation_named-returns : goal.emitter-calls-operation_named-returns-goal
+@@ -677,7 +678,11 @@ emitter-calls-operation_named-returns known = elim known.after-if-eq.branch [
+       rw (way.value-is, is_named way.eq-else-eq-17.ensures.value way.if-eq-else-eq-17.is) grind_qf
+   | inr
+         (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr
+-            (inr way))))))))))))))))) ↦
++            (inr (inl way)))))))))))))))))) ↦
++      rw (way.value-is, is_named way.eq-else-eq-18.ensures.value way.if-eq-else-eq-18.is)
++  | inr
++        (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr
++            (inr (inr way)))))))))))))))))) ↦
+       let is_other : IsNoneOf known.args.name.now (names_of operations) =
+         (differs known.eq.ensures.value way.if-eq.is,
+           (differs way.eq-else-eq.ensures.value way.if-eq-else-eq.is,
+@@ -696,7 +701,8 @@ emitter-calls-operation_named-returns known = elim known.after-if-eq.branch [
+           (differs way.eq-else-eq-14.ensures.value way.if-eq-else-eq-14.is,
+           (differs way.eq-else-eq-15.ensures.value way.if-eq-else-eq-15.is,
+           (differs way.eq-else-eq-16.ensures.value way.if-eq-else-eq-16.is,
+-          (differs way.eq-else-eq-17.ensures.value way.if-eq-else-eq-17.is, tt)))))))))))))))))) in
++          (differs way.eq-else-eq-17.ensures.value way.if-eq-else-eq-17.is,
++          (differs way.eq-else-eq-18.ensures.value way.if-eq-else-eq-18.is, tt))))))))))))))))))) in
+       rw (way.value-is, by_default _ _ _ is_other, way.in_ok-ty-3.is)
+         (rw way.atomic_named.ensures.value at way.if_typed.ensures.value)
+ ]
 diff --git a/rattle/compiler/lower/specs/Lang.antt b/rattle/compiler/lower/specs/Lang.antt
-index 528f5e3f0..e85faaec1 100644
+index 528f5e3f0..23b44dabc 100644
 --- a/rattle/compiler/lower/specs/Lang.antt
 +++ b/rattle/compiler/lower/specs/Lang.antt
-@@ -100,6 +100,7 @@ operations = [
-   ("offset", it.of_mir Mir.offset),
-   ("distance", it.of_mir Mir.distance),
-   ("spin_loop", it.of_mir Mir.spin_loop),
+@@ -113,6 +113,7 @@ operations = [
+   ("overflowing_sub", it.wide Mir.overflowing_sub),
+   ("overflowing_mul", it.wide Mir.overflowing_mul),
+   ("widening_mul", it.wide Mir.widening_mul),
 +  ("prefetch", it.of_mir Mir.prefetch),
-   ("fence", it.of_mir Mir.fence),
-   ("addr", it.of_mir Mir.addr),
-   ("with_addr", it.of_mir Mir.with_addr),
+ ]
+ 
+ abbrev pub atomics : Mir.Ordering → List (String × Intrinsic)
 diff --git a/rattle/compiler/lower/src/emitter/calls.rt b/rattle/compiler/lower/src/emitter/calls.rt
-index 303dee429..d5588bdc7 100644
+index 303dee429..8ba5d7352 100644
 --- a/rattle/compiler/lower/src/emitter/calls.rt
 +++ b/rattle/compiler/lower/src/emitter/calls.rt
-@@ -688,6 +688,7 @@ fn operation_named<'t>(
-         "offset" => Some(Intrinsic::Offset),
-         "distance" => Some(Intrinsic::Distance),
-         "spin_loop" => Some(Intrinsic::SpinLoop),
+@@ -701,6 +701,7 @@ fn operation_named<'t>(
+         "overflowing_sub" => Some(Intrinsic::Wide(WideOp::OverflowingSub, pair?)),
+         "overflowing_mul" => Some(Intrinsic::Wide(WideOp::OverflowingMul, pair?)),
+         "widening_mul" => Some(Intrinsic::Wide(WideOp::WideningMul, pair?)),
 +        "prefetch" => Some(Intrinsic::Prefetch),
-         "fence" => Some(Intrinsic::Fence),
-         "addr" => Some(Intrinsic::Addr),
-         "with_addr" => Some(Intrinsic::WithAddr),
+         _ => if_typed(atomic_named(name, ty?)),
+     }
+ }
 diff --git a/rattle/compiler/resolve/src/headers/intrinsic.rt b/rattle/compiler/resolve/src/headers/intrinsic.rt
 index c68920b03..c206c6c8f 100644
 --- a/rattle/compiler/resolve/src/headers/intrinsic.rt
