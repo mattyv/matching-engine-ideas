@@ -123,3 +123,22 @@ theorem can use its branches (this is why `Refuted.antt` exists: it names the cl
 - `best` is written right-recursively (with `winner`) so that it can be proved about.
 - The claims on priority, limit, place kept and rests as asked use plain fields and `PlainTrades`/`Place`, not
   `best`, `eligible`, `better` or `allows`; the matching code's own form `Trades` is only used inside proofs.
+
+## Testing the specification against the C++ engine
+
+`traces/` checks that this specification says the same as the real C++ `rt_engine`. `traces/run.sh` makes random
+request streams from a seed, runs them through the engine (built with its contracts on) in 11 small configurations
+(2 instruments, 8 levels, 2 to 8 live orders, 1, 2, 3 or 32 generation bits), and writes each stream as an AnTT module
+under `traces/out/` (git-ignored). Per stream, bazel proves by `refl` that `step` gives exactly the engine's fills and
+results at every request (`agrees`), and that every request is `Valid` and every ticket the engine handed out is
+`Allowed` (`Legal`). The default run is 425 streams and about 15,000 requests; it fails if any named case (stale
+handles of every kind, an amend of a dead handle at a price outside the book, price changes that trade, refusals for
+want of a ticket, full tables, Ioc sizes above 4095, sweeps of 8 or more orders, ...) was never hit, and
+`traces/out/coverage.txt` has the counts.
+
+Rerun: `traces/run.sh [STREAMS_PER_CONFIG=25] [STREAMS_PER_FILE=10] [SEED_BASE=1000]` (`GXX=` overrides the compiler;
+builds are pinned to CPUs 4-11,16-23; nothing is timed). `specs/Sample.antt` is a small checked-in sample, so
+`bazel build //...` works with nothing generated. Limits: the 16-bit engine only; resting sizes up to 4095 (larger only
+as Ioc); no refusal for want of a node; with 1 to 3 generation bits `Allowed` permits almost any refusal once tickets
+retire, so only the 32-bit configurations (three times the streams) test that the engine takes a crossing add it
+should. Planting a bug in `Matching.antt` (newest first) or changing one expected fill is refused by the build.

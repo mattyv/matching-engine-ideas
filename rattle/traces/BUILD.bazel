@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The check of the specification against traces of the C++ engine: the vocabulary (specs/Check.antt) and a small
+# sample trace (specs/Sample.antt). The traces that run.sh generates are the crate traces/out, which depends on this.
+# No code: src/lib.rt is empty apart from a comment.
+rattle_library(
+    name = "traces",
+    deps = [
+        "//book:book",
+        "@rattle//library/std",
+    ],
+)

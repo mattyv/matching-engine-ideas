@@ -1,0 +1,212 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from native.Bool use leb-eq-true_iff, ltb-eq-true_iff
+from Rattle.book.specs.Matching use best, same_side
+from Rattle.book.specs.Rules use Allowed, AllowedAdd, Event, Legal, Valid, SizeOk, FreesNoTicket, is_some, member
+from Rattle.book.specs.Step use is_rest, step
+from Rattle.book.specs.Types use
+    Add, Amend, Buy, Cancel, Config, Fill, Ioc, Order, Outcome, Request, Rest, Result, Sell, Side, State, Tif,
+    empty_state
+
+-- Checks that the specification says the same as the C++ engine, on traces of requests that the engine ran.
+-- A trace is a list of Expect: one request, the ticket the engine handed out for it (None if it used none), and what
+-- the engine answered (its fills and its result). `totals` is empty, or the lots the engine reported at every price
+-- level (instrument 0 buy 0..7, sell 0..7, then instrument 1) right after the request.
+-- `agrees` is the test of the specification against the engine: it runs `step` over a trace and compares every fill
+-- and result. `legal_b` with `legal_sound` shows that every request is Valid and every ticket Allowed, so a trace
+-- is a run that the theorems of ../book speak about. Both are decided by computation, one `refl` per trace.
+-- The traces come from traces/engine_traces.cpp (see run.sh); this file has no data.
+
+pub record Expect : Type 0 where
+  pub event : Event
+  pub fills : List Fill
+  pub result : Result
+  pub totals : List ℕ
+
+-- The size of the exchange of the small C++ policy: 2 instruments, 8 prices, `live` tickets, sizes up to 4095,
+-- and `bits` bits of generation (a ticket is used 2^bits - 1 times).
+abbrev pub small : ℕ → ℕ → Config
+small bits live =
+    record { instruments = 2; levels = 8; max_live = live; max_qty = 4095; generations = 2 ^ bits - 1 }
+
+-- Short names for the generated files.
+abbrev pub ev : Request → Option ℕ → List Fill → Result → List ℕ → Expect
+ev request ticket fills result totals =
+    record { event = record { request = request; ticket = ticket }; fills = fills; result = result; totals = totals }
+
+abbrev pub fl : ℕ → ℕ → ℕ → ℕ → ℕ → Fill
+fl handle owner qty price leaves =
+    record { handle = handle; owner = owner; qty = qty; price = price; leaves = leaves }
+
+abbrev pub rs : Option ℕ → ℕ → ℕ → Bool → Bool → Result
+rs resting filled remaining rejected stale =
+    record { resting = resting; filled = filled; remaining = remaining; rejected = rejected; stale = stale }
+
+-- Equality of the things that are compared, as Bool.
+abbrev pub eq_option : Option ℕ → Option ℕ → Bool
+eq_option None None = true
+eq_option None (Some second) = false
+eq_option (Some first) None = false
+eq_option (Some first) (Some second) = eqb first second
+
+abbrev pub eq_bool : Bool → Bool → Bool
+eq_bool true true = true
+eq_bool true false = false
+eq_bool false true = false
+eq_bool false false = true
+
+abbrev pub eq_fill : Fill → Fill → Bool
+eq_fill first second =
+    eqb first.handle second.handle && eqb first.owner second.owner && eqb first.qty second.qty
+      && eqb first.price second.price && eqb first.leaves second.leaves
+
+abbrev pub eq_fills : List Fill → List Fill → Bool
+eq_fills [] [] = true
+eq_fills [] (second ∷ later) = false
+eq_fills (first ∷ rest) [] = false
+eq_fills (first ∷ rest) (second ∷ later) = eq_fill first second && eq_fills rest later
+
+abbrev pub eq_result : Result → Result → Bool
+eq_result first second =
+    eq_option first.resting second.resting && eqb first.filled second.filled && eqb first.remaining second.remaining
+      && eq_bool first.rejected second.rejected && eq_bool first.stale second.stale
+
+abbrev pub eq_nats : List ℕ → List ℕ → Bool
+eq_nats [] [] = true
+eq_nats [] (second ∷ later) = false
+eq_nats (first ∷ rest) [] = false
+eq_nats (first ∷ rest) (second ∷ later) = eqb first second && eq_nats rest later
+
+-- The lots resting for one instrument, side and price.
+abbrev pub side_number : Side → ℕ
+side_number Buy = 0
+side_number Sell = 1
+
+abbrev pub lots_at : ℕ → ℕ → ℕ → List Order → ℕ
+lots_at instrument side price [] = 0
+lots_at instrument side price (order ∷ later) =
+    cond (eqb order.instrument instrument && eqb (side_number order.side) side && eqb order.price price)
+      (order.qty + lots_at instrument side price later) (lots_at instrument side price later)
+
+-- The lots at prices `price` and below, down to 0, newest price last: the list for one book is [0, 1, .., 7].
+abbrev pub book_lots : ℕ → ℕ → ℕ → List Order → List ℕ
+book_lots instrument side zero orders = []
+book_lots instrument side (suc below) orders =
+    book_lots instrument side below orders ++ [ lots_at instrument side below orders ]
+
+abbrev pub all_lots : List Order → List ℕ
+all_lots orders =
+    book_lots 0 0 8 orders ++ book_lots 0 1 8 orders ++ book_lots 1 0 8 orders ++ book_lots 1 1 8 orders
+
+abbrev pub is_empty_list : List ℕ → Bool
+is_empty_list [] = true
+is_empty_list (first ∷ rest) = false
+
+-- Does the specification, run from `state`, answer every request as the C++ engine did?
+-- Per request: the same fills in the same order, the same result, and where the trace has totals, the same lots at
+-- every price.
+abbrev pub agrees : Config → State → List Expect → Bool
+agrees config state [] = true
+agrees config state (expect ∷ later) =
+    let outcome : Outcome = step config state expect.event.request expect.event.ticket in
+    eq_fills outcome.fills expect.fills && eq_result outcome.result expect.result
+      && (is_empty_list expect.totals || eq_nats (all_lots outcome.state.orders) expect.totals)
+      && agrees config outcome.state later
+
+abbrev pub events_of : List Expect → List Event
+events_of [] = []
+events_of (expect ∷ later) = expect.event ∷ events_of later
+
+-- Decisions that mirror Valid and Allowed, and proofs that when they say true the real thing holds.
+abbrev pub size_ok_b : Config → Tif → ℕ → Bool
+size_ok_b config Rest qty = leb qty config.max_qty
+size_ok_b config Ioc qty = ltb qty (2 ^ 32)
+
+abbrev pub valid_b : Config → Request → Bool
+valid_b config (Add instrument side price qty owner tif) =
+    leb 1 qty && ltb instrument config.instruments && size_ok_b config tif qty
+valid_b config (Cancel handle) = true
+valid_b config (Amend handle price qty) = leb 1 qty && leb qty config.max_qty
+
+abbrev pub frees_b : Config → State → ℕ → Option Order → Bool
+frees_b config state qty None = true
+frees_b config state qty (Some first) = leb config.generations (length state.issued) && ltb first.qty qty
+
+abbrev pub is_free : ℕ → State → Bool
+is_free handle state = not (member handle state.issued)
+
+-- Allowed for an add, by the same three cases as `AllowedAdd`: a price outside the book or an Ioc add allows any
+-- ticket, a Rest add inside the book needs room or a trade for a handle, and the table's exhaustion for None.
+abbrev pub allowed_add_b : Bool → Tif → Config → State → ℕ → Side → ℕ → ℕ → Option ℕ → Bool
+allowed_add_b true tif config state instrument side price qty ticket = true
+allowed_add_b false Ioc config state instrument side price qty ticket = true
+allowed_add_b false Rest config state instrument side price qty None =
+    leb config.max_live (length state.orders + length state.issued / config.generations)
+      && frees_b config state qty (best instrument side price state.orders)
+allowed_add_b false Rest config state instrument side price qty (Some handle) =
+    is_free handle state
+      && (ltb (length state.orders) config.max_live || is_some (best instrument side price state.orders))
+
+abbrev pub allowed_b : Config → State → Request → Option ℕ → Bool
+allowed_b config state (Add instrument side price qty owner tif) ticket =
+    allowed_add_b (leb config.levels price) tif config state instrument side price qty ticket
+allowed_b config state (Cancel handle) None = true
+allowed_b config state (Cancel handle) (Some fresh) = is_free fresh state
+allowed_b config state (Amend handle price qty) None = true
+allowed_b config state (Amend handle price qty) (Some fresh) = is_free fresh state
+
+abbrev pub legal_b : Config → State → List Expect → Bool
+legal_b config state [] = true
+legal_b config state (expect ∷ later) =
+    valid_b config expect.event.request && allowed_b config state expect.event.request expect.event.ticket
+      && legal_b config (step config state expect.event.request expect.event.ticket).state later
+
+abbrev pub and_left : (first second : Bool) → first && second ≡ true → first ≡ true
+and_left true second h = refl
+and_left false second h = absurd grind_qf
+
+abbrev pub and_right : (first second : Bool) → first && second ≡ true → second ≡ true
+and_right true second h = h
+and_right false second h = absurd grind_qf
+
+pub valid_sound : (config : Config) → (request : Request) → valid_b config request ≡ true → Valid config request
+valid_sound config (Add instrument side price qty owner Rest) h = grind_qf
+valid_sound config (Add instrument side price qty owner Ioc) h = grind_qf
+valid_sound config (Cancel handle) h = tt
+valid_sound config (Amend handle price qty) h = grind_qf
+
+pub allowed_add_sound :
+    (outside : Bool) → (tif : Tif) → (config : Config) → (state : State) → (instrument : ℕ) → (side : Side)
+      → (price : ℕ) → (qty : ℕ) → (ticket : Option ℕ)
+      → allowed_add_b outside tif config state instrument side price qty ticket ≡ true
+      → AllowedAdd outside tif config state instrument side price qty ticket
+allowed_add_sound true tif config state instrument side price qty ticket h = tt
+allowed_add_sound false Ioc config state instrument side price qty ticket h = tt
+allowed_add_sound false Rest config state instrument side price qty None h = grind_qf
+allowed_add_sound false Rest config state instrument side price qty (Some handle) h = grind_qf
+
+pub allowed_sound :
+    (config : Config) → (state : State) → (request : Request) → (ticket : Option ℕ)
+      → allowed_b config state request ticket ≡ true → Allowed config state request ticket
+allowed_sound config state (Add instrument side price qty owner tif) ticket h =
+    allowed_add_sound (leb config.levels price) tif config state instrument side price qty ticket h
+allowed_sound config state (Cancel handle) None h = tt
+allowed_sound config state (Cancel handle) (Some fresh) h = grind_qf
+allowed_sound config state (Amend handle price qty) None h = tt
+allowed_sound config state (Amend handle price qty) (Some fresh) h = grind_qf
+
+pub legal_sound :
+    (config : Config) → (state : State) → (expects : List Expect)
+      → legal_b config state expects ≡ true → Legal config state (events_of expects)
+unfolding Legal events_of step
+legal_sound config state [] h = tt
+legal_sound config state (expect ∷ later) h =
+    let valid : valid_b config expect.event.request ≡ true = grind_qf in
+    let allowed : allowed_b config state expect.event.request expect.event.ticket ≡ true = grind_qf in
+    let rest : legal_b config (step config state expect.event.request expect.event.ticket).state later ≡ true = grind_qf in
+    ( valid_sound config expect.event.request valid
+    , allowed_sound config state expect.event.request expect.event.ticket allowed
+    , legal_sound config (step config state expect.event.request expect.event.ticket).state later rest )
