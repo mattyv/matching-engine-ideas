@@ -1,7 +1,18 @@
-//! Every prefetch of the engine goes through `prefetch_line`, called where the C++ engine calls `_mm_prefetch`.
-//! The body is empty for now: stock Rattle has no prefetch, and another agent is adding a real one here.
+//! Every prefetch of the engine goes through this file, called where the C++ engine calls `_mm_prefetch`. Each is one
+//! prefetcht0 (`std::hint::prefetch` of the patched Rattle, patches/prefetch.patch).
 
 /// Asks the CPU to start loading the cache line that holds `target`. Changes nothing the program can see.
 #[inline(always)]
 pub fn prefetch_line<T>(target: &T) {
+    std::hint::prefetch(target);
+}
+
+/// Asks for the line of `items[index]`. An index past the end (a freed ticket's location, read as a node index) prefetches
+/// nothing: `get` answers "none" with no index obligation, and the branch is never taken on real traffic. (The C++
+/// builds the address by plain pointer arithmetic; Rattle's `prefetch` takes a reference, and the pointer form is not public.)
+#[inline(always)]
+pub fn prefetch_element<T>(items: &Vec<T>, index: u32) {
+    if let Some(target) = items.get(index as usize) {
+        std::hint::prefetch(target);
+    }
 }

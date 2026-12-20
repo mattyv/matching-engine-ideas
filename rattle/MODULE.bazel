@@ -1,7 +1,10 @@
 """A formal specification of an exchange order book in Rattle/AnTT, with machine-checked proofs that it trades fairly. A Bazel module that uses Rattle's rules, as rattle/tests/outside does."""
 
 bazel_dep(name = "rattle")
+bazel_dep(name = "rules_cc", version = "0.2.18")  # for the C object of the replay benchmark (clock, mlockall, page faults)
+
+# The patched Rattle (it adds std::hint::prefetch; patches/prefetch.patch), beside this repository.
 local_path_override(
     module_name = "rattle",
-    path = "../../rattle/rattle",  # a Rattle checkout beside this repository
+    path = "../../rattle-prefetch/rattle",
 )

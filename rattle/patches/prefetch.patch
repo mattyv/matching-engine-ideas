@@ -1,0 +1,152 @@
+diff --git a/rattle/compiler/lower/specs/Lang.antt b/rattle/compiler/lower/specs/Lang.antt
+index 528f5e3f0..e85faaec1 100644
+--- a/rattle/compiler/lower/specs/Lang.antt
++++ b/rattle/compiler/lower/specs/Lang.antt
+@@ -100,6 +100,7 @@ operations = [
+   ("offset", it.of_mir Mir.offset),
+   ("distance", it.of_mir Mir.distance),
+   ("spin_loop", it.of_mir Mir.spin_loop),
++  ("prefetch", it.of_mir Mir.prefetch),
+   ("fence", it.of_mir Mir.fence),
+   ("addr", it.of_mir Mir.addr),
+   ("with_addr", it.of_mir Mir.with_addr),
+diff --git a/rattle/compiler/lower/src/emitter/calls.rt b/rattle/compiler/lower/src/emitter/calls.rt
+index 303dee429..d5588bdc7 100644
+--- a/rattle/compiler/lower/src/emitter/calls.rt
++++ b/rattle/compiler/lower/src/emitter/calls.rt
+@@ -688,6 +688,7 @@ fn operation_named<'t>(
+         "offset" => Some(Intrinsic::Offset),
+         "distance" => Some(Intrinsic::Distance),
+         "spin_loop" => Some(Intrinsic::SpinLoop),
++        "prefetch" => Some(Intrinsic::Prefetch),
+         "fence" => Some(Intrinsic::Fence),
+         "addr" => Some(Intrinsic::Addr),
+         "with_addr" => Some(Intrinsic::WithAddr),
+diff --git a/rattle/compiler/resolve/src/headers/intrinsic.rt b/rattle/compiler/resolve/src/headers/intrinsic.rt
+index c68920b03..c206c6c8f 100644
+--- a/rattle/compiler/resolve/src/headers/intrinsic.rt
++++ b/rattle/compiler/resolve/src/headers/intrinsic.rt
+@@ -89,6 +89,7 @@ fn fits(name: &str, found: &[Is]) -> bool {
+         "drop_from" => &[Is::Unit, Is::Pointer, Is::Pointer],
+ 
+         "spin_loop" | "fence" => &[Is::Unit],
++        "prefetch" => &[Is::Unit, Is::Pointer],
+         "spawn" => &[Is::Bool, Is::Function, Is::Pointer, Is::U64],
+         "wait" if found.len() == 3 => &[Is::Unit, Is::Pointer, Is::U32],
+         "wait" => &[Is::Unit, Is::Pointer, Is::U32, Is::U64],
+diff --git a/rattle/library/core/proofs/Lib.antt b/rattle/library/core/proofs/Lib.antt
+index 5574decb0..d2507c41b 100644
+--- a/rattle/library/core/proofs/Lib.antt
++++ b/rattle/library/core/proofs/Lib.antt
+@@ -1340,7 +1340,7 @@ pub from Rattle.core.crate.proofs.Values.Num {𝓁} use
+     num-impl-MaybeNan-f64-new-by_hand, num-impl-MaybeNan-f64-sqrt-by_hand,
+     num-impl-MaybeNan-f64-to_bits-by_hand, num-impl-f64-abs-by_hand, num-impl-f64-from_bits-by_hand,
+     num-impl-f64-sqrt-by_hand, num-impl-f64-to_bits-by_hand
+-pub from Rattle.core.crate.proofs.Values.Hint {𝓁} use hint-black_box-by_hand, hint-spin_loop-by_hand
++pub from Rattle.core.crate.proofs.Values.Hint {𝓁} use hint-black_box-by_hand, hint-prefetch-by_hand, hint-spin_loop-by_hand
+ pub from Rattle.core.crate.proofs.Values.Option {𝓁} use
+     option-Option-impl-Drop-drop, option-impl-Option-T-2-unwrap_or, option-impl-Option-T-3-ok_or,
+     option-impl-Option-T-is_none, option-impl-Option-T-is_some, option-impl-Option-T-take
+diff --git a/rattle/library/core/proofs/Values/Hint.antt b/rattle/library/core/proofs/Values/Hint.antt
+index e0e6809d3..f92cef912 100644
+--- a/rattle/library/core/proofs/Values/Hint.antt
++++ b/rattle/library/core/proofs/Values/Hint.antt
+@@ -7,18 +7,23 @@ mod Hint {𝓁} ⦃this_target : ThisTarget⦄ where
+ use Rattle.core.contracts {𝓁} as contracts
+ use Rattle.core.crate.goals {𝓁} as goals
+ use Rattle.core.crate.src
+-from Rattle.core.specs.Lemmas.Steps.ByHand {𝓁} use plain_result
++from Rattle.core.specs.Lemmas.Steps.ByHand {𝓁} use naming_pointer, plain_result
+ from Rattle.core.specs.Lemmas.Written use with_clause
+ from RattleAssertions.Assertion {𝓁} use Resources
+ from RattleContracts.Steps use implementing
+ from RattleContracts.Steps {𝓁, 𝓁} use leaving
+-from RattleLanguage.Syntax use Ty
++from RattleLanguage.Syntax use Intrinsic, Ty
++from RattleLanguage.Value use Value
++from RattleOwnership.Values use unit_type
++from RattleSep.Places.Typing use unit_typed
++from RattleSep.Statements.Pointers {𝓁} use giving
++from RattleSep.Statements.Scalars use as_raw
+ from RattleOwnership.Model use left_of
+ from RattleOwnership.Name {𝓁} use concrete_of
+ from RattleOwnership.Setting {𝓁} use
+     Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+ from RattleSep.Statements.Conversions {𝓁} use hiding_value, pausing
+-from RattleSep.Statements.Copies {𝓁} use past_copies
++from RattleSep.Statements.Copies {𝓁} use converting, past_copies
+ from RattleSep.Statements.Known use nothing_known
+ from RattleSep.Statements.Steps {𝓁} use returning
+ from RattleSpecs.Contract {𝓁} use the_logic
+@@ -53,3 +58,15 @@ mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
+           returning refl
+           leaving [ "value" ] refl (
+               choosing _ (left_of a.0.models) (with_clause λ _. refl))
++
++  pub hint-prefetch-by_hand : goals.hint-prefetch
++  hint-prefetch-by_hand G B g _ _ _ =
++      implementing src.hint-prefetch [ concrete_of g.T.name ]
++        (goal_contract contracts.hint-prefetch-contract none B g) nothing_known refl refl
++        λ (a, _) τ t _ _. do
++          naming_pointer 0 refl as_raw
++          converting refl as_raw refl
++          giving Intrinsic.prefetch _ unit_type Value.unit refl refl unit_typed
++          past_copies refl
++          returning refl
++          leaving [] refl (plain_result G Ty.unit _ _ λ _. tt)
+diff --git a/rattle/library/core/src/hint.rt b/rattle/library/core/src/hint.rt
+index 9b05b55dd..180c2b24a 100644
+--- a/rattle/library/core/src/hint.rt
++++ b/rattle/library/core/src/hint.rt
+@@ -1,7 +1,7 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
+ 
+-//! Advice for the processor or an optimizer. Only `black_box` and `spin_loop` do anything yet.
++//! Advice for the processor or an optimizer. Only `black_box`, `spin_loop` and `prefetch` do anything yet.
+ 
+ use crate::intrinsics;
+ 
+@@ -18,6 +18,14 @@ pub fn spin_loop() {
+     intrinsics::spin_loop()
+ }
+ 
++/// Hints that the memory at `reference` will be read soon. One `prefetcht0` on x86, and nothing else: the program means
++/// exactly what it means without the call.
++#[inline]
++pub fn prefetch<T>(reference: &T) {
++    let pointer: *const T = unsafe { intrinsics::retype(reference) };
++    intrinsics::prefetch(pointer)
++}
++
+ #[inline]
+ pub const fn cold_path() {}
+ 
+diff --git a/rattle/library/core/src/intrinsics.rt b/rattle/library/core/src/intrinsics.rt
+index 7bf33fdfd..c0df18b87 100644
+--- a/rattle/library/core/src/intrinsics.rt
++++ b/rattle/library/core/src/intrinsics.rt
+@@ -312,6 +312,11 @@ pub fn with_addr<T>(pointer: *const T, address: usize) -> *mut T;
+ #[intrinsic = "spin_loop"]
+ pub fn spin_loop();
+ 
++/// A hint to bring the line at `pointer` into the cache. It changes nothing a program or a contract can see,
++/// and any address is allowed, even a dangling or a null one.
++#[intrinsic = "prefetch"]
++pub fn prefetch<T>(pointer: *const T);
++
+ #[intrinsic = "atomic_load"]
+ pub unsafe fn atomic_load<T>(source: *const T) -> T;
+ 
+diff --git a/rattle/reference/src/Encoding/Lang.antt b/rattle/reference/src/Encoding/Lang.antt
+index ea90b5f94..d5231b677 100644
+--- a/rattle/reference/src/Encoding/Lang.antt
++++ b/rattle/reference/src/Encoding/Lang.antt
+@@ -96,6 +96,7 @@ intrinsics =
+       ("swap_seq_cst", atomic (Mir.swap seq_cst)),
+       ("fetch_add_seq_cst", atomic (Mir.fetch (Mir.add wrapping) seq_cst)),
+       ("spin_loop", of_mir Mir.spin_loop),
++      ("prefetch", of_mir Mir.prefetch),
+       ("spawn", of_mir Mir.spawn),
+       ("wait", of_mir Mir.wait),
+       ("wake", of_mir Mir.wake),

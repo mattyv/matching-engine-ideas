@@ -1,6 +1,8 @@
 //! replay: the ES day replayed through the Rattle engine, the twin of replay/cpp/replay_twin.cpp (keep them in step).
 //!
-//!   replay PREFIX [from=HH:MM:SS] [to=HH:MM:SS] [blk=64] [repeat=1] [lookahead=1]
+//!   replay PREFIX [from=HH:MM:SS] [to=HH:MM:SS] [blk=64] [repeat=1] [lookahead=1] [instruments=1] [lat=0|1] [mlock=0|1|2]
+//!   (lat=1 times each request alone; mlock=1, the default, locks memory once the first timed pass's engine is built, 2 before
+//!   the file is loaded, 0 not at all; repeat above 1 needs mlock=0 or 2)
 //!
 //! What it does:
 //!  1. Reads PREFIX.req (the converted ES day, see scripts/es_to_requests.py) and PREFIX.meta.json.
@@ -16,15 +18,20 @@
 //! 32 generation bits, no wide nodes. Only the processing loop is timed; hashing is a few multiplies per fill and
 //! per result, added into a running sum.
 //!
-//! `lookahead=0` runs blocks of one request, which switches the look-ahead off (it reaches ahead inside a block),
-//! the twin's `rt16_nolook`.
+//! `lookahead=0` builds the engine with look-ahead distances of 1000 and 500 (no block of at most 500 requests is long
+//! enough to use them), the twin's `rt16_blocks_nolook`: the same blocks, no look-ahead. (It no longer means blocks of one.)
 
 use engine::engine::{Engine, EngineResult, Request, Sink};
 use std::io::Read;
 use std::process::exit;
 use std::time::Instant;
 
-type Book = Engine<4096, 8, 8, 4, 1048576, 1048576, 32>;
+mod clock;
+
+const LAT_BINS: usize = 65536;
+const SWEEP_CLASSES: usize = 8;
+const REQUEST_TYPES: usize = 3;
+
 
 const HASH_K1: u64 = 0x9E3779B97F4A7C15;
 const HASH_K2: u64 = 0xBF58476D1CE4E5B9;
@@ -101,6 +108,121 @@ impl Sink for TimedSink {
     fn done(&mut self, index: usize, result: &EngineResult) {
         self.hashes.add_result(self.position_base + index as u64, result);
     }
+}
+
+/// Which of the eight classes (0, 1, 2-3, 4-7, 8-15, 16-31, 32-63, 64+) a number of swept orders falls in.
+fn sweep_class_of(orders_swept: u32) -> usize {
+    let mut class_index = 0usize;
+    let mut limit = 1u32;
+    while orders_swept >= limit && class_index < SWEEP_CLASSES - 1 {
+        class_index += 1;
+        limit *= 2;
+    }
+    class_index
+}
+
+/// Times in whole nanoseconds, binned per (request type, orders swept); 65,535 and above share the last bin and the
+/// exact maximum is kept. The same as the C++ twin's `latency_table`.
+struct LatencyTable {
+    bins: Vec<u32>,
+    maxima: Vec<u64>,
+}
+
+impl LatencyTable {
+    fn new() -> LatencyTable {
+        LatencyTable { bins: vec![0u32; REQUEST_TYPES * SWEEP_CLASSES * LAT_BINS], maxima: vec![0u64; REQUEST_TYPES * SWEEP_CLASSES] }
+    }
+
+    fn add(&mut self, request_type: usize, sweep_class: usize, ticks: u64, ns_multiplier: u64) {
+        let nanoseconds = ticks_to_ns(ticks, ns_multiplier);
+        let cell = request_type * SWEEP_CLASSES + sweep_class;
+        let bin = if nanoseconds < (LAT_BINS as u64 - 1) { nanoseconds as usize } else { LAT_BINS - 1 };
+        self.bins[cell * LAT_BINS + bin] += 1;
+        if nanoseconds > self.maxima[cell] {
+            self.maxima[cell] = nanoseconds;
+        }
+    }
+
+    /// One row over the cells where `want_type` is -1 or the type, and `want_sweep` is -1 or the class.
+    fn print_row(&self, label: &str, want_type: i32, want_sweep: i32) {
+        let mut merged = vec![0u64; LAT_BINS];
+        let mut count = 0u64;
+        let mut total = 0u64;
+        let mut maximum = 0u64;
+        for request_type in 0..REQUEST_TYPES {
+            for sweep_class in 0..SWEEP_CLASSES {
+                if (want_type >= 0 && want_type as usize != request_type) || (want_sweep >= 0 && want_sweep as usize != sweep_class) {
+                    continue;
+                }
+                let cell = request_type * SWEEP_CLASSES + sweep_class;
+                for bin in 0..LAT_BINS {
+                    let here = self.bins[cell * LAT_BINS + bin] as u64;
+                    merged[bin] += here;
+                    count += here;
+                    total += here * bin as u64;
+                }
+                if self.maxima[cell] > maximum {
+                    maximum = self.maxima[cell];
+                }
+            }
+        }
+        if count == 0 {
+            return;
+        }
+        let p50 = percentile(&merged, count, maximum, 0.5);
+        let p99 = percentile(&merged, count, maximum, 0.99);
+        let p999 = percentile(&merged, count, maximum, 0.999);
+        println!("LAT {label:<22} count={count} mean={:.1} p50={p50} p99={p99} p99.9={p999} max={maximum}", total as f64 / count as f64);
+    }
+
+    fn print_all(&self) {
+        let type_names = ["add", "cancel", "amend"];
+        let sweep_names = ["0", "1", "2-3", "4-7", "8-15", "16-31", "32-63", "64+"];
+        for request_type in 0..REQUEST_TYPES {
+            self.print_row(&format!("type={}", type_names[request_type]), request_type as i32, -1);
+        }
+        for sweep_class in 0..SWEEP_CLASSES {
+            self.print_row(&format!("swept={}", sweep_names[sweep_class]), -1, sweep_class as i32);
+        }
+        for request_type in 0..REQUEST_TYPES {
+            for sweep_class in 0..SWEEP_CLASSES {
+                self.print_row(&format!("type={} swept={}", type_names[request_type], sweep_names[sweep_class]), request_type as i32, sweep_class as i32);
+            }
+        }
+    }
+}
+
+/// The smallest time (ns) at or below which `fraction` of the samples fall; the exact maximum if that is the last bin.
+fn percentile(merged: &Vec<u64>, count: u64, maximum: u64, fraction: f64) -> u64 {
+    let wanted = (count as f64 * fraction + 0.999999) as u64;
+    let mut seen = 0u64;
+    for bin in 0..LAT_BINS {
+        seen += merged[bin];
+        if seen >= wanted {
+            return if bin == LAT_BINS - 1 { maximum } else { bin as u64 };
+        }
+    }
+    maximum
+}
+
+/// Ticks to whole nanoseconds with a multiplier of nanoseconds per tick times 2^24 (one multiply and a shift, as in the C++
+/// twin; exact for a reading under 2^39 ticks, about 3 minutes). The factor is measured against Instant at the start of latency mode (after a request, so
+/// outside the timed region, as in the C++ twin).
+fn ticks_to_ns(ticks: u64, ns_multiplier: u64) -> u64 {
+    ticks.wrapping_mul(ns_multiplier) >> 24
+}
+
+/// The memory part of a RESULT line: how mlockall ended (ok, or off with mlock=0) and the page
+/// faults the timed window took.
+fn memory_report(lock_status: i32, faults_minor: u64, faults_major: u64) -> String {
+    let lock_text = if lock_status == 0 {
+        "ok".to_string()
+    } else if lock_status < 0 {
+        "off".to_string()
+    } else {
+        format!("errno={lock_status}")
+    };
+    format!("mlockall={lock_text} minflt={faults_minor} majflt={faults_major}")
 }
 
 fn fatal(message: &str) -> ! {
@@ -197,6 +319,9 @@ fn main() {
     let mut block_size = 64usize;
     let mut repeat = 1u32;
     let mut lookahead = true;
+    let mut instruments = 1u32;
+    let mut lat = 0u32;
+    let mut lock_mode = 1u32;
     for argument in std::env::args().skip(1) {
         if let Some(value) = argument.strip_prefix("from=") {
             from_text = value.to_string();
@@ -206,6 +331,12 @@ fn main() {
             block_size = value.parse().unwrap_or_else(|_| fatal("bad blk"));
         } else if let Some(value) = argument.strip_prefix("repeat=") {
             repeat = value.parse().unwrap_or_else(|_| fatal("bad repeat"));
+        } else if let Some(value) = argument.strip_prefix("instruments=") {
+            instruments = value.parse().unwrap_or_else(|_| fatal("bad instruments"));
+        } else if let Some(value) = argument.strip_prefix("lat=") {
+            lat = value.parse().unwrap_or_else(|_| fatal("bad lat"));
+        } else if let Some(value) = argument.strip_prefix("mlock=") {
+            lock_mode = value.parse().unwrap_or_else(|_| fatal("bad mlock"));
         } else if let Some(value) = argument.strip_prefix("lookahead=") {
             lookahead = value != "0";
         } else if !argument.contains('=') && prefix.is_empty() {
@@ -215,7 +346,20 @@ fn main() {
         }
     }
     if prefix.is_empty() {
-        fatal("usage: replay PREFIX [from=HH:MM:SS] [to=HH:MM:SS] [blk=64] [repeat=1] [lookahead=1]");
+        fatal("usage: replay PREFIX [from=HH:MM:SS] [to=HH:MM:SS] [blk=64] [repeat=1] [lookahead=1] [instruments=1] [lat=0|1] [mlock=0|1|2]");
+    }
+    // mlock=2 locks memory now, before the file is loaded and any engine is made. The default, mlock=1, locks once the first
+    // timed pass's engine is built (see replay_all): with MCL_FUTURE in force, a new mapping is populated at once, before
+    // the pool allocator's madvise for huge pages, so a pool made after the lock gets small pages.
+    if lock_mode == 1 && repeat > 1 {
+        fatal("repeat above 1 with mlock=1: the engines of later passes are made after the lock and lose their huge pages; use mlock=0 or repeat=1");
+    }
+    let mut lock_status = -1;
+    if lock_mode == 2 {
+        lock_status = clock::lock_memory_now();
+        if lock_status > 0 {
+            fatal(&format!("mlockall failed (errno {lock_status}); give mlock=0 to run with unlocked memory"));
+        }
     }
     let variant = if lookahead { "rattle_rt16" } else { "rattle_rt16_nolook" };
     let meta = std::fs::read_to_string(format!("{prefix}.meta.json")).unwrap_or_else(|error| fatal(&format!("cannot read meta: {error}")));
@@ -231,12 +375,51 @@ fn main() {
         fatal("the window holds no requests");
     }
 
+    let mut highest_instrument = 0u32;
+    for request in requests.iter() {
+        if request.instrument > highest_instrument {
+            highest_instrument = request.instrument;
+        }
+    }
+    if highest_instrument + 1 != instruments {
+        fatal(&format!("the file uses {} instruments (0..{highest_instrument}) but instruments={instruments}", highest_instrument + 1));
+    }
+
+    // The clock is calibrated here, before any engine is made (the C++ twin does the same in main).
+    let ns_per_tick = if lat != 0 { clock::calibrate() } else { 0.0 };
+    if lookahead {
+        replay_all::<8, 4>(requests, window_begin, window_end, replay_indices, instruments, variant, block_size, repeat, lat, lock_mode, lock_status, ns_per_tick);
+    } else {
+        if block_size > 500 {
+            fatal("lookahead=0 needs blk <= 500 (the look-ahead distances are 1000 and 500, so no block reaches ahead)");
+        }
+        replay_all::<1000, 500>(requests, window_begin, window_end, replay_indices, instruments, variant, block_size, repeat, lat, lock_mode, lock_status, ns_per_tick);
+    }
+}
+
+/// The untimed pass and the timed passes, for an engine with the given look-ahead distances (8 and 4 are the C++ defaults;
+/// 1000 and 500 are the twin's `rt16_blocks_nolook`, which no block of at most 500 requests is long enough to use).
+fn replay_all<const LOOKAHEAD_TABLE: u32, const LOOKAHEAD_NODE: u32>(
+    mut requests: Vec<Request>,
+    window_begin: usize,
+    window_end: usize,
+    replay_indices: usize,
+    instruments: u32,
+    variant: &str,
+    block_size: usize,
+    repeat: u32,
+    lat: u32,
+    lock_mode: u32,
+    mut lock_status: i32,
+    ns_per_tick: f64,
+) {
+    let count = requests.len();
     // The untimed pass, one request at a time.
     let untimed_started = Instant::now();
     let mut handle_of = vec![0u64; replay_indices];
     let mut sink = UntimedSink { day: Hashes::new(), window: Hashes::new(), in_window: false };
     {
-        let mut engine = Book::new(1);
+        let mut engine = Engine::<4096, 8, LOOKAHEAD_TABLE, LOOKAHEAD_NODE, 1048576, 1048576, 32>::new(instruments);
         for position in 0..count {
             let request = requests[position];
             sink.in_window = position >= window_begin && position < window_end;
@@ -284,10 +467,76 @@ fn main() {
     }
     drop(handle_of);
 
-    let step = if lookahead { block_size } else { 1 };
+    let step = block_size;
     let mut status = 0;
     for pass in 0..repeat {
-        let mut engine = Book::new(1);
+        let mut engine = Engine::<4096, 8, LOOKAHEAD_TABLE, LOOKAHEAD_NODE, 1048576, 1048576, 32>::new(instruments);
+        if lock_mode == 1 && pass == 0 {
+            lock_status = clock::lock_memory_now();
+            if lock_status > 0 {
+                fatal(&format!("mlockall failed (errno {lock_status}); give mlock=0 to run with unlocked memory"));
+            }
+        }
+        if lat != 0 {
+            // Every request of the window alone: process() on a block of one, the clock read before and after.
+            let mut timed = TimedSink { hashes: Hashes::new(), position_base: 0 };
+            let mut position = 0usize;
+            while position < window_begin {
+                let block = step.min(window_begin - position);
+                timed.position_base = position as u64;
+                engine.process(&requests[position..position + block], &mut timed);
+                position += block;
+            }
+            timed.hashes = Hashes::new();
+            let ns_multiplier = (ns_per_tick * 16777216.0 + 0.5) as u64;
+            let mut table = LatencyTable::new();
+            let faults_minor_before = clock::faults_minor();
+            let faults_major_before = clock::faults_major();
+            position = window_begin;
+            while position < window_end {
+                timed.position_base = position as u64;
+                let fills_before = timed.hashes.fill_count;
+                let before = clock::ticks();
+                engine.process(&requests[position..position + 1], &mut timed);
+                let after = clock::ticks();
+                table.add(requests[position].kind as usize, sweep_class_of((timed.hashes.fill_count - fills_before) as u32), after - before, ns_multiplier);
+                position += 1;
+            }
+            let faults_minor = clock::faults_minor() - faults_minor_before;
+            let faults_major = clock::faults_major() - faults_major_before;
+            let same = timed.hashes.combined() == window_hash && timed.hashes.fill_count == sink.window.fill_count;
+            if !same {
+                status = 1;
+            }
+            // the clock's own cost: two reads back to back, a million times
+            let mut pair_total = 0u64;
+            let mut pair_smallest = u64::MAX;
+            let mut pair = 0u32;
+            while pair < 1000000 {
+                let first = clock::ticks();
+                let second = clock::ticks();
+                pair_total += second - first;
+                if second - first < pair_smallest {
+                    pair_smallest = second - first;
+                }
+                pair += 1;
+            }
+            println!(
+                "LAT empty_pair clock=lfence;rdtsc mean={:.1} min={} ns (mean {:.1} ticks)",
+                pair_total as f64 / 1000000.0 * ns_per_tick,
+                ticks_to_ns(pair_smallest, ns_multiplier),
+                pair_total as f64 / 1000000.0
+            );
+            table.print_all();
+            println!(
+                "RESULT variant={variant} pass={pass} requests={} lat=1 window_hash={:016x} day_hash={day_hash:016x} {} {}",
+                window_end - window_begin,
+                timed.hashes.combined(),
+                if same { "OK" } else { "MISMATCH" },
+                memory_report(lock_status, faults_minor, faults_major)
+            );
+            continue;
+        }
         let mut timed = TimedSink { hashes: Hashes::new(), position_base: 0 };
         // the start of the day, untimed
         let mut position = 0usize;
@@ -298,6 +547,8 @@ fn main() {
             position += block;
         }
         timed.hashes = Hashes::new();
+        let faults_minor_before = clock::faults_minor();
+        let faults_major_before = clock::faults_major();
         let started = Instant::now();
         position = window_begin;
         while position < window_end {
@@ -307,17 +558,20 @@ fn main() {
             position += block;
         }
         let nanoseconds = started.elapsed().as_nanos() as f64;
+        let faults_minor = clock::faults_minor() - faults_minor_before;
+        let faults_major = clock::faults_major() - faults_major_before;
         let window_size = window_end - window_begin;
         let same = timed.hashes.combined() == window_hash && timed.hashes.fill_count == sink.window.fill_count;
         if !same {
             status = 1;
         }
         println!(
-            "RESULT variant={variant} pass={pass} requests={window_size} ns={nanoseconds:.0} ns_per_msg={:.3} fills={} window_hash={:016x} day_hash={day_hash:016x} {}",
+            "RESULT variant={variant} pass={pass} requests={window_size} ns={nanoseconds:.0} ns_per_msg={:.3} fills={} window_hash={:016x} day_hash={day_hash:016x} {} {}",
             nanoseconds / window_size as f64,
             timed.hashes.fill_count,
             timed.hashes.combined(),
-            if same { "OK" } else { "MISMATCH" }
+            if same { "OK" } else { "MISMATCH" },
+            memory_report(lock_status, faults_minor, faults_major)
         );
     }
     exit(status);

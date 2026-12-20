@@ -1,8 +1,18 @@
 load("@rattle//bazel:rules.bzl", "rattle_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+# The C object of the replay programs, shared with the C++ twin: the clock of latency mode (lfence; rdtsc), mlockall and
+# the page-fault counts.
+cc_library(
+    name = "clock",
+    srcs = ["clock/clock_ticks.c"],
+    copts = ["-O2"],
+)
 
 # The ES replay benchmark over the Rattle engine, the twin of replay/cpp/replay_twin.cpp. UNPROVED, O3, whole program.
 rattle_binary(
     name = "replay",
+    cc_deps = [":clock"],
     deps = [
         "//engine",
         "@rattle//library/std",

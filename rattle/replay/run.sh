@@ -19,13 +19,26 @@
 #               classic                classic_engine in blocks, with its look-ahead
 #               classic_blocks_nolook  the same in normal blocks, no look-ahead
 #             and the Rattle ones:
-#               rattle                 Rattle engine in blocks (prefetch_line is empty, so LLVM removes the look-ahead)
-#               rattle_nolook          the same fed blocks of one request
-#   WHICH PAIRS COMPARE: while Rattle has no prefetch, rattle is the partner of cpp_rt16_blocks_nolook (same blocks, no
-#   prefetch), and rattle_nolook of cpp_rt16_nolook (blocks of one). cpp_rt16 and cpp_classic include the look-ahead and
-#   are the numbers to quote for the C++ engines, not for a Rattle comparison. cpp_classic_blocks_nolook is the matching
-#   baseline for classic. Compiler: GCC against LLVM is most of the gap Rattle shows (LLVM compiles the same C++
-#   differently), so read rattle against the clang_ rows too.
+#               rattle                 Rattle engine in blocks, with its look-ahead (real prefetches, the patched Rattle);
+#                                      PAIRS WITH cpp_rt16 / clang_rt16 (the same look-ahead targets)
+#               rattle_nolook          the same in normal blocks with look-ahead distances too long to ever run (`lookahead=0`);
+#                                      PAIRS WITH cpp_rt16_blocks_nolook / clang_rt16_blocks_nolook
+#   INSTRUMENTS  the number of instruments in the file (default 1; the twins and Rattle check it against the file), e.g.
+#             DATA=rattle/engine_check/out/books1 INSTRUMENTS=500 for the 500-instrument workload that does not fit in a
+#             cache (made by cpp/gen_books.cpp; compare_cpp.sh builds it, or build and run gen_books yourself).
+#   LAT=1     latency mode instead of throughput: each request of the window timed alone (process() on one-request blocks,
+#             the clock read before and after), reported per type and per orders swept: count, mean, p50, p99, p99.9, max
+#             in ns, plus the cost of an empty clock pair (not subtracted). Prints the LAT lines of every variant, no table.
+#             The clock is clock_ticks() of clock/clock_ticks.c (lfence; rdtsc), called out of line, in both languages: the
+#             twins link its object, Rattle links it through cc_deps. Ticks become ns after each request, outside the timed region.
+#   Both languages lock their memory (mlockall(MCL_CURRENT | MCL_FUTURE), in the same C object,
+#   once the first timed pass's engine is built, so its pools keep their huge pages (mlock=2: before the file is loaded, which
+#   leaves the pools on small pages); a failure stops the run, `mlock=0` turns it off). RESULT lines end with
+#   mlockall=ok|off minflt= majflt= (page faults inside the timed window).
+#   WHICH PAIRS COMPARE: rattle with cpp_rt16 and clang_rt16 (look-ahead); rattle_nolook with cpp_rt16_blocks_nolook and
+#   clang_rt16_blocks_nolook (same blocks, no look-ahead). cpp_rt16_nolook feeds blocks of one and has no Rattle partner.
+#   cpp_classic_blocks_nolook is the matching baseline for classic. Compiler: GCC against LLVM is a large part of any gap
+#   (LLVM compiles the same C++ differently), so read rattle against the clang_ rows too.
 #   BUILD     1 (default) builds what is missing or stale: the C++ twin(s) and the Rattle binary
 #   GXX       the GCC (default ~/opt/gcc-16.2/bin/g++-16.2 if present, else g++)
 #   CLANGXX   a Clang (e.g. clang++-22); when set, or when clang++-22 is on PATH and CLANG=1, the clang_ variants are
@@ -65,12 +78,15 @@ build_twin() {  # build_twin NAME COMPILER_COMMAND_WORDS...  (the flags follow i
   local name=$1; shift
   local binary="$OUT/$name"
   local sources
-  sources=$(cat "$here/cpp/replay_twin.cpp" $(find "$repo/include/lob" -type f | sort) | sha1sum | cut -c1-16)
+  sources=$(cat "$here/cpp/replay_twin.cpp" "$here/clock/clock_ticks.c" $(find "$repo/include/lob" -type f | sort) | sha1sum | cut -c1-16)
   local identity
   identity="$("$1" --version | head -n 1) @ $(command -v "$1") | $* $twin_flags | sources $sources"
   if [ "$BUILD" = 1 ] && { [ ! -x "$binary" ] || [ "$(cat "$binary.stamp" 2>/dev/null)" != "$identity" ]; }; then
     echo "building $binary: $*  $twin_flags" >&2
-    "$@" $twin_flags -I"$repo/include" "$here/cpp/replay_twin.cpp" -o "$binary"
+    # The clock is a separate C object, built by the C compiler that goes with the C++ one (gcc-16.2 with g++-16.2, clang-22 with clang++-22).
+    local c_compiler=${1/clang++/clang}; c_compiler=${c_compiler/g++/gcc}
+    "$c_compiler" -O2 -march="$MARCH" -c "$here/clock/clock_ticks.c" -o "$binary.clock.o"
+    "$@" $twin_flags -I"$repo/include" "$here/cpp/replay_twin.cpp" "$binary.clock.o" -o "$binary"
     printf '%s\n' "$identity" > "$binary.stamp"
   fi
 }
@@ -93,7 +109,10 @@ if [ -z "${RATTLE_BIN:-}" ]; then
   fi
   RATTLE_BIN=$repo/rattle/bazel-bin/replay/replay
 fi
-window="from=$FROM to=$TO blk=$BLK"
+INSTRUMENTS=${INSTRUMENTS:-1}
+LAT=${LAT:-0}
+window="from=$FROM to=$TO blk=$BLK instruments=$INSTRUMENTS"
+[ "$LAT" = 0 ] || window="$window lat=$LAT"
 log="$OUT/run-$(date +%Y%m%d-%H%M%S).log"
 echo "core $CORE, $PASSES passes, data $DATA, window $FROM..$TO, blk $BLK; log $log" >&2
 command_of() {
@@ -105,6 +124,28 @@ command_of() {
     *) echo "unknown variant $1" >&2; exit 2 ;;
   esac
 }
+if [ "$LAT" != 0 ]; then
+  echo "NOTE: lat=1 runs every request alone (a block of one), so no variant has look-ahead; the *_nolook variants would be the" >&2
+  echo "      same run and are skipped. Rattle's clock is called through a foreign-call adapter (about 17 instructions a call), so" >&2
+  echo "      its samples and its empty pair include that; the C++ call is direct." >&2
+  hash_list=$(mktemp)
+  for pass in $(seq 1 "$PASSES"); do
+    for variant in $VARIANTS; do
+      case "$variant" in *nolook*) continue ;; esac
+      echo "=== pass $pass $variant" | tee -a "$log"
+      # shellcheck disable=SC2046
+      output=$(taskset -c "$CORE" $(command_of "$variant")) || { echo "$variant failed (pass $pass)" >&2; echo "$output" >&2; exit 1; }
+      printf '%s\n' "$output" | tee -a "$log" | grep -E '^(LAT|RESULT)'
+      result=$(grep '^RESULT' <<<"$output") || { echo "$variant printed no RESULT line (pass $pass)" >&2; exit 1; }
+      [[ "$result" != *" MISMATCH "* ]] || { echo "$variant: its timed pass did not reproduce the untimed hashes (pass $pass)" >&2; exit 1; }
+      grep -o 'window_hash=[0-9a-f]*' <<<"$result" >> "$hash_list"
+    done
+  done
+  if [ "$(sort -u "$hash_list" | wc -l)" != 1 ]; then echo "HASHES DIFFER between variants or passes: $(sort -u "$hash_list" | tr '\n' ' ')" >&2; rm -f "$hash_list"; exit 1; fi
+  echo "hashes: all variants and passes agree ($(sort -u "$hash_list"))"
+  rm -f "$hash_list"
+  exit 0
+fi
 for pass in $(seq 1 "$PASSES"); do
   for variant in $VARIANTS; do
     # shellcheck disable=SC2046
@@ -122,13 +163,13 @@ for line in open(path):
     fields = dict(re.findall(r'(\w+)=(\S+)', line))
     times.setdefault(name, []).append(float(fields['ns_per_msg']))
     hashes.add(fields['window_hash'])
-    bad += line.rstrip().endswith('MISMATCH')
+    bad += ' MISMATCH ' in line
 print(f"{'variant':<30}{'passes':>7}{'min':>10}{'median':>10}{'max':>10}   (ns per message)")
 for name in order:
     values = sorted(times.get(name, []))
     if values:
         print(f"{name:<30}{len(values):>7}{values[0]:>10.2f}{statistics.median(values):>10.2f}{values[-1]:>10.2f}")
-print("comparable pairs: rattle with cpp_rt16_blocks_nolook (blocks, no prefetch); rattle_nolook with cpp_rt16_nolook (blocks of one);")
+print("comparable pairs: rattle with cpp_rt16 and clang_rt16 (look-ahead); rattle_nolook with cpp_rt16_blocks_nolook and clang_rt16_blocks_nolook (blocks, no look-ahead);")
 print("                   cpp_rt16 and cpp_classic keep their look-ahead; cpp_ and clang_ rows differ only in the compiler")
 print("hashes: all variants agree" if len(hashes) == 1 and not bad else f"HASHES DIFFER: {sorted(hashes)}, {bad} mismatching runs")
 PY

@@ -1,0 +1,39 @@
+//! The C object of the replay (clock/clock_ticks.c), called out of line as the C++ twin calls it: the clock of latency mode
+//! (lfence; rdtsc), mlockall, and the process's page-fault counts.
+
+use std::time::Instant;
+
+unsafe extern "C" {
+    safe fn clock_ticks() -> u64;
+    safe fn lock_memory() -> i32;
+    safe fn page_faults_minor() -> u64;
+    safe fn page_faults_major() -> u64;
+}
+
+#[inline(always)]
+pub fn ticks() -> u64 {
+    clock_ticks()
+}
+
+/// mlockall(MCL_CURRENT | MCL_FUTURE): 0, or errno.
+pub fn lock_memory_now() -> i32 {
+    lock_memory()
+}
+
+pub fn faults_minor() -> u64 {
+    page_faults_minor()
+}
+
+pub fn faults_major() -> u64 {
+    page_faults_major()
+}
+
+/// Nanoseconds per tick, measured over a 200 ms sleep against Instant (clock_gettime).
+pub fn calibrate() -> f64 {
+    let start = Instant::now();
+    let tick_start = clock_ticks();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let tick_end = clock_ticks();
+    let elapsed = start.elapsed().as_nanos() as u64;
+    elapsed as f64 / (tick_end - tick_start) as f64
+}

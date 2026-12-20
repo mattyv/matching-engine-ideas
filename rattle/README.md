@@ -60,16 +60,23 @@ Fast loop while editing: `bazel run //book:book.dev` (about a second, says "book
 ## The engine (unproved so far)
 
 - `engine/`: the C++ `rt16` design in Rattle (`engine.rt`, `node.rt`, `ticket.rt`, `occupancy.rt`). Built at O3 with
-  `proved = False`, so **no bounds or overflow checks**. `prefetch_line` is empty, so it has no look-ahead yet.
+  `proved = False`, so **no bounds or overflow checks**. Its prefetch is the patched compiler's `std::hint::prefetch`.
 - `engine_check/run.sh`: random streams against a plain model, in that build and in one with every check on, then
-  fills, results and merge counts against the C++ on both ES days and two streams that fill the pools.
+  fills, results and merge counts against the C++ on both ES days and two stress streams (the ticket table runs out; the node pool does not).
 - `replay/run.sh`: the ES replay benchmark. Its header says which variants may be compared. Never time on the laptop.
+
+**Decision (Matt, 20 Dec 2026): this project uses the patched Rattle compiler only.** Stock Rattle has no prefetch that
+source code can call. `patches/prefetch.patch` (39 added lines in the compiler and core library, on Rattle 3237c1496) adds
+`std::hint::prefetch`. The patched tree is
+expected at `../rattle-prefetch` beside this repo: a checkout of Matt's fork (`github.com/mattyv/rattle`), branch `prefetch`. So the proof will rest on a
+compiler we changed; no theorem covers the stock compiler either.
 
 ## Performance runs
 
-On the perf box (i7-13700), never the laptop: one before the engine is proved (20 Dec 2026, `results/rattle_local`)
-and one after, to show what verification costs. Before: Rattle 13.66 ns per message on ES, C++ `rt16` by Clang 22
-13.58 with its look-ahead off, which is the like-for-like pair.
+On the perf box (i7-13700), never the laptop: one before the engine is proved and one after, to show what verification
+costs. **Before (20 Dec 2026, `results/rattle_local`):** 14.2 ns per message on ES and 34.4 on a synthetic 500-book stream,
+against 15.0 and 31.7 for the C++ `rt16` built by Clang 22. Memory is locked in both, after the engine is built: locking
+first costs both languages their huge pages.
 
 ## Wrong outcomes refuted, and planted bugs
 

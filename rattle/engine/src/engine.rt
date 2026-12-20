@@ -23,7 +23,7 @@
 
 use crate::node::Node;
 use crate::occupancy::{Occupancy, NIL};
-use crate::prefetch::prefetch_line;
+use crate::prefetch::{prefetch_element, prefetch_line};
 use crate::ticket::{generation_of, make_handle, ticket_of, TicketTable};
 
 /// A node's row has 16 slots, so a tag fits 4 bits.
@@ -409,10 +409,11 @@ impl<
         Self::own_level_index(instrument, (request.side & 1) as u32, price)
     }
 
+    /// Prefetches the node a ticket's location names. A freed ticket's location holds a free-list link, so the node
+    /// index may lie past the pool; `prefetch_element` then prefetches nothing.
     #[inline(always)]
-    fn prefetch_node(&self, node_index: u32) {
-        let clamped = if node_index < NODE_CAPACITY { node_index } else { 0 };
-        prefetch_line(self.nodes.get(clamped));
+    fn prefetch_node_of_location(&self, node_index: u32) {
+        prefetch_element(&self.nodes.nodes, node_index);
     }
 
     #[inline(always)]
@@ -426,11 +427,11 @@ impl<
     fn node_ahead(&self, request: &Request) {
         let ticket = self.tickets.ticket_to_preload(request.handle);
         let packed = self.tickets.location_unchecked(ticket);
-        self.prefetch_node(unpack_node(packed));
+        self.prefetch_node_of_location(unpack_node(packed));
         let tail = self.levels[self.level_ahead(request) as usize].tail;
         // A level with no tail (NIL) prefetches node 0, which exists.
         let tail_node = tail.wrapping_add((tail == NIL) as u32);
-        self.prefetch_node(tail_node);
+        prefetch_line(self.nodes.get(tail_node));
         let row = self.rows.get(tail_node);
         prefetch_line(&row.entries[0]);
         prefetch_line(&row.entries[8]);
@@ -716,10 +717,10 @@ impl<
             let next = self.nodes.get(node_index).next;
             let prev = self.nodes.get(node_index).prev;
             if next != NIL {
-                self.prefetch_node(next);
+                prefetch_line(self.nodes.get(next));
             }
             if prev != NIL {
-                self.prefetch_node(prev);
+                prefetch_line(self.nodes.get(prev));
             }
             prefetch_line(&self.rows.get(node_index).entries[0]);
             self.pending[(self.pending_cursor & (MERGE_DELAY - 1)) as usize] = node_index;
