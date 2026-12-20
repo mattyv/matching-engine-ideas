@@ -1,0 +1,34 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Bits ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use
+    Bool, cond, eqb, false, leb, true, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌, ◌%◌, ◌/◌, ◌^◌, ◌-◌, ◌&&◌, bit_and, bit_or
+from native.Bits use
+    bit_and-two-pow, bit_and-two-pow-sub-one, bit_or-add-bit_and, eq_of_test_bit-eq, test_bit, test_bit-bit_and,
+    test_bit-mul-two-pow, test_bit_of_lt-two-pow, test_bit_def, zero-test_bit
+
+-- A location is a free-list link exactly when its top bit (2^31) is set: below 2^32, a clear bit means below 2^31.
+pub flag_clear_lt : (location : ℕ) → location < 4294967296 → bit_and location 2147483648 ≡ 0 → location < 2147483648
+flag_clear_lt location small clear =
+    grind_qf only (bit_and-two-pow 31 location, test_bit_def location 31, small, clear)
+
+pub lt_flag_clear : (location : ℕ) → location < 2147483648 → bit_and location 2147483648 ≡ 0
+lt_flag_clear location small =
+    grind_qf only (bit_and-two-pow 31 location, test_bit_def location 31, small)
+
+-- A shifted value and a value below 2^32 share no bit.
+pub no_shared_bit : (high low : ℕ) → low < 4294967296 → bit_and (high * 4294967296) low ≡ 0
+no_shared_bit high low small =
+    eq_of_test_bit-eq (bit_and (high * 4294967296) low) 0 (λ position.
+      grind only (test_bit-bit_and (high * 4294967296) low position,
+                  test_bit-mul-two-pow 32 high position,
+                  test_bit_of_lt-two-pow 32 low position small,
+                  zero-test_bit position))
+
+-- Putting a generation above a ticket: `or` is `+` because the two share no bit.
+pub or_is_add : (high low : ℕ) → low < 4294967296 → bit_or (high * 4294967296) low ≡ high * 4294967296 + low
+or_is_add high low small =
+    omega only (bit_or-add-bit_and (high * 4294967296) low, no_shared_bit high low small)
+
+pub mask_is_mod : (handle : ℕ) → bit_and handle 4294967295 ≡ handle % 4294967296
+mask_is_mod handle = bit_and-two-pow-sub-one 32 handle

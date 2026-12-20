@@ -1,0 +1,98 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Lanes ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Numbers.Simd use select_lanes
+from Rattle.node.specs use iota, slide_one
+from native.Bool use leb, ltb
+from native.List use length-append, get_or, get_or-append, get_or-append_right, get_or-eq_default, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], zip_with, ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- The counting numbers from `start`, `count` of them.
+
+pub get_or_iota : (start count i d : ℕ) → i < count → get_or (iota start count) i d ≡ start + i
+unfolding iota
+get_or_iota start zero i d below = absurd omega
+get_or_iota start (suc count) zero d below = omega
+get_or_iota start (suc count) (suc i) d below = get_or_iota (start + 1) count i d omega ∙ omega
+
+-- A lane of a lane-by-lane combination of two rows, inside both.
+pub get_or_zip_with : {A B C : Type 0} → (f : A → B → C) (first : List A) (second : List B) (i : ℕ) (default_first : A) (default_second : B) (default_result : C)
+    → i < length first → i < length second
+    → get_or (zip_with f first second) i default_result ≡ f (get_or first i default_first) (get_or second i default_second)
+unfolding zip_with
+get_or_zip_with f [] second i df ds dr in_first in_second = absurd omega
+get_or_zip_with f (x ∷ xs) [] i df ds dr in_first in_second = absurd omega
+get_or_zip_with f (x ∷ xs) (y ∷ ys) zero df ds dr in_first in_second = refl
+get_or_zip_with f (x ∷ xs) (y ∷ ys) (suc i) df ds dr in_first in_second =
+    get_or_zip_with f xs ys i df ds dr omega omega
+
+-- A lane of a selection, inside all three.
+pub get_or_select_lanes : {A : Type 0} → (mask : List Bool) (on_true on_false : List A) (i : ℕ) (default : A)
+    → i < length mask → i < length on_true → i < length on_false
+    → get_or (select_lanes mask on_true on_false) i default ≡ cond (get_or mask i false) (get_or on_true i default) (get_or on_false i default)
+unfolding select_lanes
+get_or_select_lanes [] on_true on_false i default in_mask in_true in_false = absurd omega
+get_or_select_lanes (holds ∷ mask) [] on_false i default in_mask in_true in_false = absurd omega
+get_or_select_lanes (holds ∷ mask) (x ∷ xs) [] i default in_mask in_true in_false = absurd omega
+get_or_select_lanes (holds ∷ mask) (x ∷ xs) (y ∷ ys) zero default in_mask in_true in_false = refl
+get_or_select_lanes (holds ∷ mask) (x ∷ xs) (y ∷ ys) (suc i) default in_mask in_true in_false =
+    get_or_select_lanes mask xs ys i default omega omega omega
+
+-- Two lists of the same length that agree in every lane are equal.
+pub lanes_equal : (first second : List ℕ) → length first ≡ length second
+    → ((i : ℕ) → i < length first → get_or first i 0 ≡ get_or second i 0) → first ≡ second
+lanes_equal [] [] same agree = refl
+lanes_equal [] (y ∷ ys) same agree = absurd omega
+lanes_equal (x ∷ xs) [] same agree = absurd omega
+lanes_equal (x ∷ xs) (y ∷ ys) same agree =
+    ap₂ (λ head tail. head ∷ tail) (agree 0 omega) (lanes_equal xs ys omega (λ i below. agree (suc i) omega))
+
+-- Sliding a row one place down: lane i is the row's lane i + 1 (0 past the end).
+pub get_or_slide_one : (row : List ℕ) (i : ℕ) → i < length row → get_or (slide_one row) i 0 ≡ get_or row (suc i) 0
+get_or_slide_one [] i below = absurd omega
+get_or_slide_one (first ∷ rest) i below = go (ltb i (length rest)) refl
+  where
+    go : (flag : Bool) → ltb i (length rest) ≡ flag → get_or (rest ++ (0 ∷ [])) i 0 ≡ get_or rest i 0
+    go true is = get_or-append rest (0 ∷ []) 0 i (grind_qf only (is))
+    go false is =
+        let zero_index : i - length rest ≡ 0 = omega only (is, below) in
+        get_or-append_right rest (0 ∷ []) 0 i (grind_qf only (is))
+        ∙ ap (λ index. get_or (0 ∷ []) index 0) zero_index
+        ∙ sym (get_or-eq_default rest 0 (grind_qf only (is)))
+
+-- A row of 16 lanes, taken apart.
+pub unpack_sixteen : (row : List ℕ) → length row ≡ 16
+    → (a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 : ℕ)
+      × (row ≡ a0 ∷ a1 ∷ a2 ∷ a3 ∷ a4 ∷ a5 ∷ a6 ∷ a7 ∷ a8 ∷ a9 ∷ a10 ∷ a11 ∷ a12 ∷ a13 ∷ a14 ∷ a15 ∷ [])
+unpack_sixteen [] len = absurd omega
+unpack_sixteen (a0 ∷ []) len = absurd omega
+unpack_sixteen (a0 ∷ a1 ∷ []) len = absurd omega
+unpack_sixteen (a0 ∷ a1 ∷ a2 ∷ []) len = absurd omega
+unpack_sixteen (a0 ∷ a1 ∷ a2 ∷ a3 ∷ []) len = absurd omega
+unpack_sixteen (a0 ∷ a1 ∷ a2 ∷ a3 ∷ a4 ∷ []) len = absurd omega
+unpack_sixteen (a0 ∷ a1 ∷ a2 ∷ a3 ∷ a4 ∷ a5 ∷ []) len = absurd omega
+unpack_sixteen (a0 ∷ a1 ∷ a2 ∷ a3 ∷ a4 ∷ a5 ∷ a6 ∷ []) len = absurd omega
+unpack_sixteen (a0 ∷ a1 ∷ a2 ∷ a3 ∷ a4 ∷ a5 ∷ a6 ∷ a7 ∷ []) len = absurd omega
+unpack_sixteen (a0 ∷ a1 ∷ a2 ∷ a3 ∷ a4 ∷ a5 ∷ a6 ∷ a7 ∷ a8 ∷ []) len = absurd omega
+unpack_sixteen (a0 ∷ a1 ∷ a2 ∷ a3 ∷ a4 ∷ a5 ∷ a6 ∷ a7 ∷ a8 ∷ a9 ∷ []) len = absurd omega
+unpack_sixteen (a0 ∷ a1 ∷ a2 ∷ a3 ∷ a4 ∷ a5 ∷ a6 ∷ a7 ∷ a8 ∷ a9 ∷ a10 ∷ []) len = absurd omega
+unpack_sixteen (a0 ∷ a1 ∷ a2 ∷ a3 ∷ a4 ∷ a5 ∷ a6 ∷ a7 ∷ a8 ∷ a9 ∷ a10 ∷ a11 ∷ []) len = absurd omega
+unpack_sixteen (a0 ∷ a1 ∷ a2 ∷ a3 ∷ a4 ∷ a5 ∷ a6 ∷ a7 ∷ a8 ∷ a9 ∷ a10 ∷ a11 ∷ a12 ∷ []) len = absurd omega
+unpack_sixteen (a0 ∷ a1 ∷ a2 ∷ a3 ∷ a4 ∷ a5 ∷ a6 ∷ a7 ∷ a8 ∷ a9 ∷ a10 ∷ a11 ∷ a12 ∷ a13 ∷ []) len = absurd omega
+unpack_sixteen (a0 ∷ a1 ∷ a2 ∷ a3 ∷ a4 ∷ a5 ∷ a6 ∷ a7 ∷ a8 ∷ a9 ∷ a10 ∷ a11 ∷ a12 ∷ a13 ∷ a14 ∷ []) len = absurd omega
+unpack_sixteen (a0 ∷ a1 ∷ a2 ∷ a3 ∷ a4 ∷ a5 ∷ a6 ∷ a7 ∷ a8 ∷ a9 ∷ a10 ∷ a11 ∷ a12 ∷ a13 ∷ a14 ∷ a15 ∷ []) len =
+    (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, refl)
+unpack_sixteen (a0 ∷ a1 ∷ a2 ∷ a3 ∷ a4 ∷ a5 ∷ a6 ∷ a7 ∷ a8 ∷ a9 ∷ a10 ∷ a11 ∷ a12 ∷ a13 ∷ a14 ∷ a15 ∷ a16 ∷ rest) len = absurd omega
+
+pub length_iota : (start count : ℕ) → length (iota start count) ≡ count
+unfolding iota
+length_iota start zero = refl
+length_iota start (suc count) = ap suc (length_iota (start + 1) count)
+
+pub length_slide_one : (row : List ℕ) → 0 < length row → length (slide_one row) ≡ length row
+length_slide_one [] positive = absurd omega
+length_slide_one (first ∷ rest) positive = omega only (length-append rest (0 ∷ []))

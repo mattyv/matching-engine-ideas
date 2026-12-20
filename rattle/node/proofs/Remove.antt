@@ -1,0 +1,206 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Remove ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌%◌, ◌^◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.node.specs use next_less, remove_from
+from native.Bool use leb, ltb
+from native.List use get_or, get_or-eq_default, get_or-map_of_lt, get_or-replicate, length, length-map, length-zip_with, length-replicate, replicate
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, zip_with, ◌∷◌
+from RattleIntegers.Integer use ltb_ℤ, leb_ℤ, pos, ℤ
+from Rattle.core.specs.Numbers.Simd use select_lanes
+from Rattle.node.crate.proofs.Lanes use length_iota, length_slide_one, get_or_iota, get_or_zip_with, get_or_select_lanes, get_or_slide_one, lanes_equal
+from native.Bool use eqb
+from RattleTypes.Slice.Masks use length-select_lanes
+from Rattle.node.crate.proofs.Lists use total_before
+from Rattle.node.specs use Runs, size_at, total_at, iota, slide_one
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Removing a slot keeps the number of lanes.
+pub length_remove_from : (slot qty index : ℕ) (row : List ℕ) → length (remove_from slot qty index row) ≡ length row
+unfolding remove_from
+length_remove_from slot qty index [] = refl
+length_remove_from slot qty index (total ∷ rest) = ap suc (length_remove_from slot qty (index + 1) rest)
+
+-- What each lane of a removal is: a lane from the slot on takes its next neighbour (less `qty`, 0 past the end), an earlier lane stays.
+pub get_or_remove_from : (slot qty index : ℕ) (row : List ℕ) (i : ℕ) → i < length row
+    → get_or (remove_from slot qty index row) i 0
+      ≡ cond (leb slot (index + i))
+          (cond (ltb (suc i) (length row)) ((get_or row (suc i) 0 + 2 ^ 16 - qty) % 2 ^ 16) 0)
+          (get_or row i 0)
+unfolding remove_from
+get_or_remove_from slot qty index [] i below = absurd omega
+get_or_remove_from slot qty index (total ∷ []) zero below =
+    let same : index ≡ index + 0 = omega in
+    ap (λ position. cond (leb slot position) 0 total) same
+get_or_remove_from slot qty index (total ∷ next ∷ rest) zero below =
+    let same : index ≡ index + 0 = omega in
+    let big : ltb 1 (suc (suc (length rest))) ≡ true = grind_qf in
+    rw big (ap (λ position. cond (leb slot position) ((next + 2 ^ 16 - qty) % 2 ^ 16) total) same)
+get_or_remove_from slot qty index (total ∷ rest) (suc i) below =
+    let same : (index + 1) + i ≡ index + suc i = omega in
+    let step : get_or (remove_from slot qty index (total ∷ rest)) (suc i) 0 ≡ get_or (remove_from slot qty (index + 1) rest) i 0 = refl in
+    let counted : ltb (suc (suc i)) (suc (length rest)) ≡ ltb (suc i) (length rest) = grind_qf in
+    step
+      ∙ get_or_remove_from slot qty (index + 1) rest i omega
+      ∙ ap (λ position. cond (leb slot position) (cond (ltb (suc i) (length rest)) ((get_or rest (suc i) 0 + 2 ^ 16 - qty) % 2 ^ 16) 0) (get_or rest i 0)) same
+      ∙ ap (λ test. cond (leb slot (index + suc i)) (cond test ((get_or rest (suc i) 0 + 2 ^ 16 - qty) % 2 ^ 16) 0) (get_or rest i 0)) (sym counted)
+
+-- A lane of the slot numbers 0 to 15, as the signed lanes they are held in.
+pub numbers_lane : (numbers : List ℤ) → numbers ≡ map pos (iota 0 16) → (i : ℕ) → i < 16 → get_or numbers i (pos 0) ≡ pos i
+numbers_lane numbers is i below =
+    ap (λ list. get_or list i (pos 0)) is
+    ∙ get_or-map_of_lt (iota 0 16) 0 (pos 0) i pos (omega only (below, length_iota 0 16))
+    ∙ ap pos (get_or_iota 0 16 i 0 below ∙ omega)
+
+-- Comparing two signed numbers that came from naturals is comparing the naturals.
+pub ltb_of_pos : (first second : ℕ) → ltb_ℤ (pos first) (pos second) ≡ ltb first second
+ltb_of_pos first second =
+    let first_same : first + 0 ≡ first = omega in
+    let second_same : second + 0 ≡ second = omega in
+    ap₂ ltb first_same second_same
+
+pub leb_of_pos : (first second : ℕ) → leb_ℤ (pos first) (pos second) ≡ leb first second
+leb_of_pos first second =
+    let first_same : first + 0 ≡ first = omega in
+    let second_same : second + 0 ≡ second = omega in
+    ap₂ leb first_same second_same
+
+-- The last step of the removal: a lane from the slot on takes its next neighbour, an earlier lane is unchanged.
+pub finish : (slot qty i : ℕ) (row subtracted : List ℕ)
+    → length row ≡ 16 → length subtracted ≡ 16 → slot < 16 → qty < 65536 → i < 16
+    → ((j : ℕ) → j < 16 → get_or row j 0 < 65536)
+    → ((j : ℕ) → j < 16 → get_or subtracted j 0 ≡ (get_or row j 0 + 2 ^ 16 - cond (ltb slot j) qty 0) % 2 ^ 16)
+    → cond (leb slot i) (get_or subtracted (suc i) 0) (get_or subtracted i 0)
+      ≡ cond (leb slot (0 + i)) (cond (ltb (suc i) (length row)) ((get_or row (suc i) 0 + 2 ^ 16 - qty) % 2 ^ 16) 0) (get_or row i 0)
+finish slot qty i row subtracted row_length sub_length slot_small qty_small below row_bound sub_lane =
+    let zero_plus : 0 + i ≡ i = omega in
+    go (leb slot i) refl ∙ ap (λ position. cond (leb slot position) (cond (ltb (suc i) (length row)) ((get_or row (suc i) 0 + 2 ^ 16 - qty) % 2 ^ 16) 0) (get_or row i 0)) (sym zero_plus)
+  where
+    go : (flag : Bool) → leb slot i ≡ flag
+        → cond (leb slot i) (get_or subtracted (suc i) 0) (get_or subtracted i 0)
+          ≡ cond (leb slot i) (cond (ltb (suc i) (length row)) ((get_or row (suc i) 0 + 2 ^ 16 - qty) % 2 ^ 16) 0) (get_or row i 0)
+    go false is =
+        let no_mark : ltb slot i ≡ false = grind_qf only (is) in
+        let bound_here = row_bound i below in
+        ap (λ test. cond test (get_or subtracted (suc i) 0) (get_or subtracted i 0)) is
+        ∙ sub_lane i below
+        ∙ ap (λ test. (get_or row i 0 + 2 ^ 16 - cond test qty 0) % 2 ^ 16) no_mark
+        ∙ omega only (bound_here)
+        ∙ ap (λ test. cond test (cond (ltb (suc i) (length row)) ((get_or row (suc i) 0 + 2 ^ 16 - qty) % 2 ^ 16) 0) (get_or row i 0)) (sym is)
+    go true is =
+        ap (λ test. cond test (get_or subtracted (suc i) 0) (get_or subtracted i 0)) is
+        ∙ next_lane (ltb (suc i) (length row)) refl
+        ∙ sym (ap (λ test. cond test (cond (ltb (suc i) (length row)) ((get_or row (suc i) 0 + 2 ^ 16 - qty) % 2 ^ 16) 0) (get_or row i 0)) is)
+      where
+        next_lane : (inside : Bool) → ltb (suc i) (length row) ≡ inside
+            → get_or subtracted (suc i) 0 ≡ cond (ltb (suc i) (length row)) ((get_or row (suc i) 0 + 2 ^ 16 - qty) % 2 ^ 16) 0
+        next_lane true t =
+            let marked : ltb slot (suc i) ≡ true = grind_qf only (is) in
+            sub_lane (suc i) (grind_qf only (t, row_length))
+            ∙ ap (λ test. (get_or row (suc i) 0 + 2 ^ 16 - cond test qty 0) % 2 ^ 16) marked
+            ∙ sym (ap (λ test. cond test ((get_or row (suc i) 0 + 2 ^ 16 - qty) % 2 ^ 16) 0) t)
+        next_lane false t =
+            get_or-eq_default subtracted 0 (grind_qf only (t, sub_length, row_length))
+            ∙ sym (ap (λ test. cond test ((get_or row (suc i) 0 + 2 ^ 16 - qty) % 2 ^ 16) 0) t)
+
+-- The whole removal, lane by lane, from the facts the row operation's steps give.
+pub remove_lanes : (slot qty : ℕ) (row : List ℕ) (numbers slot_row : List ℤ)
+    (before_mask after_mask : List Bool) (qty_row zero_row selected subtracted shifted final : List ℕ)
+    → slot < 16 → qty < 65536 → length row ≡ 16 → ((j : ℕ) → j < 16 → get_or row j 0 < 65536)
+    → numbers ≡ map pos (iota 0 16)
+    → slot_row ≡ replicate 16 (pos slot)
+    → before_mask ≡ zip_with ltb_ℤ slot_row numbers
+    → after_mask ≡ zip_with leb_ℤ slot_row numbers
+    → qty_row ≡ replicate 16 qty
+    → zero_row ≡ replicate 16 0
+    → selected ≡ select_lanes before_mask qty_row zero_row
+    → subtracted ≡ zip_with (λ x y. (x + 2 ^ 16 - y) % 2 ^ 16) row selected
+    → shifted ≡ slide_one subtracted
+    → final ≡ select_lanes after_mask shifted subtracted
+    → final ≡ remove_from slot qty 0 row
+remove_lanes slot qty row numbers slot_row before_mask after_mask qty_row zero_row selected subtracted shifted final
+    slot_small qty_small row_length row_bound numbers_is slot_row_is before_is after_is qty_row_is zero_row_is
+    selected_is subtracted_is shifted_is final_is =
+    let numbers_length : length numbers ≡ 16 =
+        ap length numbers_is ∙ length-map (iota 0 16) pos ∙ length_iota 0 16 in
+    let slot_row_length : length slot_row ≡ 16 = ap length slot_row_is ∙ length-replicate 16 (pos slot) in
+    let qty_row_length : length qty_row ≡ 16 = ap length qty_row_is ∙ length-replicate 16 qty in
+    let zero_row_length : length zero_row ≡ 16 = ap length zero_row_is ∙ length-replicate 16 0 in
+    let before_length : length before_mask ≡ 16 =
+        omega only (ap length before_is, length-zip_with ltb_ℤ slot_row numbers, slot_row_length, numbers_length) in
+    let after_length : length after_mask ≡ 16 =
+        omega only (ap length after_is, length-zip_with leb_ℤ slot_row numbers, slot_row_length, numbers_length) in
+    let selected_length : length selected ≡ 16 =
+        ap length selected_is
+        ∙ length-select_lanes before_mask qty_row zero_row (qty_row_length ∙ sym before_length) (zero_row_length ∙ sym before_length)
+        ∙ before_length in
+    let slot_lane : (i : ℕ) → i < 16 → get_or slot_row i (pos 0) ≡ pos slot =
+        λ i below. ap (λ list. get_or list i (pos 0)) slot_row_is ∙ get_or-replicate (pos slot) (pos 0) 16 below in
+    let before_lane : (i : ℕ) → i < 16 → get_or before_mask i false ≡ ltb slot i =
+        λ i below.
+          ap (λ list. get_or list i false) before_is
+          ∙ get_or_zip_with ltb_ℤ slot_row numbers i (pos 0) (pos 0) false (omega only (slot_row_length, below)) (omega only (numbers_length, below))
+          ∙ ap₂ ltb_ℤ (slot_lane i below) (numbers_lane numbers numbers_is i below)
+          ∙ ltb_of_pos slot i in
+    let after_lane : (i : ℕ) → i < 16 → get_or after_mask i false ≡ leb slot i =
+        λ i below.
+          ap (λ list. get_or list i false) after_is
+          ∙ get_or_zip_with leb_ℤ slot_row numbers i (pos 0) (pos 0) false (omega only (slot_row_length, below)) (omega only (numbers_length, below))
+          ∙ ap₂ leb_ℤ (slot_lane i below) (numbers_lane numbers numbers_is i below)
+          ∙ leb_of_pos slot i in
+    let selected_lane : (i : ℕ) → i < 16 → get_or selected i 0 ≡ cond (ltb slot i) qty 0 =
+        λ i below.
+          ap (λ list. get_or list i 0) selected_is
+          ∙ get_or_select_lanes before_mask qty_row zero_row i 0 (omega only (before_length, below)) (omega only (qty_row_length, below)) (omega only (zero_row_length, below))
+          ∙ ap₂ (cond (get_or before_mask i false)) (ap (λ list. get_or list i 0) qty_row_is ∙ get_or-replicate qty 0 16 below) (ap (λ list. get_or list i 0) zero_row_is ∙ get_or-replicate 0 0 16 below)
+          ∙ ap (λ flag. cond flag qty 0) (before_lane i below) in
+    let subtracted_length : length subtracted ≡ 16 = omega only (ap length subtracted_is, length-zip_with (λ x y. (x + 2 ^ 16 - y) % 2 ^ 16) row selected, row_length, selected_length) in
+    let subtracted_lane : (j : ℕ) → j < 16
+        → get_or subtracted j 0 ≡ (get_or row j 0 + 2 ^ 16 - cond (ltb slot j) qty 0) % 2 ^ 16 =
+        λ j below.
+          ap (λ list. get_or list j 0) subtracted_is
+          ∙ get_or_zip_with (λ x y. (x + 2 ^ 16 - y) % 2 ^ 16) row selected j 0 0 0 (omega only (row_length, below)) (omega only (selected_length, below))
+          ∙ ap (λ lane. (get_or row j 0 + 2 ^ 16 - lane) % 2 ^ 16) (selected_lane j below) in
+    let shifted_length : length shifted ≡ 16 =
+        ap length shifted_is ∙ length_slide_one subtracted (omega only (subtracted_length)) ∙ subtracted_length in
+    let final_lane : (i : ℕ) → i < 16
+        → get_or final i 0 ≡ cond (leb slot i) (get_or subtracted (suc i) 0) (get_or subtracted i 0) =
+        λ i below.
+          ap (λ list. get_or list i 0) final_is
+          ∙ get_or_select_lanes after_mask shifted subtracted i 0 (omega only (after_length, below)) (omega only (shifted_length, below)) (omega only (subtracted_length, below))
+          ∙ ap₂ (cond (get_or after_mask i false)) (ap (λ list. get_or list i 0) shifted_is ∙ get_or_slide_one subtracted i (omega only (subtracted_length, below))) refl
+          ∙ ap (λ flag. cond flag (get_or subtracted (suc i) 0) (get_or subtracted i 0)) (after_lane i below) in
+    let final_length : length final ≡ 16 =
+        ap length final_is
+        ∙ length-select_lanes after_mask shifted subtracted (shifted_length ∙ sym after_length) (subtracted_length ∙ sym after_length)
+        ∙ after_length in
+    lanes_equal final (remove_from slot qty 0 row) (final_length ∙ sym (length_remove_from slot qty 0 row ∙ row_length))
+        (λ i below.
+          final_lane i (omega only (below, final_length))
+          ∙ finish slot qty i row subtracted row_length subtracted_length slot_small qty_small (omega only (below, final_length)) row_bound subtracted_lane
+          ∙ sym (get_or_remove_from slot qty 0 row i (omega only (below, final_length, row_length))))
+
+-- What removing an order does to a well-formed row, from the lane formula alone: the row of sizes loses that order's size.
+pub remove_effect : (count slot qty : ℕ) (old new : List ℕ)
+    → slot < count → Runs count old → qty ≡ size_at old slot
+    → ((i : ℕ) → i < count → total_at old i < 65536)
+    → ((i : ℕ) → i + 1 < count
+        → total_at new i ≡ cond (leb slot i) ((total_at old (suc i) + 2 ^ 16 - qty) % 2 ^ 16) (total_at old i))
+    → Runs (count - 1) new
+      × ((i : ℕ) → i + 1 < count → size_at new i ≡ cond (ltb i slot) (size_at old i) (size_at old (suc i)))
+remove_effect count slot qty old new slot_below runs qty_is bound lane =
+    let big : (i : ℕ) → i < count → slot ≤ i → qty ≤ total_at old i =
+        λ i below at_or_after.
+          grind_qf only (total_before count old runs slot i at_or_after below, (runs slot slot_below).0, qty_is) in
+    let natural : (i : ℕ) → i + 1 < count → total_at new i ≡ cond (leb slot i) (total_at old (suc i) - qty) (total_at old i) =
+        λ i below. grind_qf only (lane i below, bound (suc i) (omega only (below)), bound i (omega only (below)), big (suc i) (omega only (below))) in
+    let sizes : (i : ℕ) → i + 1 < count → size_at new i ≡ cond (ltb i slot) (size_at old i) (size_at old (suc i)) =
+        λ i below.
+          grind_qf only (natural i below, natural (i - 1) (omega only (below)), (runs (suc i) (omega only (below))).0, (runs i (omega only (below))).0, qty_is, big (suc i) (omega only (below)), big i (omega only (below)),
+            total_before count old runs i (suc i) (omega) (omega only (below))) in
+    (λ s below.
+       (grind_qf only (sizes s (omega only (below)), (runs s (omega only (below))).0, (runs (suc s) (omega only (below))).0),
+        grind_qf only (sizes s (omega only (below)), (runs s (omega only (below))).1, (runs (suc s) (omega only (below))).1)),
+     sizes)

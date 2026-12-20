@@ -4,7 +4,22 @@ load("@rattle//bazel:rules.bzl", "rattle_library")
 # UNPROVED: `proved = False`. Written so a proof can follow: indices, no raw pointers, small functions.
 rattle_library(
     name = "engine",
-    deps = ["@rattle//library/std"],
+    deps = [
+        "//node",
+        "//ticket",
+        "@rattle//library/std",
+    ],
     proved = False,
     visibility = ["//visibility:public"],
+)
+
+# Building //engine compiles ticket and node but does not check their proofs (only building a proved crate itself does).
+# Build this target to get the engine together with the proofs of the crates it uses; it fails if either proof fails.
+filegroup(
+    name = "with_proofs",
+    srcs = [
+        ":engine",
+        "//node",
+        "//ticket",
+    ],
 )

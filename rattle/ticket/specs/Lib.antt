@@ -1,0 +1,152 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use bit_or,
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌%◌
+from native.List use get_elem?, replicate, set
+from Rattle.ticket.types use TicketEntry
+
+-- The ticket table as a contract sees it: its fields.
+pub record Tab : Type 0 where
+  pub entries : List TicketEntry
+  pub free_head : ℕ
+  pub fresh : ℕ
+
+abbrev pub mk_tab : List TicketEntry → ℕ → ℕ → Tab
+mk_tab entries free_head fresh = record { entries = entries; free_head = free_head; fresh = fresh }
+
+abbrev pub empty_tab : Tab
+empty_tab = record { entries = []; free_head = 0; fresh = 0 }
+
+-- An entry as the table has it; a ticket past the table reads as a blank one.
+abbrev pub blank : TicketEntry
+blank = record { location = 0; generation = 0 }
+
+abbrev pub or_blank : Option TicketEntry → TicketEntry
+or_blank None = blank
+or_blank (Some entry) = entry
+
+abbrev pub entry_at : List TicketEntry → ℕ → TicketEntry
+entry_at entries ticket = or_blank (get_elem? entries ticket)
+
+-- The top bit of a location marks the ticket free, and the rest is the next free ticket (2^31 - 1 ends the list).
+abbrev pub free_bit : ℕ
+free_bit = 2147483648
+
+abbrev pub list_end : ℕ
+list_end = 2147483647
+
+-- A ticket is free when its location has the top bit set.
+abbrev pub FreeLocation : ℕ → Type 0
+FreeLocation location = free_bit ≤ location
+
+abbrev pub link_of : ℕ → ℕ
+link_of location = location % free_bit
+
+-- The highest generation a ticket can have.
+abbrev pub gen_max : ℕ → ℕ
+gen_max bits = cond (leb 32 bits) 4294967295 (2 ^ bits - 1)
+
+unfoldable pub member : ℕ → List ℕ → Bool
+member ticket [] = false
+member ticket (other ∷ rest) = eqb other ticket || member ticket rest
+
+-- The free list, front first, is `tickets`: the head names the front, each is a ticket handed out before, marked free,
+-- each names the next, the last names the end, and no ticket is there twice.
+unfoldable pub ChainOf : List TicketEntry → ℕ → ℕ → List ℕ → Type 0
+ChainOf entries fresh head [] = head ≡ list_end
+ChainOf entries fresh head (ticket ∷ rest) =
+    (head ≡ ticket) × (ticket < fresh) × FreeLocation (entry_at entries ticket).location × (member ticket rest ≡ false)
+      × ChainOf entries fresh (link_of (entry_at entries ticket).location) rest
+
+-- Every ticket handed out has a generation of at least 1.
+abbrev pub Generations : List TicketEntry → ℕ → Type 0
+Generations entries fresh = (ticket : ℕ) → ticket < fresh → 1 ≤ (entry_at entries ticket).generation
+
+-- What always holds of a table's fields: one entry for each of the `max` tickets, none handed out beyond that, tickets
+-- named by the end marker or a link cannot be mistaken for it, the free list is well formed, and every ticket handed
+-- out has a generation.
+abbrev pub Sound : ℕ → List TicketEntry → ℕ → ℕ → Type 0
+Sound max entries free_head fresh =
+    (length entries ≡ max) × (fresh ≤ max) × (max ≤ list_end)
+      × ((tickets : List ℕ) × ChainOf entries fresh free_head tickets) × Generations entries fresh
+
+-- A handle is `generation * 2^32 + ticket`.
+abbrev pub ticket_of_handle : ℕ → ℕ
+ticket_of_handle handle = handle % 4294967296
+
+abbrev pub generation_of_handle : ℕ → ℕ
+generation_of_handle handle = handle / 4294967296
+
+abbrev pub make_handle : ℕ → ℕ → ℕ
+make_handle ticket generation = generation * 4294967296 + ticket
+
+-- A ticket the table has handed out and whose order has a location (the top bit of its location is clear).
+abbrev pub LiveTicket : Tab → ℕ → Type 0
+LiveTicket tab ticket = (ticket < tab.fresh) × ((entry_at tab.entries ticket).location < free_bit)
+
+-- The handle names a live order: its ticket is live and the generation is the ticket's current one.
+abbrev pub HandleLive : Tab → ℕ → Type 0
+HandleLive tab handle =
+    LiveTicket tab (ticket_of_handle handle) × ((entry_at tab.entries (ticket_of_handle handle)).generation ≡ generation_of_handle handle)
+
+-- A handed out ticket that is not in the free list (so it is the caller's: handed out by `alloc`, or live).
+abbrev pub Outside : Tab → ℕ → Type 0
+Outside tab ticket =
+    (ticket < tab.fresh) × ((tickets : List ℕ) → ChainOf tab.entries tab.fresh tab.free_head tickets → member ticket tickets ≡ false)
+
+-- Every ticket of the list has used all its generations.
+unfoldable pub AllRetired : List TicketEntry → ℕ → List ℕ → Type 0
+AllRetired entries limit [] = ⊤
+AllRetired entries limit (ticket ∷ rest) = (limit ≤ (entry_at entries ticket).generation) × AllRetired entries limit rest
+
+-- Where a free list went when `alloc` or `can_alloc` dropped retired tickets from its front: the list was `dropped`
+-- (all retired) followed by `rest`, and the table now has `rest` as its free list.
+abbrev pub Dropped : List TicketEntry → ℕ → ℕ → List ℕ → ℕ → Type 0
+Dropped entries fresh limit tickets head =
+    (dropped : List ℕ) × (rest : List ℕ) × (tickets ≡ dropped ++ rest) × AllRetired entries limit dropped
+      × ChainOf entries fresh head rest
+
+-- What `alloc` does. With a ticket: the handle's ticket is either one from the free list after the retired ones at its
+-- front (its generation goes up by one, and it was not live), or never handed out before (the next one, generation 1);
+-- every other ticket is as it was; the retired tickets dropped are all that the free list loses. With none (result 0):
+-- the free list holds only retired tickets, all dropped, and no never used ticket remains.
+unfoldable pub Allocated : ℕ → ℕ → Tab → Tab → ℕ → Type 0
+Allocated gen_bits max old new result =
+    ((result ≡ 0) × (new.entries ≡ old.entries) × (new.fresh ≡ old.fresh) × (old.fresh ≡ max) × (new.free_head ≡ list_end)
+      × ((tickets : List ℕ) → ChainOf old.entries old.fresh old.free_head tickets → AllRetired old.entries (gen_max gen_bits) tickets))
+    ⊎ ((ticket : ℕ) × (generation : ℕ) × (result ≡ make_handle ticket generation) × (1 ≤ generation)
+        × (new.entries ≡ set old.entries ticket (record { location = (entry_at old.entries ticket).location; generation = generation }))
+        × (((ticket < old.fresh) × (new.fresh ≡ old.fresh)
+              × (generation ≡ (entry_at old.entries ticket).generation + 1)
+              × ((entry_at old.entries ticket).generation < gen_max gen_bits)
+              × ((tickets : List ℕ) → ChainOf old.entries old.fresh old.free_head tickets
+                  → (dropped : List ℕ) × (rest : List ℕ) × (tickets ≡ dropped ++ ticket ∷ rest)
+                      × AllRetired old.entries (gen_max gen_bits) dropped × ChainOf new.entries new.fresh new.free_head rest))
+          ⊎ ((ticket ≡ old.fresh) × (old.fresh < max) × (new.fresh ≡ old.fresh + 1) × (generation ≡ 1) × (new.free_head ≡ list_end)
+              × ((tickets : List ℕ) → ChainOf old.entries old.fresh old.free_head tickets
+                  → AllRetired old.entries (gen_max gen_bits) tickets))))
+
+-- What `can_alloc` does: it drops retired tickets from the front of the free list, as `alloc` would, and says whether
+-- `alloc` would then give a ticket: the front of the list is a ticket with generations left, or the list is empty
+-- and a never used ticket remains.
+unfoldable pub CanAllocated : ℕ → ℕ → Tab → Tab → Bool → Type 0
+CanAllocated gen_bits max old new result =
+    (new.entries ≡ old.entries) × (new.fresh ≡ old.fresh)
+      × ((tickets : List ℕ) → ChainOf old.entries old.fresh old.free_head tickets
+          → Dropped old.entries old.fresh (gen_max gen_bits) tickets new.free_head)
+      × (((result ≡ true) × (((new.free_head ≢ list_end) × ((entry_at old.entries new.free_head).generation < gen_max gen_bits))
+                              ⊎ ((new.free_head ≡ list_end) × (old.fresh < max))))
+         ⊎ ((result ≡ false) × (new.free_head ≡ list_end) × (old.fresh ≡ max)))
+
+-- The table after `release` of a ticket: its location holds the old front of the free list under the free mark,
+-- and it is the new front.
+abbrev pub released : Tab → ℕ → Tab
+released tab ticket =
+    mk_tab (set tab.entries ticket (record { location = bit_or free_bit tab.free_head; generation = (entry_at tab.entries ticket).generation }))
+      ticket tab.fresh
+
+-- The table after `set_location`: only the location of the ticket's entry changes.
+abbrev pub located : Tab → ℕ → ℕ → Tab
+located tab ticket location =
+    mk_tab (set tab.entries ticket (record { location = location; generation = (entry_at tab.entries ticket).generation }))
+      tab.free_head tab.fresh

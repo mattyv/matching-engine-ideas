@@ -1,0 +1,64 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Find ⦃this_target : ThisTarget⦄ where
+
+-- find_tag_slot: the lowest set bit of the masked equality mask is the tag's slot.
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Numbers.Bits use TrailingZeros
+from Rattle.core.specs.Numbers.Simd use bitmask
+from Rattle.node.crate.proofs.Lanes use get_or_zip_with
+from Rattle.node.specs use tag_at
+from native.Bits use test_bit, test_bit-bit_and, test_bit-two-pow-sub-one, zero-test_bit
+from native.Bool use eqb, ltb
+from native.List use get_or, get_or-replicate, length, length-replicate, length-zip_with, replicate
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], zip_with, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+from Rattle.core.specs.Lemmas.Numbers.Simd use test_bit-bitmask
+
+-- A number with a set bit is not zero.
+pub positive_of_bit : (n slot : ℕ) → test_bit n slot ≡ true → 0 < n
+positive_of_bit n slot set = go (eqb n 0) refl
+  where
+    go : (flag : Bool) → eqb n 0 ≡ flag → 0 < n
+    go true is =
+        let zero_n : n ≡ 0 = grind_qf only (is) in
+        absurd (grind_qf only (set, zero-test_bit slot, ap (λ number. test_bit number slot) zero_n))
+    go false is = grind_qf only (is)
+
+pub find_slot : (row : List ℕ) (count tag n hits mask_value found : ℕ) (equal_mask : List Bool) (tag_row : List ℕ)
+    → length row ≡ 16 → count ≤ 16
+    → tag_row ≡ replicate 16 tag
+    → equal_mask ≡ zip_with eqb row tag_row
+    → hits ≡ bitmask equal_mask
+    → mask_value ≡ 2 ^ count - 1
+    → n ≡ bit_and hits mask_value
+    → TrailingZeros 32 n found
+    → (slot : ℕ) × (slot < count) × (get_or row slot 0 ≡ tag)
+    → (found < count) × (get_or row found 0 ≡ tag)
+unfolding test_bit
+find_slot row count tag n hits mask_value found equal_mask tag_row row_length count_small tag_row_is equal_is hits_is mask_is n_is zeros present =
+    let slot = present.0 in
+    let slot_below : slot < count = present.1 in
+    let slot_is : get_or row slot 0 ≡ tag = present.2 in
+    let equal_length : length equal_mask ≡ 16 =
+        omega only (ap length equal_is, length-zip_with eqb row tag_row, row_length, ap length tag_row_is, length-replicate 16 tag) in
+    let tag_row_length : length tag_row ≡ 16 = ap length tag_row_is ∙ length-replicate 16 tag in
+    let lane_of : (i : ℕ) → i < 16 → get_or equal_mask i false ≡ eqb (get_or row i 0) tag =
+        λ i below.
+          ap (λ list. get_or list i false) equal_is
+          ∙ get_or_zip_with eqb row tag_row i 0 0 false (omega only (row_length, below)) (omega only (tag_row_length, below))
+          ∙ ap (λ other. eqb (get_or row i 0) other) (ap (λ list. get_or list i 0) tag_row_is ∙ get_or-replicate tag 0 16 below) in
+    let bit_of : (i : ℕ) → test_bit n i ≡ (get_or equal_mask i false && ltb i count) =
+        λ i. ap (λ number. test_bit number i) n_is ∙ test_bit-bit_and hits mask_value i
+             ∙ ap₂ (λ first second. first && second) (ap (λ number. test_bit number i) hits_is ∙ test_bit-bitmask equal_mask i)
+                 (ap (λ number. test_bit number i) mask_is ∙ test_bit-two-pow-sub-one count i) in
+    let slot_set : test_bit n slot ≡ true =
+        bit_of slot ∙ grind_qf only (lane_of slot (omega only (slot_below, count_small)), slot_is, slot_below) in
+    let positive : 0 < n = positive_of_bit n slot slot_set in
+    let below = zeros.below_one positive in
+    let found_set : test_bit n found ≡ true = grind_qf only (below.1) in
+    let both = bit_of found in
+    let found_below : found < count = grind_qf only (both, found_set) in
+    (found_below, grind_qf only (both, found_set, lane_of found (omega only (found_below, count_small))))

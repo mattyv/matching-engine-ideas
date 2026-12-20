@@ -1,0 +1,385 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Count
+pub mod Lanes
+pub mod Lists
+pub mod Remove
+pub mod Reduce
+pub mod Find
+pub mod Whole
+pub mod Slide
+pub mod Drop
+pub mod Sound
+
+from Prim.Native.Nat use bit_and, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Numbers.Bits use count_ones
+from Rattle.core.specs.Numbers.Simd use bitmask
+from Rattle.node.crate.needs use impl-Node-count_at_or_below-overflow_sub-counted-goal, impl-Node-count_at_or_below-returns-goal, shift_down_one_u16-returns-goal, impl-Node-remove_totals_slot-returns-goal
+from Rattle.node.crate.proofs.Lanes use unpack_sixteen
+from Rattle.node.specs use iota
+from Rattle.node.crate.proofs.Remove use remove_lanes
+from native.List use get_elem?-eq-get_or, get_or
+from Rattle.node.crate.proofs.Count use count_ones-mask, count_true-zip
+from native.Bits use two-pow-lt-two-pow, two-pow-pos
+from native.Bool use eqb, leb, ltb
+from std.Bool use cond, false, true
+from native.List use length, length-replicate, length-zip_with, replicate
+from RattleIntegers.Integer use ltb_ℤ, pos
+from std.List use map, zip_with
+from std.Logic use inl, inr
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+from Rattle.node.crate.needs use impl-Node-last_total-returns-goal, impl-Node-slot_qty-overflow_sub-result-goal, impl-Node-slot_qty-returns-goal, shift_down_one_u8-returns-goal
+from Rattle.node.crate.proofs.Lists use get_or_of_elem
+from Rattle.node.specs use total_at, size_at, before_total
+from Rattle.node.crate.needs use impl-Node-reduce_totals_slot-returns-goal, impl-Node-reduce_totals_slot-returns-clause-unnamed-2-goal
+from Rattle.node.crate.proofs.Reduce use reduce_effect, reduce_lane
+from Rattle.node.specs use total_at, slide_one
+from Rattle.core.specs.Numbers.Simd use select_lanes
+from Rattle.node.crate.needs use impl-Node-remove_tag_slot-returns-goal
+from Rattle.node.crate.proofs.Lists use remove_map
+from Rattle.node.crate.proofs.Reduce use tag_lane
+from Rattle.node.specs use tag_at
+from Rattle.node.crate.needs use impl-Node-remove_totals_slot-returns-clause-unnamed-2-goal, impl-Node-remove_totals_slot-returns-clause-unnamed-3-goal
+from Rattle.node.crate.proofs.Remove use get_or_remove_from, remove_effect
+from Rattle.node.specs use remove_from
+from Rattle.node.crate.needs use impl-Node-find_tag_slot-overflow_sub-result-goal, impl-Node-find_tag_slot-returns-goal
+from Rattle.node.crate.proofs.Find use find_slot
+from Rattle.node.crate.needs use impl-Node-count_at_or_below-returns-clause-unnamed-2-goal
+from Rattle.node.crate.proofs.Whole use count_invariant
+from Rattle.node.crate.needs use slide_down_u16-returns-goal
+from Rattle.node.crate.proofs.Slide use slide_lanes
+from Rattle.node.crate.needs use impl-Node-drop_first_k_slots-returns-goal, impl-Node-drop_first_k_slots-returns-clause-unnamed-2-goal
+from Rattle.node.crate.proofs.Drop use drop_effect, sat_lane, swizzle_lane
+from Rattle.node.specs use slide_by
+from Rattle.node.crate.proofs.Lists use get_or_map_iota
+
+pub impl-Node-count_at_or_below-overflow_sub-counted {𝓁} : impl-Node-count_at_or_below-overflow_sub-counted-goal {𝓁}
+impl-Node-count_at_or_below-overflow_sub-counted known =
+    let small = two-pow-lt-two-pow known.args.self.now.count 64 omega in
+    omega only (small, two-pow-pos known.args.self.now.count)
+
+pub impl-Node-count_at_or_below-returns {𝓁} : impl-Node-count_at_or_below-returns-goal {𝓁}
+impl-Node-count_at_or_below-returns known =
+    let ones : known.count_ones.result ≡ count_ones 64 (bit_and known.to_bitmask.result known.counted.result)
+        = known.count_ones.ensures.value.0 in
+    let small = two-pow-lt-two-pow known.args.self.now.count 64 omega in
+    let counted : known.counted.result ≡ 2 ^ known.args.self.now.count - 1
+        = omega only (known.counted.is, small, two-pow-pos known.args.self.now.count) in
+    let compared : map (λ x. ltb_ℤ x (pos 0)) known.simd_le-at_or_below.result
+        ≡ zip_with leb known.args.self.now.totals (replicate 16 known.args.qty)
+        = known.simd_le-at_or_below.ensures.value
+          ∙ ap₂ (zip_with leb) known.from_array-row.ensures.value known.splat.ensures.value in
+    let bits : known.to_bitmask.result ≡ bitmask (zip_with leb known.args.self.now.totals (replicate 16 known.args.qty))
+        = known.to_bitmask.ensures.bits ∙ ap bitmask compared in
+    let long : length (zip_with leb known.args.self.now.totals (replicate 16 known.args.qty)) ≤ 64
+        = omega only (length-zip_with leb known.args.self.now.totals (replicate 16 known.args.qty),
+            length-replicate 16 known.args.qty, known.ranges.self-totals-length) in
+    ones
+      ∙ ap (count_ones 64) (ap₂ bit_and bits counted)
+      ∙ count_ones-mask (zip_with leb known.args.self.now.totals (replicate 16 known.args.qty)) known.args.self.now.count 64 long
+      ∙ count_true-zip known.args.self.now.totals known.args.self.now.count 16 known.args.qty (omega only known.ranges.self-totals-length)
+
+
+pub shift_down_one_u16-returns {𝓁} : shift_down_one_u16-returns-goal {𝓁}
+unfolding replicate
+shift_down_one_u16-returns known =
+    let row = unpack_sixteen known.args.row known.ranges.row-length in
+    rw (row.16, known.splat.ensures.value) refl
+
+pub impl-Node-remove_totals_slot-returns {𝓁} : impl-Node-remove_totals_slot-returns-goal {𝓁}
+unfolding iota
+impl-Node-remove_totals_slot-returns known =
+    let row_bound : (j : ℕ) → j < 16 → get_or known.args.self.old.totals j 0 < 65536 =
+        λ j below. known.ranges.self-totals-items j (get_or known.args.self.old.totals j 0)
+          (get_elem?-eq-get_or known.args.self.old.totals 0 (omega only (below, known.ranges.self-totals-length))) in
+    ap (λ node. node.totals) known.end-self
+    ∙ known.to_array-totals.ensures.value
+    ∙ remove_lanes known.args.slot known.args.qty known.args.self.old.totals
+        known.from_array-numbers.result known.splat-slot_row.result
+        _ _
+        known.splat.result known.splat-2.result known.select.result known.sub-row.result known.shift_down_one_u16.result known.select-2.result
+        (omega only (known.requires)) (omega only (known.requires)) known.ranges.self-totals-length row_bound
+        known.from_array-numbers.ensures.value
+        known.splat-slot_row.ensures.value
+        known.simd_gt-after_slot.ensures.value
+        known.simd_ge-from_slot.ensures.value
+        known.splat.ensures.value known.splat-2.ensures.value
+        known.select.ensures.value
+        (known.sub-row.ensures.value ∙ ap₂ (zip_with _) known.from_array-row.ensures.value refl)
+        known.shift_down_one_u16.ensures.value
+        known.select-2.ensures.value
+
+-- ---- The remaining operations
+
+
+pub impl-Node-last_total-returns {𝓁} : impl-Node-last_total-returns-goal {𝓁}
+impl-Node-last_total-returns known =
+    sym (get_or_of_elem known.args.self.now.totals (known.args.self.now.count - 1) known.element-self-totals.value 0 known.element-self-totals.is)
+
+pub impl-Node-slot_qty-overflow_sub-result {𝓁} : impl-Node-slot_qty-overflow_sub-result-goal {𝓁}
+impl-Node-slot_qty-overflow_sub-result known =
+    let before = get_or_of_elem known.args.self.now.totals (known.args.slot - 1) known.element-self-totals-2.value 0 known.element-self-totals-2.is in
+    let here = get_or_of_elem known.args.self.now.totals known.args.slot known.element-self-totals.value 0 known.element-self-totals.is in
+    let step = (known.requires.unnamed-3 known.args.slot (grind_qf only (known.requires))).0 in
+    grind_qf only (before, here, step, known.total.is, known.if-slot-ne0.is)
+
+pub shift_down_one_u8-returns {𝓁} : shift_down_one_u8-returns-goal {𝓁}
+unfolding replicate
+shift_down_one_u8-returns known =
+    let row = unpack_sixteen known.args.row known.ranges.row-length in
+    rw (row.16, known.splat.ensures.value) refl
+
+pub impl-Node-slot_qty-returns {𝓁} : impl-Node-slot_qty-returns-goal {𝓁}
+impl-Node-slot_qty-returns known =
+    let here = get_or_of_elem known.args.self.now.totals known.args.slot known.element-self-totals.value 0 known.element-self-totals.is in
+    elim known.if-slot-ne0.branch [
+      inl way ↦
+        let before = get_or_of_elem known.args.self.now.totals (known.args.slot - 1) way.element-self-totals-2.value 0 way.element-self-totals-2.is in
+        let marked : ltb 0 known.args.slot ≡ true = grind_qf only (way.if-slot-ne0.is) in
+        let arithmetic : known.if-slot-ne0.value ≡ get_or known.args.self.now.totals known.args.slot 0 - get_or known.args.self.now.totals (known.args.slot - 1) 0 =
+          grind_qf only (way.value-is, before, here, known.total.is) in
+        arithmetic ∙ ap (λ test. get_or known.args.self.now.totals known.args.slot 0 - cond test (get_or known.args.self.now.totals (known.args.slot - 1) 0) 0) (sym marked)
+    | inr way ↦
+        let unmarked : ltb 0 known.args.slot ≡ false = grind_qf only (way.if-slot-ne0.is) in
+        grind_qf only (way.value-is, here, known.total.is)
+          ∙ ap (λ test. get_or known.args.self.now.totals known.args.slot 0 - cond test (get_or known.args.self.now.totals (known.args.slot - 1) 0) 0) (sym unmarked) ]
+
+-- ---- reduce_totals_slot
+
+
+pub impl-Node-reduce_totals_slot-returns {𝓁} : impl-Node-reduce_totals_slot-returns-goal {𝓁}
+unfolding iota
+impl-Node-reduce_totals_slot-returns known =
+    let bound : (i : ℕ) → i < known.args.self.old.count → total_at known.args.self.old.totals i < 65536 =
+        λ i below. known.ranges.self-totals-items i (get_or known.args.self.old.totals i 0)
+          (get_elem?-eq-get_or known.args.self.old.totals 0 (omega only (below, known.requires.unnamed-2, known.ranges.self-totals-length))) in
+    let new_is = ap (λ node. node.totals) known.end-self ∙ known.to_array-totals.ensures.value in
+    let lane : (i : ℕ) → i < known.args.self.old.count
+        → total_at known.args.self.new.totals i ≡ (total_at known.args.self.old.totals i + 2 ^ 16 - cond (leb known.args.slot i) known.args.diff 0) % 2 ^ 16 =
+        λ i below.
+          ap (λ list. get_or list i 0) new_is
+          ∙ reduce_lane known.args.slot known.args.diff known.args.self.old.totals _ _ _ _ _ _ _ known.ranges.self-totals-length
+              known.from_array-numbers.ensures.value known.splat.ensures.value known.simd_ge-from_slot.ensures.value
+              known.splat-2.ensures.value known.splat-3.ensures.value known.select.ensures.value
+              (known.sub.ensures.value ∙ ap₂ (zip_with _) known.from_array-row.ensures.value refl) i (omega only (below, known.requires.unnamed-2)) in
+    (reduce_effect known.args.self.old.count known.args.slot known.args.diff known.args.self.old.totals known.args.self.new.totals known.args.self.old.tags
+      known.requires.unnamed-1 known.requires.unnamed-3 known.requires.unnamed-4 bound lane).0
+
+pub impl-Node-reduce_totals_slot-returns-clause-unnamed-2 {𝓁} : impl-Node-reduce_totals_slot-returns-clause-unnamed-2-goal {𝓁}
+unfolding iota
+impl-Node-reduce_totals_slot-returns-clause-unnamed-2 known =
+    let bound : (i : ℕ) → i < known.args.self.old.count → total_at known.args.self.old.totals i < 65536 =
+        λ i below. known.ranges.self-totals-items i (get_or known.args.self.old.totals i 0)
+          (get_elem?-eq-get_or known.args.self.old.totals 0 (omega only (below, known.requires.unnamed-2, known.ranges.self-totals-length))) in
+    let new_is = ap (λ node. node.totals) known.end-self ∙ known.to_array-totals.ensures.value in
+    let lane : (i : ℕ) → i < known.args.self.old.count
+        → total_at known.args.self.new.totals i ≡ (total_at known.args.self.old.totals i + 2 ^ 16 - cond (leb known.args.slot i) known.args.diff 0) % 2 ^ 16 =
+        λ i below.
+          ap (λ list. get_or list i 0) new_is
+          ∙ reduce_lane known.args.slot known.args.diff known.args.self.old.totals _ _ _ _ _ _ _ known.ranges.self-totals-length
+              known.from_array-numbers.ensures.value known.splat.ensures.value known.simd_ge-from_slot.ensures.value
+              known.splat-2.ensures.value known.splat-3.ensures.value known.select.ensures.value
+              (known.sub.ensures.value ∙ ap₂ (zip_with _) known.from_array-row.ensures.value refl) i (omega only (below, known.requires.unnamed-2)) in
+    (reduce_effect known.args.self.old.count known.args.slot known.args.diff known.args.self.old.totals known.args.self.new.totals known.args.self.old.tags
+      known.requires.unnamed-1 known.requires.unnamed-3 known.requires.unnamed-4 bound lane).1
+
+-- ---- remove_tag_slot
+
+
+pub impl-Node-remove_tag_slot-returns {𝓁} : impl-Node-remove_tag_slot-returns-goal {𝓁}
+unfolding iota
+impl-Node-remove_tag_slot-returns known =
+    let new_is = ap (λ node. node.tags) known.end-self ∙ known.to_array-tags.ensures.value in
+    let lane : (i : ℕ) → i < 16 → get_or known.args.self.new.tags i 0 ≡ cond (leb known.args.slot i) (get_or known.args.self.old.tags (suc i) 0) (get_or known.args.self.old.tags i 0) =
+        λ i below.
+          ap (λ list. get_or list i 0) new_is
+          ∙ tag_lane known.args.slot known.args.self.old.tags _ _ _ _ _ known.ranges.self-tags-length
+              known.from_array-numbers.ensures.value known.splat.ensures.value known.simd_ge-from_slot.ensures.value
+              (known.shift_down_one_u8.ensures.value ∙ ap slide_one known.from_array-row.ensures.value)
+              (rw (sym known.from_array-row.ensures.value) known.select.ensures.value) i below in
+    remove_map known.args.self.old.count known.args.slot (tag_at known.args.self.old.tags) (tag_at known.args.self.new.tags) 0
+      known.requires.unnamed-1
+      (λ i inside. grind_qf only (lane i (omega only (inside, known.requires.unnamed-2))))
+
+-- ---- remove_totals_slot: the orders
+
+
+pub impl-Node-remove_totals_slot-returns-clause-unnamed-2 {𝓁} : impl-Node-remove_totals_slot-returns-clause-unnamed-2-goal {𝓁}
+unfolding iota
+impl-Node-remove_totals_slot-returns-clause-unnamed-2 known =
+    let bound : (i : ℕ) → i < known.args.self.old.count → total_at known.args.self.old.totals i < 65536 =
+        λ i below. known.ranges.self-totals-items i (get_or known.args.self.old.totals i 0)
+          (get_elem?-eq-get_or known.args.self.old.totals 0 (omega only (below, known.requires.unnamed-2, known.ranges.self-totals-length))) in
+    let new_is : known.args.self.new.totals ≡ remove_from known.args.slot known.args.qty 0 known.args.self.old.totals =
+        impl-Node-remove_totals_slot-returns known in
+    let lane : (i : ℕ) → i + 1 < known.args.self.old.count
+        → total_at known.args.self.new.totals i ≡ cond (leb known.args.slot i) ((total_at known.args.self.old.totals (suc i) + 2 ^ 16 - known.args.qty) % 2 ^ 16) (total_at known.args.self.old.totals i) =
+        λ i below.
+          ap (λ list. get_or list i 0) new_is
+          ∙ grind_qf only (get_or_remove_from known.args.slot known.args.qty 0 known.args.self.old.totals i (omega only (below, known.requires.unnamed-2, known.ranges.self-totals-length)), known.ranges.self-totals-length, below, known.requires.unnamed-2) in
+    (remove_effect known.args.self.old.count known.args.slot known.args.qty known.args.self.old.totals known.args.self.new.totals
+      known.requires.unnamed-1 known.requires.unnamed-3 known.requires.unnamed-4 bound lane).0
+
+pub impl-Node-remove_totals_slot-returns-clause-unnamed-3 {𝓁} : impl-Node-remove_totals_slot-returns-clause-unnamed-3-goal {𝓁}
+unfolding iota
+impl-Node-remove_totals_slot-returns-clause-unnamed-3 known =
+    let bound : (i : ℕ) → i < known.args.self.old.count → total_at known.args.self.old.totals i < 65536 =
+        λ i below. known.ranges.self-totals-items i (get_or known.args.self.old.totals i 0)
+          (get_elem?-eq-get_or known.args.self.old.totals 0 (omega only (below, known.requires.unnamed-2, known.ranges.self-totals-length))) in
+    let new_is : known.args.self.new.totals ≡ remove_from known.args.slot known.args.qty 0 known.args.self.old.totals =
+        impl-Node-remove_totals_slot-returns known in
+    let lane : (i : ℕ) → i + 1 < known.args.self.old.count
+        → total_at known.args.self.new.totals i ≡ cond (leb known.args.slot i) ((total_at known.args.self.old.totals (suc i) + 2 ^ 16 - known.args.qty) % 2 ^ 16) (total_at known.args.self.old.totals i) =
+        λ i below.
+          ap (λ list. get_or list i 0) new_is
+          ∙ grind_qf only (get_or_remove_from known.args.slot known.args.qty 0 known.args.self.old.totals i (omega only (below, known.requires.unnamed-2, known.ranges.self-totals-length)), known.ranges.self-totals-length, below, known.requires.unnamed-2) in
+    remove_map known.args.self.old.count known.args.slot (size_at known.args.self.old.totals) (size_at known.args.self.new.totals) 0
+      known.requires.unnamed-1
+      (remove_effect known.args.self.old.count known.args.slot known.args.qty known.args.self.old.totals known.args.self.new.totals
+        known.requires.unnamed-1 known.requires.unnamed-3 known.requires.unnamed-4 bound lane).1
+
+-- ---- find_tag_slot
+
+
+pub impl-Node-find_tag_slot-overflow_sub-result {𝓁} : impl-Node-find_tag_slot-overflow_sub-result-goal {𝓁}
+impl-Node-find_tag_slot-overflow_sub-result known =
+    let small = two-pow-lt-two-pow known.args.self.now.count 32 (omega only (known.requires.unnamed-1)) in
+    omega only (small, two-pow-pos known.args.self.now.count)
+
+pub impl-Node-find_tag_slot-returns {𝓁} : impl-Node-find_tag_slot-returns-goal {𝓁}
+unfolding eqb
+impl-Node-find_tag_slot-returns known =
+    let small = two-pow-lt-two-pow known.args.self.now.count 32 (omega only (known.requires.unnamed-1)) in
+    find_slot known.args.self.now.tags known.args.self.now.count known.args.tag
+      (bit_and known.hits.result (((1 * 2 ^ known.args.self.now.count) % 2 ^ 32) - 1)) known.hits.result
+      (((1 * 2 ^ known.args.self.now.count) % 2 ^ 32) - 1) known.trailing_zeros.result _ known.splat.result
+      known.ranges.self-tags-length known.requires.unnamed-1 known.splat.ensures.value
+      (known.simd_eq.ensures.value ∙ ap (λ list. zip_with eqb list known.splat.result) known.from_array-row.ensures.value)
+      (known.hits.is ∙ known.to_bitmask.ensures.bits)
+      (omega only (small, two-pow-pos known.args.self.now.count))
+      refl known.trailing_zeros.ensures.value known.requires.unnamed-3
+
+-- ---- count_at_or_below: the orders filled whole
+
+
+pub impl-Node-count_at_or_below-returns-clause-unnamed-2 {𝓁} : impl-Node-count_at_or_below-returns-clause-unnamed-2-goal {𝓁}
+impl-Node-count_at_or_below-returns-clause-unnamed-2 known =
+    rw (impl-Node-count_at_or_below-returns known)
+       (count_invariant known.args.self.now.count known.args.qty known.args.self.now.totals known.requires.unnamed-3
+          (omega only (known.requires.unnamed-1, known.ranges.self-totals-length)) known.args.self.now.count omega)
+
+
+-- ---- slide_down_u16
+
+
+pub slide_down_u16-returns {𝓁} : slide_down_u16-returns-goal {𝓁}
+unfolding iota
+slide_down_u16-returns known =
+    slide_lanes known.args.by known.args.row known.to_le_bytes-bytes.result known.low.result known.high.result
+      known.from_array-numbers.result known.splat.result known.add-source_low.result known.splat-2.result known.sub-source_high.result
+      known.swizzle_dyn.result known.swizzle_dyn-2.result known.bitor-result_low.result known.splat-3.result known.add-source_low2.result
+      known.swizzle_dyn-3.result known.swizzle_dyn-4.result known.bitor-result_high.result _ known.from_le_bytes.result
+      known.requires known.ranges.row-length known.to_le_bytes-bytes.range-length
+      known.ranges.row-lanes known.from_le_bytes.range-lanes known.from_le_bytes.range-length
+      known.to_le_bytes-bytes.ensures.value known.low.is known.high.is known.from_array-numbers.ensures.value
+      known.splat.ensures.value known.add-source_low.ensures.value known.splat-2.ensures.value known.sub-source_high.ensures.value
+      known.swizzle_dyn.ensures.value known.swizzle_dyn-2.ensures.value known.bitor-result_low.ensures.value
+      known.splat-3.ensures.value known.add-source_low2.ensures.value known.swizzle_dyn-3.ensures.value known.swizzle_dyn-4.ensures.value
+      known.bitor-result_high.ensures.value refl known.from_le_bytes.ensures.value
+
+-- ---- drop_first_k_slots
+
+
+pub impl-Node-drop_first_k_slots-returns {𝓁} : impl-Node-drop_first_k_slots-returns-goal {𝓁}
+unfolding iota
+impl-Node-drop_first_k_slots-returns known =
+    let sat_old : (i : ℕ) → i < 16 → get_or known.saturating_sub-row.result i 0 ≡ get_or known.args.self.old.totals i 0 - known.args.qty =
+        λ i below.
+          sat_lane known.args.qty known.from_array.result known.splat.result known.saturating_sub-row.result known.from_array.range-length
+            known.splat.ensures.value known.saturating_sub-row.ensures.value i below
+          ∙ ap (λ list. get_or list i 0 - known.args.qty) known.from_array.ensures.value in
+    let lane : (i : ℕ) → i + known.args.whole_slots < known.args.self.old.count
+        → total_at known.args.self.new.totals i ≡ total_at known.args.self.old.totals (i + known.args.whole_slots) - known.args.qty =
+        λ i inside.
+          let below : i < 16 = omega only (inside, known.requires.unnamed-1) in
+          elim known.if-whole_slots-ne0.branch [
+            inl way ↦
+              let new_is : known.args.self.new.totals ≡ slide_by known.args.whole_slots known.saturating_sub-row.result =
+                  ap (λ node. node.totals) known.end-self ∙ way.self-totals-is ∙ way.to_array-totals.ensures.value ∙ way.slide_down_u16.ensures.value in
+              ap (λ list. get_or list i 0) new_is
+              ∙ get_or_map_iota (length known.saturating_sub-row.result) i (λ lane. get_or known.saturating_sub-row.result (lane + known.args.whole_slots) 0) 0 (omega only (below, known.saturating_sub-row.range-length))
+              ∙ sat_old (i + known.args.whole_slots) (omega only (inside, known.requires.unnamed-1))
+          | inr way ↦
+              let new_is : known.args.self.new.totals ≡ known.saturating_sub-row.result =
+                  ap (λ node. node.totals) known.end-self ∙ way.self-totals-is ∙ way.to_array-totals-else-whole_slots-ne0.ensures.value in
+              let zero_slots : known.args.whole_slots ≡ 0 = way.if-whole_slots-ne0.is in
+              let same_index : i ≡ i + known.args.whole_slots = omega only (zero_slots) in
+              ap (λ list. get_or list i 0) new_is ∙ sat_old i below
+              ∙ ap (λ index. get_or known.args.self.old.totals index 0 - known.args.qty) same_index ] in
+    let tag_lane : (i : ℕ) → i + known.args.whole_slots < known.args.self.old.count
+        → tag_at known.args.self.new.tags i ≡ tag_at known.args.self.old.tags (i + known.args.whole_slots) =
+        λ i inside.
+          let below : i < 16 = omega only (inside, known.requires.unnamed-1) in
+          elim known.if-whole_slots-ne0.branch [
+            inl way ↦
+              let new_is : known.args.self.new.tags ≡ way.swizzle_dyn.result =
+                  ap (λ node. node.tags) known.end-self ∙ way.self-tags-is ∙ way.to_array-tags.ensures.value in
+              ap (λ list. get_or list i 0) new_is
+              ∙ swizzle_lane known.args.whole_slots known.args.self.old.tags _ _ _ _ _ (omega only (known.requires.unnamed-4, known.requires.unnamed-1))
+                  known.ranges.self-tags-length way.from_array-then-whole_slots-ne0.ensures.value way.splat-then-whole_slots-ne0.ensures.value
+                  way.add-source.ensures.value way.from_array-tags.ensures.value way.swizzle_dyn.ensures.value i below
+          | inr way ↦
+              let zero_slots : known.args.whole_slots ≡ 0 = way.if-whole_slots-ne0.is in
+              let same_index : i ≡ i + known.args.whole_slots = omega only (zero_slots) in
+              ap (λ node. get_or node.tags i 0) known.end-self ∙ ap (λ list. get_or list i 0) way.self-tags-is
+              ∙ ap (λ index. get_or known.args.self.old.tags index 0) same_index ] in
+    (drop_effect known.args.self.old.count known.args.whole_slots known.args.qty known.args.self.old.totals known.args.self.new.totals
+      known.args.self.old.tags known.args.self.new.tags known.requires.unnamed-1 known.requires.unnamed-3 known.requires.unnamed-4 lane tag_lane).0
+
+pub impl-Node-drop_first_k_slots-returns-clause-unnamed-2 {𝓁} : impl-Node-drop_first_k_slots-returns-clause-unnamed-2-goal {𝓁}
+unfolding iota
+impl-Node-drop_first_k_slots-returns-clause-unnamed-2 known =
+    let sat_old : (i : ℕ) → i < 16 → get_or known.saturating_sub-row.result i 0 ≡ get_or known.args.self.old.totals i 0 - known.args.qty =
+        λ i below.
+          sat_lane known.args.qty known.from_array.result known.splat.result known.saturating_sub-row.result known.from_array.range-length
+            known.splat.ensures.value known.saturating_sub-row.ensures.value i below
+          ∙ ap (λ list. get_or list i 0 - known.args.qty) known.from_array.ensures.value in
+    let lane : (i : ℕ) → i + known.args.whole_slots < known.args.self.old.count
+        → total_at known.args.self.new.totals i ≡ total_at known.args.self.old.totals (i + known.args.whole_slots) - known.args.qty =
+        λ i inside.
+          let below : i < 16 = omega only (inside, known.requires.unnamed-1) in
+          elim known.if-whole_slots-ne0.branch [
+            inl way ↦
+              let new_is : known.args.self.new.totals ≡ slide_by known.args.whole_slots known.saturating_sub-row.result =
+                  ap (λ node. node.totals) known.end-self ∙ way.self-totals-is ∙ way.to_array-totals.ensures.value ∙ way.slide_down_u16.ensures.value in
+              ap (λ list. get_or list i 0) new_is
+              ∙ get_or_map_iota (length known.saturating_sub-row.result) i (λ lane. get_or known.saturating_sub-row.result (lane + known.args.whole_slots) 0) 0 (omega only (below, known.saturating_sub-row.range-length))
+              ∙ sat_old (i + known.args.whole_slots) (omega only (inside, known.requires.unnamed-1))
+          | inr way ↦
+              let new_is : known.args.self.new.totals ≡ known.saturating_sub-row.result =
+                  ap (λ node. node.totals) known.end-self ∙ way.self-totals-is ∙ way.to_array-totals-else-whole_slots-ne0.ensures.value in
+              let zero_slots : known.args.whole_slots ≡ 0 = way.if-whole_slots-ne0.is in
+              let same_index : i ≡ i + known.args.whole_slots = omega only (zero_slots) in
+              ap (λ list. get_or list i 0) new_is ∙ sat_old i below
+              ∙ ap (λ index. get_or known.args.self.old.totals index 0 - known.args.qty) same_index ] in
+    let tag_lane : (i : ℕ) → i + known.args.whole_slots < known.args.self.old.count
+        → tag_at known.args.self.new.tags i ≡ tag_at known.args.self.old.tags (i + known.args.whole_slots) =
+        λ i inside.
+          let below : i < 16 = omega only (inside, known.requires.unnamed-1) in
+          elim known.if-whole_slots-ne0.branch [
+            inl way ↦
+              let new_is : known.args.self.new.tags ≡ way.swizzle_dyn.result =
+                  ap (λ node. node.tags) known.end-self ∙ way.self-tags-is ∙ way.to_array-tags.ensures.value in
+              ap (λ list. get_or list i 0) new_is
+              ∙ swizzle_lane known.args.whole_slots known.args.self.old.tags _ _ _ _ _ (omega only (known.requires.unnamed-4, known.requires.unnamed-1))
+                  known.ranges.self-tags-length way.from_array-then-whole_slots-ne0.ensures.value way.splat-then-whole_slots-ne0.ensures.value
+                  way.add-source.ensures.value way.from_array-tags.ensures.value way.swizzle_dyn.ensures.value i below
+          | inr way ↦
+              let zero_slots : known.args.whole_slots ≡ 0 = way.if-whole_slots-ne0.is in
+              let same_index : i ≡ i + known.args.whole_slots = omega only (zero_slots) in
+              ap (λ node. get_or node.tags i 0) known.end-self ∙ ap (λ list. get_or list i 0) way.self-tags-is
+              ∙ ap (λ index. get_or known.args.self.old.tags index 0) same_index ] in
+    (drop_effect known.args.self.old.count known.args.whole_slots known.args.qty known.args.self.old.totals known.args.self.new.totals
+      known.args.self.old.tags known.args.self.new.tags known.requires.unnamed-1 known.requires.unnamed-3 known.requires.unnamed-4 lane tag_lane).1

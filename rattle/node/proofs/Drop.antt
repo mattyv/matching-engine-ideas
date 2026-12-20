@@ -1,0 +1,91 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Drop ⦃this_target : ThisTarget⦄ where
+
+-- drop_first_k_slots: what a trade does to a well-formed node, from the lane formulas alone.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌%◌, ◌^◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.node.crate.proofs.Lanes use get_or_iota, get_or_zip_with, length_iota
+from Rattle.node.crate.proofs.Lists use map_iota_ext, total_before
+from Rattle.node.specs use Runs, WholeFilled, after_trade, before_total, iota, orders_of, size_at, tag_at, total_at
+from native.Bool use leb, ltb
+from native.List use get_or, get_or-map_of_lt, get_or-replicate, length, length-replicate, length-zip_with, replicate
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, zip_with, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- The size of the order in slot `i` after the trade.
+pub drop_size : (count k qty i : ℕ) (old new : List ℕ) → Runs count old → WholeFilled count old qty k → i + k < count
+    → (qty < total_at old (i + k)) → (0 < i → qty < total_at old (i - 1 + k))
+    → total_at new i ≡ total_at old (i + k) - qty
+    → (0 < i → total_at new (i - 1) ≡ total_at old (i - 1 + k) - qty)
+    → size_at new i ≡ size_at old (i + k) - cond (ltb 0 i) 0 (qty - before_total old k)
+unfolding size_at before_total total_at
+drop_size count k qty i old new runs whole below big big_before lane lane_before = go (ltb 0 i) refl
+  where
+    go : (flag : Bool) → ltb 0 i ≡ flag → size_at new i ≡ size_at old (i + k) - cond (ltb 0 i) 0 (qty - before_total old k)
+    go true is =
+        let positive : 0 < i = grind_qf only (is) in
+        let index_same : i - 1 + k ≡ i + k - 1 = omega only (positive) in
+        let before_old : get_or old (i - 1 + k) 0 ≡ get_or old (i + k - 1) 0 = ap (λ index. get_or old index 0) index_same in
+        grind_qf only (is, positive, big_before positive, lane, lane_before positive, before_old, (runs (i + k) below).0, (runs k (omega only (below))).0, whole.1,
+          total_before count old runs k (i - 1 + k) (omega only (positive)) (omega only (below, positive)))
+    go false is =
+        let zero_i : i ≡ 0 = grind_qf only (is) in
+        grind_qf only (is, lane, big, (runs (i + k) below).0, (runs k (omega only (below))).0, whole.1, zero_i)
+
+pub drop_effect : (count k qty : ℕ) (old new tags_old tags_new : List ℕ)
+    → count ≤ 16 → Runs count old → WholeFilled count old qty k
+    → ((i : ℕ) → i + k < count → total_at new i ≡ total_at old (i + k) - qty)
+    → ((i : ℕ) → i + k < count → tag_at tags_new i ≡ tag_at tags_old (i + k))
+    → Runs (count - k) new × (orders_of (count - k) new tags_new ≡ after_trade count old tags_old k qty)
+drop_effect count k qty old new tags_old tags_new count_small runs whole lane tag_lane =
+    let big : (i : ℕ) → i + k < count → qty < total_at old (i + k) =
+        λ i below.
+          grind_qf only (whole.2 (omega only (below)), total_before count old runs k (i + k) (omega only (below)) below) in
+    let sizes : (i : ℕ) → i + k < count → size_at new i ≡ size_at old (i + k) - cond (ltb 0 i) 0 (qty - before_total old k) =
+        λ i below.
+          drop_size count k qty i old new runs whole below (big i below)
+            (λ positive. big (i - 1) (omega only (below, positive)))
+            (lane i below)
+            (λ positive. lane (i - 1) (omega only (below, positive))) in
+    (λ s below.
+       (grind_qf only (sizes s (omega only (below)), (runs (s + k) (omega only (below))).0, (runs k (omega only (below))).0, whole.1, big s (omega only (below))),
+        grind_qf only (sizes s (omega only (below)), (runs (s + k) (omega only (below))).1, (runs k (omega only (below))).1, whole.1, big s (omega only (below)))),
+     map_iota_ext 0 (count - k) (λ at. (tag_at tags_new at, size_at new at)) (λ at. (tag_at tags_old (at + k), size_at old (at + k) - cond (ltb 0 at) 0 (qty - before_total old k)))
+       (λ i low high.
+         ap₂ (λ tag size. (tag, size)) (tag_lane i (omega only (high))) (sizes i (omega only (high)))))
+
+-- Each lane of the saturating subtraction of a repeated amount.
+pub sat_lane : (qty : ℕ) (old splat sat : List ℕ) → length old ≡ 16 → splat ≡ replicate 16 qty
+    → sat ≡ zip_with (λ x y. x - y) old splat
+    → (i : ℕ) → i < 16 → get_or sat i 0 ≡ get_or old i 0 - qty
+sat_lane qty old splat sat old_length splat_is sat_is i below =
+    let splat_length : length splat ≡ 16 = ap length splat_is ∙ length-replicate 16 qty in
+    ap (λ list. get_or list i 0) sat_is
+    ∙ get_or_zip_with (λ x y. x - y) old splat i 0 0 0 (omega only (old_length, below)) (omega only (splat_length, below))
+    ∙ ap (λ lane. get_or old i 0 - lane) (ap (λ list. get_or list i 0) splat_is ∙ get_or-replicate qty 0 16 below)
+
+-- Each lane of the tag shuffle: lane i takes the tag of lane i + by.
+pub swizzle_lane : (by : ℕ) (tags source numbers splat add result : List ℕ) → by ≤ 16 → length tags ≡ 16
+    → numbers ≡ iota 0 16 → splat ≡ replicate 16 by
+    → add ≡ zip_with (λ x y. (x + y) % 2 ^ 8) numbers splat
+    → source ≡ tags
+    → result ≡ map (λ index. get_or source index 0) add
+    → (i : ℕ) → i < 16 → get_or result i 0 ≡ get_or tags (i + by) 0
+swizzle_lane by tags source numbers splat add result by_small tags_length numbers_is splat_is add_is source_is result_is i below =
+    let numbers_length : length numbers ≡ 16 = ap length numbers_is ∙ length_iota 0 16 in
+    let splat_length : length splat ≡ 16 = ap length splat_is ∙ length-replicate 16 by in
+    let add_length : length add ≡ 16 =
+        omega only (ap length add_is, length-zip_with (λ x y. (x + y) % 2 ^ 8) numbers splat, numbers_length, splat_length) in
+    let number_lane : get_or numbers i 0 ≡ i = ap (λ list. get_or list i 0) numbers_is ∙ get_or_iota 0 16 i 0 below ∙ omega in
+    let add_lane : get_or add i 0 ≡ i + by =
+        ap (λ list. get_or list i 0) add_is
+        ∙ get_or_zip_with (λ x y. (x + y) % 2 ^ 8) numbers splat i 0 0 0 (omega only (numbers_length, below)) (omega only (splat_length, below))
+        ∙ ap₂ (λ x y. (x + y) % 2 ^ 8) number_lane
+            (ap (λ list. get_or list i 0) splat_is ∙ get_or-replicate by 0 16 below)
+        ∙ grind_qf only (by_small, below) in
+    ap (λ list. get_or list i 0) result_is
+    ∙ get_or-map_of_lt add 0 0 i (λ index. get_or source index 0) (omega only (add_length, below))
+    ∙ ap (λ index. get_or source index 0) add_lane
+    ∙ ap (λ list. get_or list (i + by) 0) source_is

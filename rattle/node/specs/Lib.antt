@@ -1,0 +1,119 @@
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌%◌, ◌/◌, ◌^◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false
+from std.Path use ◌≡◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+
+-- How many of the totals are at or below the quantity.
+abbrev pub count_le : ℕ → List ℕ → ℕ
+count_le _ [] = 0
+count_le q (x ∷ xs) = cond (leb x q) 1 0 + count_le q xs
+
+-- How many of the lanes are set.
+abbrev pub count_true : List Bool → ℕ
+count_true [] = 0
+count_true (b ∷ rest) = cond b 1 0 + count_true rest
+
+-- Every lane moved one place down: lane i takes lane i + 1, and the last lane is 0.
+-- Example: 5 15 17 20 becomes 15 17 20 0.
+abbrev pub slide_one : List ℕ → List ℕ
+slide_one [] = []
+slide_one (first ∷ rest) = rest ++ (0 ∷ [])
+
+-- The lane after the removal when it takes its next neighbour: that total less `qty` (wrapping at 16 bits), or 0 past the end.
+abbrev pub next_less : ℕ → List ℕ → ℕ
+next_less qty [] = 0
+next_less qty (next ∷ _) = (next + 2 ^ 16 - qty) % 2 ^ 16
+
+-- Removing slot `slot` from a row of totals, as the row operation does it, on all lanes: lanes below the slot stay,
+-- every lane from the slot on takes the next lane less `qty` (the size of the removed order), and the last lane is 0.
+-- `index` is the lane of the first element. Example: totals 5 8 18 20, remove slot 1 (qty 3): 5 15 17 0.
+unfoldable pub remove_from : (slot qty index : ℕ) → List ℕ → List ℕ
+remove_from slot qty index [] = []
+remove_from slot qty index (total ∷ rest) = cond (leb slot index) (next_less qty rest) total ∷ remove_from slot qty (index + 1) rest
+
+-- ---- The node as a list of orders. Nothing below mentions lanes: a node is a count, a row of totals and a row of tags.
+
+-- The numbers start, start + 1, ... (count of them).
+unfoldable pub iota : (start count : ℕ) → List ℕ
+iota start zero = []
+iota start (suc count) = start ∷ iota (start + 1) count
+
+-- The running total up to and including a slot, and the one before it (0 before the first slot).
+abbrev pub total_at : List ℕ → ℕ → ℕ
+total_at totals slot = get_or totals slot 0
+
+abbrev pub before_total : List ℕ → ℕ → ℕ
+before_total totals slot = cond (ltb 0 slot) (get_or totals (slot - 1) 0) 0
+
+-- The size of the order in a slot: its running total less the one before. Example: totals 5 8 18: sizes 5 3 10.
+abbrev pub size_at : List ℕ → ℕ → ℕ
+size_at totals slot = total_at totals slot - before_total totals slot
+
+abbrev pub tag_at : List ℕ → ℕ → ℕ
+tag_at tags slot = get_or tags slot 0
+
+-- The orders of a node, oldest first, each as (tag, size). Example: tags 4 0 9, totals 5 8 18, count 3: (4, 5) (0, 3) (9, 10).
+abbrev pub orders_of : (count : ℕ) (totals tags : List ℕ) → List (ℕ × ℕ)
+orders_of count totals tags = map (λ slot. (tag_at tags slot, size_at totals slot)) (iota 0 count)
+
+-- The sizes of the first `count` orders, and the tags of the first `count` orders.
+abbrev pub sizes_of : (count : ℕ) (totals : List ℕ) → List ℕ
+sizes_of count totals = map (size_at totals) (iota 0 count)
+
+abbrev pub tags_of : (count : ℕ) (tags : List ℕ) → List ℕ
+tags_of count tags = map (tag_at tags) (iota 0 count)
+
+-- The list without its element at `slot`. Example: remove_at 1 [a, b, c] = [a, c].
+unfoldable pub remove_at : {A : Type 0} → ℕ → List A → List A
+remove_at slot [] = []
+remove_at zero (first ∷ rest) = rest
+remove_at (suc slot) (first ∷ rest) = first ∷ remove_at slot rest
+
+-- The first `count` totals rise strictly, and each order holds 1 to 4,095 lots.
+abbrev pub Runs : (count : ℕ) (totals : List ℕ) → Type 0
+Runs count totals =
+    (slot : ℕ) → slot < count → (before_total totals slot < total_at totals slot) × (size_at totals slot ≤ 4095)
+
+-- The tag is free: its bit in `free_tags` is set.
+abbrev pub is_free : (free_tags tag : ℕ) → Bool
+is_free free_tags tag = eqb ((free_tags / 2 ^ tag) % 2) 1
+
+-- A well-formed node: 1 to 16 orders, totals rising by 1 to 4,095 a slot, distinct tags below 16,
+-- and `free_tags` has a bit set for exactly the tags no order uses.
+abbrev pub NodeSound : (count : ℕ) (totals tags : List ℕ) (free_tags : ℕ) → Type 0
+NodeSound count totals tags free_tags =
+    (1 ≤ count) × (count ≤ 16) × (length totals ≡ 16) × (length tags ≡ 16)
+    × Runs count totals
+    × ((slot : ℕ) → slot < count → tag_at tags slot < 16)
+    × ((first second : ℕ) → first < count → second < count → tag_at tags first ≡ tag_at tags second → first ≡ second)
+    × (free_tags < 65536)
+    × ((slot : ℕ) → slot < count → is_free free_tags (tag_at tags slot) ≡ false)
+    × ((tag : ℕ) → tag < 16 → is_free free_tags tag ≡ false → (slot : ℕ) × (slot < count) × (tag_at tags slot ≡ tag))
+
+-- The orders after one order is made smaller by `diff` lots: the same tags, and sizes that differ only at `slot`.
+abbrev pub shrunk : (count : ℕ) (totals tags : List ℕ) (slot diff : ℕ) → List (ℕ × ℕ)
+shrunk count totals tags slot diff =
+    map (λ at. (tag_at tags at, size_at totals at - cond (leb slot at) (cond (leb at slot) diff 0) 0)) (iota 0 count)
+
+-- The fields a row operation leaves alone are the same afterwards.
+abbrev pub Frame : (next prev level free_tags count wide next_after prev_after level_after free_tags_after count_after wide_after : ℕ) → Type 0
+Frame next prev level free_tags count wide next_after prev_after level_after free_tags_after count_after wide_after =
+    (next_after ≡ next) × (prev_after ≡ prev) × (level_after ≡ level) × (free_tags_after ≡ free_tags)
+    × (count_after ≡ count) × (wide_after ≡ wide)
+
+-- `k` orders are filled whole by a trade of `qty` lots: they hold at most `qty` lots, and the next one would not fit.
+abbrev pub WholeFilled : (count : ℕ) (totals : List ℕ) (qty k : ℕ) → Type 0
+WholeFilled count totals qty k =
+    (k ≤ count) × (before_total totals k ≤ qty) × (k < count → qty < total_at totals k)
+
+-- Every lane moved down by `by` places: lane i takes lane i + by, or 0 past the end.
+abbrev pub slide_by : (by : ℕ) (row : List ℕ) → List ℕ
+slide_by by row = map (λ lane. get_or row (lane + by) 0) (iota 0 (length row))
+
+-- The orders left after a trade of `qty` lots that fills the first `k` whole: the rest, the first of them
+-- smaller by the lots of the trade that were not used on the whole orders.
+abbrev pub after_trade : (count : ℕ) (totals tags : List ℕ) (k qty : ℕ) → List (ℕ × ℕ)
+after_trade count totals tags k qty =
+    map (λ at. (tag_at tags (at + k), size_at totals (at + k) - cond (ltb 0 at) 0 (qty - before_total totals k))) (iota 0 (count - k))

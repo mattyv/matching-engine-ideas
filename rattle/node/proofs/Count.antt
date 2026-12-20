@@ -1,0 +1,65 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Count ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Numbers.Bits use count_ones
+from Rattle.core.specs.Numbers.Simd use bitmask
+from Rattle.node.specs use count_le, count_true
+from native.Bits use bit_and_step, bit_and-zero, two-pow-lt-two-pow, two-pow-pos, zero-bit_and
+from native.Bool use leb
+from native.List use length, length-replicate, length-zip_with, replicate, take
+from native.Nat use div-div-eq-div-mul, pow-succ', pow-zero, div-one, zero-div
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, zip_with, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- Dropping the lowest digit: the count of the rest.
+pub div-two-pow-suc : (n k : ℕ) → n / 2 ^ suc k ≡ n / 2 / 2 ^ k
+div-two-pow-suc n k = ap (λ x. n / x) (pow-succ' 2 k) ∙ sym (div-div-eq-div-mul n 2 (2 ^ k))
+
+pub count_ones-step : (w n : ℕ) → count_ones (suc w) n ≡ n % 2 + count_ones w (n / 2)
+count_ones-step zero n = grind_qf only (pow-zero 2, div-one n)
+count_ones-step (suc w) n = grind_qf only (count_ones-step w n, div-two-pow-suc n w)
+
+pub count_ones-zero : (w : ℕ) → count_ones w 0 ≡ 0
+count_ones-zero zero = refl
+count_ones-zero (suc w) = grind_qf only (count_ones-zero w, zero-div (2 ^ w))
+
+-- The count of the first `c` lanes of a mask, taken as the bits of a number masked to `c` digits.
+pub count_ones-mask : (mask : List Bool) (c w : ℕ) → length mask ≤ w
+    → count_ones w (bit_and (bitmask mask) (2 ^ c - 1)) ≡ count_true (take c mask)
+count_ones-mask [] zero w _ = ap (count_ones w) (zero-bit_and (2 ^ 0 - 1)) ∙ count_ones-zero w
+count_ones-mask [] (suc c) w _ = ap (count_ones w) (zero-bit_and (2 ^ suc c - 1)) ∙ count_ones-zero w
+count_ones-mask (bit ∷ rest) zero w _ = ap (count_ones w) (bit_and-zero _) ∙ count_ones-zero w
+count_ones-mask (bit ∷ rest) (suc c) zero short = absurd omega
+count_ones-mask (true ∷ rest) (suc c) (suc w) short =
+    let again = count_ones-mask rest c w omega in
+    let drop = count_ones-step w (bit_and (1 + 2 * bitmask rest) (2 ^ suc c - 1)) in
+    let split = bit_and_step (1 + 2 * bitmask rest) (2 ^ suc c - 1) in
+    let pow = pow-succ' 2 c in
+    let pos = two-pow-pos c in
+    let halves : bit_and ((1 + 2 * bitmask rest) / 2) ((2 ^ suc c - 1) / 2) ≡ bit_and (bitmask rest) (2 ^ c - 1)
+        = ap₂ bit_and (omega) (omega only (pow, pos)) in
+    grind_qf only (again, drop, split, halves, pow, pos)
+count_ones-mask (false ∷ rest) (suc c) (suc w) short =
+    let again = count_ones-mask rest c w omega in
+    let drop = count_ones-step w (bit_and (0 + 2 * bitmask rest) (2 ^ suc c - 1)) in
+    let split = bit_and_step (0 + 2 * bitmask rest) (2 ^ suc c - 1) in
+    let pow = pow-succ' 2 c in
+    let pos = two-pow-pos c in
+    let halves : bit_and ((0 + 2 * bitmask rest) / 2) ((2 ^ suc c - 1) / 2) ≡ bit_and (bitmask rest) (2 ^ c - 1)
+        = ap₂ bit_and (omega) (omega only (pow, pos)) in
+    grind_qf only (again, drop, split, halves, pow, pos)
+
+-- Comparing every lane with one quantity, and counting what is set among the first `c`.
+pub count_true-zip : (xs : List ℕ) (c n q : ℕ) → length xs ≤ n
+    → count_true (take c (zip_with leb xs (replicate n q))) ≡ count_le q (take c xs)
+unfolding zip_with replicate
+count_true-zip [] zero _ _ _ = refl
+count_true-zip [] (suc c) _ _ _ = refl
+count_true-zip (x ∷ xs) zero _ _ _ = refl
+count_true-zip (x ∷ xs) (suc c) zero q short = absurd omega
+count_true-zip (x ∷ xs) (suc c) (suc n) q short =
+    ap (λ rest. cond (leb x q) 1 0 + rest) (count_true-zip xs c n q omega)
+

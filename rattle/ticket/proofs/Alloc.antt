@@ -1,0 +1,130 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Alloc ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, Some, [], bit_and, cond, false, inl, inr, ltb, refl, true, ℕ, ⊤,
+    ◌*◌, ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌
+from native.Bits use bit_and-two-pow-sub-one
+from native.List use get_elem?, set
+from Rattle.ticket.types use TicketEntry
+from Rattle.ticket.crate.proofs.Chain use chain_next, entry_at_found, chain_set_other
+from Rattle.ticket.specs use
+    AllRetired, Allocated, CanAllocated, ChainOf, Dropped, Sound, entry_at, gen_max, link_of, list_end, make_handle, member, mk_tab
+
+pub snoc_assoc : (front : List ℕ) (ticket : ℕ) (rest : List ℕ) → (front ++ (ticket ∷ [])) ++ rest ≡ front ++ ticket ∷ rest
+snoc_assoc [] ticket rest = refl
+snoc_assoc (first ∷ others) ticket rest = ap (λ list. first ∷ list) (snoc_assoc others ticket rest)
+
+pub append_nil : (front : List ℕ) → front ++ [] ≡ front
+append_nil [] = refl
+append_nil (first ∷ others) = ap (λ list. first ∷ list) (append_nil others)
+
+pub retired_snoc : (entries : List TicketEntry) (limit : ℕ) (front : List ℕ) (ticket : ℕ)
+    → AllRetired entries limit front → limit ≤ (entry_at entries ticket).generation → AllRetired entries limit (front ++ (ticket ∷ []))
+unfolding AllRetired
+retired_snoc entries limit [] ticket all bound = (bound, record {})
+retired_snoc entries limit (first ∷ others) ticket all bound = (all.0, retired_snoc entries limit others ticket all.1 bound)
+
+-- Before anything is dropped: nothing dropped, the whole list left.
+pub dropped_start : (entries : List TicketEntry) (fresh limit head : ℕ) (tickets : List ℕ)
+    → ChainOf entries fresh head tickets → Dropped entries fresh limit tickets head
+unfolding AllRetired
+dropped_start entries fresh limit head tickets chain = ([], tickets, refl, record {}, chain)
+
+-- Dropping one more retired ticket from the front.
+pub dropped_step : (entries : List TicketEntry) (fresh limit head : ℕ) (tickets : List ℕ) (entry : TicketEntry)
+    → Dropped entries fresh limit tickets head → head ≢ list_end → get_elem? entries head ≡ Some entry
+    → limit ≤ entry.generation
+    → Dropped entries fresh limit tickets (bit_and entry.location 2147483647)
+dropped_step entries fresh limit head tickets entry state notend found retired =
+    let next = chain_next entries fresh head state.1 entry state.4 notend found in
+    let at_head : entry_at entries head ≡ entry = entry_at_found entries head entry found in
+    let bound : limit ≤ (entry_at entries head).generation = rw at_head retired in
+    let link : bit_and entry.location 2147483647 ≡ link_of entry.location = bit_and-two-pow-sub-one 31 entry.location in
+    (state.0 ++ (head ∷ []), next.0,
+     state.2 ∙ ap (λ list. state.0 ++ list) next.1 ∙ sym (snoc_assoc state.0 head next.0),
+     retired_snoc entries limit state.0 head state.3 bound,
+     subst (λ x. ChainOf entries fresh x next.0) (sym link) next.5)
+
+-- A list that starts at the end mark is empty (given room for the end mark above every ticket).
+pub chain_end_nil : (entries : List TicketEntry) (fresh : ℕ) (tickets : List ℕ)
+    → fresh ≤ list_end → ChainOf entries fresh list_end tickets → tickets ≡ []
+unfolding ChainOf
+chain_end_nil entries fresh [] room chain = refl
+chain_end_nil entries fresh (ticket ∷ rest) room chain = absurd (omega only (chain.0, chain.1, room))
+
+-- Nothing to give: every ticket of the free list was retired and dropped, and every never used ticket is gone.
+pub allocated_none : (bits max : ℕ) (entries : List TicketEntry) (head fresh : ℕ)
+    → Sound max entries head fresh → max ≤ fresh
+    → ((tickets : List ℕ) → ChainOf entries fresh head tickets → Dropped entries fresh (gen_max bits) tickets list_end)
+    → Allocated bits max (mk_tab entries head fresh) (mk_tab entries list_end fresh) 0
+unfolding Allocated Sound
+allocated_none bits max entries head fresh sound full state =
+    inl (refl, refl, refl, omega only (sound.1, full), refl,
+      λ tickets chain.
+        let dropped = state tickets chain in
+        let empty : dropped.1 ≡ [] = chain_end_nil entries fresh dropped.1 (omega only (sound.1, sound.2)) dropped.4 in
+        rw (dropped.2 ∙ ap (λ list. dropped.0 ++ list) empty ∙ append_nil dropped.0) dropped.3)
+
+-- A never used ticket is given out, with generation 1.
+pub allocated_fresh : (bits max : ℕ) (entries : List TicketEntry) (head fresh : ℕ) (entry : TicketEntry)
+    → Sound max entries head fresh → fresh < max → get_elem? entries fresh ≡ Some entry
+    → ((tickets : List ℕ) → ChainOf entries fresh head tickets → Dropped entries fresh (gen_max bits) tickets list_end)
+    → Allocated bits max (mk_tab entries head fresh)
+        (mk_tab (set entries fresh (record { location = entry.location; generation = 1 })) list_end (fresh + 1))
+        (make_handle fresh 1)
+unfolding Allocated Sound
+allocated_fresh bits max entries head fresh entry sound room found state =
+    let at_fresh : entry_at entries fresh ≡ entry = entry_at_found entries fresh entry found in
+    inr (fresh, 1, refl, omega,
+     rw at_fresh refl,
+     inr (refl, room, refl, refl, refl,
+       λ tickets chain.
+         let dropped = state tickets chain in
+         let empty : dropped.1 ≡ [] = chain_end_nil entries fresh dropped.1 (omega only (sound.1, sound.2)) dropped.4 in
+         rw (dropped.2 ∙ ap (λ list. dropped.0 ++ list) empty ∙ append_nil dropped.0) dropped.3))
+
+-- A freed ticket is given out again, with the next generation.
+pub allocated_recycled : (bits max : ℕ) (entries : List TicketEntry) (head0 fresh head : ℕ) (entry : TicketEntry)
+    → ((tickets : List ℕ) → ChainOf entries fresh head0 tickets → Dropped entries fresh (gen_max bits) tickets head)
+    → head ≢ list_end → head < fresh → get_elem? entries head ≡ Some entry → entry.generation < gen_max bits
+    → Allocated bits max (mk_tab entries head0 fresh)
+        (mk_tab (set entries head (record { location = entry.location; generation = entry.generation + 1 }))
+          (bit_and entry.location 2147483647) fresh)
+        (make_handle head (entry.generation + 1))
+unfolding Allocated
+allocated_recycled bits max entries head0 fresh head entry state notend inside found below =
+    let at_head : entry_at entries head ≡ entry = entry_at_found entries head entry found in
+    inr (head, entry.generation + 1, refl, omega,
+      rw at_head refl,
+      inl (inside, refl, rw at_head refl, rw at_head below,
+        λ tickets chain.
+          let dropped = state tickets chain in
+          let next = chain_next entries fresh head dropped.1 entry dropped.4 notend found in
+          let link : bit_and entry.location 2147483647 ≡ link_of entry.location = bit_and-two-pow-sub-one 31 entry.location in
+          let value : TicketEntry = record { location = entry.location; generation = entry.generation + 1 } in
+          (dropped.0, next.0, dropped.2 ∙ ap (λ list. dropped.0 ++ list) next.1, dropped.3,
+           subst (λ x. ChainOf (set entries head value) fresh x next.0) (sym link)
+             (chain_set_other entries fresh (link_of entry.location) next.0 head value next.5 next.3))))
+
+-- `can_alloc` stops at a free ticket that still has generations left: `alloc` would give it.
+pub can_alloc_found : (bits max : ℕ) (entries : List TicketEntry) (head0 fresh head : ℕ) (entry : TicketEntry)
+    → ((tickets : List ℕ) → ChainOf entries fresh head0 tickets → Dropped entries fresh (gen_max bits) tickets head)
+    → head ≢ list_end → get_elem? entries head ≡ Some entry → entry.generation < gen_max bits
+    → CanAllocated bits max (mk_tab entries head0 fresh) (mk_tab entries head fresh) true
+unfolding CanAllocated
+can_alloc_found bits max entries head0 fresh head entry state notend found below =
+    let at_head : entry_at entries head ≡ entry = entry_at_found entries head entry found in
+    (refl, refl, state, inl (refl, inl (notend, rw at_head below)))
+
+-- `can_alloc` reached the end of the free list: it says whether a never used ticket remains.
+pub can_alloc_end : (bits max : ℕ) (entries : List TicketEntry) (head0 fresh : ℕ)
+    → Sound max entries head0 fresh
+    → ((tickets : List ℕ) → ChainOf entries fresh head0 tickets → Dropped entries fresh (gen_max bits) tickets list_end)
+    → (result : Bool) → result ≡ ltb fresh max
+    → CanAllocated bits max (mk_tab entries head0 fresh) (mk_tab entries list_end fresh) result
+unfolding CanAllocated Sound
+can_alloc_end bits max entries head0 fresh sound state true is = (refl, refl, state, inl (refl, inr (refl, grind_qf only (is))))
+can_alloc_end bits max entries head0 fresh sound state false is = (refl, refl, state, inr (refl, refl, grind_qf only (is, sound.1)))

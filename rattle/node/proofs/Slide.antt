@@ -1,0 +1,260 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Slide ⦃this_target : ThisTarget⦄ where
+
+-- slide_down_u16: lane i takes lane i + by, done as byte shuffles.
+
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Numbers.Simd use HasBytes
+from Rattle.node.crate.proofs.Lanes use get_or_iota, get_or_zip_with, length_iota
+from Rattle.node.crate.proofs.Lists use get_or_map_iota, length_map_iota, lists_equal
+from Rattle.node.specs use iota, slide_by
+from native.Bits use bit_or-zero, zero-bit_or
+from native.Bool use ltb
+from native.List use get_or-map_of_lt, drop, drop-nil, get_or, get_or-append, get_or-append_right, get_or-eq_default, get_or-replicate, length, length-append, length-map, length-replicate, length-zip_with, replicate, take, take-nil
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, zip_with, ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- A pair of bytes found at a place is two places of the list.
+pub pair_at : (list : List ℕ) (n first second : ℕ) → take 2 (drop n list) ≡ first ∷ second ∷ []
+    → (get_or list n 0 ≡ first) × (get_or list (suc n) 0 ≡ second)
+unfolding take drop
+pair_at [] n first second found = absurd (grind_qf only (found, drop-nil n, take-nil 2))
+pair_at (item ∷ []) zero first second found = absurd (grind_qf only (found))
+pair_at (item ∷ next ∷ rest) zero first second found = (grind_qf only (found), grind_qf only (found))
+pair_at (item ∷ rest) (suc n) first second found = pair_at rest n first second found
+
+-- The bytes of a vector of 16-bit lanes, lowest first: byte 2i is lane i mod 256 and byte 2i + 1 is lane i / 256 mod 256.
+pub byte_lanes : (row bytes : List ℕ) → HasBytes 2 16 row bytes → (i : ℕ) → i < 16
+    → (get_or bytes (2 * i) 0 ≡ get_or row i 0 % 256) × (get_or bytes (suc (2 * i)) 0 ≡ get_or row i 0 / 256 % 256)
+byte_lanes row bytes has i below = pair_at bytes (2 * i) (get_or row i 0 % 256) (get_or row i 0 / 256 % 256) (has i below)
+
+-- A bitwise or where one side is zero.
+pub or_pick : (x y byte e : ℕ)
+    → (e < 16 → x ≡ byte) → (16 ≤ e → x ≡ 0) → (16 ≤ e → e < 32 → y ≡ byte) → (e < 16 → y ≡ 0) → (32 ≤ e → y ≡ 0)
+    → (e < 32 → bit_or x y ≡ byte) × (32 ≤ e → bit_or x y ≡ 0)
+or_pick x y byte e x_low x_high y_mid y_low y_high =
+    ((λ below. go (ltb e 16) refl below), (λ above. grind_qf only (bit_or-zero 0, x_high (grind_qf only (above)), y_high above)))
+  where
+    go : (flag : Bool) → ltb e 16 ≡ flag → e < 32 → bit_or x y ≡ byte
+    go true is below =
+        ap (λ other. bit_or x other) (y_low (grind_qf only (is))) ∙ bit_or-zero x ∙ x_low (grind_qf only (is))
+    go false is below =
+        ap (λ other. bit_or other y) (x_high (grind_qf only (is))) ∙ zero-bit_or y ∙ y_mid (grind_qf only (is)) below
+
+-- A place of two lists put end to end: the first list's or the second's.
+pub append_pick : (first second : List ℕ) (k n : ℕ) → length first ≡ n
+    → get_or (first ++ second) k 0 ≡ cond (ltb k n) (get_or first k 0) (get_or second (k - n) 0)
+append_pick first second k n size = go (ltb k n) refl
+  where
+    go : (flag : Bool) → ltb k n ≡ flag → get_or (first ++ second) k 0 ≡ cond (ltb k n) (get_or first k 0) (get_or second (k - n) 0)
+    go true is =
+        get_or-append first second 0 k (grind_qf only (is, size))
+        ∙ sym (ap (λ test. cond test (get_or first k 0) (get_or second (k - n) 0)) is)
+    go false is =
+        let same : k - length first ≡ k - n = grind_qf only (size) in
+        get_or-append_right first second 0 k (grind_qf only (is, size))
+        ∙ ap (λ index. get_or second index 0) same
+        ∙ sym (ap (λ test. cond test (get_or first k 0) (get_or second (k - n) 0)) is)
+
+-- The joined halves: every byte moved down by 2 * by places, 0 past the end.
+pub shuffle_join : (by : ℕ) (or_low or_high bytes shuffled : List ℕ) → length or_low ≡ 16 → by ≤ 16
+    → ((j : ℕ) → j < 16 → (j + by * 2 < 32 → get_or or_low j 0 ≡ get_or bytes (j + by * 2) 0) × (32 ≤ j + by * 2 → get_or or_low j 0 ≡ 0))
+    → ((j : ℕ) → j < 16 → (j + by * 2 < 16 → get_or or_high j 0 ≡ get_or bytes (16 + (j + by * 2)) 0) × (16 ≤ j + by * 2 → get_or or_high j 0 ≡ 0))
+    → shuffled ≡ map (λ k. get_or (or_low ++ or_high) k 0) (iota 0 32)
+    → (k : ℕ) → k < 32
+    → (k + by * 2 < 32 → get_or shuffled k 0 ≡ get_or bytes (k + by * 2) 0) × (32 ≤ k + by * 2 → get_or shuffled k 0 ≡ 0)
+shuffle_join by or_low or_high bytes shuffled low_length by_small low_facts high_facts shuffled_is k below =
+    go (ltb k 16) refl
+      (ap (λ list. get_or list k 0) shuffled_is
+       ∙ get_or_map_iota 32 k (λ index. get_or (or_low ++ or_high) index 0) 0 below
+       ∙ append_pick or_low or_high k 16 low_length)
+  where
+    go : (flag : Bool) → ltb k 16 ≡ flag
+        → get_or shuffled k 0 ≡ cond (ltb k 16) (get_or or_low k 0) (get_or or_high (k - 16) 0)
+        → (k + by * 2 < 32 → get_or shuffled k 0 ≡ get_or bytes (k + by * 2) 0) × (32 ≤ k + by * 2 → get_or shuffled k 0 ≡ 0)
+    go true is base =
+        let facts = low_facts k (grind_qf only (is)) in
+        let chosen : get_or shuffled k 0 ≡ get_or or_low k 0 = base ∙ ap (λ test. cond test (get_or or_low k 0) (get_or or_high (k - 16) 0)) is in
+        (λ small. chosen ∙ facts.0 small, λ large. chosen ∙ facts.1 large)
+    go false is base =
+        let facts = high_facts (k - 16) (omega only (below, is)) in
+        let chosen : get_or shuffled k 0 ≡ get_or or_high (k - 16) 0 = base ∙ ap (λ test. cond test (get_or or_low k 0) (get_or or_high (k - 16) 0)) is in
+        let index_back : 16 + (k - 16 + by * 2) ≡ k + by * 2 = grind_qf only (is) in
+        ( λ small. chosen ∙ facts.0 (grind_qf only (small, is)) ∙ ap (λ index. get_or bytes index 0) index_back,
+          λ large. chosen ∙ facts.1 (grind_qf only (large, is)) )
+
+-- One lane of the result, from the bytes it was made of.
+pub finish_lane : (by i : ℕ) (row bytes shuffled : List ℕ) (res : ℕ) → by ≤ 16 → i < 16 → length row ≡ 16
+    → res < 65536 → (i + by < 16 → get_or row (i + by) 0 < 65536)
+    → (get_or shuffled (2 * i) 0 ≡ res % 256) → (get_or shuffled (suc (2 * i)) 0 ≡ res / 256 % 256)
+    → (2 * i + by * 2 < 32 → get_or shuffled (2 * i) 0 ≡ get_or bytes (2 * i + by * 2) 0)
+    → (32 ≤ 2 * i + by * 2 → get_or shuffled (2 * i) 0 ≡ 0)
+    → (suc (2 * i) + by * 2 < 32 → get_or shuffled (suc (2 * i)) 0 ≡ get_or bytes (suc (2 * i) + by * 2) 0)
+    → (32 ≤ suc (2 * i) + by * 2 → get_or shuffled (suc (2 * i)) 0 ≡ 0)
+    → (i + by < 16 → (get_or bytes (2 * (i + by)) 0 ≡ get_or row (i + by) 0 % 256) × (get_or bytes (suc (2 * (i + by))) 0 ≡ get_or row (i + by) 0 / 256 % 256))
+    → res ≡ get_or row (i + by) 0
+finish_lane by i row bytes shuffled res by_small below row_length res_small value_small_in even_is odd_is even_in even_out odd_in odd_out row_bytes =
+    go (ltb (i + by) 16) refl
+  where
+    go : (flag : Bool) → ltb (i + by) 16 ≡ flag → res ≡ get_or row (i + by) 0
+    go true is =
+        let inside : i + by < 16 = grind_qf only (is) in
+        let row_here = row_bytes inside in
+        let low_index : 2 * i + by * 2 ≡ 2 * (i + by) = omega in
+        let high_index : suc (2 * i) + by * 2 ≡ suc (2 * (i + by)) = omega in
+        let low_byte : res % 256 ≡ get_or row (i + by) 0 % 256 =
+            sym even_is ∙ even_in (omega only (inside)) ∙ ap (λ index. get_or bytes index 0) low_index ∙ row_here.0 in
+        let high_byte : res / 256 % 256 ≡ get_or row (i + by) 0 / 256 % 256 =
+            sym odd_is ∙ odd_in (omega only (inside)) ∙ ap (λ index. get_or bytes index 0) high_index ∙ row_here.1 in
+        omega only (low_byte, high_byte, res_small, value_small_in inside)
+    go false is =
+        let outside : 16 ≤ i + by = grind_qf only (is) in
+        let low_byte : res % 256 ≡ 0 = sym even_is ∙ even_out (omega only (outside)) in
+        let high_byte : res / 256 % 256 ≡ 0 = sym odd_is ∙ odd_out (omega only (outside)) in
+        let past : get_or row (i + by) 0 ≡ 0 = get_or-eq_default row 0 (omega only (outside, row_length)) in
+        omega only (low_byte, high_byte, res_small, past)
+
+-- The whole slide, from the facts the steps of `slide_down_u16` give.
+pub slide_lanes : (by : ℕ) (row bytes low high numbers splat_by add_low splat_sixteen sub_high sw_low_a sw_high_a or_low
+    splat_sixteen_2 add_low2 sw_low_b sw_high_b or_high shuffled result : List ℕ)
+    → by ≤ 16 → length row ≡ 16 → length bytes ≡ 32
+    → ((i : ℕ) → i < 16 → get_or row i 0 < 65536)
+    → ((i : ℕ) → i < 16 → get_or result i 0 < 65536)
+    → length result ≡ 16
+    → HasBytes 2 16 row bytes
+    → low ≡ map (λ k. get_or (bytes ++ bytes) k 0) (iota 0 16)
+    → high ≡ map (λ k. get_or (bytes ++ bytes) (16 + k) 0) (iota 0 16)
+    → numbers ≡ iota 0 16
+    → splat_by ≡ replicate 16 (by * 2)
+    → add_low ≡ zip_with (λ x y. (x + y) % 2 ^ 8) numbers splat_by
+    → splat_sixteen ≡ replicate 16 16
+    → sub_high ≡ zip_with (λ x y. (x + 2 ^ 8 - y) % 2 ^ 8) add_low splat_sixteen
+    → sw_low_a ≡ map (λ index. get_or low index 0) add_low
+    → sw_high_a ≡ map (λ index. get_or high index 0) sub_high
+    → or_low ≡ zip_with bit_or sw_low_a sw_high_a
+    → splat_sixteen_2 ≡ replicate 16 16
+    → add_low2 ≡ zip_with (λ x y. (x + y) % 2 ^ 8) add_low splat_sixteen_2
+    → sw_low_b ≡ map (λ index. get_or low index 0) add_low2
+    → sw_high_b ≡ map (λ index. get_or high index 0) add_low
+    → or_high ≡ zip_with bit_or sw_low_b sw_high_b
+    → shuffled ≡ map (λ k. get_or (or_low ++ or_high) k 0) (iota 0 32)
+    → HasBytes 2 16 result shuffled
+    → result ≡ slide_by by row
+slide_lanes by row bytes low high numbers splat_by add_low splat_sixteen sub_high sw_low_a sw_high_a or_low splat_sixteen_2 add_low2
+    sw_low_b sw_high_b or_high shuffled result by_small row_length bytes_length row_bound result_bound result_length has_row
+    low_is high_is numbers_is splat_by_is add_low_is splat_sixteen_is sub_high_is sw_low_a_is sw_high_a_is or_low_is
+    splat_sixteen_2_is add_low2_is sw_low_b_is sw_high_b_is or_high_is shuffled_is has_result =
+    let numbers_length : length numbers ≡ 16 = ap length numbers_is ∙ length_iota 0 16 in
+    let splat_by_length : length splat_by ≡ 16 = ap length splat_by_is ∙ length-replicate 16 (by * 2) in
+    let splat_sixteen_length : length splat_sixteen ≡ 16 = ap length splat_sixteen_is ∙ length-replicate 16 16 in
+    let splat_sixteen_2_length : length splat_sixteen_2 ≡ 16 = ap length splat_sixteen_2_is ∙ length-replicate 16 16 in
+    let low_length : length low ≡ 16 = ap length low_is ∙ length_map_iota 16 (λ k. get_or (bytes ++ bytes) k 0) in
+    let high_length : length high ≡ 16 = ap length high_is ∙ length_map_iota 16 (λ k. get_or (bytes ++ bytes) (16 + k) 0) in
+    let add_low_length : length add_low ≡ 16 =
+        omega only (ap length add_low_is, length-zip_with (λ x y. (x + y) % 2 ^ 8) numbers splat_by, numbers_length, splat_by_length) in
+    let sub_high_length : length sub_high ≡ 16 =
+        omega only (ap length sub_high_is, length-zip_with (λ x y. (x + 2 ^ 8 - y) % 2 ^ 8) add_low splat_sixteen, add_low_length, splat_sixteen_length) in
+    let add_low2_length : length add_low2 ≡ 16 =
+        omega only (ap length add_low2_is, length-zip_with (λ x y. (x + y) % 2 ^ 8) add_low splat_sixteen_2, add_low_length, splat_sixteen_2_length) in
+    let sw_low_a_length : length sw_low_a ≡ 16 = ap length sw_low_a_is ∙ length-map add_low (λ index. get_or low index 0) ∙ add_low_length in
+    let sw_high_a_length : length sw_high_a ≡ 16 = ap length sw_high_a_is ∙ length-map sub_high (λ index. get_or high index 0) ∙ sub_high_length in
+    let sw_low_b_length : length sw_low_b ≡ 16 = ap length sw_low_b_is ∙ length-map add_low2 (λ index. get_or low index 0) ∙ add_low2_length in
+    let sw_high_b_length : length sw_high_b ≡ 16 = ap length sw_high_b_is ∙ length-map add_low (λ index. get_or high index 0) ∙ add_low_length in
+    let or_low_length : length or_low ≡ 16 =
+        omega only (ap length or_low_is, length-zip_with bit_or sw_low_a sw_high_a, sw_low_a_length, sw_high_a_length) in
+    let or_high_length : length or_high ≡ 16 =
+        omega only (ap length or_high_is, length-zip_with bit_or sw_low_b sw_high_b, sw_low_b_length, sw_high_b_length) in
+    -- The index each lane looks up: lane j asks for place j + 2 * by of the bytes.
+    let number_lane : (j : ℕ) → j < 16 → get_or numbers j 0 ≡ j =
+        λ j below. ap (λ list. get_or list j 0) numbers_is ∙ get_or_iota 0 16 j 0 below ∙ omega in
+    let add_lane : (j : ℕ) → j < 16 → get_or add_low j 0 ≡ j + by * 2 =
+        λ j below.
+          ap (λ list. get_or list j 0) add_low_is
+          ∙ get_or_zip_with (λ x y. (x + y) % 2 ^ 8) numbers splat_by j 0 0 0 (omega only (numbers_length, below)) (omega only (splat_by_length, below))
+          ∙ ap₂ (λ x y. (x + y) % 2 ^ 8) (number_lane j below) (ap (λ list. get_or list j 0) splat_by_is ∙ get_or-replicate (by * 2) 0 16 below)
+          ∙ grind_qf only (by_small, below) in
+    let sub_lane : (j : ℕ) → j < 16 → get_or sub_high j 0 ≡ (j + by * 2 + 2 ^ 8 - 16) % 2 ^ 8 =
+        λ j below.
+          ap (λ list. get_or list j 0) sub_high_is
+          ∙ get_or_zip_with (λ x y. (x + 2 ^ 8 - y) % 2 ^ 8) add_low splat_sixteen j 0 0 0 (omega only (add_low_length, below)) (omega only (splat_sixteen_length, below))
+          ∙ ap₂ (λ x y. (x + 2 ^ 8 - y) % 2 ^ 8) (add_lane j below) (ap (λ list. get_or list j 0) splat_sixteen_is ∙ get_or-replicate 16 0 16 below) in
+    let add2_lane : (j : ℕ) → j < 16 → get_or add_low2 j 0 ≡ j + by * 2 + 16 =
+        λ j below.
+          ap (λ list. get_or list j 0) add_low2_is
+          ∙ get_or_zip_with (λ x y. (x + y) % 2 ^ 8) add_low splat_sixteen_2 j 0 0 0 (omega only (add_low_length, below)) (omega only (splat_sixteen_2_length, below))
+          ∙ ap₂ (λ x y. (x + y) % 2 ^ 8) (add_lane j below) (ap (λ list. get_or list j 0) splat_sixteen_2_is ∙ get_or-replicate 16 0 16 below)
+          ∙ grind_qf only (by_small, below) in
+    -- What the low and high halves of the bytes hold.
+    let low_lane : (m : ℕ) → m < 16 → get_or low m 0 ≡ get_or bytes m 0 =
+        λ m below.
+          ap (λ list. get_or list m 0) low_is
+          ∙ get_or_map_iota 16 m (λ k. get_or (bytes ++ bytes) k 0) 0 below
+          ∙ get_or-append bytes bytes 0 m (omega only (below, bytes_length)) in
+    let high_lane : (m : ℕ) → m < 16 → get_or high m 0 ≡ get_or bytes (16 + m) 0 =
+        λ m below.
+          ap (λ list. get_or list m 0) high_is
+          ∙ get_or_map_iota 16 m (λ k. get_or (bytes ++ bytes) (16 + k) 0) 0 below
+          ∙ get_or-append bytes bytes 0 (16 + m) (omega only (below, bytes_length)) in
+    let low_past : (m : ℕ) → 16 ≤ m → get_or low m 0 ≡ 0 = λ m above. get_or-eq_default low 0 (omega only (above, low_length)) in
+    let high_past : (m : ℕ) → 16 ≤ m → get_or high m 0 ≡ 0 = λ m above. get_or-eq_default high 0 (omega only (above, high_length)) in
+    let sw_low_a_lane : (j : ℕ) → j < 16 → get_or sw_low_a j 0 ≡ get_or low (j + by * 2) 0 =
+        λ j below.
+          ap (λ list. get_or list j 0) sw_low_a_is
+          ∙ get_or-map_of_lt add_low 0 0 j (λ index. get_or low index 0) (omega only (add_low_length, below))
+          ∙ ap (λ index. get_or low index 0) (add_lane j below) in
+    let sw_high_a_lane : (j : ℕ) → j < 16 → get_or sw_high_a j 0 ≡ get_or high ((j + by * 2 + 2 ^ 8 - 16) % 2 ^ 8) 0 =
+        λ j below.
+          ap (λ list. get_or list j 0) sw_high_a_is
+          ∙ get_or-map_of_lt sub_high 0 0 j (λ index. get_or high index 0) (omega only (sub_high_length, below))
+          ∙ ap (λ index. get_or high index 0) (sub_lane j below) in
+    let or_low_lane : (j : ℕ) → j < 16
+        → (j + by * 2 < 32 → get_or or_low j 0 ≡ get_or bytes (j + by * 2) 0) × (32 ≤ j + by * 2 → get_or or_low j 0 ≡ 0) =
+        λ j below.
+          let picked = or_pick (get_or sw_low_a j 0) (get_or sw_high_a j 0) (get_or bytes (j + by * 2) 0) (j + by * 2)
+            (λ small. sw_low_a_lane j below ∙ low_lane (j + by * 2) small)
+            (λ large. sw_low_a_lane j below ∙ low_past (j + by * 2) large)
+            (λ large middle.
+               let modulus : (j + by * 2 + 2 ^ 8 - 16) % 2 ^ 8 ≡ j + by * 2 - 16 = grind_qf only (large, middle, by_small, below) in
+               let index_back : 16 + (j + by * 2 - 16) ≡ j + by * 2 = omega only (large) in
+               sw_high_a_lane j below
+               ∙ ap (λ index. get_or high index 0) modulus
+               ∙ high_lane (j + by * 2 - 16) (omega only (large, middle))
+               ∙ ap (λ index. get_or bytes index 0) index_back)
+            (λ small. sw_high_a_lane j below
+               ∙ high_past ((j + by * 2 + 2 ^ 8 - 16) % 2 ^ 8) (grind_qf only (small, by_small, below)))
+            (λ huge. sw_high_a_lane j below
+               ∙ high_past ((j + by * 2 + 2 ^ 8 - 16) % 2 ^ 8) (grind_qf only (huge, by_small, below))) in
+          let joined = ap (λ list. get_or list j 0) or_low_is
+              ∙ get_or_zip_with bit_or sw_low_a sw_high_a j 0 0 0 (omega only (sw_low_a_length, below)) (omega only (sw_high_a_length, below)) in
+          (λ small. joined ∙ picked.0 small, λ large. joined ∙ picked.1 large) in
+    let or_high_lane : (j : ℕ) → j < 16
+        → (j + by * 2 < 16 → get_or or_high j 0 ≡ get_or bytes (16 + (j + by * 2)) 0) × (16 ≤ j + by * 2 → get_or or_high j 0 ≡ 0) =
+        λ j below.
+          let joined = ap (λ list. get_or list j 0) or_high_is
+              ∙ get_or_zip_with bit_or sw_low_b sw_high_b j 0 0 0 (omega only (sw_low_b_length, below)) (omega only (sw_high_b_length, below)) in
+          let low_part : get_or sw_low_b j 0 ≡ 0 =
+              ap (λ list. get_or list j 0) sw_low_b_is
+              ∙ get_or-map_of_lt add_low2 0 0 j (λ index. get_or low index 0) (omega only (add_low2_length, below))
+              ∙ ap (λ index. get_or low index 0) (add2_lane j below)
+              ∙ low_past (j + by * 2 + 16) (omega) in
+          let high_part : get_or sw_high_b j 0 ≡ get_or high (j + by * 2) 0 =
+              ap (λ list. get_or list j 0) sw_high_b_is
+              ∙ get_or-map_of_lt add_low 0 0 j (λ index. get_or high index 0) (omega only (add_low_length, below))
+              ∙ ap (λ index. get_or high index 0) (add_lane j below) in
+          ( λ small. joined ∙ ap₂ bit_or low_part (high_part ∙ high_lane (j + by * 2) small) ∙ zero-bit_or (get_or bytes (16 + (j + by * 2)) 0),
+            λ large. joined ∙ ap₂ bit_or low_part (high_part ∙ high_past (j + by * 2) large) ∙ bit_or-zero 0 ) in
+    let shuffled_lane = shuffle_join by or_low or_high bytes shuffled or_low_length by_small or_low_lane or_high_lane shuffled_is in
+    lists_equal 0 result (slide_by by row) (result_length ∙ sym (length_map_iota (length row) (λ lane. get_or row (lane + by) 0) ∙ row_length))
+      (λ i below.
+        let inside : i < 16 = omega only (below, result_length) in
+        let result_bytes = byte_lanes result shuffled has_result i inside in
+        let even = shuffled_lane (2 * i) (omega only (inside)) in
+        let odd = shuffled_lane (suc (2 * i)) (omega only (inside)) in
+        let wanted : get_or (slide_by by row) i 0 ≡ get_or row (i + by) 0 =
+            get_or_map_iota (length row) i (λ lane. get_or row (lane + by) 0) 0 (omega only (inside, row_length)) in
+        finish_lane by i row bytes shuffled (get_or result i 0) by_small inside row_length (result_bound i inside)
+          (λ small. row_bound (i + by) small) result_bytes.0 result_bytes.1 even.0 even.1 odd.0 odd.1
+          (λ small. byte_lanes row bytes has_row (i + by) small)
+        ∙ sym wanted)

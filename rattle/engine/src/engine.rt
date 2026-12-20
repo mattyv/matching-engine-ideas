@@ -21,10 +21,10 @@
 //! level's total exceeds u32::MAX. The engine refuses at run time only: a price outside the book, no node or ticket
 //! for an order that must rest, and a stale handle.
 
-use crate::node::Node;
+use node::Node;
 use crate::occupancy::{Occupancy, NIL};
 use crate::prefetch::{prefetch_element, prefetch_line};
-use crate::ticket::{generation_of, make_handle, ticket_of, TicketTable};
+use ticket::{generation_of, make_handle, ticket_of, TicketTable};
 
 /// A node's row has 16 slots, so a tag fits 4 bits.
 const TAG_BITS: u32 = 4;

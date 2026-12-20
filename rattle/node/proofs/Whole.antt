@@ -1,0 +1,34 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Whole ⦃this_target : ThisTarget⦄ where
+
+-- count_at_or_below on a well-formed row: the first `k` orders fit in `qty` and the next one does not.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.node.crate.proofs.Lists use total_before
+from Rattle.node.specs use Runs, WholeFilled, before_total, count_le, total_at
+from native.Bool use leb
+from native.List use get_or, length, take
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- One more total in the prefix adds 1 if it is at or below `qty`.
+pub count_le_take : (qty n : ℕ) (totals : List ℕ) → n < length totals
+    → count_le qty (take (suc n) totals) ≡ count_le qty (take n totals) + cond (leb (get_or totals n 0) qty) 1 0
+count_le_take qty n [] below = absurd omega
+count_le_take qty zero (first ∷ rest) below = grind_qf
+count_le_take qty (suc n) (first ∷ rest) below =
+    grind_qf only (count_le_take qty n rest omega)
+
+-- After the first `n` totals, the count is what trade of `qty` fills whole among those `n` orders.
+pub count_invariant : (count qty : ℕ) (totals : List ℕ) → Runs count totals → count ≤ length totals → (n : ℕ) → n ≤ count
+    → WholeFilled n totals qty (count_le qty (take n totals))
+count_invariant count qty totals runs long zero within = (omega, grind_qf, λ below. absurd omega)
+count_invariant count qty totals runs long (suc n) within =
+    let before = count_invariant count qty totals runs long n (omega only (within)) in
+    let step = count_le_take qty n totals (omega only (within, long)) in
+    let order = total_before count totals runs (count_le qty (take n totals)) n (omega only (before.0)) (omega only (within)) in
+    (grind_qf only (before.0, step),
+     grind_qf only (before.0, before.1, step, order, before.2),
+     λ below. grind_qf only (before.0, before.1, step, order, before.2, below))

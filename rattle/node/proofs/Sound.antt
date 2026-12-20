@@ -1,0 +1,104 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Sound ⦃this_target : ThisTarget⦄ where
+
+-- A node that stays well-formed: what the next level up may use once an operation has changed the orders.
+
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌^◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.node.specs use NodeSound, Runs, is_free, tag_at
+from native.Bits use bit_or-lt-two-pow, test_bit, test_bit-bit_or, test_bit-two-pow, two-pow-lt-two-pow
+from native.Bool use eqb, eqb-eq-true_iff, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List
+from RattleGenerated.Prelude use ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Taking orders out of a well-formed node (any number, from anywhere) leaves a well-formed node, once the free tags are
+-- updated to match. The kept orders are named by `source`: new slot `slot` is old slot `source slot`. Nothing about lanes
+-- appears here, so any operation that says what it keeps and what it frees can use it.
+pub sound_after_removal : (count count_after : ℕ) (totals tags totals_after tags_after : List ℕ) (free_tags free_tags_after : ℕ)
+    (source : ℕ → ℕ)
+    → NodeSound count totals tags free_tags
+    → 1 ≤ count_after → count_after ≤ count
+    → length totals_after ≡ 16 → length tags_after ≡ 16
+    → Runs count_after totals_after
+    → free_tags_after < 65536
+    → ((slot : ℕ) → slot < count_after → source slot < count)
+    → ((first second : ℕ) → first < count_after → second < count_after → source first ≡ source second → first ≡ second)
+    → ((slot : ℕ) → slot < count_after → tag_at tags_after slot ≡ tag_at tags (source slot))
+    → ((slot : ℕ) → slot < count_after → is_free free_tags_after (tag_at tags_after slot) ≡ false)
+    → ((old_slot : ℕ) → old_slot < count → is_free free_tags_after (tag_at tags old_slot) ≡ false
+        → (slot : ℕ) × (slot < count_after) × (source slot ≡ old_slot))
+    → ((tag : ℕ) → tag < 16 → is_free free_tags_after tag ≡ false → is_free free_tags tag ≡ false)
+    → NodeSound count_after totals_after tags_after free_tags_after
+sound_after_removal count count_after totals tags totals_after tags_after free_tags free_tags_after source sound
+    one_left fewer totals_length tags_length runs_after free_small in_range injective same_tag unused_free kept_free not_new =
+    let range : (slot : ℕ) → slot < count_after → tag_at tags_after slot < 16 =
+        λ slot below. omega only (same_tag slot below, sound.5 (source slot) (in_range slot below)) in
+    ( one_left, omega only (fewer, sound.1), totals_length, tags_length, runs_after,
+      range,
+      (λ first second below_first below_second equal.
+         injective first second below_first below_second
+           (sound.6 (source first) (source second) (in_range first below_first) (in_range second below_second)
+              (sym (same_tag first below_first) ∙ equal ∙ same_tag second below_second))),
+      free_small, unused_free,
+      (λ tag below unused.
+         let old_free = not_new tag below unused in
+         let old_slot = sound.9 tag below old_free in
+         let kept = kept_free old_slot.0 old_slot.1 (ap (λ number. is_free free_tags_after number) old_slot.2 ∙ unused) in
+         (kept.0, kept.1, same_tag kept.0 kept.1 ∙ ap (λ index. tag_at tags index) kept.2 ∙ old_slot.2)) )
+
+-- A reduction changes only totals: the node stays well-formed when its running totals still rise by 1 to 4,095.
+pub sound_after_reduce : (count : ℕ) (totals tags totals_after : List ℕ) (free_tags : ℕ)
+    → NodeSound count totals tags free_tags → length totals_after ≡ 16 → Runs count totals_after
+    → NodeSound count totals_after tags free_tags
+sound_after_reduce count totals tags totals_after free_tags sound totals_length runs_after =
+    (sound.0, sound.1, totals_length, sound.3, runs_after, sound.5, sound.6, sound.7, sound.8, sound.9)
+
+-- Setting the bit of one tag: that tag now reads as free, every other tag as before.
+pub is_free_after_setting : (free_tags freed tag : ℕ)
+    → is_free (bit_or free_tags (2 ^ freed)) tag ≡ (is_free free_tags tag || eqb tag freed)
+unfolding test_bit
+is_free_after_setting free_tags freed tag =
+    test_bit-bit_or free_tags (2 ^ freed) tag ∙ ap (λ flag. test_bit free_tags tag || flag) (test_bit-two-pow freed tag)
+
+-- Two numbers that cannot be equal compare as different.
+pub eqb_false : (first second : ℕ) → (first ≢ second) → eqb first second ≡ false
+eqb_false first second differ = go (eqb first second) refl
+  where
+    go : (flag : Bool) → eqb first second ≡ flag → flag ≡ false
+    go true is = absurd (differ ((eqb-eq-true_iff first second).0 is))
+    go false is = refl
+
+-- One order taken out of a well-formed node of at least two: the rest is well-formed once its tag is marked free.
+-- The node keeps its old slots in order: new slot `at` is old slot `at`, or `at + 1` from the removed slot on.
+pub sound_after_remove_one : (count slot : ℕ) (totals tags totals_after tags_after : List ℕ) (free_tags : ℕ)
+    → NodeSound count totals tags free_tags → slot < count → 2 ≤ count
+    → length totals_after ≡ 16 → length tags_after ≡ 16 → Runs (count - 1) totals_after
+    → ((at : ℕ) → at < count - 1 → tag_at tags_after at ≡ tag_at tags (at + cond (ltb at slot) 0 1))
+    → NodeSound (count - 1) totals_after tags_after (bit_or free_tags (2 ^ tag_at tags slot))
+sound_after_remove_one count slot totals tags totals_after tags_after free_tags sound below two totals_length tags_length runs_after lane =
+    let freed = tag_at tags slot in
+    let freed_small : freed < 16 = sound.5 slot below in
+    let setting = is_free_after_setting free_tags freed in
+    sound_after_removal count (count - 1) totals tags totals_after tags_after free_tags (bit_or free_tags (2 ^ freed))
+      (λ at. at + cond (ltb at slot) 0 1) sound (omega only (two)) omega totals_length tags_length runs_after
+      (bit_or-lt-two-pow 16 free_tags (2 ^ freed) sound.7 (two-pow-lt-two-pow freed 16 freed_small))
+      (λ at inside. grind_qf only (inside))
+      (λ first second inside_first inside_second same. grind_qf only (same))
+      lane
+      (λ at inside.
+         let old_at = at + cond (ltb at slot) 0 1 in
+         let old_free = sound.8 old_at (grind_qf only (inside)) in
+         let different : eqb (tag_at tags old_at) freed ≡ false =
+             eqb_false (tag_at tags old_at) freed
+               (λ same_tag. grind_qf only (sound.6 old_at slot (grind_qf only (inside)) below same_tag, inside)) in
+         ap (λ number. is_free (bit_or free_tags (2 ^ freed)) number) (lane at inside)
+         ∙ setting (tag_at tags old_at) ∙ grind_qf only (old_free, different))
+      (λ old_slot old_below unused.
+         let marked : eqb (tag_at tags old_slot) freed ≡ false =
+             grind_qf only (setting (tag_at tags old_slot), unused) in
+         let position : old_slot ≢ slot = grind_qf only (marked) in
+         (old_slot - cond (ltb slot old_slot) 1 0, grind_qf only (old_below, position, below), grind_qf only (old_below, position)))
+      (λ tag tag_small unused. grind_qf only (setting tag, unused))

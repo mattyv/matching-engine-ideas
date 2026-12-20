@@ -1,0 +1,106 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Reduce ⦃this_target : ThisTarget⦄ where
+
+-- reduce_totals_slot: the lanes, then the orders.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌%◌, ◌^◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Numbers.Simd use select_lanes
+from Rattle.node.crate.proofs.Lanes use get_or_select_lanes, get_or_slide_one, get_or_zip_with, length_iota, length_slide_one
+from Rattle.node.crate.proofs.Lists use map_iota_ext, total_before
+from Rattle.node.crate.proofs.Remove use leb_of_pos, numbers_lane
+from Rattle.node.specs use slide_one, iota, Runs, shrunk, orders_of, size_at, tag_at, total_at, before_total
+from RattleIntegers.Integer use leb_ℤ, pos, ℤ
+from RattleTypes.Slice.Masks use length-select_lanes
+from native.Bool use leb, ltb
+from native.List use get_or, get_or-map_of_lt, get_or-replicate, length, length-map, length-replicate, length-zip_with, replicate
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, zip_with, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- Each lane of the subtraction: the old total less the amount, wrapping at 16 bits, for the lanes from `slot` on.
+pub reduce_lane : (slot diff : ℕ) (row : List ℕ) (numbers slot_row : List ℤ) (mask : List Bool)
+    (diff_row zero_row selected subtracted : List ℕ)
+    → length row ≡ 16
+    → numbers ≡ map pos (iota 0 16)
+    → slot_row ≡ replicate 16 (pos slot)
+    → mask ≡ zip_with leb_ℤ slot_row numbers
+    → diff_row ≡ replicate 16 diff
+    → zero_row ≡ replicate 16 0
+    → selected ≡ select_lanes mask diff_row zero_row
+    → subtracted ≡ zip_with (λ x y. (x + 2 ^ 16 - y) % 2 ^ 16) row selected
+    → (i : ℕ) → i < 16 → get_or subtracted i 0 ≡ (get_or row i 0 + 2 ^ 16 - cond (leb slot i) diff 0) % 2 ^ 16
+reduce_lane slot diff row numbers slot_row mask diff_row zero_row selected subtracted row_length numbers_is slot_row_is mask_is
+    diff_row_is zero_row_is selected_is subtracted_is i below =
+    let numbers_length : length numbers ≡ 16 =
+        ap length numbers_is ∙ length-map (iota 0 16) pos ∙ length_iota 0 16 in
+    let slot_row_length : length slot_row ≡ 16 = ap length slot_row_is ∙ length-replicate 16 (pos slot) in
+    let diff_row_length : length diff_row ≡ 16 = ap length diff_row_is ∙ length-replicate 16 diff in
+    let zero_row_length : length zero_row ≡ 16 = ap length zero_row_is ∙ length-replicate 16 0 in
+    let mask_length : length mask ≡ 16 =
+        omega only (ap length mask_is, length-zip_with leb_ℤ slot_row numbers, slot_row_length, numbers_length) in
+    let selected_length : length selected ≡ 16 =
+        ap length selected_is
+        ∙ length-select_lanes mask diff_row zero_row (diff_row_length ∙ sym mask_length) (zero_row_length ∙ sym mask_length)
+        ∙ mask_length in
+    let slot_lane = ap (λ list. get_or list i (pos 0)) slot_row_is ∙ get_or-replicate (pos slot) (pos 0) 16 below in
+    let mask_lane : get_or mask i false ≡ leb slot i =
+        ap (λ list. get_or list i false) mask_is
+        ∙ get_or_zip_with leb_ℤ slot_row numbers i (pos 0) (pos 0) false (omega only (slot_row_length, below)) (omega only (numbers_length, below))
+        ∙ ap₂ leb_ℤ slot_lane (numbers_lane numbers numbers_is i below)
+        ∙ leb_of_pos slot i in
+    let selected_lane : get_or selected i 0 ≡ cond (leb slot i) diff 0 =
+        ap (λ list. get_or list i 0) selected_is
+        ∙ get_or_select_lanes mask diff_row zero_row i 0 (omega only (mask_length, below)) (omega only (diff_row_length, below)) (omega only (zero_row_length, below))
+        ∙ ap₂ (cond (get_or mask i false)) (ap (λ list. get_or list i 0) diff_row_is ∙ get_or-replicate diff 0 16 below) (ap (λ list. get_or list i 0) zero_row_is ∙ get_or-replicate 0 0 16 below)
+        ∙ ap (λ flag. cond flag diff 0) mask_lane in
+    ap (λ list. get_or list i 0) subtracted_is
+    ∙ get_or_zip_with (λ x y. (x + 2 ^ 16 - y) % 2 ^ 16) row selected i 0 0 0 (omega only (row_length, below)) (omega only (selected_length, below))
+    ∙ ap (λ lane. (get_or row i 0 + 2 ^ 16 - lane) % 2 ^ 16) selected_lane
+
+-- What reducing one order does to a well-formed row, from the lane formula alone.
+pub reduce_effect : (count slot diff : ℕ) (old new tags : List ℕ)
+    → slot < count → Runs count old → diff < size_at old slot
+    → ((i : ℕ) → i < count → total_at old i < 65536)
+    → ((i : ℕ) → i < count → total_at new i ≡ (total_at old i + 2 ^ 16 - cond (leb slot i) diff 0) % 2 ^ 16)
+    → Runs count new × (orders_of count new tags ≡ shrunk count old tags slot diff)
+reduce_effect count slot diff old new tags slot_below runs diff_small bound lane =
+    let big : (i : ℕ) → i < count → slot ≤ i → diff < total_at old i =
+        λ i below at_or_after.
+          grind_qf only (total_before count old runs slot i at_or_after below, (runs slot slot_below).0, diff_small) in
+    let natural : (i : ℕ) → i < count → total_at new i ≡ total_at old i - cond (leb slot i) diff 0 =
+        λ i below. grind_qf only (lane i below, bound i below, big i below) in
+    let sizes : (i : ℕ) → i < count → size_at new i ≡ size_at old i - cond (leb slot i) (cond (leb i slot) diff 0) 0 =
+        λ i below. grind_qf only (natural i below, natural (i - 1) (omega only (below)), big i below, big (i - 1) (omega only (below)), (runs i below).0, diff_small) in
+    (λ s below. (grind_qf only (natural s below, natural (s - 1) (omega only (below)), big s below, big (s - 1) (omega only (below)), (runs s below).0, diff_small),
+                 grind_qf only (sizes s below, (runs s below).1)),
+     map_iota_ext 0 count (λ at. (tag_at tags at, size_at new at)) (λ at. (tag_at tags at, size_at old at - cond (leb slot at) (cond (leb at slot) diff 0) 0))
+       (λ i low high. ap (λ size. (tag_at tags i, size)) (sizes i (omega only (high)))))
+
+-- remove_tag_slot, each lane: from the slot on a lane takes the next lane, an earlier lane stays.
+pub tag_lane : (slot : ℕ) (row : List ℕ) (numbers slot_row : List ℤ) (mask : List Bool) (shifted final : List ℕ)
+    → length row ≡ 16
+    → numbers ≡ map pos (iota 0 16)
+    → slot_row ≡ replicate 16 (pos slot)
+    → mask ≡ zip_with leb_ℤ slot_row numbers
+    → shifted ≡ slide_one row
+    → final ≡ select_lanes mask shifted row
+    → (i : ℕ) → i < 16 → get_or final i 0 ≡ cond (leb slot i) (get_or row (suc i) 0) (get_or row i 0)
+tag_lane slot row numbers slot_row mask shifted final row_length numbers_is slot_row_is mask_is shifted_is final_is i below =
+    let numbers_length : length numbers ≡ 16 =
+        ap length numbers_is ∙ length-map (iota 0 16) pos ∙ length_iota 0 16 in
+    let slot_row_length : length slot_row ≡ 16 = ap length slot_row_is ∙ length-replicate 16 (pos slot) in
+    let mask_length : length mask ≡ 16 =
+        omega only (ap length mask_is, length-zip_with leb_ℤ slot_row numbers, slot_row_length, numbers_length) in
+    let shifted_length : length shifted ≡ 16 =
+        ap length shifted_is ∙ length_slide_one row (omega only (row_length)) ∙ row_length in
+    let slot_lane = ap (λ list. get_or list i (pos 0)) slot_row_is ∙ get_or-replicate (pos slot) (pos 0) 16 below in
+    let mask_lane : get_or mask i false ≡ leb slot i =
+        ap (λ list. get_or list i false) mask_is
+        ∙ get_or_zip_with leb_ℤ slot_row numbers i (pos 0) (pos 0) false (omega only (slot_row_length, below)) (omega only (numbers_length, below))
+        ∙ ap₂ leb_ℤ slot_lane (numbers_lane numbers numbers_is i below)
+        ∙ leb_of_pos slot i in
+    ap (λ list. get_or list i 0) final_is
+    ∙ get_or_select_lanes mask shifted row i 0 (omega only (mask_length, below)) (omega only (shifted_length, below)) (omega only (row_length, below))
+    ∙ ap₂ (cond (get_or mask i false)) (ap (λ list. get_or list i 0) shifted_is ∙ get_or_slide_one row i (omega only (row_length, below))) refl
+    ∙ ap (λ flag. cond flag (get_or row (suc i) 0) (get_or row i 0)) mask_lane

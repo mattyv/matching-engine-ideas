@@ -21,7 +21,7 @@ JOBS=${JOBS:-4}
 spare="taskset -c 4-11,16-23"
 "$here/make_checked.sh" "$repo/rattle" engine_check/checked
 cd "$repo/rattle"
-$spare bazel build --jobs="$JOBS" //engine_check:engine_check //engine_check/checked/engine_check:engine_check >&2
+$spare bazel build --jobs="$JOBS" //engine:with_proofs //engine_check:engine_check //engine_check/checked/engine_check:engine_check >&2
 status=0
 for build in plain checked; do
   if [ "$build" = plain ]; then binary=bazel-bin/engine_check/engine_check; else binary=bazel-bin/engine_check/checked/engine_check/engine_check; fi

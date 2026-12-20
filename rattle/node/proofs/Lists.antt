@@ -1,0 +1,120 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Lists ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.node.crate.proofs.Lanes use get_or_iota, length_iota
+from Rattle.node.specs use iota, remove_at, Runs, total_at, before_total, size_at
+from native.Bool use leb, ltb
+from std.Bool use Bool, cond, false, true
+from native.List use get_elem?, get_or, get_or-map_of_lt, length, length-map
+from std.List use List, [], map, ◌∷◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- List facts that every node statement uses, free of lanes and of the node.
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- What `get_elem?` found is what `get_or` gives.
+pub get_or_of_elem : (list : List ℕ) (i value default : ℕ) → get_elem? list i ≡ some value → get_or list i default ≡ value
+get_or_of_elem [] i value default found = absurd (grind_qf only (found))
+get_or_of_elem (first ∷ rest) zero value default found = grind_qf only (found)
+get_or_of_elem (first ∷ rest) (suc i) value default found = get_or_of_elem rest i value default found
+
+-- One step of `total_before`, given the step before it.
+total_before_step : (count : ℕ) (totals : List ℕ) → Runs count totals → (i j : ℕ) → i ≤ suc j → suc j < count
+    → (i ≤ j → total_at totals i ≤ total_at totals j) → (flag : Bool) → leb i j ≡ flag
+    → total_at totals i ≤ total_at totals (suc j)
+total_before_step count totals runs i j below within earlier true is =
+    let step = (runs (suc j) within).0 in
+    let previous : before_total totals (suc j) ≡ total_at totals j = grind_qf in
+    grind_qf only (previous, step, earlier (grind_qf only (is)))
+total_before_step count totals runs i j below within earlier false is =
+    let same : i ≡ suc j = grind_qf only (is, below) in
+    subst (λ k. total_at totals k ≤ total_at totals (suc j)) (sym same) omega
+
+-- The totals of a well-formed row never fall as the slot rises.
+pub total_before : (count : ℕ) (totals : List ℕ) → Runs count totals → (i j : ℕ) → i ≤ j → j < count
+    → total_at totals i ≤ total_at totals j
+total_before count totals runs i zero below within =
+    let same : i ≡ 0 = grind_qf only (below) in
+    subst (λ k. total_at totals k ≤ total_at totals 0) (sym same) omega
+total_before count totals runs i (suc j) below within =
+    total_before_step count totals runs i j below within
+      (λ shorter. total_before count totals runs i j shorter (grind_qf only (within))) (leb i j) refl
+
+-- Two maps over the same run of numbers are equal if the functions agree on the run.
+pub map_iota_ext : {A : Type 0} → (start count : ℕ) (first second : ℕ → A)
+    → ((i : ℕ) → start ≤ i → i < start + count → first i ≡ second i)
+    → map first (iota start count) ≡ map second (iota start count)
+unfolding iota
+map_iota_ext start zero first second agree = refl
+map_iota_ext start (suc count) first second agree =
+    ap₂ (λ head tail. head ∷ tail) (agree start omega omega)
+      (map_iota_ext (start + 1) count first second (λ i low high. agree i omega omega))
+
+-- ---- Lists made by mapping over the slots
+
+pub length_map_iota : {A : Type 0} → (count : ℕ) (function : ℕ → A) → length (map function (iota 0 count)) ≡ count
+length_map_iota count function = length-map (iota 0 count) function ∙ length_iota 0 count
+
+pub get_or_map_iota : {A : Type 0} → (count i : ℕ) (function : ℕ → A) (default : A) → i < count
+    → get_or (map function (iota 0 count)) i default ≡ function i
+get_or_map_iota count i function default below =
+    get_or-map_of_lt (iota 0 count) 0 default i function (omega only (below, length_iota 0 count))
+    ∙ ap function (get_or_iota 0 count i 0 below ∙ omega)
+
+-- Two lists of one length that agree at every place are equal.
+pub lists_equal : {A : Type 0} → (default : A) (first second : List A) → length first ≡ length second
+    → ((i : ℕ) → i < length first → get_or first i default ≡ get_or second i default) → first ≡ second
+lists_equal default [] [] same agree = refl
+lists_equal default [] (y ∷ ys) same agree = absurd omega
+lists_equal default (x ∷ xs) [] same agree = absurd omega
+lists_equal default (x ∷ xs) (y ∷ ys) same agree =
+    ap₂ (λ head tail. head ∷ tail) (agree 0 omega) (lists_equal default xs ys omega (λ i below. agree (suc i) omega))
+
+pub length_remove_at : {A : Type 0} → (slot : ℕ) (list : List A) → slot < length list → length (remove_at slot list) ≡ length list - 1
+unfolding remove_at
+length_remove_at slot [] below = absurd omega
+length_remove_at zero (first ∷ rest) below = omega
+length_remove_at (suc slot) (first ∷ rest) below = ap suc (length_remove_at slot rest omega) ∙ omega
+
+pub remove_at_nil : {A : Type 0} → (slot : ℕ) → remove_at {A = A} slot [] ≡ []
+unfolding remove_at
+remove_at_nil zero = refl
+remove_at_nil (suc slot) = refl
+
+pub cond_same : {A : Type 0} → (test : Bool) (value : A) → cond test value value ≡ value
+cond_same true value = refl
+cond_same false value = refl
+
+-- Place i of the list without `slot`: the same place below the slot, the next place from it.
+pub get_or_remove_at : {A : Type 0} → (slot i : ℕ) (list : List A) (default : A)
+    → get_or (remove_at slot list) i default ≡ cond (ltb i slot) (get_or list i default) (get_or list (suc i) default)
+unfolding remove_at
+get_or_remove_at slot i [] default = ap (λ list. get_or list i default) (remove_at_nil slot) ∙ sym (cond_same (ltb i slot) default)
+get_or_remove_at zero i (first ∷ rest) default =
+    let none : ltb i 0 ≡ false = grind_qf in
+    sym (ap (λ test. cond test (get_or (first ∷ rest) i default) (get_or (first ∷ rest) (suc i) default)) none)
+get_or_remove_at (suc slot) zero (first ∷ rest) default =
+    let some : ltb 0 (suc slot) ≡ true = grind_qf in
+    sym (ap (λ test. cond test first (get_or (first ∷ rest) 1 default)) some)
+get_or_remove_at (suc slot) (suc i) (first ∷ rest) default =
+    let same : ltb (suc i) (suc slot) ≡ ltb i slot = grind_qf in
+    get_or_remove_at slot i rest default
+    ∙ sym (ap (λ test. cond test (get_or (first ∷ rest) (suc i) default) (get_or (first ∷ rest) (suc (suc i)) default)) same)
+
+-- Removing one place from a list made by mapping over the slots: the new list's function takes the next place's
+-- value from the slot on.
+pub remove_map : {A : Type 0} → (count slot : ℕ) (old new : ℕ → A) (default : A)
+    → slot < count
+    → ((i : ℕ) → i + 1 < count → new i ≡ cond (ltb i slot) (old i) (old (suc i)))
+    → map new (iota 0 (count - 1)) ≡ remove_at slot (map old (iota 0 count))
+remove_map count slot old new default slot_below lanes =
+    lists_equal default (map new (iota 0 (count - 1))) (remove_at slot (map old (iota 0 count)))
+      (length_map_iota (count - 1) new ∙ sym (length_remove_at slot (map old (iota 0 count)) (omega only (slot_below, length_map_iota count old)) ∙ ap (λ n. n - 1) (length_map_iota count old)))
+      (λ i below.
+        let inside : i < count - 1 = omega only (below, length_map_iota (count - 1) new) in
+        get_or_map_iota (count - 1) i new default inside
+        ∙ lanes i omega
+        ∙ sym (get_or_remove_at slot i (map old (iota 0 count)) default
+               ∙ ap₂ (cond (ltb i slot)) (get_or_map_iota count i old default omega) (get_or_map_iota count (suc i) old default omega)))

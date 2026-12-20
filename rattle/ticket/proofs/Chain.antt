@@ -1,0 +1,245 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌%◌
+from std.Path use ap, subst, sym, ◌∙◌
+from native.Bits use bit_and-two-pow-sub-one, bit_and-two-pow, bit_and_comm, bit_or-add-bit_and, test_bit_of_lt-two-pow
+from RattleGenerated.Prelude use bit_and, bit_or
+from native.List use get_elem?, set, length-set, replicate, length-replicate
+from Rattle.core.specs.Lemmas.Unsafe.Elements use same_or_not, at_bound, at_set_other, at_set_same, has_some
+from Rattle.ticket.types use TicketEntry
+from Rattle.ticket.specs use
+    ChainOf, FreeLocation, Sound, blank, entry_at, free_bit, link_of, list_end, member, or_blank
+
+-- The entry of any other ticket is what it was.
+pub entry_at_set_other : (entries : List TicketEntry) (written other : ℕ) (value : TicketEntry)
+    → other ≢ written → entry_at (set entries written value) other ≡ entry_at entries other
+entry_at_set_other entries written other value differs = ap or_blank (at_set_other entries written other value differs)
+
+pub entry_at_set_same : (entries : List TicketEntry) (written : ℕ) (value : TicketEntry)
+    → written < length entries → entry_at (set entries written value) written ≡ value
+entry_at_set_same entries written value inside = ap or_blank (at_set_same entries written value inside)
+
+-- A ticket in the table has the entry that `get_elem?` finds.
+pub entry_at_found : (entries : List TicketEntry) (ticket : ℕ) (entry : TicketEntry)
+    → get_elem? entries ticket ≡ Some entry → entry_at entries ticket ≡ entry
+entry_at_found entries ticket entry found = ap or_blank found
+
+-- Writing an entry that is not in the list leaves the list well formed.
+pub chain_set_other : (entries : List TicketEntry) (fresh head : ℕ) (tickets : List ℕ) (written : ℕ) (value : TicketEntry)
+    → ChainOf entries fresh head tickets → member written tickets ≡ false
+    → ChainOf (set entries written value) fresh head tickets
+unfolding ChainOf member
+chain_set_other entries fresh head [] written value chain absent = chain
+chain_set_other entries fresh head (ticket ∷ rest) written value chain absent =
+    let differs : ticket ≢ written = λ same. absurd grind_qf in
+    let here : entry_at (set entries written value) ticket ≡ entry_at entries ticket = entry_at_set_other entries written ticket value differs in
+    rw here (chain.0, chain.1, chain.2, chain.3,
+      chain_set_other entries fresh (link_of (entry_at entries ticket).location) rest written value chain.4 grind_qf)
+
+pub chain_fresh_mono : (entries : List TicketEntry) (fresh more head : ℕ) (tickets : List ℕ)
+    → ChainOf entries fresh head tickets → fresh ≤ more → ChainOf entries more head tickets
+unfolding ChainOf
+chain_fresh_mono entries fresh more head [] chain bigger = chain
+chain_fresh_mono entries fresh more head (ticket ∷ rest) chain bigger =
+    (chain.0, omega only (chain.1, bigger), chain.2, chain.3,
+     chain_fresh_mono entries fresh more (link_of (entry_at entries ticket).location) rest chain.4 bigger)
+
+-- A list that does not end here has a front ticket, and the rest of the list follows from its link.
+pub chain_step : (entries : List TicketEntry) (fresh head : ℕ) (tickets : List ℕ)
+    → ChainOf entries fresh head tickets → head ≢ list_end
+    → (ticket : ℕ) × (rest : List ℕ) × (tickets ≡ ticket ∷ rest) × (head ≡ ticket) × (ticket < fresh)
+        × FreeLocation (entry_at entries ticket).location × (member ticket rest ≡ false)
+        × ChainOf entries fresh (link_of (entry_at entries ticket).location) rest
+unfolding ChainOf
+chain_step entries fresh head [] chain notend = absurd (notend chain)
+chain_step entries fresh head (ticket ∷ rest) chain notend =
+    (ticket, rest, refl, chain.0, chain.1, chain.2, chain.3, chain.4)
+
+pub head_in_bounds : (max : ℕ) (entries : List TicketEntry) (head fresh : ℕ)
+    → Sound max entries head fresh → head ≢ list_end → head < length entries
+unfolding Sound
+head_in_bounds max entries head fresh sound notend =
+    let step = chain_step entries fresh head sound.3.0 sound.3.1 notend in
+    omega only (step.3, step.4, sound.0, sound.1)
+
+-- Taking the front ticket, given its entry: the rest of the list follows from the link in its location.
+pub chain_next : (entries : List TicketEntry) (fresh head : ℕ) (tickets : List ℕ) (entry : TicketEntry)
+    → ChainOf entries fresh head tickets → head ≢ list_end → get_elem? entries head ≡ Some entry
+    → (rest : List ℕ) × (tickets ≡ head ∷ rest) × (head < fresh) × (member head rest ≡ false) × FreeLocation entry.location
+        × ChainOf entries fresh (link_of entry.location) rest
+unfolding ChainOf
+chain_next entries fresh head [] entry chain notend found = absurd (notend chain)
+chain_next entries fresh head (ticket ∷ rest) entry chain notend found =
+    let same : head ≡ ticket = chain.0 in
+    let located : entry_at entries head ≡ entry = entry_at_found entries head entry found in
+    let located_ticket : entry_at entries ticket ≡ entry = rw (← same) located in
+    (rest, rw same refl, rw same chain.1, rw same chain.3, rw (← located_ticket) chain.2, rw (← located_ticket) chain.4)
+
+-- Leaving the front ticket: the list that follows its link.
+pub sound_next : (max : ℕ) (entries : List TicketEntry) (head fresh : ℕ) (entry : TicketEntry)
+    → Sound max entries head fresh → head ≢ list_end → get_elem? entries head ≡ Some entry
+    → Sound max entries (bit_and entry.location 2147483647) fresh
+unfolding Sound
+sound_next max entries head fresh entry sound notend found =
+    let next = chain_next entries fresh head sound.3.0 entry sound.3.1 notend found in
+    let link : bit_and entry.location 2147483647 ≡ link_of entry.location = bit_and-two-pow-sub-one 31 entry.location in
+    (sound.0, sound.1, sound.2, (next.0, rw link next.5), sound.4)
+
+-- Taking the front ticket, writing a new generation of at least 1 into its entry (and keeping its location).
+pub sound_taken : (max : ℕ) (entries : List TicketEntry) (head fresh : ℕ) (entry : TicketEntry) (generation : ℕ)
+    → Sound max entries head fresh → head ≢ list_end → get_elem? entries head ≡ Some entry → 1 ≤ generation
+    → Sound max (set entries head (record { location = entry.location; generation = generation }))
+        (bit_and entry.location 2147483647) fresh
+unfolding Sound
+sound_taken max entries head fresh entry generation sound notend found positive =
+    let next = chain_next entries fresh head sound.3.0 entry sound.3.1 notend found in
+    let link : bit_and entry.location 2147483647 ≡ link_of entry.location = bit_and-two-pow-sub-one 31 entry.location in
+    let value : TicketEntry = record { location = entry.location; generation = generation } in
+    let inside : head < length entries = omega only (next.2, sound.0, sound.1) in
+    (rw (length-set entries head value) sound.0, sound.1, sound.2,
+     (next.0, rw link (chain_set_other entries fresh (link_of entry.location) next.0 head value next.5 next.3)),
+     λ ticket below.
+       elim (same_or_not ticket head) [
+         inl same ↦
+           let here : entry_at (set entries head value) head ≡ value = entry_at_set_same entries head value inside in
+           let at_head : 1 ≤ (entry_at (set entries head value) head).generation = rw here positive in
+           subst (λ x. 1 ≤ (entry_at (set entries head value) x).generation) (sym same) at_head
+       | inr differs ↦
+           rw (entry_at_set_other entries head ticket value differs) (sound.4 ticket below) ])
+
+-- A ticket not yet handed out is not in the list.
+pub chain_not_member : (entries : List TicketEntry) (fresh head : ℕ) (tickets : List ℕ) (other : ℕ)
+    → ChainOf entries fresh head tickets → fresh ≤ other → member other tickets ≡ false
+unfolding ChainOf member
+chain_not_member entries fresh head [] other chain beyond = refl
+chain_not_member entries fresh head (ticket ∷ rest) other chain beyond =
+    let again = chain_not_member entries fresh (link_of (entry_at entries ticket).location) rest other chain.4 beyond in
+    grind_qf only (again, chain.1, beyond)
+
+-- A ticket in the list is marked free.
+pub chain_members_free : (entries : List TicketEntry) (fresh head : ℕ) (tickets : List ℕ) (other : ℕ)
+    → ChainOf entries fresh head tickets → member other tickets ≡ true → FreeLocation (entry_at entries other).location
+unfolding ChainOf member
+chain_members_free entries fresh head [] other chain found = absurd grind_qf
+chain_members_free entries fresh head (ticket ∷ rest) other chain found =
+    let again = chain_members_free entries fresh (link_of (entry_at entries ticket).location) rest other chain.4 in
+    go (eqb ticket other) refl again
+  where
+    go : (flag : Bool) → eqb ticket other ≡ flag → (member other rest ≡ true → FreeLocation (entry_at entries other).location)
+      → FreeLocation (entry_at entries other).location
+    go true same again = let equal : ticket ≡ other = grind_qf in rw (← equal) chain.2
+    go false differs again = again grind_qf
+
+-- The head of the list, if it is a ticket, is below the limit that fits a link.
+pub head_small : (max : ℕ) (entries : List TicketEntry) (head fresh : ℕ)
+    → Sound max entries head fresh → head < 2147483648
+unfolding Sound
+head_small max entries head fresh sound =
+    elim (same_or_not head list_end) [
+      inl end ↦ omega only end
+    | inr notend ↦
+        let step = chain_step entries fresh head sound.3.0 sound.3.1 notend in
+        omega only (step.3, step.4, sound.1, sound.2) ]
+
+pub or_free : (head : ℕ) → head < 2147483648 → bit_or 2147483648 head ≡ 2147483648 + head
+or_free head small =
+    let none : bit_and 2147483648 head ≡ 0 = grind_qf (bit_and_comm 2147483648 head, bit_and-two-pow 31 head, test_bit_of_lt-two-pow 31 head 31 small) in
+    omega only (bit_or-add-bit_and 2147483648 head, none)
+
+-- A never used ticket is handed out: its generation becomes 1 (its location stays), and the count of tickets grows.
+pub sound_fresh_taken : (max : ℕ) (entries : List TicketEntry) (head fresh : ℕ) (entry : TicketEntry)
+    → Sound max entries head fresh → fresh < max
+    → Sound max (set entries fresh (record { location = entry.location; generation = 1 })) head (fresh + 1)
+unfolding Sound
+sound_fresh_taken max entries head fresh entry sound below =
+    let value : TicketEntry = record { location = entry.location; generation = 1 } in
+    let inside : fresh < length entries = omega only (below, sound.0) in
+    let absent : member fresh sound.3.0 ≡ false = chain_not_member entries fresh head sound.3.0 fresh sound.3.1 (omega) in
+    (rw (length-set entries fresh value) sound.0, omega only (below), sound.2,
+     (sound.3.0, chain_fresh_mono (set entries fresh value) fresh (fresh + 1) head sound.3.0
+        (chain_set_other entries fresh head sound.3.0 fresh value sound.3.1 absent) omega),
+     λ ticket under.
+       elim (same_or_not ticket fresh) [
+         inl same ↦
+           let here : entry_at (set entries fresh value) fresh ≡ value = entry_at_set_same entries fresh value inside in
+           let at_fresh : 1 ≤ (entry_at (set entries fresh value) fresh).generation = rw here (omega) in
+           subst (λ x. 1 ≤ (entry_at (set entries fresh value) x).generation) (sym same) at_fresh
+       | inr differs ↦
+           rw (entry_at_set_other entries fresh ticket value differs) (sound.4 ticket (omega only (under, differs))) ])
+
+-- A live ticket is given back: it becomes the front of the list, its location holds the old front.
+pub sound_released : (max : ℕ) (entries : List TicketEntry) (head fresh ticket : ℕ) (entry : TicketEntry)
+    → Sound max entries head fresh → ticket < fresh → get_elem? entries ticket ≡ Some entry → entry.location < 2147483648
+    → Sound max (set entries ticket (record { location = bit_or 2147483648 head; generation = entry.generation })) ticket fresh
+unfolding Sound ChainOf
+sound_released max entries head fresh ticket entry sound below found live =
+    let value : TicketEntry = record { location = bit_or 2147483648 head; generation = entry.generation } in
+    let inside : ticket < length entries = omega only (below, sound.0, sound.1) in
+    let here : entry_at (set entries ticket value) ticket ≡ value = entry_at_set_same entries ticket value inside in
+    let small = head_small max entries head fresh sound in
+    let placed : bit_or 2147483648 head ≡ 2147483648 + head = or_free head small in
+    let located : entry_at entries ticket ≡ entry = entry_at_found entries ticket entry found in
+    let absent : member ticket sound.3.0 ≡ false = go (member ticket sound.3.0) refl in
+    let loc_new : (entry_at (set entries ticket value) ticket).location ≡ 2147483648 + head = ap (λ x. x.location) here ∙ placed in
+    let flagged : FreeLocation (entry_at (set entries ticket value) ticket).location = rw loc_new omega in
+    let link : link_of (entry_at (set entries ticket value) ticket).location ≡ head = grind_qf only (loc_new, small) in
+    let rest_chain : ChainOf (set entries ticket value) fresh head sound.3.0 = chain_set_other entries fresh head sound.3.0 ticket value sound.3.1 absent in
+    (rw (length-set entries ticket value) sound.0, sound.1, sound.2,
+     (ticket ∷ sound.3.0,
+      (refl, below, flagged, absent, subst (λ x. ChainOf (set entries ticket value) fresh x sound.3.0) (sym link) rest_chain)),
+     λ other under.
+       elim (same_or_not other ticket) [
+         inl same ↦
+           let at_ticket : 1 ≤ (entry_at (set entries ticket value) ticket).generation = rw here (rw (← located) (sound.4 ticket below)) in
+           subst (λ x. 1 ≤ (entry_at (set entries ticket value) x).generation) (sym same) at_ticket
+       | inr differs ↦
+           rw (entry_at_set_other entries ticket other value differs) (sound.4 other under) ])
+  where
+    go : (flag : Bool) → member ticket sound.3.0 ≡ flag → member ticket sound.3.0 ≡ false
+    go true found_it =
+      let free : FreeLocation (entry_at entries ticket).location = chain_members_free entries fresh head sound.3.0 ticket sound.3.1 found_it in
+      let located : entry_at entries ticket ≡ entry = entry_at_found entries ticket entry found in
+      let flag : free_bit ≤ entry.location = rw (← located) free in
+      absurd (omega only (flag, live))
+    go false none = none
+
+-- A ticket that is not in the list gets a new location (a live one).
+pub sound_located : (max : ℕ) (entries : List TicketEntry) (head fresh ticket : ℕ) (entry : TicketEntry) (location : ℕ)
+    → Sound max entries head fresh → get_elem? entries ticket ≡ Some entry
+    → ((tickets : List ℕ) → ChainOf entries fresh head tickets → member ticket tickets ≡ false)
+    → Sound max (set entries ticket (record { location = location; generation = entry.generation })) head fresh
+unfolding Sound
+sound_located max entries head fresh ticket entry location sound found absent =
+    let value : TicketEntry = record { location = location; generation = entry.generation } in
+    let inside : ticket < length entries = at_bound entries ticket found in
+    let located : entry_at entries ticket ≡ entry = entry_at_found entries ticket entry found in
+    let here : entry_at (set entries ticket value) ticket ≡ value = entry_at_set_same entries ticket value inside in
+    (rw (length-set entries ticket value) sound.0, sound.1, sound.2,
+     (sound.3.0, chain_set_other entries fresh head sound.3.0 ticket value sound.3.1 (absent sound.3.0 sound.3.1)),
+     λ other under.
+       elim (same_or_not other ticket) [
+         inl same ↦
+           let at_ticket : 1 ≤ (entry_at (set entries ticket value) ticket).generation = rw here (rw (← located) (sound.4 ticket (rw (← same) under))) in
+           subst (λ x. 1 ≤ (entry_at (set entries ticket value) x).generation) (sym same) at_ticket
+       | inr differs ↦
+           rw (entry_at_set_other entries ticket other value differs) (sound.4 other under) ])
+
+-- A new table: every ticket blank, none handed out.
+pub sound_new : (max : ℕ) → max ≤ list_end → Sound max (replicate max blank) list_end 0
+unfolding Sound ChainOf
+sound_new max small = (length-replicate max blank, omega, small, ([], refl), λ ticket under. absurd (omega only under))
+
+-- The front of the free list is a ticket that was handed out.
+pub head_below_fresh : (max : ℕ) (entries : List TicketEntry) (head fresh : ℕ)
+    → Sound max entries head fresh → head ≢ list_end → head < fresh
+unfolding Sound
+head_below_fresh max entries head fresh sound notend =
+    let step = chain_step entries fresh head sound.3.0 sound.3.1 notend in
+    omega only (step.3, step.4)
+
+-- Looking up the same ticket twice finds the same entry.
+pub entry_unique : (entries : List TicketEntry) (ticket : ℕ) (first second : TicketEntry)
+    → get_elem? entries ticket ≡ Some first → get_elem? entries ticket ≡ Some second → second ≡ first
+entry_unique entries ticket first second found_first found_second =
+    sym (entry_at_found entries ticket second found_second) ∙ entry_at_found entries ticket first found_first
