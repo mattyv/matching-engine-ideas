@@ -24,6 +24,11 @@ look-ahead), about 8 ns of clock included.
   from just before that change.
 - **With layer 1 proved** (ticket table, node operations, price bitmap; commit b87fa9d), same run, 5 passes: ES 14.84 against 14.85
   for the unproved engine, 500 books 34.78 against 34.78 (`layer1.txt`, `timed9.sh`). No cost so far.
+- **Code shape for layer 2** (`level_shape.txt`, `timed11.sh`; 5 passes, medians, 500 books / ES, ns): the level operations were moved
+  into functions in a trial copy and timed before being proved. Current engine 34.15 / 14.57; all functions moved 38.22 / 14.86. One
+  function caused all of it: `rest_in_new_node`, with the occupancy bit set after the call. With that function back inline (`v_c1`)
+  33.99 / 14.56. Setting the bit inside the function, at its original place, compiles to the same program as `v_c1`, so that is
+  the shape being proved. Why the position costs 4 ns is not known. `v_b` is byte-identical to the full level shape: a control.
 - Rattle's latency rows are a little high: its call to the shared clock costs about 17 instructions more than the C++ one.
 - The longest single message is about 4.4 us in nearly every variant, so it is the machine's, not an engine's.
 - Rattle has no huge pages; the C++ does. **Chunked pools were tried and rejected** (`rattle_chunked`): they get huge pages
