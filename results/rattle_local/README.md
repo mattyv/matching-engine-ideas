@@ -32,6 +32,9 @@ look-ahead), about 8 ns of clock included.
 - **Code shape for merging** (`merge_shape.txt`, `timed12.sh`; 5 passes, medians, 500 books / ES, ns), timed before being proved:
   layer 2 shape (`c1`) 34.62 / 14.83; merging as free functions (`m1`) 34.63 / 14.75; the same without the occupancy clear that a
   merge can never need (`m2`) 34.65 / 14.67. `m2` is the shape being proved: no cost on books, 1% faster on ES in every pass.
+- **Code shape for the whole engine** (`engine_shape.txt`, `timed13.sh`; 5 passes, medians, 500 books / ES, ns), timed before being
+  proved: `m2` 34.71 / 14.76; matching, resting and cancelling as free functions (`f2`) 34.64 / 14.65, although it runs 0.7-1.0%
+  more instructions. No cost. A noisier run than the others: every version had one slow pass on books (37-44 ns).
 - Rattle's latency rows are a little high: its call to the shared clock costs about 17 instructions more than the C++ one.
 - The longest single message is about 4.4 us in nearly every variant, so it is the machine's, not an engine's.
 - Rattle has no huge pages; the C++ does. **Chunked pools were tried and rejected** (`rattle_chunked`): they get huge pages
