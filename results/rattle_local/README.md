@@ -17,9 +17,11 @@ look-ahead), about 8 ns of clock included.
 | ES, 64+ | 414 / 1335 | 383 / 1231 | 477 / 1669 | 373 / 1194 | 508 / 1760 |
 | 500 books, 32-63 | 563 / 971 | 463 / 829 | 805 / 1328 | 452 / 822 | 815 / 1349 |
 
-- **The engine has changed slightly since**: the look-ahead now skips a dead ticket's node instead of forming an address past
-  the pool (0.7% more instructions on ES). Not yet retimed cleanly; a first try was thrown away because other work on the box
-  slowed the unchanged C++ too.
+- **Throughput of the final engine (commit 11c55af), the number to compare with after the proof:** ES 14.77 (14.56-14.87) and
+  500 books 34.72 (34.13-34.79), against 14.99 and 32.16 for rt16 by Clang in the same run (`final.txt`, `timed8.sh`, 5 passes).
+  Its look-ahead skips a dead ticket's node instead of forming an address past the pool, which a proof could not allow; that
+  costs about 4% on ES (14.24 before, same run) and 2% on the 500 books (34.15). The table above and the latency rows are
+  from just before that change.
 - Rattle's latency rows are a little high: its call to the shared clock costs about 17 instructions more than the C++ one.
 - The longest single message is about 4.4 us in nearly every variant, so it is the machine's, not an engine's.
 - Rattle has no huge pages; the C++ does. **Chunked pools were tried and rejected** (`rattle_chunked`): they get huge pages

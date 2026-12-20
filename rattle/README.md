@@ -74,8 +74,8 @@ compiler we changed; no theorem covers the stock compiler either.
 ## Performance runs
 
 On the perf box (i7-13700), never the laptop: one before the engine is proved and one after, to show what verification
-costs. **Before (20 Dec 2026, `results/rattle_local`):** 14.2 ns per message on ES and 34.4 on a synthetic 500-book stream,
-against 15.0 and 31.7 for the C++ `rt16` built by Clang 22. Memory is locked in both, after the engine is built: locking
+costs. **Before (20 Dec 2026, `results/rattle_local`):** 14.8 ns per message on ES and 34.7 on a synthetic 500-book stream,
+against 15.0 and 32.2 for the C++ `rt16` built by Clang 22. Memory is locked in both, after the engine is built: locking
 first costs both languages their huge pages.
 
 ## Wrong outcomes refuted, and planted bugs
