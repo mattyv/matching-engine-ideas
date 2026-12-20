@@ -29,6 +29,9 @@ look-ahead), about 8 ns of clock included.
   function caused all of it: `rest_in_new_node`, with the occupancy bit set after the call. With that function back inline (`v_c1`)
   33.99 / 14.56. Setting the bit inside the function, at its original place, compiles to the same program as `v_c1`, so that is
   the shape being proved. Why the position costs 4 ns is not known. `v_b` is byte-identical to the full level shape: a control.
+- **Code shape for merging** (`merge_shape.txt`, `timed12.sh`; 5 passes, medians, 500 books / ES, ns), timed before being proved:
+  layer 2 shape (`c1`) 34.62 / 14.83; merging as free functions (`m1`) 34.63 / 14.75; the same without the occupancy clear that a
+  merge can never need (`m2`) 34.65 / 14.67. `m2` is the shape being proved: no cost on books, 1% faster on ES in every pass.
 - Rattle's latency rows are a little high: its call to the shared clock costs about 17 instructions more than the C++ one.
 - The longest single message is about 4.4 us in nearly every variant, so it is the machine's, not an engine's.
 - Rattle has no huge pages; the C++ does. **Chunked pools were tried and rejected** (`rattle_chunked`): they get huge pages
