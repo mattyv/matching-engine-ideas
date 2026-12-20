@@ -1,0 +1,78 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc
+from Rattle.occupancy.crate.given use impl-Occupancy-LEVELS-set-given, impl-Occupancy-LEVELS-search-given, impl-Occupancy-LEVELS-clear-given, impl-Occupancy-LEVELS-new-given
+from Rattle.occupancy.specs use SetZ, ClearZ, pos_of, bit_of, word_of, layer_size, layer_start, nil_level, NewShape
+from native.List use get_or, replicate
+from RattleGenerated.Prelude use cond, ◌-◌,  true, false, ◌⊎◌, ◌+◌,  ◌<◌, ◌≡◌, ◌≤◌, ◌*◌, ◌/◌, ◌%◌, List, ℕ, length, ⊤
+
+abbrev pub impl-Occupancy-LEVELS-set {𝓁} : (generics : _) → impl-Occupancy-LEVELS-set-given {𝓁, _} generics
+impl-Occupancy-LEVELS-set generics = record {
+  loop-layer = λ now.
+      (now.layer ≤ now.fields_of-self.layers)
+      × (now.fields_of-self.layers ≡ now.fields_of-self-initial.layers)
+      × (now.fields_of-self.words_per_book ≡ now.fields_of-self-initial.words_per_book)
+      × (now.fields_of-self.best ≡ now.fields_of-self-initial.best)
+      × (now.fields_of-self.first_word ≡ now.fields_of-self-initial.first_word)
+      × (now.bit ≡ pos_of (now.level_index % generics.LEVELS) now.layer)
+      × SetZ generics.LEVELS now.fields_of-self-initial.words_per_book (length now.fields_of-self-initial.best) now.fields_of-self-initial.layers
+          (now.level_index / generics.LEVELS) (now.level_index % generics.LEVELS) now.fields_of-self-initial.words now.fields_of-self.words now.layer
+      × (length now.fields_of-self.words ≡ length now.fields_of-self-initial.words);
+  loop-layer-measure = λ now. now.fields_of-self.layers - now.layer;
+}
+
+abbrev pub impl-Occupancy-LEVELS-search {𝓁} : (generics : _) → impl-Occupancy-LEVELS-search-given {𝓁, _} generics
+impl-Occupancy-LEVELS-search generics = record {
+  loop-layer = λ now.
+      (now.layer < now.args.layers)
+      × (now.position < 64 * layer_size generics.LEVELS now.layer)
+      × (bit_of now.words.now generics.LEVELS now.args.words_per_book now.book now.layer now.position ≡ true)
+      × ((q : ℕ) → q < now.position
+          → bit_of now.words.now generics.LEVELS now.args.words_per_book now.book now.layer q ≡ false);
+  loop-layer-measure = λ now. now.layer;
+}
+
+abbrev pub impl-Occupancy-LEVELS-clear {𝓁} : (generics : _) → impl-Occupancy-LEVELS-clear-given {𝓁, _} generics
+impl-Occupancy-LEVELS-clear generics = record {
+  loop-climbing = λ now.
+      (now.layer ≤ now.fields_of-self.layers)
+      × (now.bit ≡ pos_of (now.level_index % generics.LEVELS) now.layer)
+      × ClearZ generics.LEVELS now.fields_of-self-initial.words_per_book (length now.fields_of-self-initial.best) now.fields_of-self-initial.layers
+          (now.level_index / generics.LEVELS) (now.level_index % generics.LEVELS) now.fields_of-self-initial.words now.fields_of-self.words
+          (cond now.climbing now.layer (suc now.layer))
+      × (length now.fields_of-self.words ≡ length now.fields_of-self-initial.words)
+      × ((k : ℕ) → k < now.layer
+          → word_of now.fields_of-self.words generics.LEVELS now.fields_of-self.words_per_book (now.level_index / generics.LEVELS) k
+              (pos_of (now.level_index % generics.LEVELS) k / 64) ≡ 0)
+      × (now.climbing ≡ false
+          → (now.layer < now.fields_of-self.layers)
+            × (0 < word_of now.fields_of-self.words generics.LEVELS now.fields_of-self.words_per_book (now.level_index / generics.LEVELS) now.layer
+                (pos_of (now.level_index % generics.LEVELS) now.layer / 64)));
+  loop-climbing-measure = λ now. cond now.climbing (now.fields_of-self.layers - now.layer + 1) 0;
+}
+
+abbrev pub impl-Occupancy-LEVELS-new {𝓁} : (generics : _) → impl-Occupancy-LEVELS-new-given {𝓁, _} generics
+impl-Occupancy-LEVELS-new generics = record {
+  loop-finished = λ now.
+      (length now.first_word ≡ 6)
+      × ((k : ℕ) → k < now.layers → get_or now.first_word k 0 ≡ layer_start generics.LEVELS k)
+      × (now.finished ≡ false
+          → (now.total ≡ layer_start generics.LEVELS now.layers) × (now.words ≡ layer_size generics.LEVELS now.layers)
+            × (now.layers ≤ 5) × (now.total + 2 * now.words ≤ 2 * ((generics.LEVELS + 63) / 64)) × (1 ≤ now.words))
+      × (now.finished ≡ true
+          → (1 ≤ now.layers) × (now.layers ≤ 6) × (layer_size generics.LEVELS (now.layers - 1) ≡ 1)
+            × (now.total ≡ layer_start generics.LEVELS now.layers) × (now.total ≤ generics.LEVELS));
+  loop-at = λ now.
+      NewShape generics.LEVELS now.first_word now.layers now.total
+      × (now.word_count ≡ now.args.book_count * now.total)
+      × (now.at ≤ now.word_count)
+      × (now.word_list ≡ replicate now.at 0);
+  loop-book = λ now.
+      NewShape generics.LEVELS now.first_word now.layers now.total
+      × (now.book ≤ now.args.book_count)
+      × (now.best ≡ replicate now.book nil_level);
+  loop-finished-measure = λ now. cond now.finished 0 now.words;
+  loop-at-measure = λ now. now.word_count - now.at;
+  loop-book-measure = λ now. now.args.book_count - now.book;
+}

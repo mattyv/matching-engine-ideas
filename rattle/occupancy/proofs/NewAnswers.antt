@@ -1,0 +1,58 @@
+from RattleGenerated.Prelude use ThisTarget
+mod NewAnswers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use bit_or, bit_and,
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌%◌
+from native.List use get_or, replicate, length-replicate, replicate-append-replicate
+from std.Path use ap, sym, subst, ◌∙◌
+from Rattle.occupancy.specs use layer_size, layer_start, Sound, NewShape, is_occupied, nil_level, mk_model, model_of, empty_model
+from Rattle.occupancy.crate.needs use impl-Occupancy-LEVELS-new-loop-at-preserved-goal, impl-Occupancy-LEVELS-new-loop-book-preserved-goal,
+    impl-Occupancy-LEVELS-new-invariant_of-result-goal, impl-Occupancy-LEVELS-new-returns-goal
+from Rattle.occupancy.crate.proofs.NewModel use replicate_push, zeros_of, nils_of, sound_empty, zero_occupied
+from Rattle.occupancy.crate.proofs.Funext use funext_bool
+
+pub impl-Occupancy-LEVELS-new-loop-at-preserved {𝓁} : impl-Occupancy-LEVELS-new-loop-at-preserved-goal {𝓁}
+impl-Occupancy-LEVELS-new-loop-at-preserved generics known =
+    let inv = known.loop-at.invariant in
+    ( inv.0, inv.1, omega only (known.at.is, inv.2, known.loop-at-test.is),
+      known.push.ensures.value ∙ ap (λ list. list ++ [ 0 ]) inv.3
+        ∙ replicate_push known.loop-at.at 0 ∙ ap (λ count. replicate count 0) (sym known.at.is) )
+
+pub impl-Occupancy-LEVELS-new-loop-book-preserved {𝓁} : impl-Occupancy-LEVELS-new-loop-book-preserved-goal {𝓁}
+impl-Occupancy-LEVELS-new-loop-book-preserved generics known =
+    let inv = known.loop-book.invariant in
+    ( inv.0, omega only (inv.1, known.loop-book-test.is, known.book.is),
+      known.push-2.ensures.value ∙ ap (λ list. list ++ [ nil_level ]) inv.2
+        ∙ replicate_push known.loop-book.book nil_level ∙ ap (λ count. replicate count nil_level) (sym known.book.is) )
+
+pub impl-Occupancy-LEVELS-new-invariant_of-result {𝓁} : impl-Occupancy-LEVELS-new-invariant_of-result-goal {𝓁}
+impl-Occupancy-LEVELS-new-invariant_of-result generics known =
+    let inv_at = known.loop-at.invariant in
+    let inv_bk = known.loop-book.invariant in
+    let at_eq : known.loop-at.at ≡ known.word_count.result = omega only (inv_at.2, known.loop-at-test.is) in
+    let words_eq : known.loop-at.word_list ≡ zeros_of known.word_count.result = inv_at.3 ∙ ap (λ count. zeros_of count) at_eq in
+    let book_eq : known.loop-book.book ≡ known.args.book_count = omega only (inv_bk.1, known.loop-book-test.is) in
+    let best_eq : known.loop-book.best ≡ nils_of known.args.book_count = inv_bk.2 ∙ ap (λ count. nils_of count) book_eq in
+    let sound_new : Sound generics.LEVELS (zeros_of known.word_count.result) (nils_of known.args.book_count) known.loop-finished.layers known.loop-finished.first_word known.loop-finished.total =
+        sound_empty generics.LEVELS known.loop-finished.layers known.loop-finished.total known.word_count.result known.args.book_count known.loop-finished.first_word
+          known.requires.unnamed-1 known.requires.unnamed-2 known.requires.unnamed-3 inv_at.0 known.word_count.is in
+    rw (words_eq, best_eq) (record { sound = sound_new })
+
+pub impl-Occupancy-LEVELS-new-returns {𝓁} : impl-Occupancy-LEVELS-new-returns-goal {𝓁}
+impl-Occupancy-LEVELS-new-returns generics known =
+    let inv_at = known.loop-at.invariant in
+    let inv_bk = known.loop-book.invariant in
+    let at_eq : known.loop-at.at ≡ known.word_count.result = omega only (inv_at.2, known.loop-at-test.is) in
+    let words_eq : known.loop-at.word_list ≡ zeros_of known.word_count.result = inv_at.3 ∙ ap (λ count. zeros_of count) at_eq in
+    let book_eq : known.loop-book.book ≡ known.args.book_count = omega only (inv_bk.1, known.loop-book-test.is) in
+    let best_eq : known.loop-book.best ≡ nils_of known.args.book_count = inv_bk.2 ∙ ap (λ count. nils_of count) book_eq in
+    let sound_new : Sound generics.LEVELS (zeros_of known.word_count.result) (nils_of known.args.book_count) known.loop-finished.layers known.loop-finished.first_word known.loop-finished.total =
+        sound_empty generics.LEVELS known.loop-finished.layers known.loop-finished.total known.word_count.result known.args.book_count known.loop-finished.first_word
+          known.requires.unnamed-1 known.requires.unnamed-2 known.requires.unnamed-3 inv_at.0 known.word_count.is in
+    let best_len : length (nils_of known.args.book_count) ≡ known.args.book_count = length-replicate known.args.book_count nil_level in
+    let nothing : (λ g. is_occupied (zeros_of known.word_count.result) generics.LEVELS known.loop-finished.total (length (nils_of known.args.book_count)) g) ≡ (λ g. false) =
+        funext_bool (λ g. is_occupied (zeros_of known.word_count.result) generics.LEVELS known.loop-finished.total (length (nils_of known.args.book_count)) g) (λ g. false)
+          (λ g. zero_occupied known.word_count.result generics.LEVELS known.loop-finished.total (length (nils_of known.args.book_count)) g) in
+    rw (words_eq, best_eq, best_len) (ap (λ occupied. mk_model occupied known.args.book_count) (rw (sym best_len) nothing))

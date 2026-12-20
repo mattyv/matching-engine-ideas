@@ -1,0 +1,78 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use bit_or, bit_and,
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌%◌
+from native.Nat use mul-le-mul_left, mul-le-mul_right, div-lt_iff_lt-mul, div-add-mod', mod-lt
+from native.List use get_or, get_elem?, get_elem?-eq-get_or
+from std.Path use ap, sym, ◌∙◌
+from Rattle.occupancy.specs use layer_size, layer_start, Shape, is_occupied, bit_of
+from Rattle.occupancy.crate.proofs.Bits use read_bit
+from Rattle.occupancy.crate.proofs.Geometry use offset_lt, address_lt, address_unique
+
+-- A level index of the books splits into a book of the books and a level of that book.
+pub split_level : (levels book_count g : ℕ) → 0 < levels → g < book_count * levels
+    → (g / levels < book_count) × (g % levels < levels) × (g / levels * levels + g % levels ≡ g)
+split_level levels book_count g positive inside =
+    ((div-lt_iff_lt-mul positive).1 inside, mod-lt g positive, div-add-mod' g levels)
+
+-- The word of layer k, index i, of book `book`: it lies inside the words, and the words fit in 32 bits.
+pub word_index_ok : (levels wpb layers book_count book k i fw_value : ℕ) (first_word : List ℕ)
+    → Shape levels wpb layers first_word book_count → book < book_count → k < layers → i < layer_size levels k
+    → fw_value ≡ layer_start levels k
+    → (book * wpb + (fw_value + i) < book_count * wpb) × (book_count * wpb < 4294967296)
+word_index_ok levels wpb layers book_count book k i fw_value first_word shape book_ok k_ok i_ok fw_is =
+    let offset_ok : layer_start levels k + i < wpb = rw shape.wpb_is (offset_lt levels layers k i k_ok i_ok) in
+    let inside = address_lt wpb book_count book (layer_start levels k + i) book_ok offset_ok in
+    let fits : book_count * wpb ≤ book_count * levels = mul-le-mul_left book_count shape.wpb_le in
+    (omega only (inside, fw_is), omega only (fits, shape.books_fit))
+
+-- The start of layer k that the code reads from the `first_word` array.
+pub first_value : (levels wpb layers book_count k value : ℕ) (first_word : List ℕ)
+    → Shape levels wpb layers first_word book_count → k < layers → get_elem? first_word k ≡ Some value
+    → value ≡ layer_start levels k
+first_value levels wpb layers book_count k value first_word shape k_ok found =
+    let inside : k < length first_word = omega only (k_ok, shape.layers_max, shape.first_len) in
+    let there = get_elem?-eq-get_or first_word 0 inside in
+    grind_qf (there, found, shape.first_is k k_ok)
+
+-- What a read of a layer-0 word needs: the book is one of the books, and the word is inside the words and fits 32 bits.
+pub reading_facts : (levels levels_mod wpb layers book_count level_index book local fw0 : ℕ) (first_word : List ℕ)
+    → Shape levels wpb layers first_word book_count → levels_mod ≡ levels → level_index < book_count * levels
+    → book ≡ level_index / levels_mod → local ≡ level_index % levels_mod → get_elem? first_word 0 ≡ Some fw0
+    → (book < book_count) × (book * wpb + (fw0 + local / 64) < book_count * wpb) × (book_count * wpb < 4294967296) × (fw0 ≡ 0)
+reading_facts levels levels_mod wpb layers book_count level_index book local fw0 first_word shape mod_is level_ok book_is local_is found =
+    let split = split_level levels book_count level_index shape.positive level_ok in
+    let book_is_levels : book ≡ level_index / levels = book_is ∙ ap (λ size. level_index / size) mod_is in
+    let local_is_levels : local ≡ level_index % levels = local_is ∙ ap (λ size. level_index % size) mod_is in
+    let fw0_is = first_value levels wpb layers book_count 0 fw0 first_word shape shape.layers_pos found in
+    let facts = word_index_ok levels wpb layers book_count book 0 (local / 64) fw0 first_word shape
+        (omega only (book_is_levels, split.0)) shape.layers_pos (omega only (local_is_levels, split.1, shape.positive)) fw0_is in
+    let fw0_zero : layer_start levels 0 ≡ 0 = refl in
+    (omega only (book_is_levels, split.0), facts.0, facts.1, omega only (fw0_is, fw0_zero))
+
+-- The test the code makes of a layer-0 word is what the model says about the level.
+pub read_occupied : (words : List ℕ) (levels levels_mod wpb book_count level_index book local element at : ℕ)
+    → 0 < levels → levels_mod ≡ levels → level_index < book_count * levels
+    → book ≡ level_index / levels_mod → local ≡ level_index % levels_mod
+    → at ≡ book * wpb + (0 + local / 64) → get_or words at 0 ≡ element
+    → not (eqb (bit_and (element / 2 ^ (bit_and local 63)) 1) 0) ≡ is_occupied words levels wpb book_count level_index
+read_occupied words levels levels_mod wpb book_count level_index book local element at positive mod_is level_ok book_is local_is at_is found =
+    let book_is_levels : book ≡ level_index / levels = book_is ∙ ap (λ size. level_index / size) mod_is in
+    let local_is_levels : local ≡ level_index % levels = local_is ∙ ap (λ size. level_index % size) mod_is in
+    let split = split_level levels book_count level_index positive level_ok in
+    rw (read_bit element local, sym found, at_is, book_is_levels, local_is_levels) (grind_qf level_ok)
+
+-- A level of a book, as a level index and back.
+pub level_parts : (levels book local : ℕ) → 0 < levels → local < levels
+    → ((book * levels + local) / levels ≡ book) × ((book * levels + local) % levels ≡ local)
+level_parts levels book local positive inside =
+    address_unique levels ((book * levels + local) / levels) book ((book * levels + local) % levels) local
+      (mod-lt (book * levels + local) positive) inside (div-add-mod' (book * levels + local) levels)
+
+-- The model's word on a level that is written as book and level of the book.
+pub occupied_at : (words : List ℕ) (levels wpb book_count book local : ℕ) → 0 < levels → book < book_count → local < levels
+    → is_occupied words levels wpb book_count (book * levels + local) ≡ bit_of words levels wpb book 0 local
+occupied_at words levels wpb book_count book local positive book_ok local_ok =
+    let parts = level_parts levels book local positive local_ok in
+    let inside = address_lt levels book_count book local book_ok local_ok in
+    rw (parts.0, parts.1) (grind_qf inside)

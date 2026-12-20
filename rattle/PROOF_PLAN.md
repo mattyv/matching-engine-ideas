@@ -6,7 +6,7 @@ it. Memory safety and shape come before behaviour, as they did there.
 
 | Layer | What | Says | State (20 Dec 2026) |
 |---|---|---|---|
-| 1 | `ticket/`, `node/`, `engine/src/occupancy.rt` | each alone: a table of live handles, a node as a list of (tag, size), a set of occupied levels | `ticket` and `node` proved, and the engine is built from them; `occupancy` under way. Not proved: that the two loops in `ticket` end |
+| 1 | `ticket/`, `node/`, `occupancy/` | each alone: a table of live handles, a node as a list of (tag, size), a set of occupied levels | all three proved, and the engine is built from them. Not proved: that the loops in `ticket` and `occupancy` end |
 | 2 | One level: its chain of nodes, tail cache and id rows | a level is one list of orders, oldest first; add at the tail, remove by (node, tag), drop a node | not started |
 | 3 | Merging | leaves every level's list as it was, and every moved order's location right | not started |
 | 4 | The whole engine's shape | levels, pools, tickets and bitmap agree; every function is memory safe, cannot overflow and keeps this | not started |

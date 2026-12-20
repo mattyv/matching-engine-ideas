@@ -1,0 +1,286 @@
+from RattleGenerated.Prelude use ThisTarget
+mod SearchAnswers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use bit_or, bit_and,
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌%◌
+from native.List use get_or, get_elem?, get_elem?-eq-get_or
+from std.Path use ap, sym, subst, ◌∙◌
+from Rattle.occupancy.specs use layer_size, layer_start, word_of, bit_of, nil_level
+from Rattle.occupancy.crate.needs use impl-Occupancy-LEVELS-search-overflow_add-base-goal, impl-Occupancy-LEVELS-search-in_bounds-value-goal,
+    impl-Occupancy-LEVELS-search-returns-then-top_word-eq0-goal,
+    impl-Occupancy-LEVELS-search-loop-layer-init-goal, impl-Occupancy-LEVELS-search-overflow_add-first_word-goal, impl-Occupancy-LEVELS-search-cast-first_word-2-goal,
+    impl-Occupancy-LEVELS-search-overflow_add-base-2-goal, impl-Occupancy-LEVELS-search-in_bounds-value-2-goal, impl-Occupancy-LEVELS-search-overflow_add-position-goal,
+    impl-Occupancy-LEVELS-search-loop-layer-preserved-goal, impl-Occupancy-LEVELS-search-returns-goal
+from Rattle.occupancy.crate.proofs.Index use word_index_ok, first_value, occupied_at
+from Rattle.occupancy.crate.proofs.Search use empty_when_top_zero, descend_down, summary_set_down, first_bit_is_level, bool_cases
+from Rattle.occupancy.crate.proofs.Bits use tz_facts
+from Rattle.occupancy.crate.proofs.Geometry use size_le_first
+
+pub impl-Occupancy-LEVELS-search-overflow_add-base {𝓁} : impl-Occupancy-LEVELS-search-overflow_add-base-goal {𝓁}
+impl-Occupancy-LEVELS-search-overflow_add-base generics known =
+    let shape = known.requires.structure.shape in
+    let book_ok : known.args.book < length known.args.best.now = known.requires.book in
+    let fw_is = first_value generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+        known.top.result known.element-first_word.value known.args.first_word.now shape (omega only (known.top.is, shape.layers_pos)) known.element-first_word.is in
+    let top_size : layer_size generics.LEVELS known.top.result ≡ 1 = rw known.top.is shape.top_size in
+    let facts = word_index_ok generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+        known.args.book known.top.result 0 known.element-first_word.value known.args.first_word.now shape book_ok
+        (omega only (known.top.is, shape.layers_pos)) (omega only top_size) fw_is in
+    grind (facts, known.base.is)
+
+pub impl-Occupancy-LEVELS-search-loop-layer-init {𝓁} : impl-Occupancy-LEVELS-search-loop-layer-init-goal {𝓁}
+impl-Occupancy-LEVELS-search-loop-layer-init generics known =
+    let shape = known.requires.structure.shape in
+    let book_ok : known.args.book < length known.args.best.now = known.requires.book in
+    let fw_is = first_value generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+        known.top.result known.element-first_word.value known.args.first_word.now shape (omega only (known.top.is, shape.layers_pos)) known.element-first_word.is in
+    let top_size : layer_size generics.LEVELS known.top.result ≡ 1 = rw known.top.is shape.top_size in
+    let facts = word_index_ok generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+        known.args.book known.top.result 0 known.element-first_word.value known.args.first_word.now shape book_ok
+        (omega only (known.top.is, shape.layers_pos)) (omega only top_size) fw_is in
+    let same : known.deref-top_word.result.now ≡ known.args.words.now = known.deref-top_word.ensures.value in
+    let inside : known.base.result + known.element-first_word.value < length known.args.words.now =
+        omega only (facts, known.base.is, known.requires.structure.words_len) in
+    let element_at : get_elem? known.args.words.now (known.base.result + known.element-first_word.value) ≡ Some known.element-value.value =
+        rw (sym same) known.element-value.is in
+    let there = get_elem?-eq-get_or known.args.words.now 0 inside in
+    let found : get_or known.args.words.now (known.base.result + known.element-first_word.value) 0 ≡ known.element-value.value = grind_qf (there, element_at) in
+    let positive : 0 < known.element-value.value = omega only known.if-top_word-eq0.is in
+    let tz = tz_facts known.element-value.value known.trailing_zeros-position.result positive known.trailing_zeros-position.ensures.value in
+    let word_top : word_of known.args.words.now generics.LEVELS known.args.words_per_book known.args.book known.top.result 0 ≡ known.element-value.value =
+        let index_is : known.args.book * known.args.words_per_book + layer_start generics.LEVELS known.top.result + 0 ≡ known.base.result + known.element-first_word.value =
+            omega only (known.base.is, fw_is) in
+        rw index_is found in
+    let small : known.trailing_zeros-position.result < 64 * layer_size generics.LEVELS known.top.result = omega only (tz.0, top_size) in
+    ( omega only (known.top.is, shape.layers_pos),
+      small,
+      let divided : known.trailing_zeros-position.result / 64 ≡ 0 = omega only tz.0 in
+      let mod_small : known.trailing_zeros-position.result % 64 ≡ known.trailing_zeros-position.result = omega only tz.0 in
+      rw (divided, word_top) (rw mod_small tz.1),
+      λ q below.
+        let divided : q / 64 ≡ 0 = omega only (below, tz.0) in
+        let mod_small : q % 64 ≡ q = omega only (below, tz.0) in
+        rw (divided, word_top) (rw mod_small (tz.2 q below)) )
+
+pub impl-Occupancy-LEVELS-search-overflow_add-first_word {𝓁} : impl-Occupancy-LEVELS-search-overflow_add-first_word-goal {𝓁}
+impl-Occupancy-LEVELS-search-overflow_add-first_word generics known =
+    let shape = known.requires.structure.shape in
+    let book_ok : known.args.book < length known.args.best.now = known.requires.book in
+    let inv = known.loop-layer.invariant in
+    let layer_ok : known.loop-layer.layer < known.args.layers = inv.0 in
+    let position_ok : known.loop-layer.position < 64 * layer_size generics.LEVELS known.loop-layer.layer = inv.1 in
+    let positive : 0 < known.loop-layer.layer = known.loop-layer-test.is in
+    let summary = summary_set_down generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+        known.args.book known.loop-layer.layer known.loop-layer.position known.args.words.now known.requires.structure.summaries book_ok
+        positive layer_ok position_ok inv.2 in
+    let fw2_is = first_value generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+        (known.loop-layer.layer - 1) known.element-first_word-2.value known.args.first_word.now shape (omega only (layer_ok, positive)) known.element-first_word-2.is in
+    let facts = word_index_ok generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+        known.args.book (known.loop-layer.layer - 1) known.loop-layer.position known.element-first_word-2.value known.args.first_word.now shape book_ok
+        (omega only (layer_ok, positive)) summary.0 fw2_is in
+    omega only facts
+
+pub impl-Occupancy-LEVELS-search-cast-first_word-2 {𝓁} : impl-Occupancy-LEVELS-search-cast-first_word-2-goal {𝓁}
+impl-Occupancy-LEVELS-search-cast-first_word-2 generics known =
+    let shape = known.requires.structure.shape in
+    let book_ok : known.args.book < length known.args.best.now = known.requires.book in
+    let inv = known.loop-layer.invariant in
+    let layer_ok : known.loop-layer.layer < known.args.layers = inv.0 in
+    let position_ok : known.loop-layer.position < 64 * layer_size generics.LEVELS known.loop-layer.layer = inv.1 in
+    let positive : 0 < known.loop-layer.layer = known.loop-layer-test.is in
+    let summary = summary_set_down generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+        known.args.book known.loop-layer.layer known.loop-layer.position known.args.words.now known.requires.structure.summaries book_ok
+        positive layer_ok position_ok inv.2 in
+    let fw2_is = first_value generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+        (known.loop-layer.layer - 1) known.element-first_word-2.value known.args.first_word.now shape (omega only (layer_ok, positive)) known.element-first_word-2.is in
+    let facts = word_index_ok generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+        known.args.book (known.loop-layer.layer - 1) known.loop-layer.position known.element-first_word-2.value known.args.first_word.now shape book_ok
+        (omega only (layer_ok, positive)) summary.0 fw2_is in
+    grind (facts)
+
+pub impl-Occupancy-LEVELS-search-overflow_add-base-2 {𝓁} : impl-Occupancy-LEVELS-search-overflow_add-base-2-goal {𝓁}
+impl-Occupancy-LEVELS-search-overflow_add-base-2 generics known =
+    let shape = known.requires.structure.shape in
+    let book_ok : known.args.book < length known.args.best.now = known.requires.book in
+    let inv = known.loop-layer.invariant in
+    let layer_ok : known.loop-layer.layer < known.args.layers = inv.0 in
+    let position_ok : known.loop-layer.position < 64 * layer_size generics.LEVELS known.loop-layer.layer = inv.1 in
+    let positive : 0 < known.loop-layer.layer = known.loop-layer-test.is in
+    let summary = summary_set_down generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+        known.args.book known.loop-layer.layer known.loop-layer.position known.args.words.now known.requires.structure.summaries book_ok
+        positive layer_ok position_ok inv.2 in
+    let fw2_is = first_value generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+        (known.loop-layer.layer - 1) known.element-first_word-2.value known.args.first_word.now shape (omega only (layer_ok, positive)) known.element-first_word-2.is in
+    let facts = word_index_ok generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+        known.args.book (known.loop-layer.layer - 1) known.loop-layer.position known.element-first_word-2.value known.args.first_word.now shape book_ok
+        (omega only (layer_ok, positive)) summary.0 fw2_is in
+    grind (facts, known.base.is)
+
+pub impl-Occupancy-LEVELS-search-in_bounds-value-2 {𝓁} : impl-Occupancy-LEVELS-search-in_bounds-value-2-goal {𝓁}
+impl-Occupancy-LEVELS-search-in_bounds-value-2 generics known =
+    let shape = known.requires.structure.shape in
+    let book_ok : known.args.book < length known.args.best.now = known.requires.book in
+    let inv = known.loop-layer.invariant in
+    let layer_ok : known.loop-layer.layer < known.args.layers = inv.0 in
+    let position_ok : known.loop-layer.position < 64 * layer_size generics.LEVELS known.loop-layer.layer = inv.1 in
+    let positive : 0 < known.loop-layer.layer = known.loop-layer-test.is in
+    let summary = summary_set_down generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+        known.args.book known.loop-layer.layer known.loop-layer.position known.args.words.now known.requires.structure.summaries book_ok
+        positive layer_ok position_ok inv.2 in
+    let fw2_is = first_value generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+        (known.loop-layer.layer - 1) known.element-first_word-2.value known.args.first_word.now shape (omega only (layer_ok, positive)) known.element-first_word-2.is in
+    let facts = word_index_ok generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+        known.args.book (known.loop-layer.layer - 1) known.loop-layer.position known.element-first_word-2.value known.args.first_word.now shape book_ok
+        (omega only (layer_ok, positive)) summary.0 fw2_is in
+    let same : known.deref-word.result.now ≡ known.args.words.now = known.deref-word.ensures.value in
+    let length_same : length known.deref-word.result.now ≡ length known.args.words.now = ap (λ list. length list) same in
+    omega only (facts, known.base.is, length_same, known.requires.structure.words_len)
+
+pub impl-Occupancy-LEVELS-search-overflow_add-position {𝓁} : impl-Occupancy-LEVELS-search-overflow_add-position-goal {𝓁}
+impl-Occupancy-LEVELS-search-overflow_add-position generics known =
+    let shape = known.requires.structure.shape in
+    let book_ok : known.args.book < length known.args.best.now = known.requires.book in
+    let inv = known.loop-layer.invariant in
+    let layer_ok : known.loop-layer.layer < known.args.layers = inv.0 in
+    let position_ok : known.loop-layer.position < 64 * layer_size generics.LEVELS known.loop-layer.layer = inv.1 in
+    let positive : 0 < known.loop-layer.layer = known.loop-layer-test.is in
+    let summary = summary_set_down generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+        known.args.book known.loop-layer.layer known.loop-layer.position known.args.words.now known.requires.structure.summaries book_ok
+        positive layer_ok position_ok inv.2 in
+    let fw2_is = first_value generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+        (known.loop-layer.layer - 1) known.element-first_word-2.value known.args.first_word.now shape (omega only (layer_ok, positive)) known.element-first_word-2.is in
+    let facts = word_index_ok generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+        known.args.book (known.loop-layer.layer - 1) known.loop-layer.position known.element-first_word-2.value known.args.first_word.now shape book_ok
+        (omega only (layer_ok, positive)) summary.0 fw2_is in
+    let same : known.deref-word.result.now ≡ known.args.words.now = known.deref-word.ensures.value in
+    let inside : known.base.result + (known.element-first_word-2.value + known.loop-layer.position) < length known.args.words.now =
+        omega only (facts, known.base.is, known.requires.structure.words_len) in
+    let element_at : get_elem? known.args.words.now (known.base.result + (known.element-first_word-2.value + known.loop-layer.position)) ≡ Some known.element-value-2.value =
+        rw (sym same) known.element-value-2.is in
+    let there = get_elem?-eq-get_or known.args.words.now 0 inside in
+    let found : get_or known.args.words.now (known.base.result + (known.element-first_word-2.value + known.loop-layer.position)) 0 ≡ known.element-value-2.value =
+        grind_qf (there, element_at) in
+    let word_below : word_of known.args.words.now generics.LEVELS known.args.words_per_book known.args.book (known.loop-layer.layer - 1) known.loop-layer.position ≡ known.element-value-2.value =
+        let index_is : known.args.book * known.args.words_per_book + layer_start generics.LEVELS (known.loop-layer.layer - 1) + known.loop-layer.position
+            ≡ known.base.result + (known.element-first_word-2.value + known.loop-layer.position) = omega only (known.base.is, fw2_is) in
+        rw index_is found in
+    let positive_word : 0 < known.element-value-2.value = rw (sym word_below) summary.1 in
+    let tz = tz_facts known.element-value-2.value known.trailing_zeros.result positive_word known.trailing_zeros.ensures.value in
+    let bounded : known.loop-layer.position * 64 + known.trailing_zeros.result < 64 * layer_size generics.LEVELS (known.loop-layer.layer - 1) = omega only (summary.0, tz.0) in
+    let first_size = size_le_first generics.LEVELS (known.loop-layer.layer - 1) in
+    let fits : known.loop-layer.position * 64 + known.trailing_zeros.result < 4294967296 =
+        omega only (bounded, first_size, shape.round_up) in
+    omega only (fits)
+
+pub impl-Occupancy-LEVELS-search-loop-layer-preserved {𝓁} : impl-Occupancy-LEVELS-search-loop-layer-preserved-goal {𝓁}
+impl-Occupancy-LEVELS-search-loop-layer-preserved generics known =
+    let shape = known.requires.structure.shape in
+    let book_ok : known.args.book < length known.args.best.now = known.requires.book in
+    let inv = known.loop-layer.invariant in
+    let layer_ok : known.loop-layer.layer < known.args.layers = inv.0 in
+    let position_ok : known.loop-layer.position < 64 * layer_size generics.LEVELS known.loop-layer.layer = inv.1 in
+    let positive : 0 < known.loop-layer.layer = known.loop-layer-test.is in
+    let summary = summary_set_down generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+        known.args.book known.loop-layer.layer known.loop-layer.position known.args.words.now known.requires.structure.summaries book_ok
+        positive layer_ok position_ok inv.2 in
+    let fw2_is = first_value generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+        (known.loop-layer.layer - 1) known.element-first_word-2.value known.args.first_word.now shape (omega only (layer_ok, positive)) known.element-first_word-2.is in
+    let facts = word_index_ok generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+        known.args.book (known.loop-layer.layer - 1) known.loop-layer.position known.element-first_word-2.value known.args.first_word.now shape book_ok
+        (omega only (layer_ok, positive)) summary.0 fw2_is in
+    let same : known.deref-word.result.now ≡ known.args.words.now = known.deref-word.ensures.value in
+    let inside : known.base.result + (known.element-first_word-2.value + known.loop-layer.position) < length known.args.words.now =
+        omega only (facts, known.base.is, known.requires.structure.words_len) in
+    let element_at : get_elem? known.args.words.now (known.base.result + (known.element-first_word-2.value + known.loop-layer.position)) ≡ Some known.element-value-2.value =
+        rw (sym same) known.element-value-2.is in
+    let there = get_elem?-eq-get_or known.args.words.now 0 inside in
+    let found : get_or known.args.words.now (known.base.result + (known.element-first_word-2.value + known.loop-layer.position)) 0 ≡ known.element-value-2.value =
+        grind_qf (there, element_at) in
+    let word_below : word_of known.args.words.now generics.LEVELS known.args.words_per_book known.args.book (known.loop-layer.layer - 1) known.loop-layer.position ≡ known.element-value-2.value =
+        let index_is : known.args.book * known.args.words_per_book + layer_start generics.LEVELS (known.loop-layer.layer - 1) + known.loop-layer.position
+            ≡ known.base.result + (known.element-first_word-2.value + known.loop-layer.position) = omega only (known.base.is, fw2_is) in
+        rw index_is found in
+    let positive_word : 0 < known.element-value-2.value = rw (sym word_below) summary.1 in
+    let tz = tz_facts known.element-value-2.value known.trailing_zeros.result positive_word known.trailing_zeros.ensures.value in
+    let bounded : known.loop-layer.position * 64 + known.trailing_zeros.result < 64 * layer_size generics.LEVELS (known.loop-layer.layer - 1) = omega only (summary.0, tz.0) in
+    let first_size = size_le_first generics.LEVELS (known.loop-layer.layer - 1) in
+    let fits : known.loop-layer.position * 64 + known.trailing_zeros.result < 4294967296 =
+        omega only (bounded, first_size, shape.round_up) in
+    let down = descend_down generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+        known.args.book known.loop-layer.layer known.loop-layer.position known.trailing_zeros.result known.args.words.now
+        known.requires.structure.summaries book_ok positive layer_ok position_ok inv.2 inv.3 tz.0
+        (rw word_below tz.1) (λ i below. rw word_below (tz.2 i below)) in
+    let position_is : known.position.result ≡ known.loop-layer.position * 64 + known.trailing_zeros.result = omega only (known.position.is, fits) in
+    ( omega only (known.layer.is, layer_ok),
+      rw (position_is, known.layer.is) down.0,
+      rw (position_is, known.layer.is) down.1,
+      λ q below. rw (known.layer.is) (down.2 q (rw (sym position_is) below)) )
+
+pub impl-Occupancy-LEVELS-search-in_bounds-value {𝓁} : impl-Occupancy-LEVELS-search-in_bounds-value-goal {𝓁}
+impl-Occupancy-LEVELS-search-in_bounds-value generics known =
+    let shape = known.requires.structure.shape in
+    let book_ok : known.args.book < length known.args.best.now = known.requires.book in
+    let fw_is = first_value generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+        known.top.result known.element-first_word.value known.args.first_word.now shape (omega only (known.top.is, shape.layers_pos)) known.element-first_word.is in
+    let top_size : layer_size generics.LEVELS known.top.result ≡ 1 = rw known.top.is shape.top_size in
+    let facts = word_index_ok generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+        known.args.book known.top.result 0 known.element-first_word.value known.args.first_word.now shape book_ok
+        (omega only (known.top.is, shape.layers_pos)) (omega only top_size) fw_is in
+    let same : known.deref-top_word.result.now ≡ known.args.words.now = known.deref-top_word.ensures.value in
+    let length_same : length known.deref-top_word.result.now ≡ length known.args.words.now = ap (λ list. length list) same in
+    omega only (facts, known.base.is, length_same, known.requires.structure.words_len)
+
+pub impl-Occupancy-LEVELS-search-returns-then-top_word-eq0 {𝓁} : impl-Occupancy-LEVELS-search-returns-then-top_word-eq0-goal {𝓁}
+impl-Occupancy-LEVELS-search-returns-then-top_word-eq0 generics known =
+    let shape = known.requires.structure.shape in
+    let book_ok : known.args.book < length known.args.best.now = known.requires.book in
+    let fw_is = first_value generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+        known.top.result known.element-first_word.value known.args.first_word.now shape (omega only (known.top.is, shape.layers_pos)) known.element-first_word.is in
+    let top_size : layer_size generics.LEVELS known.top.result ≡ 1 = rw known.top.is shape.top_size in
+    let facts = word_index_ok generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+        known.args.book known.top.result 0 known.element-first_word.value known.args.first_word.now shape book_ok
+        (omega only (known.top.is, shape.layers_pos)) (omega only top_size) fw_is in
+    let same : known.deref-top_word.result.now ≡ known.args.words.now = known.deref-top_word.ensures.value in
+    let inside : known.base.result + known.element-first_word.value < length known.args.words.now =
+        omega only (facts, known.base.is, known.requires.structure.words_len) in
+    let element_at : get_elem? known.args.words.now (known.base.result + known.element-first_word.value) ≡ Some known.element-value.value =
+        rw (sym same) known.element-value.is in
+    let there = get_elem?-eq-get_or known.args.words.now 0 inside in
+    let found : get_or known.args.words.now (known.base.result + known.element-first_word.value) 0 ≡ known.element-value.value = grind_qf (there, element_at) in
+    let top_zero : word_of known.args.words.now generics.LEVELS known.args.words_per_book known.args.book (known.args.layers - 1) 0 ≡ 0 =
+        let top_start : layer_start generics.LEVELS known.top.result ≡ layer_start generics.LEVELS (known.args.layers - 1) =
+            ap (λ index. layer_start generics.LEVELS index) known.top.is in
+        let index_is : known.args.book * known.args.words_per_book + layer_start generics.LEVELS (known.args.layers - 1) + 0
+            ≡ known.base.result + known.element-first_word.value = omega only (known.base.is, fw_is, top_start) in
+        rw index_is (found ∙ known.if-top_word-eq0.is) in
+    let empty = empty_when_top_zero generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+        known.args.book known.args.words.now known.args.first_word.now shape known.requires.structure.summaries book_ok top_zero in
+    (inl (refl, λ local local_ok.
+        (occupied_at known.args.words.now generics.LEVELS known.args.words_per_book (length known.args.best.now)
+            known.args.book local shape.positive book_ok local_ok ∙ empty local local_ok)))
+
+pub impl-Occupancy-LEVELS-search-returns {𝓁} : impl-Occupancy-LEVELS-search-returns-goal {𝓁}
+impl-Occupancy-LEVELS-search-returns generics known =
+    let shape = known.requires.structure.shape in
+    let book_ok : known.args.book < length known.args.best.now = known.requires.book in
+    let inv = known.loop-layer.invariant in
+    let layer_zero : known.loop-layer.layer ≡ 0 = omega only known.loop-layer-test.is in
+    let position_ok : known.loop-layer.position < 64 * layer_size generics.LEVELS 0 = subst (λ index. known.loop-layer.position < 64 * layer_size generics.LEVELS index) layer_zero inv.1 in
+    let set : bit_of known.args.words.now generics.LEVELS known.args.words_per_book known.args.book 0 known.loop-layer.position ≡ true = subst (λ index. bit_of known.args.words.now generics.LEVELS known.args.words_per_book known.args.book index known.loop-layer.position ≡ true) layer_zero inv.2 in
+    let lowest : (q : ℕ) → q < known.loop-layer.position → bit_of known.args.words.now generics.LEVELS known.args.words_per_book known.args.book 0 q ≡ false =
+        λ q below. subst (λ index. bit_of known.args.words.now generics.LEVELS known.args.words_per_book known.args.book index q ≡ false) layer_zero (inv.3 q below) in
+    let inside : known.loop-layer.position < generics.LEVELS =
+        first_bit_is_level generics.LEVELS known.args.words_per_book known.args.layers (length known.args.best.now)
+          known.args.book known.loop-layer.position known.args.words.now known.requires.structure.tail book_ok position_ok set in
+    let mod_small : generics.LEVELS % 4294967296 ≡ generics.LEVELS = omega only known.ranges.generics-LEVELS in
+    let result_is : known.args.book * (generics.LEVELS % 4294967296) + known.loop-layer.position ≡ known.args.book * generics.LEVELS + known.loop-layer.position =
+        ap (λ size. known.args.book * size + known.loop-layer.position) mod_small in
+    inr (known.loop-layer.position, result_is, inside,
+      (occupied_at known.args.words.now generics.LEVELS known.args.words_per_book (length known.args.best.now)
+          known.args.book known.loop-layer.position shape.positive book_ok inside ∙ set),
+      λ m below.
+        let m_inside : m < generics.LEVELS = omega only (below, inside) in
+        (occupied_at known.args.words.now generics.LEVELS known.args.words_per_book (length known.args.best.now)
+            known.args.book m shape.positive book_ok m_inside ∙ lowest m below))

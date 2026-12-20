@@ -1,0 +1,139 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use bit_or, bit_and,
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌%◌
+from native.Nat use mul-le-mul_left, mul-le-mul_right, div-lt_iff_lt-mul, div-add-mod', mod-lt
+from native.List use get_or, get_elem?, set, length-set
+from std.Path use ap, sym, subst, ◌∙◌
+from Rattle.occupancy.specs use layer_size, layer_start, Shape, is_occupied, bit_of, ClearZ, pos_of, IsFirst, nil_level, Sound, Structure, Summaries, Tail, word_of
+from Rattle.occupancy.crate.proofs.Index use split_level, level_parts
+from Rattle.occupancy.crate.proofs.Geometry use address_lt
+from Rattle.occupancy.crate.proofs.ClearLayers use clear_bit, clear_summaries, clear_tail
+from Rattle.occupancy.crate.proofs.SetModel use eqb_split, same_in_book, first_congruence
+
+-- The pieces of `Structure` after `clear`: the layers below `n` were written, all of their words are zero except that the
+-- last one may not be (the loop stopped on it).
+pub structure_after_clear : (levels layers wpb book local n : ℕ) (words new_words best first_word : List ℕ)
+    → Structure levels words best layers first_word wpb → local < levels → 1 ≤ n → n ≤ layers
+    → length new_words ≡ length words
+    → ClearZ levels wpb (length best) layers book local words new_words n
+    → ((k : ℕ) → suc k < n → word_of new_words levels wpb book k (pos_of local k / 64) ≡ 0)
+    → (n < layers → 0 < word_of new_words levels wpb book (n - 1) (pos_of local (n - 1) / 64))
+    → Structure levels new_words best layers first_word wpb
+structure_after_clear levels layers wpb book local n words new_words best first_word old local_ok n_pos n_le same_length done zeros last =
+    record {
+      shape = old.shape;
+      words_len = same_length ∙ old.words_len;
+      summaries = clear_summaries levels wpb (length best) layers book local n words new_words local_ok n_pos n_le done zeros last old.summaries;
+      tail = clear_tail levels wpb (length best) layers book local n words new_words old.shape.layers_pos done old.tail
+    }
+
+-- After `clear` of a level, a level of the books is occupied if it was, and it is not that level.
+pub occupied_after_clear : (levels wpb book_count layers book local n : ℕ) (old new : List ℕ) (g : ℕ)
+    → 0 < levels → 1 ≤ n → 1 ≤ layers → book < book_count → local < levels → g < book_count * levels
+    → ClearZ levels wpb book_count layers book local old new n
+    → is_occupied new levels wpb book_count g
+        ≡ (is_occupied old levels wpb book_count g && not (eqb g (book * levels + local)))
+occupied_after_clear levels wpb book_count layers book local n old new g positive n_pos layers_ok book_ok local_ok g_ok done =
+    let split = split_level levels book_count g positive g_ok in
+    let parts = level_parts levels book local positive local_ok in
+    let tail_room : g % levels < 64 * layer_size levels 0 = omega only (split.1) in
+    let bit = clear_bit levels wpb book_count layers book local n old new (g / levels) 0 (g % levels) done split.0 (omega only layers_ok) tail_room in
+    let eq = eqb_split levels g (book * levels + local) positive in
+    rw (eq, parts.0, parts.1) (grind_qf (bit, g_ok, n_pos))
+
+-- A book whose remembered best is not the cleared level keeps its best.
+pub first_after_clear_unchanged : (levels book book_count local best : ℕ) (occ_old occ_new : ℕ → Bool)
+    → 0 < levels → book < book_count → local < levels
+    → ((g : ℕ) → g < book_count * levels → occ_new g ≡ (occ_old g && not (eqb g (book * levels + local))))
+    → IsFirst levels book occ_old best
+    → best ≢ book * levels + local
+    → IsFirst levels book occ_new best
+first_after_clear_unchanged levels book book_count local best occ_old occ_new positive book_ok local_ok diff old apart =
+    let inside : (m : ℕ) → m < levels → book * levels + m < book_count * levels =
+        λ m m_ok. address_lt levels book_count book m book_ok m_ok in
+    let kept : (m : ℕ) → m < levels → occ_old (book * levels + m) ≡ false → occ_new (book * levels + m) ≡ false =
+        λ m m_ok was_false. rw (diff (book * levels + m) (inside m m_ok), was_false) grind_qf in
+    elim old [
+      inl empty ↦ inl (empty.0, λ l l_ok. kept l l_ok (empty.1 l l_ok))
+    | inr found ↦
+        let place = found.0 in
+        let place_ok : place < levels = found.2 in
+        let different : place ≢ local = λ same. apart (found.1 ∙ ap (λ index. book * levels + index) same) in
+        let still : occ_new (book * levels + place) ≡ true =
+            let not_this : eqb (book * levels + place) (book * levels + local) ≡ false =
+                same_in_book levels book place local positive place_ok local_ok ∙ grind_qf different in
+            rw (diff (book * levels + place) (inside place place_ok), found.3, not_this) grind_qf in
+        inr (place, found.1, place_ok, still, λ m below. kept m (omega only (below, place_ok)) (found.4 m below)) ]
+
+-- Everything that `Sound` says still holds after `clear` of one level, given the book's new best.
+pub sound_after_clear : (levels layers wpb book local n : ℕ) (words new_words best best_new first_word : List ℕ)
+    → Sound levels words best layers first_word wpb
+    → book < length best → local < levels → 1 ≤ n → n ≤ layers
+    → length new_words ≡ length words
+    → ClearZ levels wpb (length best) layers book local words new_words n
+    → ((k : ℕ) → suc k < n → word_of new_words levels wpb book k (pos_of local k / 64) ≡ 0)
+    → (n < layers → 0 < word_of new_words levels wpb book (n - 1) (pos_of local (n - 1) / 64))
+    → length best_new ≡ length best
+    → ((other : ℕ) → other ≢ book → get_or best_new other 0 ≡ get_or best other 0)
+    → IsFirst levels book (λ g. is_occupied new_words levels wpb (length best) g) (get_or best_new book 0)
+    → Sound levels new_words best_new layers first_word wpb
+sound_after_clear levels layers wpb book local n words new_words best best_new first_word sound book_ok local_ok n_pos n_le same_length done zeros last best_len others book_first =
+    let shape = sound.shape in
+    let structure = structure_after_clear levels layers wpb book local n words new_words best first_word
+        (record { shape = sound.shape; words_len = sound.words_len; summaries = sound.summaries; tail = sound.tail })
+        local_ok n_pos n_le same_length done zeros last in
+    record {
+      shape = rw best_len structure.shape;
+      words_len = rw best_len structure.words_len;
+      summaries = rw best_len structure.summaries;
+      tail = rw best_len structure.tail;
+      firsts = λ other other_ok.
+        rw best_len
+          (let other_old : other < length best = rw (sym best_len) other_ok in
+           let cases : (other ≡ book) ⊎ (other ≢ book) = omega in
+           elim cases [
+             inl same ↦ rw same book_first
+           | inr apart ↦
+               rw (others other apart)
+                 (first_congruence levels other (get_or best other 0)
+                   (λ g. is_occupied words levels wpb (length best) g) (λ g. is_occupied new_words levels wpb (length best) g)
+                   (sound.firsts other other_old)
+                   (λ l l_ok.
+                     let inside = address_lt levels (length best) other l other_old l_ok in
+                     let changed = occupied_after_clear levels wpb (length best) layers book local n words new_words (other * levels + l) shape.positive n_pos shape.layers_pos book_ok local_ok inside done in
+                     let split = eqb_split levels (other * levels + l) (book * levels + local) shape.positive in
+                     let first_parts = level_parts levels other l shape.positive l_ok in
+                     let second_parts = level_parts levels book local shape.positive local_ok in
+                     rw (changed, split, first_parts.0, second_parts.0) (grind_qf apart))) ])
+    }
+
+-- What the loop of `clear` has left when it stops: some number `n` of layers written, the last of which may be nonzero.
+pub exit_facts : (levels wpb book_count layers book local layer : ℕ) (climbing : Bool) (old new : List ℕ)
+    → 1 ≤ layers → layer ≤ layers
+    → ClearZ levels wpb book_count layers book local old new (cond climbing layer (suc layer))
+    → ((k : ℕ) → k < layer → word_of new levels wpb book k (pos_of local k / 64) ≡ 0)
+    → (climbing ≡ false → (layer < layers) × (0 < word_of new levels wpb book layer (pos_of local layer / 64)))
+    → (climbing ≡ false) ⊎ ((climbing ≡ true) × (layers ≤ layer))
+    → (n : ℕ) × ClearZ levels wpb book_count layers book local old new n × (1 ≤ n) × (n ≤ layers)
+        × ((k : ℕ) → suc k < n → word_of new levels wpb book k (pos_of local k / 64) ≡ 0)
+        × (n < layers → 0 < word_of new levels wpb book (n - 1) (pos_of local (n - 1) / 64))
+exit_facts levels wpb book_count layers book local layer climbing old new layers_pos layer_le done zeros last_inv exit =
+    elim exit [
+      inl stopped ↦
+        let stopped_facts = last_inv stopped in
+        let back : suc layer - 1 ≡ layer = omega in
+        ( suc layer,
+          subst (λ flag. ClearZ levels wpb book_count layers book local old new (cond flag layer (suc layer))) stopped done,
+          omega,
+          omega only stopped_facts.0,
+          λ k below. zeros k (omega only below),
+          λ below_layers. rw back stopped_facts.1 )
+    | inr finished ↦
+        let at_end : layer ≡ layers = omega only (finished.1, layer_le) in
+        ( layer,
+          subst (λ flag. ClearZ levels wpb book_count layers book local old new (cond flag layer (suc layer))) finished.0 done,
+          omega only (layers_pos, at_end),
+          layer_le,
+          λ k below. zeros k (omega only below),
+          λ below_layers. absurd (omega only (below_layers, at_end)) ) ]

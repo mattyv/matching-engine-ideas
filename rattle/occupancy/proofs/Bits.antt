@@ -1,0 +1,64 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use bit_or, bit_and,
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌%◌
+from native.Bits use test_bit, test_bit-bit_or, test_bit-bit_and, test_bit-two-pow, test_bit-bit_not, bit_not_of_lt,
+    two-pow-lt-two-pow, two-pow-pos, zero-test_bit, test_bit_def, test_bit-mod-two-pow, test_bit-div-two-pow, bit_and-one,
+    bit_and-two-pow-sub-one, test_bit_of_lt-two-pow, bit_not
+from Rattle.core.specs.Numbers.Bits use TrailingZeros
+from std.Path use ap, sym, ◌∙◌
+
+-- The bit number the code works out for a position: `pos & 63` is `pos % 64`.
+pub low_six : (pos : ℕ) → bit_and pos 63 ≡ pos % 64
+low_six pos = bit_and-two-pow-sub-one 6 pos
+
+-- The one-bit mask the code builds, `1 << (pos & 63)`, is 2 to the power `pos % 64`.
+pub mask_is : (pos : ℕ) → (1 * 2 ^ (bit_and pos 63)) % 2 ^ 64 ≡ 2 ^ (pos % 64)
+mask_is pos =
+    let small : 2 ^ (pos % 64) < 2 ^ 64 = two-pow-lt-two-pow (pos % 64) 64 omega in
+    rw (low_six pos) omega
+
+-- Setting a bit: the word `w | mask` has every bit of `w`, and the bit `pos % 64`.
+pub set_bit_test : (w pos i : ℕ) → test_bit (bit_or w ((1 * 2 ^ (bit_and pos 63)) % 2 ^ 64)) i ≡ (test_bit w i || eqb i (pos % 64))
+set_bit_test w pos i =
+    rw (mask_is pos, test_bit-bit_or w (2 ^ (pos % 64)) i, test_bit-two-pow (pos % 64) i) refl
+
+-- A word with a bit set is not zero.
+pub bit_nonzero : (w i : ℕ) → test_bit w i ≡ true → 0 < w
+bit_nonzero zero i there = grind_qf (there, zero-test_bit i)
+bit_nonzero (suc w) i there = omega
+
+pub set_bit_nonzero : (w pos : ℕ) → 0 < bit_or w ((1 * 2 ^ (bit_and pos 63)) % 2 ^ 64)
+set_bit_nonzero w pos =
+    bit_nonzero (bit_or w ((1 * 2 ^ (bit_and pos 63)) % 2 ^ 64)) (pos % 64)
+      (rw (set_bit_test w pos (pos % 64)) grind_qf)
+
+-- Clearing a bit: the word `w & !mask` has every bit of `w` but the bit `pos % 64` (for the 64 bits of a word).
+pub clear_bit_test : (w pos i : ℕ) → i < 64
+    → test_bit (bit_and w ((2 ^ 64 - 1) - ((1 * 2 ^ (bit_and pos 63)) % 2 ^ 64))) i ≡ (test_bit w i && not (eqb i (pos % 64)))
+clear_bit_test w pos i inside =
+    let small : 2 ^ (pos % 64) < 2 ^ 64 = two-pow-lt-two-pow (pos % 64) 64 omega in
+    let as_not : (2 ^ 64 - 1) - ((1 * 2 ^ (bit_and pos 63)) % 2 ^ 64) ≡ bit_not 64 (2 ^ (pos % 64)) =
+        rw (mask_is pos, bit_not_of_lt 64 (2 ^ (pos % 64)) small) refl in
+    rw (as_not, test_bit-bit_and w (bit_not 64 (2 ^ (pos % 64))) i, test_bit-bit_not 64 (2 ^ (pos % 64)) i, test_bit-two-pow (pos % 64) i)
+      grind_qf
+
+-- The test the code makes of a bit, `(w >> (pos & 63)) & 1 != 0`.
+pub read_bit : (w pos : ℕ) → not (eqb (bit_and (w / 2 ^ (bit_and pos 63)) 1) 0) ≡ test_bit w (pos % 64)
+read_bit w pos =
+    let plus_zero : pos % 64 + 0 ≡ pos % 64 = omega in
+    let shifted : test_bit (w / 2 ^ (pos % 64)) 0 ≡ test_bit w (pos % 64) =
+        test_bit-div-two-pow (pos % 64) w 0 ∙ ap (λ bit. test_bit w bit) plus_zero in
+    rw (low_six pos, bit_and-one (w / 2 ^ (pos % 64)), shifted) grind_qf
+
+-- What `trailing_zeros` of a nonzero word says: the count is a bit number, that bit is set and the ones below it are not.
+pub tz_facts : (w count : ℕ) → 0 < w → TrailingZeros 64 w count
+    → (count < 64) × (test_bit w count ≡ true) × ((i : ℕ) → i < count → test_bit w i ≡ false)
+tz_facts w count positive tz =
+    let one = tz.below_one positive in
+    let set : test_bit w count ≡ true = rw (test_bit_def w count, one.1) refl in
+    (one.0, set,
+     λ i below.
+       let masked : test_bit (w % 2 ^ count) i ≡ (ltb i count && test_bit w i) = test_bit-mod-two-pow count w i in
+       let zero : test_bit (w % 2 ^ count) i ≡ false = rw tz.zeros (zero-test_bit i) in
+       grind_qf (masked, zero))

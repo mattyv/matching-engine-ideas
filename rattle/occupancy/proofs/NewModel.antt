@@ -1,0 +1,58 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use bit_or, bit_and,
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌%◌
+from native.List use get_or, replicate, replicate-append-replicate, length-replicate, get_or-replicate, get_or-eq_default
+from native.Bits use zero-test_bit
+from std.Path use ap, sym, ◌∙◌
+from Rattle.occupancy.specs use layer_size, layer_start, Shape, is_occupied, bit_of, word_of, IsFirst, nil_level, Sound, NewShape, mk_model, model_of, empty_model
+from Rattle.occupancy.crate.proofs.Funext use funext_bool
+
+abbrev pub zeros_of : ℕ → List ℕ
+zeros_of count = replicate count 0
+
+abbrev pub nils_of : ℕ → List ℕ
+nils_of count = replicate count nil_level
+
+-- A list of zeros is zero everywhere, also past its end.
+pub zero_words : (count index : ℕ) → get_or (zeros_of count) index 0 ≡ 0
+zero_words count index =
+    let cases : (index < count) ⊎ (count ≤ index) = omega in
+    elim cases [
+      inl inside ↦ get_or-replicate 0 0 count inside
+    | inr outside ↦
+        let size : length (zeros_of count) ≡ count = length-replicate count 0 in
+        get_or-eq_default (zeros_of count) 0 (rw size outside) ]
+
+pub zero_bit : (count levels wpb book layer position : ℕ) → bit_of (zeros_of count) levels wpb book layer position ≡ false
+zero_bit count levels wpb book layer position =
+    rw (zero_words count (book * wpb + layer_start levels layer + position / 64), zero-test_bit (position % 64)) refl
+
+pub zero_occupied : (count levels wpb book_count g : ℕ) → is_occupied (zeros_of count) levels wpb book_count g ≡ false
+zero_occupied count levels wpb book_count g = rw (zero_bit count levels wpb (g / levels) 0 (g % levels)) grind_qf
+
+-- The constructor's result: everything zero, every best NIL, is sound.
+pub sound_empty : (levels layers total word_count book_count : ℕ) (first_word : List ℕ)
+    → 0 < levels → levels + 63 < 4294967296 → book_count * levels < 4294967296
+    → NewShape levels first_word layers total → word_count ≡ book_count * total
+    → Sound levels (zeros_of word_count) (nils_of book_count) layers first_word total
+sound_empty levels layers total word_count book_count first_word positive round_up fits shape counted =
+    let zeros_len : length (zeros_of word_count) ≡ word_count = length-replicate word_count 0 in
+    let best_len : length (nils_of book_count) ≡ book_count = length-replicate book_count nil_level in
+    record {
+      shape = record {
+        positive = positive; round_up = round_up; layers_pos = shape.2; layers_max = shape.3; top_size = shape.4;
+        wpb_is = shape.5; wpb_le = shape.6; first_len = shape.0; first_is = shape.1;
+        books_fit = rw best_len fits };
+      words_len = zeros_len ∙ counted ∙ ap (λ count. count * total) (sym best_len);
+      summaries = λ book book_ok k k_ok pos pos_ok.
+        rw (zero_bit word_count levels total book (suc k) pos, zero_words word_count (book * total + layer_start levels k + pos)) grind_qf;
+      tail = λ book book_ok pos beyond pos_ok. zero_bit word_count levels total book 0 pos;
+      firsts = λ book book_ok.
+        inl (get_or-replicate nil_level 0 book_count (omega only (book_ok, best_len)),
+             λ l l_ok. zero_occupied word_count levels total (length (nils_of book_count)) (book * levels + l)) }
+
+-- Pushing one more element onto a list of equal elements.
+pub replicate_push : (count value : ℕ) → replicate count value ++ [ value ] ≡ replicate (count + 1) value
+unfolding replicate
+replicate_push count value = replicate-append-replicate count 1 value

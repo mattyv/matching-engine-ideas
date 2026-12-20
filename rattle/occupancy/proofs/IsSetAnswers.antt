@@ -1,0 +1,69 @@
+from RattleGenerated.Prelude use ThisTarget
+mod IsSetAnswers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use bit_or, bit_and,
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌%◌
+from native.List use get_or, get_elem?, get_elem?-eq-get_or
+from std.Path use ap, sym, ◌∙◌
+from Rattle.occupancy.crate.needs use impl-Occupancy-LEVELS-is_set-overflow_add-word_at-goal, impl-Occupancy-LEVELS-is_set-overflow_add-word_at-2-goal, impl-Occupancy-LEVELS-is_set-cast-word_at-goal, impl-Occupancy-LEVELS-is_set-in_bounds-value-goal, impl-Occupancy-LEVELS-is_set-returns-goal
+from Rattle.occupancy.crate.proofs.Index use reading_facts, read_occupied
+
+
+pub impl-Occupancy-LEVELS-is_set-overflow_add-word_at {𝓁} : impl-Occupancy-LEVELS-is_set-overflow_add-word_at-goal {𝓁}
+impl-Occupancy-LEVELS-is_set-overflow_add-word_at generics known =
+    let books : known.args.self.now.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let facts = reading_facts generics.LEVELS (generics.LEVELS % 4294967296) known.fields_of-self.words_per_book known.fields_of-self.layers
+        (length known.fields_of-self.best) known.args.level_index known.book.result known.local.result known.element-self-first_word.value
+        known.fields_of-self.first_word known.invariant_of-self.sound.shape (omega only known.ranges.generics-LEVELS) (rw (sym books) known.requires)
+        known.book.is known.local.is known.element-self-first_word.is in
+    omega only facts
+
+pub impl-Occupancy-LEVELS-is_set-overflow_add-word_at-2 {𝓁} : impl-Occupancy-LEVELS-is_set-overflow_add-word_at-2-goal {𝓁}
+impl-Occupancy-LEVELS-is_set-overflow_add-word_at-2 generics known =
+    let books : known.args.self.now.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let facts = reading_facts generics.LEVELS (generics.LEVELS % 4294967296) known.fields_of-self.words_per_book known.fields_of-self.layers
+        (length known.fields_of-self.best) known.args.level_index known.book.result known.local.result known.element-self-first_word.value
+        known.fields_of-self.first_word known.invariant_of-self.sound.shape (omega only known.ranges.generics-LEVELS) (rw (sym books) known.requires)
+        known.book.is known.local.is known.element-self-first_word.is in
+    omega only facts
+
+pub impl-Occupancy-LEVELS-is_set-cast-word_at {𝓁} : impl-Occupancy-LEVELS-is_set-cast-word_at-goal {𝓁}
+impl-Occupancy-LEVELS-is_set-cast-word_at generics known =
+    let books : known.args.self.now.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let facts = reading_facts generics.LEVELS (generics.LEVELS % 4294967296) known.fields_of-self.words_per_book known.fields_of-self.layers
+        (length known.fields_of-self.best) known.args.level_index known.book.result known.local.result known.element-self-first_word.value
+        known.fields_of-self.first_word known.invariant_of-self.sound.shape (omega only known.ranges.generics-LEVELS) (rw (sym books) known.requires)
+        known.book.is known.local.is known.element-self-first_word.is in
+    grind (facts)
+
+pub impl-Occupancy-LEVELS-is_set-in_bounds-value {𝓁} : impl-Occupancy-LEVELS-is_set-in_bounds-value-goal {𝓁}
+impl-Occupancy-LEVELS-is_set-in_bounds-value generics known =
+    let books : known.args.self.now.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let facts = reading_facts generics.LEVELS (generics.LEVELS % 4294967296) known.fields_of-self.words_per_book known.fields_of-self.layers
+        (length known.fields_of-self.best) known.args.level_index known.book.result known.local.result known.element-self-first_word.value
+        known.fields_of-self.first_word known.invariant_of-self.sound.shape (omega only known.ranges.generics-LEVELS) (rw (sym books) known.requires)
+        known.book.is known.local.is known.element-self-first_word.is in
+    let same : known.deref.result.now ≡ known.fields_of-self.words = known.deref.ensures.value in
+    let length_same : length known.deref.result.now ≡ length known.fields_of-self.words = ap (λ list. length list) same in
+    omega only (facts, known.word_at.is, length_same, known.invariant_of-self.sound.words_len)
+
+pub impl-Occupancy-LEVELS-is_set-returns {𝓁} : impl-Occupancy-LEVELS-is_set-returns-goal {𝓁}
+impl-Occupancy-LEVELS-is_set-returns generics known =
+    let books : known.args.self.now.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let facts = reading_facts generics.LEVELS (generics.LEVELS % 4294967296) known.fields_of-self.words_per_book known.fields_of-self.layers
+        (length known.fields_of-self.best) known.args.level_index known.book.result known.local.result known.element-self-first_word.value
+        known.fields_of-self.first_word known.invariant_of-self.sound.shape (omega only known.ranges.generics-LEVELS) (rw (sym books) known.requires)
+        known.book.is known.local.is known.element-self-first_word.is in
+    let same : known.deref.result.now ≡ known.fields_of-self.words = known.deref.ensures.value in
+    let found : get_or known.fields_of-self.words known.word_at.result 0 ≡ known.element-value.value =
+        let inside : known.word_at.result < length known.fields_of-self.words = omega only (facts, known.word_at.is, known.invariant_of-self.sound.words_len) in
+        let there = get_elem?-eq-get_or known.fields_of-self.words 0 inside in
+        let element_at : get_elem? known.fields_of-self.words known.word_at.result ≡ Some known.element-value.value = rw (sym same) known.element-value.is in
+        grind_qf (there, element_at) in
+    let occupied = read_occupied known.fields_of-self.words generics.LEVELS (generics.LEVELS % 4294967296) known.fields_of-self.words_per_book
+        (length known.fields_of-self.best) known.args.level_index known.book.result known.local.result known.element-value.value known.word_at.result
+        known.invariant_of-self.sound.shape.positive (omega only known.ranges.generics-LEVELS) (rw (sym books) known.requires) known.book.is known.local.is
+        (omega only (known.word_at.is, facts.3)) found in
+    rw known.fields_of-self.is occupied

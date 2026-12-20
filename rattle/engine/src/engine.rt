@@ -22,7 +22,7 @@
 //! for an order that must rest, and a stale handle.
 
 use node::Node;
-use crate::occupancy::{Occupancy, NIL};
+use occupancy::{Occupancy, NIL};
 use crate::prefetch::{prefetch_element, prefetch_line};
 use ticket::{generation_of, make_handle, ticket_of, TicketTable};
 
@@ -234,12 +234,14 @@ impl<
         // The limits the C++ policy concept and static_asserts set. Every one is a constant, so the compiler checks
         // them once here and they cost nothing per request.
         assert!(LEVELS > 0, "Engine: LEVELS must be at least 1");
+        assert!(LEVELS <= u32::MAX - 63, "Engine: LEVELS + 63 must fit in 32 bits");
         assert!(MERGE_DELAY >= 1 && (MERGE_DELAY & (MERGE_DELAY - 1)) == 0, "Engine: MERGE_DELAY must be a power of two");
         assert!(LOOKAHEAD_NODE > 0 && LOOKAHEAD_TABLE > LOOKAHEAD_NODE, "Engine: need 0 < LOOKAHEAD_NODE < LOOKAHEAD_TABLE");
         assert!(NODE_CAPACITY > 0 && NODE_CAPACITY <= (1 << 27), "Engine: NODE_CAPACITY must be 1 to 2^27");
         assert!(MAX_LIVE > 0 && MAX_LIVE <= (1 << 31) - 1, "Engine: MAX_LIVE must be 1 to 2^31 - 1");
         assert!(GENERATION_BITS >= 1 && GENERATION_BITS <= 32, "Engine: GENERATION_BITS must be 1 to 32");
         assert!(instrument_count > 0 && instrument_count <= 0x7FFF_FFFF / LEVELS, "Engine: instrument count out of range");
+        assert!((instrument_count as u64) * 2 * (LEVELS as u64) < 4294967296, "Engine: levels of all books must fit in 32 bits");
         let book_count = instrument_count * 2;
         let level_count = (book_count as usize) * (LEVELS as usize);
         let mut levels = Vec::with_capacity(level_count);

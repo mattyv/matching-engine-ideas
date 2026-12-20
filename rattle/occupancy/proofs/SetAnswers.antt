@@ -1,0 +1,204 @@
+from RattleGenerated.Prelude use ThisTarget
+mod SetAnswers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use bit_or, bit_and,
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌%◌
+from native.List use get_or, get_elem?, get_elem?-eq-get_or, set, length-set
+from std.Path use ap, sym, subst, ◌∙◌
+from Rattle.occupancy.specs use layer_size, layer_start, pos_of, mask_of, SetZ, word_of, bit_of, Sound, is_occupied, nil_level
+from Rattle.occupancy.crate.needs use impl-Occupancy-LEVELS-set-overflow_add-word_at-2-goal, impl-Occupancy-LEVELS-set-in_bounds-value-goal,
+    impl-Occupancy-LEVELS-set-loop-layer-preserved-goal, impl-Occupancy-LEVELS-set-invariant_of-self-goal, impl-Occupancy-LEVELS-set-returns-clause-occupied-goal
+from Rattle.occupancy.crate.proofs.Index use split_level, word_index_ok, first_value, level_parts
+from Rattle.occupancy.crate.proofs.Geometry use pos_bound
+from Rattle.occupancy.crate.proofs.SetLayers use set_z_step
+from Rattle.occupancy.crate.proofs.SetModel use sound_after_set, occupied_after_set, best_after_write
+
+pub impl-Occupancy-LEVELS-set-overflow_add-word_at-2 {𝓁} : impl-Occupancy-LEVELS-set-overflow_add-word_at-2-goal {𝓁}
+impl-Occupancy-LEVELS-set-overflow_add-word_at-2 generics known =
+    let shape = known.invariant_of-self.sound.shape in
+    let books : known.args.self.old.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let level_ok : known.args.level_index < length known.fields_of-self.best * generics.LEVELS = rw (sym books) known.requires in
+    let mod_small : generics.LEVELS % 4294967296 ≡ generics.LEVELS = omega only known.ranges.generics-LEVELS in
+    let book_is : known.book.result ≡ known.args.level_index / generics.LEVELS = known.book.is ∙ ap (λ size. known.args.level_index / size) mod_small in
+    let split = split_level generics.LEVELS (length known.fields_of-self.best) known.args.level_index shape.positive level_ok in
+    let book_ok : known.book.result < length known.fields_of-self.best = omega only (book_is, split.0) in
+    let local_ok : known.args.level_index % generics.LEVELS < generics.LEVELS = split.1 in
+    let inv = known.loop-layer.invariant in
+    let layer_ok : known.loop-layer.layer < known.fields_of-self.layers = known.loop-layer-test.is in
+    let fw_is = first_value generics.LEVELS known.fields_of-self.words_per_book known.fields_of-self.layers (length known.fields_of-self.best)
+        known.loop-layer.layer known.element-self-first_word.value known.fields_of-self.first_word shape layer_ok known.element-self-first_word.is in
+    let bit_small : known.loop-layer.bit < 64 * layer_size generics.LEVELS known.loop-layer.layer =
+        rw inv.5 (pos_bound generics.LEVELS (known.args.level_index % generics.LEVELS) local_ok known.loop-layer.layer) in
+    let facts = word_index_ok generics.LEVELS known.fields_of-self.words_per_book known.fields_of-self.layers (length known.fields_of-self.best)
+        known.book.result known.loop-layer.layer (known.loop-layer.bit / 64) known.element-self-first_word.value known.fields_of-self.first_word shape
+        book_ok layer_ok (omega only bit_small) fw_is in
+    grind (facts, known.base.is)
+
+pub impl-Occupancy-LEVELS-set-in_bounds-value {𝓁} : impl-Occupancy-LEVELS-set-in_bounds-value-goal {𝓁}
+impl-Occupancy-LEVELS-set-in_bounds-value generics known =
+    let shape = known.invariant_of-self.sound.shape in
+    let books : known.args.self.old.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let level_ok : known.args.level_index < length known.fields_of-self.best * generics.LEVELS = rw (sym books) known.requires in
+    let mod_small : generics.LEVELS % 4294967296 ≡ generics.LEVELS = omega only known.ranges.generics-LEVELS in
+    let book_is : known.book.result ≡ known.args.level_index / generics.LEVELS = known.book.is ∙ ap (λ size. known.args.level_index / size) mod_small in
+    let split = split_level generics.LEVELS (length known.fields_of-self.best) known.args.level_index shape.positive level_ok in
+    let book_ok : known.book.result < length known.fields_of-self.best = omega only (book_is, split.0) in
+    let local_ok : known.args.level_index % generics.LEVELS < generics.LEVELS = split.1 in
+    let inv = known.loop-layer.invariant in
+    let layer_ok : known.loop-layer.layer < known.fields_of-self.layers = known.loop-layer-test.is in
+    let fw_is = first_value generics.LEVELS known.fields_of-self.words_per_book known.fields_of-self.layers (length known.fields_of-self.best)
+        known.loop-layer.layer known.element-self-first_word.value known.fields_of-self.first_word shape layer_ok known.element-self-first_word.is in
+    let bit_small : known.loop-layer.bit < 64 * layer_size generics.LEVELS known.loop-layer.layer =
+        rw inv.5 (pos_bound generics.LEVELS (known.args.level_index % generics.LEVELS) local_ok known.loop-layer.layer) in
+    let facts = word_index_ok generics.LEVELS known.fields_of-self.words_per_book known.fields_of-self.layers (length known.fields_of-self.best)
+        known.book.result known.loop-layer.layer (known.loop-layer.bit / 64) known.element-self-first_word.value known.fields_of-self.first_word shape
+        book_ok layer_ok (omega only bit_small) fw_is in
+    let before : known.deref_mut.result.old ≡ known.loop-layer.self-words = known.deref_mut.ensures.before in
+    let length_same : length known.deref_mut.result.old ≡ length known.fields_of-self.words = ap (λ list. length list) before ∙ inv.7 in
+    omega only (facts, known.word_at.is, known.base.is, length_same, known.invariant_of-self.sound.words_len)
+
+pub impl-Occupancy-LEVELS-set-loop-layer-preserved {𝓁} : impl-Occupancy-LEVELS-set-loop-layer-preserved-goal {𝓁}
+impl-Occupancy-LEVELS-set-loop-layer-preserved generics known =
+    let shape = known.invariant_of-self.sound.shape in
+    let books : known.args.self.old.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let level_ok : known.args.level_index < length known.fields_of-self.best * generics.LEVELS = rw (sym books) known.requires in
+    let mod_small : generics.LEVELS % 4294967296 ≡ generics.LEVELS = omega only known.ranges.generics-LEVELS in
+    let book_is : known.book.result ≡ known.args.level_index / generics.LEVELS = known.book.is ∙ ap (λ size. known.args.level_index / size) mod_small in
+    let split = split_level generics.LEVELS (length known.fields_of-self.best) known.args.level_index shape.positive level_ok in
+    let book_ok : known.book.result < length known.fields_of-self.best = omega only (book_is, split.0) in
+    let local_ok : known.args.level_index % generics.LEVELS < generics.LEVELS = split.1 in
+    let inv = known.loop-layer.invariant in
+    let layer_ok : known.loop-layer.layer < known.fields_of-self.layers = known.loop-layer-test.is in
+    let fw_is = first_value generics.LEVELS known.fields_of-self.words_per_book known.fields_of-self.layers (length known.fields_of-self.best)
+        known.loop-layer.layer known.element-self-first_word.value known.fields_of-self.first_word shape layer_ok known.element-self-first_word.is in
+    let bit_small : known.loop-layer.bit < 64 * layer_size generics.LEVELS known.loop-layer.layer =
+        rw inv.5 (pos_bound generics.LEVELS (known.args.level_index % generics.LEVELS) local_ok known.loop-layer.layer) in
+    let facts = word_index_ok generics.LEVELS known.fields_of-self.words_per_book known.fields_of-self.layers (length known.fields_of-self.best)
+        known.book.result known.loop-layer.layer (known.loop-layer.bit / 64) known.element-self-first_word.value known.fields_of-self.first_word shape
+        book_ok layer_ok (omega only bit_small) fw_is in
+    let before : known.deref_mut.result.old ≡ known.loop-layer.self-words = known.deref_mut.ensures.before in
+    let after : known.deref_mut.result.new ≡ known.borrow-deref_mut.new = known.deref_mut.ensures.after in
+    let length_old : length known.deref_mut.result.old ≡ length known.fields_of-self.words = ap (λ list. length list) before ∙ inv.7 in
+    let inside : known.word_at.result < length known.deref_mut.result.old =
+        omega only (facts, known.word_at.is, known.base.is, length_old, known.invariant_of-self.sound.words_len) in
+    let there = get_elem?-eq-get_or known.deref_mut.result.old 0 inside in
+    let found : get_or known.deref_mut.result.old known.word_at.result 0 ≡ known.element-value.value = grind_qf (there, known.element-value.is) in
+    let suc_eq : known.layer.result ≡ suc known.loop-layer.layer = omega only known.layer.is in
+    let base_is : known.base.result ≡ known.args.level_index / generics.LEVELS * known.fields_of-self.words_per_book =
+        known.base.is ∙ ap (λ size. size * known.fields_of-self.words_per_book) book_is in
+    let index_is : known.word_at.result ≡ known.args.level_index / generics.LEVELS * known.fields_of-self.words_per_book
+            + layer_start generics.LEVELS known.loop-layer.layer + pos_of (known.args.level_index % generics.LEVELS) known.loop-layer.layer / 64 =
+        omega only (known.word_at.is, base_is, fw_is, inv.5) in
+    let found_now : get_or known.loop-layer.self-words (known.args.level_index / generics.LEVELS * known.fields_of-self.words_per_book
+            + layer_start generics.LEVELS known.loop-layer.layer + pos_of (known.args.level_index % generics.LEVELS) known.loop-layer.layer / 64) 0
+            ≡ known.element-value.value = rw (sym before, sym index_is) found in
+    let next_is : known.borrow-deref_mut.new ≡ set known.loop-layer.self-words (known.args.level_index / generics.LEVELS * known.fields_of-self.words_per_book
+            + layer_start generics.LEVELS known.loop-layer.layer + pos_of (known.args.level_index % generics.LEVELS) known.loop-layer.layer / 64)
+            (bit_or (get_or known.loop-layer.self-words (known.args.level_index / generics.LEVELS * known.fields_of-self.words_per_book
+                + layer_start generics.LEVELS known.loop-layer.layer + pos_of (known.args.level_index % generics.LEVELS) known.loop-layer.layer / 64) 0)
+              (mask_of (pos_of (known.args.level_index % generics.LEVELS) known.loop-layer.layer)))
+        = rw (sym after, sym before, sym index_is, found, sym inv.5) known.end-value in
+    let length_new : length known.borrow-deref_mut.new ≡ length known.fields_of-self.words =
+        rw (sym after) (known.deref_mut.range-last_length ∙ length_old) in
+    let z_step = set_z_step generics.LEVELS known.fields_of-self.words_per_book (length known.fields_of-self.best) known.fields_of-self.layers
+        (known.args.level_index / generics.LEVELS) (known.args.level_index % generics.LEVELS) known.loop-layer.layer
+        known.fields_of-self.words known.loop-layer.self-words known.borrow-deref_mut.new
+        split.0 layer_ok local_ok shape.wpb_is (inv.7 ∙ known.invariant_of-self.sound.words_len) inv.6 next_is in
+    ( omega only (known.layer.is, layer_ok),
+      refl, refl, refl, refl,
+      rw suc_eq (omega only (known.bit-2.is, inv.5)),
+      rw suc_eq z_step,
+      rw (sym after) (known.deref_mut.range-last_length ∙ length_old) )
+
+pub impl-Occupancy-LEVELS-set-invariant_of-self {𝓁} : impl-Occupancy-LEVELS-set-invariant_of-self-goal {𝓁}
+impl-Occupancy-LEVELS-set-invariant_of-self generics known =
+    let shape = known.invariant_of-self.sound.shape in
+    let books : known.args.self.old.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let level_ok : known.args.level_index < length known.fields_of-self.best * generics.LEVELS = rw (sym books) known.requires in
+    let mod_small : generics.LEVELS % 4294967296 ≡ generics.LEVELS = omega only known.ranges.generics-LEVELS in
+    let book_is : known.book.result ≡ known.args.level_index / generics.LEVELS = known.book.is ∙ ap (λ size. known.args.level_index / size) mod_small in
+    let split = split_level generics.LEVELS (length known.fields_of-self.best) known.args.level_index shape.positive level_ok in
+    let book_ok : known.args.level_index / generics.LEVELS < length known.fields_of-self.best = split.0 in
+    let local_ok : known.args.level_index % generics.LEVELS < generics.LEVELS = split.1 in
+    let inv = known.loop-layer.invariant in
+    let layer_eq : known.loop-layer.layer ≡ known.fields_of-self.layers = omega only (inv.0, known.loop-layer-test.is) in
+    let done : SetZ generics.LEVELS known.fields_of-self.words_per_book (length known.fields_of-self.best) known.fields_of-self.layers
+            (known.args.level_index / generics.LEVELS) (known.args.level_index % generics.LEVELS) known.fields_of-self.words known.loop-layer.self-words known.fields_of-self.layers =
+        subst (λ index. SetZ generics.LEVELS known.fields_of-self.words_per_book (length known.fields_of-self.best) known.fields_of-self.layers
+            (known.args.level_index / generics.LEVELS) (known.args.level_index % generics.LEVELS) known.fields_of-self.words known.loop-layer.self-words index) layer_eq inv.6 in
+    let same_best : known.deref-best.result.now ≡ known.fields_of-self.best = known.deref-best.ensures.value in
+    let element_at : get_elem? known.fields_of-self.best known.book.result ≡ Some known.element-value.value = rw (sym same_best) known.element-value.is in
+    let book_inside : known.book.result < length known.fields_of-self.best = rw book_is book_ok in
+    let there = get_elem?-eq-get_or known.fields_of-self.best 0 book_inside in
+    let elem_is : get_or known.fields_of-self.best (known.args.level_index / generics.LEVELS) 0 ≡ known.element-value.value =
+        rw (sym book_is) (grind_qf (there, element_at)) in
+    let rebuilt : known.args.level_index / generics.LEVELS * generics.LEVELS + known.args.level_index % generics.LEVELS ≡ known.args.level_index = split.2 in
+    elim known.after-if-best-eq4294967295.branch [
+      inl way ↦
+        let before_best : way.deref_mut-then-level_index-best.result.old ≡ known.fields_of-self.best = way.deref_mut-then-level_index-best.ensures.before in
+        let after_best : way.deref_mut-then-level_index-best.result.new ≡ way.borrow-deref_mut-then-level_index-best.new = way.deref_mut-then-level_index-best.ensures.after in
+        let written : known.after-if-best-eq4294967295.self-best ≡ set known.fields_of-self.best known.book.result known.args.level_index =
+            way.self-best-is ∙ sym after_best ∙ (rw (sym before_best) way.end-value) in
+        let facts_written = best_after_write known.fields_of-self.best known.after-if-best-eq4294967295.self-best known.book.result known.args.level_index
+            (rw book_is book_ok) written in
+        let index_fact : get_or known.after-if-best-eq4294967295.self-best (known.args.level_index / generics.LEVELS) 0
+                ≡ get_or known.after-if-best-eq4294967295.self-best known.book.result 0 =
+            ap (λ index. get_or known.after-if-best-eq4294967295.self-best index 0) (sym book_is) in
+        record { sound = sound_after_set generics.LEVELS known.fields_of-self.layers known.fields_of-self.words_per_book (known.args.level_index / generics.LEVELS) (known.args.level_index % generics.LEVELS) known.fields_of-self.words known.loop-layer.self-words known.fields_of-self.best known.after-if-best-eq4294967295.self-best known.fields_of-self.first_word known.invariant_of-self.sound
+          book_ok local_ok done inv.7 facts_written.0
+          (λ other apart. facts_written.1 other (λ equal. apart (equal ∙ book_is)))
+          (elim way.after-if-best-eq4294967295-2.branch [
+            inl w2 ↦ grind_qf (index_fact, facts_written.2, elem_is, rebuilt, w2.if-best-eq4294967295.is)
+          | inr w2 ↦ grind_qf (index_fact, facts_written.2, elem_is, rebuilt, w2.if-best-eq4294967295.is, w2.if-level_index-best.is) ]) }
+    | inr way ↦ 
+        record { sound = sound_after_set generics.LEVELS known.fields_of-self.layers known.fields_of-self.words_per_book (known.args.level_index / generics.LEVELS) (known.args.level_index % generics.LEVELS) known.fields_of-self.words known.loop-layer.self-words known.fields_of-self.best known.after-if-best-eq4294967295.self-best known.fields_of-self.first_word known.invariant_of-self.sound
+          book_ok local_ok done inv.7 (ap (λ list. length list) way.self-best-is)
+          (λ other apart. ap (λ list. get_or list other 0) way.self-best-is)
+          (ap (λ list. get_or list (known.args.level_index / generics.LEVELS) 0) way.self-best-is
+            ∙ grind_qf (elem_is, rebuilt, way.if-best-eq4294967295.is, way.if-level_index-best.is)) } ]
+
+pub impl-Occupancy-LEVELS-set-returns-clause-occupied {𝓁} : impl-Occupancy-LEVELS-set-returns-clause-occupied-goal {𝓁}
+impl-Occupancy-LEVELS-set-returns-clause-occupied generics known =
+    let shape = known.invariant_of-self.sound.shape in
+    let books : known.args.self.old.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let level_ok : known.args.level_index < length known.fields_of-self.best * generics.LEVELS = rw (sym books) known.requires in
+    let mod_small : generics.LEVELS % 4294967296 ≡ generics.LEVELS = omega only known.ranges.generics-LEVELS in
+    let book_is : known.book.result ≡ known.args.level_index / generics.LEVELS = known.book.is ∙ ap (λ size. known.args.level_index / size) mod_small in
+    let split = split_level generics.LEVELS (length known.fields_of-self.best) known.args.level_index shape.positive level_ok in
+    let book_ok : known.args.level_index / generics.LEVELS < length known.fields_of-self.best = split.0 in
+    let local_ok : known.args.level_index % generics.LEVELS < generics.LEVELS = split.1 in
+    let inv = known.loop-layer.invariant in
+    let layer_eq : known.loop-layer.layer ≡ known.fields_of-self.layers = omega only (inv.0, known.loop-layer-test.is) in
+    let done : SetZ generics.LEVELS known.fields_of-self.words_per_book (length known.fields_of-self.best) known.fields_of-self.layers
+            (known.args.level_index / generics.LEVELS) (known.args.level_index % generics.LEVELS) known.fields_of-self.words known.loop-layer.self-words known.fields_of-self.layers =
+        subst (λ index. SetZ generics.LEVELS known.fields_of-self.words_per_book (length known.fields_of-self.best) known.fields_of-self.layers
+            (known.args.level_index / generics.LEVELS) (known.args.level_index % generics.LEVELS) known.fields_of-self.words known.loop-layer.self-words index) layer_eq inv.6 in
+    let same_best : known.deref-best.result.now ≡ known.fields_of-self.best = known.deref-best.ensures.value in
+    let element_at : get_elem? known.fields_of-self.best known.book.result ≡ Some known.element-value.value = rw (sym same_best) known.element-value.is in
+    let book_inside : known.book.result < length known.fields_of-self.best = rw book_is book_ok in
+    let there = get_elem?-eq-get_or known.fields_of-self.best 0 book_inside in
+    let elem_is : get_or known.fields_of-self.best (known.args.level_index / generics.LEVELS) 0 ≡ known.element-value.value =
+        rw (sym book_is) (grind_qf (there, element_at)) in
+    let rebuilt : known.args.level_index / generics.LEVELS * generics.LEVELS + known.args.level_index % generics.LEVELS ≡ known.args.level_index = split.2 in
+    let best_len : length known.after-if-best-eq4294967295.self-best ≡ length known.fields_of-self.best =
+        elim known.after-if-best-eq4294967295.branch [
+          inl way ↦
+            let before_best : way.deref_mut-then-level_index-best.result.old ≡ known.fields_of-self.best = way.deref_mut-then-level_index-best.ensures.before in
+            let after_best : way.deref_mut-then-level_index-best.result.new ≡ way.borrow-deref_mut-then-level_index-best.new = way.deref_mut-then-level_index-best.ensures.after in
+            let written : known.after-if-best-eq4294967295.self-best ≡ set known.fields_of-self.best known.book.result known.args.level_index =
+                way.self-best-is ∙ sym after_best ∙ (rw (sym before_best) way.end-value) in
+            (best_after_write known.fields_of-self.best known.after-if-best-eq4294967295.self-best known.book.result known.args.level_index
+              (rw book_is book_ok) written).0
+        | inr way ↦ ap (λ list. length list) way.self-best-is ] in
+    λ level.
+      rw (known.end-self, known.fields_of-self.is, best_len)
+        (let cases : (level < length known.fields_of-self.best * generics.LEVELS) ⊎ (length known.fields_of-self.best * generics.LEVELS ≤ level) = omega in
+         elim cases [
+           inl inside ↦
+             let changed = occupied_after_set generics.LEVELS known.fields_of-self.words_per_book (length known.fields_of-self.best) known.fields_of-self.layers
+                 (known.args.level_index / generics.LEVELS) (known.args.level_index % generics.LEVELS) known.fields_of-self.words known.loop-layer.self-words
+                 level shape.positive shape.layers_pos book_ok local_ok inside done in
+             rw (changed, rebuilt) grind_qf
+         | inr outside ↦ grind_qf (outside, level_ok) ])

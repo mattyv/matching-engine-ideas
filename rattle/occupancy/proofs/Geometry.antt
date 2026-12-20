@@ -1,0 +1,92 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use bit_or,
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌%◌
+from native.Nat use mul-le-mul_right
+from std.Path use ap, sym, ◌∙◌
+from Rattle.occupancy.specs use layer_size, layer_start, pos_of
+
+-- Layer sizes only shrink as the layers go up.
+pub size_le : (levels k : ℕ) → layer_size levels (suc k) ≤ layer_size levels k
+size_le levels k = omega
+
+-- Every layer of a book with levels has a word.
+pub size_pos : (levels : ℕ) → 0 < levels → (k : ℕ) → 1 ≤ layer_size levels k
+size_pos levels positive zero = omega
+size_pos levels positive (suc k) = omega (size_pos levels positive k)
+
+-- No layer is bigger than layer 0.
+pub size_le_first : (levels k : ℕ) → layer_size levels k ≤ layer_size levels zero
+size_le_first levels zero = omega
+size_le_first levels (suc k) = omega (size_le levels k, size_le_first levels k)
+
+-- Layers start later the higher they are.
+pub start_mono : (levels k m : ℕ) → k ≤ m → layer_start levels k ≤ layer_start levels m
+start_mono levels k zero order =
+    let kzero : k ≡ zero = omega in
+    omega (ap (λ index. layer_start levels index) kzero)
+start_mono levels k (suc m) order =
+    let cases : (k ≤ m) ⊎ (k ≡ suc m) = omega in
+    elim cases [ inl below ↦ omega (start_mono levels k m below) | inr same ↦ omega (ap (λ index. layer_start levels index) same) ]
+
+-- A layer lies wholly below the next one.
+pub start_after : (levels k m : ℕ) → k < m → layer_start levels k + layer_size levels k ≤ layer_start levels m
+start_after levels k m order = start_mono levels (suc k) m order
+
+-- A word inside layer k lies before the end of the book's words.
+pub offset_lt : (levels layers k i : ℕ) → k < layers → i < layer_size levels k → layer_start levels k + i < layer_start levels layers
+offset_lt levels layers k i below inside = omega (start_after levels k layers below)
+
+-- A word of book `book`, when the book is one of `book_count`, lies inside the whole list of words.
+pub address_lt : (words_per_book book_count book offset : ℕ) → book < book_count → offset < words_per_book
+    → book * words_per_book + offset < book_count * words_per_book
+address_lt words_per_book book_count book offset inside small =
+    let step : book + 1 ≤ book_count = omega in
+    omega (mul-le-mul_right words_per_book step)
+
+-- Two words of valid books are the same word only if they are in the same book at the same offset.
+pub address_unique : (words_per_book book other offset other_offset : ℕ) → offset < words_per_book → other_offset < words_per_book
+    → book * words_per_book + offset ≡ other * words_per_book + other_offset → (book ≡ other) × (offset ≡ other_offset)
+address_unique words_per_book book other offset other_offset small other_small same =
+    let cases : (book < other) ⊎ (book ≡ other) ⊎ (other < book) = omega in
+    elim cases [
+      inl before ↦ let step : book + 1 ≤ other = omega in absurd (omega (mul-le-mul_right words_per_book step))
+    | inr (inl equal) ↦ (equal, omega (ap (λ index. index * words_per_book) equal))
+    | inr (inr after) ↦ let step : other + 1 ≤ book = omega in absurd (omega (mul-le-mul_right words_per_book step)) ]
+
+-- A word of layer k and one of layer m, both inside their layers, have the same offset only if they are the same word.
+pub offset_unique : (levels k m i j : ℕ) → i < layer_size levels k → j < layer_size levels m
+    → layer_start levels k + i ≡ layer_start levels m + j → (k ≡ m) × (i ≡ j)
+offset_unique levels k m i j inside_k inside_m same =
+    let cases : (k < m) ⊎ (k ≡ m) ⊎ (m < k) = omega in
+    elim cases [
+      inl before ↦ absurd (omega (start_after levels k m before))
+    | inr (inl equal) ↦ (equal, omega (ap (λ index. layer_start levels index) equal))
+    | inr (inr after) ↦ absurd (omega (start_after levels m k after)) ]
+
+-- A level's bit position in layer k is inside the layer's bits, and its word inside the layer's words.
+pub pos_bound : (levels local : ℕ) → local < levels → (k : ℕ) → pos_of local k < 64 * layer_size levels k
+pos_bound levels local inside zero = omega
+pos_bound levels local inside (suc k) = omega (pos_bound levels local inside k)
+
+-- Two words of valid books and layers are the same word exactly when book, layer and index agree.
+pub address_eqb : (levels wpb layers book_count b k i other_b other_k other_i : ℕ)
+    → wpb ≡ layer_start levels layers → b < book_count → other_b < book_count → k < layers → other_k < layers
+    → i < layer_size levels k → other_i < layer_size levels other_k
+    → eqb (b * wpb + layer_start levels k + i) (other_b * wpb + layer_start levels other_k + other_i)
+        ≡ (eqb b other_b && eqb k other_k && eqb i other_i)
+address_eqb levels wpb layers book_count b k i other_b other_k other_i wpb_is b_ok other_b_ok k_ok other_k_ok i_ok other_i_ok =
+    let offset_ok : layer_start levels k + i < wpb = rw wpb_is (offset_lt levels layers k i k_ok i_ok) in
+    let other_offset_ok : layer_start levels other_k + other_i < wpb = rw wpb_is (offset_lt levels layers other_k other_i other_k_ok other_i_ok) in
+    let cases : (b * wpb + layer_start levels k + i ≡ other_b * wpb + layer_start levels other_k + other_i)
+        ⊎ (b * wpb + layer_start levels k + i ≢ other_b * wpb + layer_start levels other_k + other_i) = omega in
+    elim cases [
+      inl same ↦
+        let book_same = address_unique wpb b other_b (layer_start levels k + i) (layer_start levels other_k + other_i) offset_ok other_offset_ok (omega only same) in
+        let place_same = offset_unique levels k other_k i other_i i_ok other_i_ok (book_same.1) in
+        grind_qf (same, book_same.0, place_same.0, place_same.1)
+    | inr different ↦
+        let triple : (b ≡ other_b) → (k ≡ other_k) → (i ≡ other_i)
+            → b * wpb + layer_start levels k + i ≡ other_b * wpb + layer_start levels other_k + other_i =
+            λ e1 e2 e3. rw (e1, e2, e3) refl in
+        grind_qf (different, triple) ]

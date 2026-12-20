@@ -1,0 +1,15 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use bit_or, bit_and,
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌%◌
+from native.List use get_or, set, get_or-set_same, get_or-set-ne, length-set
+from std.Path use ap, sym, ◌∙◌
+
+-- Reading a word after writing one: the new word at the place written, the old one anywhere else.
+pub get_or_set : (words : List ℕ) (at value index : ℕ) → at < length words
+    → get_or (set words at value) index 0 ≡ cond (eqb index at) value (get_or words index 0)
+get_or_set words at value index inside =
+    let cases : (index ≡ at) ⊎ (index ≢ at) = omega in
+    elim cases [
+      inl same ↦ rw same (rw (get_or-set_same words at value 0 inside) grind_qf)
+    | inr other ↦ rw (get_or-set-ne words at index value 0 (λ equal. other (sym equal))) grind_qf ]

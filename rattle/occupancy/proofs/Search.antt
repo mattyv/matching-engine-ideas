@@ -1,0 +1,127 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use bit_or, bit_and,
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌%◌
+from native.List use get_or
+from native.Bits use test_bit, zero-test_bit
+from std.Path use ap, sym, ◌∙◌
+from Rattle.occupancy.specs use layer_size, layer_start, pos_of, word_of, bit_of, Summaries, Shape, Tail
+from Rattle.occupancy.crate.proofs.Geometry use pos_bound, size_le
+from Rattle.occupancy.crate.proofs.Bits use bit_nonzero
+
+-- A set bit of layer 0 makes a set bit in every layer above it: the bit of the word that holds it.
+pub chain_up : (levels wpb layers book_count book local : ℕ) (words : List ℕ)
+    → local < levels → Summaries words levels wpb layers book_count → book < book_count
+    → bit_of words levels wpb book 0 local ≡ true
+    → (k : ℕ) → k < layers → bit_of words levels wpb book k (pos_of local k) ≡ true
+chain_up levels wpb layers book_count book local words local_ok summaries book_ok set zero k_ok = set
+chain_up levels wpb layers book_count book local words local_ok summaries book_ok set (suc k) k_ok =
+    let below = chain_up levels wpb layers book_count book local words local_ok summaries book_ok set k (omega only k_ok) in
+    let nonzero : 0 < word_of words levels wpb book k (pos_of local k / 64) =
+        bit_nonzero (word_of words levels wpb book k (pos_of local k / 64)) (pos_of local k % 64) below in
+    let there = summaries book book_ok k k_ok (pos_of local k / 64) (omega only (pos_bound levels local local_ok (suc k))) in
+    let bounded : pos_of local k / 64 < layer_size levels k = omega only (pos_bound levels local local_ok k) in
+    grind_qf (there, nonzero, bounded)
+
+pub bool_cases : (value : Bool) → (value ≡ true) ⊎ (value ≡ false)
+bool_cases true = inl refl
+bool_cases false = inr refl
+
+-- If the top word of a book is zero, no level of the book is occupied.
+pub empty_when_top_zero : (levels wpb layers book_count book : ℕ) (words first_word : List ℕ)
+    → Shape levels wpb layers first_word book_count → Summaries words levels wpb layers book_count → book < book_count
+    → word_of words levels wpb book (layers - 1) 0 ≡ 0
+    → (local : ℕ) → local < levels → bit_of words levels wpb book 0 local ≡ false
+empty_when_top_zero levels wpb layers book_count book words first_word shape summaries book_ok top_zero local local_ok =
+    elim (bool_cases (bit_of words levels wpb book 0 local)) [
+      inl set ↦
+        let up = chain_up levels wpb layers book_count book local words local_ok summaries book_ok set (layers - 1) (omega only shape.layers_pos) in
+        let small : pos_of local (layers - 1) < 64 = omega only (pos_bound levels local local_ok (layers - 1), shape.top_size) in
+        let word_zero : pos_of local (layers - 1) / 64 ≡ 0 = omega only small in
+        let nonzero : 0 < word_of words levels wpb book (layers - 1) (pos_of local (layers - 1) / 64) =
+            bit_nonzero (word_of words levels wpb book (layers - 1) (pos_of local (layers - 1) / 64)) (pos_of local (layers - 1) % 64) up in
+        absurd (omega only (nonzero, top_zero, word_zero, ap (λ index. word_of words levels wpb book (layers - 1) index) word_zero))
+    | inr unset ↦ unset ]
+
+-- One step down of the search: the lowest set bit of the word under the lowest set summary bit is the lowest set bit
+-- of its layer.
+pub descend : (levels wpb layers book_count book k position count : ℕ) (words : List ℕ)
+    → Summaries words levels wpb layers book_count → book < book_count → suc k < layers
+    → position < 64 * layer_size levels (suc k)
+    → bit_of words levels wpb book (suc k) position ≡ true
+    → ((q : ℕ) → q < position → bit_of words levels wpb book (suc k) q ≡ false)
+    → count < 64
+    → test_bit (word_of words levels wpb book k position) count ≡ true
+    → ((i : ℕ) → i < count → test_bit (word_of words levels wpb book k position) i ≡ false)
+    → (position * 64 + count < 64 * layer_size levels k)
+      × (bit_of words levels wpb book k (position * 64 + count) ≡ true)
+      × ((q : ℕ) → q < position * 64 + count → bit_of words levels wpb book k q ≡ false)
+descend levels wpb layers book_count book k position count words summaries book_ok k_ok position_ok set lowest count_ok count_set count_lowest =
+    let here = summaries book book_ok k k_ok position position_ok in
+    let inside : position < layer_size levels k = grind_qf (here, set) in
+    let word_nonzero : 0 < word_of words levels wpb book k position = grind_qf (here, set) in
+    let div_is : (position * 64 + count) / 64 ≡ position = omega only count_ok in
+    let mod_is : (position * 64 + count) % 64 ≡ count = omega only count_ok in
+    ( omega only (inside, count_ok),
+      rw (div_is, mod_is) count_set,
+      λ q below.
+        let q_div : q / 64 ≤ position = omega only (below, count_ok) in
+        let cases : (q / 64 < position) ⊎ (q / 64 ≡ position) = omega in
+        elim cases [
+          inl lower ↦
+            let lower_ok : q / 64 < 64 * layer_size levels (suc k) = omega only (lower, position_ok) in
+            let lower_summary = summaries book book_ok k k_ok (q / 64) lower_ok in
+            let lower_unset = lowest (q / 64) lower in
+            let lower_zero : word_of words levels wpb book k (q / 64) ≡ 0 = grind_qf (lower_summary, lower_unset, lower, inside) in
+            rw (lower_zero, zero-test_bit (q % 64)) refl
+        | inr same ↦
+            let same_word : word_of words levels wpb book k (q / 64) ≡ word_of words levels wpb book k position =
+                ap (λ index. word_of words levels wpb book k index) same in
+            rw (same_word) (count_lowest (q % 64) (omega only (below, same, count_ok))) ] )
+
+-- A set summary bit means that its word exists and is not zero.
+pub summary_set : (levels wpb layers book_count book k position : ℕ) (words : List ℕ)
+    → Summaries words levels wpb layers book_count → book < book_count → suc k < layers → position < 64 * layer_size levels (suc k)
+    → bit_of words levels wpb book (suc k) position ≡ true
+    → (position < layer_size levels k) × (0 < word_of words levels wpb book k position)
+summary_set levels wpb layers book_count book k position words summaries book_ok k_ok position_ok set =
+    let here = summaries book book_ok k k_ok position position_ok in
+    (grind_qf (here, set), grind_qf (here, set))
+
+-- The same, for the layer `layer`, whose summary is the one of layer `layer - 1`.
+pub summary_set_down : (levels wpb layers book_count book layer position : ℕ) (words : List ℕ)
+    → Summaries words levels wpb layers book_count → book < book_count → 0 < layer → layer < layers → position < 64 * layer_size levels layer
+    → bit_of words levels wpb book layer position ≡ true
+    → (position < layer_size levels (layer - 1)) × (0 < word_of words levels wpb book (layer - 1) position)
+summary_set_down levels wpb layers book_count book zero position words summaries book_ok positive layer_ok position_ok set = absurd (omega only positive)
+summary_set_down levels wpb layers book_count book (suc k) position words summaries book_ok positive layer_ok position_ok set =
+    let same : suc k - 1 ≡ k = omega in
+    rw same (summary_set levels wpb layers book_count book k position words summaries book_ok layer_ok position_ok set)
+
+-- One step down, for the layer `layer`.
+pub descend_down : (levels wpb layers book_count book layer position count : ℕ) (words : List ℕ)
+    → Summaries words levels wpb layers book_count → book < book_count → 0 < layer → layer < layers
+    → position < 64 * layer_size levels layer
+    → bit_of words levels wpb book layer position ≡ true
+    → ((q : ℕ) → q < position → bit_of words levels wpb book layer q ≡ false)
+    → count < 64
+    → test_bit (word_of words levels wpb book (layer - 1) position) count ≡ true
+    → ((i : ℕ) → i < count → test_bit (word_of words levels wpb book (layer - 1) position) i ≡ false)
+    → (position * 64 + count < 64 * layer_size levels (layer - 1))
+      × (bit_of words levels wpb book (layer - 1) (position * 64 + count) ≡ true)
+      × ((q : ℕ) → q < position * 64 + count → bit_of words levels wpb book (layer - 1) q ≡ false)
+descend_down levels wpb layers book_count book zero position count words summaries book_ok positive layer_ok position_ok set lowest count_ok count_set count_lowest =
+    absurd (omega only positive)
+descend_down levels wpb layers book_count book (suc k) position count words summaries book_ok positive layer_ok position_ok set lowest count_ok count_set count_lowest =
+    let same : suc k - 1 ≡ k = omega in
+    rw same (descend levels wpb layers book_count book k position count words summaries book_ok layer_ok position_ok set lowest count_ok
+      (rw (sym same) count_set) (λ i below. rw (sym same) (count_lowest i below)))
+
+-- Layer 0's lowest set bit is a level of the book.
+pub first_bit_is_level : (levels wpb layers book_count book position : ℕ) (words : List ℕ)
+    → Tail words levels wpb book_count → book < book_count → position < 64 * layer_size levels 0
+    → bit_of words levels wpb book 0 position ≡ true → position < levels
+first_bit_is_level levels wpb layers book_count book position words tail book_ok position_ok set =
+    elim (bool_cases (ltb position levels)) [
+      inl small ↦ grind_qf small
+    | inr large ↦ absurd (grind_qf (set, tail book book_ok position (grind_qf large) position_ok)) ]

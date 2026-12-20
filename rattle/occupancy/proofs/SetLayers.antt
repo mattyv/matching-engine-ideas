@@ -1,0 +1,78 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use bit_or, bit_and,
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌%◌
+from native.List use get_or, set, length-set
+from std.Path use ap, sym, ◌∙◌
+from native.Bits use test_bit, test_bit-cond
+from Rattle.occupancy.specs use layer_size, layer_start, pos_of, mask_of, SetZ, word_of, bit_of, Summaries, Tail
+from Rattle.occupancy.crate.proofs.Geometry use offset_lt, address_lt, address_unique, offset_unique, pos_bound, address_eqb
+from Rattle.occupancy.crate.proofs.Words use get_or_set
+from Rattle.occupancy.crate.proofs.Bits use set_bit_test, set_bit_nonzero
+
+-- Before any layer is done, nothing has changed.
+pub set_z_start : (levels wpb book_count layers book local : ℕ) (words : List ℕ)
+    → SetZ levels wpb book_count layers book local words words zero
+set_z_start levels wpb book_count layers book local words b k i small_b small_k small_i = grind
+
+-- One more layer done: the word that the loop writes now (layer j, at the word that holds the level's bit) gets its bit.
+pub set_z_step : (levels wpb book_count layers book local j : ℕ) (old now next : List ℕ)
+    → book < book_count → j < layers → local < levels → wpb ≡ layer_start levels layers → length now ≡ book_count * wpb
+    → SetZ levels wpb book_count layers book local old now j
+    → next ≡ set now (book * wpb + layer_start levels j + pos_of local j / 64)
+          (bit_or (get_or now (book * wpb + layer_start levels j + pos_of local j / 64) 0) (mask_of (pos_of local j)))
+    → SetZ levels wpb book_count layers book local old next (suc j)
+set_z_step levels wpb book_count layers book local j old now next book_ok layer_ok local_ok wpb_is length_is before next_is
+    b k i b_ok k_ok i_ok =
+    let word_inside : pos_of local j / 64 < layer_size levels j = omega (pos_bound levels local local_ok j) in
+    let offset_ok : layer_start levels j + pos_of local j / 64 < wpb = rw wpb_is (offset_lt levels layers j (pos_of local j / 64) layer_ok word_inside) in
+    let written_ok : book * wpb + layer_start levels j + pos_of local j / 64 < length now =
+        rw length_is (omega (address_lt wpb book_count book (layer_start levels j + pos_of local j / 64) book_ok offset_ok)) in
+    let here_offset : layer_start levels k + i < wpb = rw wpb_is (offset_lt levels layers k i k_ok i_ok) in
+    let after_write = get_or_set now (book * wpb + layer_start levels j + pos_of local j / 64) (bit_or (get_or now (book * wpb + layer_start levels j + pos_of local j / 64) 0) (mask_of (pos_of local j))) (b * wpb + layer_start levels k + i) written_ok in
+    let same_place = address_eqb levels wpb layers book_count b k i book j (pos_of local j / 64) wpb_is b_ok book_ok k_ok layer_ok i_ok word_inside in
+    let before_here = before book j (pos_of local j / 64) book_ok layer_ok word_inside in
+    let before_there = before b k i b_ok k_ok i_ok in
+    rw next_is (grind_qf (after_write, same_place, before_here, before_there))
+
+-- Two positions are equal when their words and their bits in the word are.
+pub same_place : (pos other : ℕ) → (eqb (pos / 64) (other / 64) && eqb (pos % 64) (other % 64)) ≡ eqb pos other
+same_place pos other = grind
+
+-- After the whole `set`, a bit of a valid book and layer is as it was, or is the one that `set` adds.
+pub set_bit : (levels wpb book_count layers book local : ℕ) (old new : List ℕ) (b k pos : ℕ)
+    → SetZ levels wpb book_count layers book local old new layers → b < book_count → k < layers → pos < 64 * layer_size levels k
+    → bit_of new levels wpb b k pos ≡ (bit_of old levels wpb b k pos || (eqb b book && eqb pos (pos_of local k)))
+set_bit levels wpb book_count layers book local old new b k pos done b_ok k_ok pos_ok =
+    let word_ok : pos / 64 < layer_size levels k = omega in
+    let there = done b k (pos / 64) b_ok k_ok word_ok in
+    let split = test_bit-cond (eqb b book && ltb k layers && eqb (pos / 64) (pos_of local k / 64))
+        (bit_or (word_of old levels wpb b k (pos / 64)) (mask_of (pos_of local k))) (word_of old levels wpb b k (pos / 64)) (pos % 64) in
+    let added = set_bit_test (word_of old levels wpb b k (pos / 64)) (pos_of local k) (pos % 64) in
+    let place = same_place pos (pos_of local k) in
+    rw there (grind_qf (split, added, place))
+
+-- `set` keeps every summary bit equal to "its word is not zero".
+pub set_summaries : (levels wpb book_count layers book local : ℕ) (old new : List ℕ)
+    → local < levels → SetZ levels wpb book_count layers book local old new layers
+    → Summaries old levels wpb layers book_count → Summaries new levels wpb layers book_count
+set_summaries levels wpb book_count layers book local old new local_ok done before b b_ok k k_ok pos pos_ok =
+    let bit = set_bit levels wpb book_count layers book local old new b (suc k) pos done b_ok k_ok pos_ok in
+    let old_bit = before b b_ok k k_ok pos pos_ok in
+    let below : pos_of local k / 64 < layer_size levels k = omega (pos_bound levels local local_ok k) in
+    let cases : (pos < layer_size levels k) ⊎ (layer_size levels k ≤ pos) = omega in
+    elim cases [
+      inl inside ↦
+        let word = done b k pos b_ok (omega only k_ok) inside in
+        let nonzero = set_bit_nonzero (word_of old levels wpb b k pos) (pos_of local k) in
+        rw (bit, old_bit, word) (grind_qf (nonzero, below))
+    | inr outside ↦
+        rw (bit, old_bit) (grind_qf (below, outside)) ]
+
+-- `set` leaves no bit past the last level.
+pub set_tail : (levels wpb book_count layers book local : ℕ) (old new : List ℕ)
+    → 1 ≤ layers → local < levels → SetZ levels wpb book_count layers book local old new layers
+    → Tail old levels wpb book_count → Tail new levels wpb book_count
+set_tail levels wpb book_count layers book local old new layers_ok local_ok done before b b_ok pos beyond pos_ok =
+    let bit = set_bit levels wpb book_count layers book local old new b zero pos done b_ok (omega only layers_ok) pos_ok in
+    rw (bit, before b b_ok pos beyond pos_ok) (grind_qf (beyond, local_ok))

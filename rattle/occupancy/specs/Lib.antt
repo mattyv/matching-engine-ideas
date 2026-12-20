@@ -1,0 +1,144 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use bit_or, bit_and,
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌%◌
+from native.List use get_elem?, get_or, replicate, set
+from native.Bits use test_bit
+
+-- A book is `levels` price levels. Its bitmap has layers: layer 0 has one bit per level, and layer k + 1 has one bit
+-- per 64-bit word of layer k, until a layer is one word. Every book takes `wpb` words (words per book), and layer k
+-- of book b starts at word b * wpb + layer_start k.
+
+-- Words in layer k (every layer rounds up to whole words).
+abbrev pub layer_size : ℕ → ℕ → ℕ
+layer_size levels zero = (levels + 63) / 64
+layer_size levels (suc k) = (layer_size levels k + 63) / 64
+
+-- Where layer k starts inside a book's words.
+abbrev pub layer_start : ℕ → ℕ → ℕ
+layer_start levels zero = 0
+layer_start levels (suc k) = layer_start levels k + layer_size levels k
+
+-- The level index that means "none" (u32::MAX).
+abbrev pub nil_level : ℕ
+nil_level = 4294967295
+
+-- Word `index` of layer k of book `book`.
+abbrev pub word_of : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+word_of words levels wpb book k index = get_or words (book * wpb + layer_start levels k + index) 0
+
+-- Bit `pos` of layer k of book `book`.
+abbrev pub bit_of : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+bit_of words levels wpb book k pos = test_bit (word_of words levels wpb book k (pos / 64)) (pos % 64)
+
+-- The number of the book's summary position that holds `pos`'s word: position `pos` of layer k is summarised by bit
+-- `pos / 64` of layer k + 1.
+
+-- What the bitmap says about the levels: level index `g` is occupied when it is inside the books and its layer 0 bit is set.
+abbrev pub is_occupied : List ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+is_occupied words levels wpb book_count g =
+    ltb g (book_count * levels) && bit_of words levels wpb (g / levels) 0 (g % levels)
+
+-- The abstract value of an occupancy: which levels are occupied, and how many books there are.
+pub record Model : Type 0 where
+  pub occupied : ℕ → Bool
+  pub book_count : ℕ
+
+abbrev pub mk_model : (ℕ → Bool) → ℕ → Model
+mk_model occupied book_count = record { occupied = occupied; book_count = book_count }
+
+abbrev pub model_of : List ℕ → ℕ → ℕ → ℕ → Model
+model_of words levels wpb book_count = mk_model (λ g. is_occupied words levels wpb book_count g) book_count
+
+abbrev pub empty_model : ℕ → Model
+empty_model book_count = mk_model (λ g. false) book_count
+
+-- `result` is the first occupied level of `book` (a level index), or none if the book is empty.
+abbrev pub IsFirst : ℕ → ℕ → (ℕ → Bool) → ℕ → Type 0
+IsFirst levels book occupied result =
+    ((result ≡ nil_level) × ((l : ℕ) → l < levels → occupied (book * levels + l) ≡ false))
+    ⊎ ((l : ℕ) × (result ≡ book * levels + l) × (l < levels) × (occupied (book * levels + l) ≡ true)
+        × ((m : ℕ) → m < l → occupied (book * levels + m) ≡ false))
+
+-- The sizes and starts that the constructor works out, and the limits that keep every index in range.
+pub record Shape (levels wpb layers : ℕ) (first_word : List ℕ) (book_count : ℕ) : Type 0 where
+  pub positive : 0 < levels
+  pub round_up : levels + 63 < 4294967296
+  pub layers_pos : 1 ≤ layers
+  pub layers_max : layers ≤ 6
+  pub top_size : layer_size levels (layers - 1) ≡ 1
+  pub wpb_is : wpb ≡ layer_start levels layers
+  pub wpb_le : wpb ≤ levels
+  pub first_len : length first_word ≡ 6
+  pub first_is : (k : ℕ) → k < layers → get_or first_word k 0 ≡ layer_start levels k
+  pub books_fit : book_count * levels < 4294967296
+
+-- A summary bit is set exactly when its word is not zero (and there is such a word).
+abbrev pub Summaries : List ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Summaries words levels wpb layers book_count =
+    (book : ℕ) → book < book_count → (k : ℕ) → suc k < layers → (pos : ℕ) → pos < 64 * layer_size levels (suc k)
+      → bit_of words levels wpb book (suc k) pos
+          ≡ (ltb pos (layer_size levels k) && ltb 0 (word_of words levels wpb book k pos))
+
+-- No bit of layer 0 is set past the last level.
+abbrev pub Tail : List ℕ → ℕ → ℕ → ℕ → Type 0
+Tail words levels wpb book_count =
+    (book : ℕ) → book < book_count → (pos : ℕ) → levels ≤ pos → pos < 64 * layer_size levels 0
+      → bit_of words levels wpb book 0 pos ≡ false
+
+-- What the search needs of the fields: Sound without the remembered bests.
+pub record Structure (levels : ℕ) (words best : List ℕ) (layers : ℕ) (first_word : List ℕ) (wpb : ℕ) : Type 0 where
+  pub shape : Shape levels wpb layers first_word (length best)
+  pub words_len : length words ≡ length best * wpb
+  pub summaries : Summaries words levels wpb layers (length best)
+  pub tail : Tail words levels wpb (length best)
+
+-- What always holds of an occupancy's fields.
+pub record Sound (levels : ℕ) (words best : List ℕ) (layers : ℕ) (first_word : List ℕ) (wpb : ℕ) : Type 0 where
+  pub shape : Shape levels wpb layers first_word (length best)
+  pub words_len : length words ≡ length best * wpb
+  pub summaries : Summaries words levels wpb layers (length best)
+  pub tail : Tail words levels wpb (length best)
+  pub firsts : (book : ℕ) → book < length best
+      → IsFirst levels book (λ g. is_occupied words levels wpb (length best) g) (get_or best book 0)
+
+-- The bit position that level `local` has in layer k: layer 0 has the level itself, and each layer up has the word number.
+abbrev pub pos_of : ℕ → ℕ → ℕ
+pos_of local zero = local
+pos_of local (suc k) = pos_of local k / 64
+
+-- The mask the code builds for a bit position: `1 << (pos & 63)`.
+abbrev pub mask_of : ℕ → ℕ
+mask_of pos = (1 * 2 ^ (bit_and pos 63)) % 2 ^ 64
+
+-- Where `set` has got to after the layers below `j`: of the words of valid books, layers and indices, exactly those
+-- that `set` of level `local` in book `book` writes in layers below j have their bit added.
+abbrev pub SetZ : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ → List ℕ → ℕ → Type 0
+SetZ levels wpb book_count layers book local old new j =
+    (b k i : ℕ) → b < book_count → k < layers → i < layer_size levels k
+      → word_of new levels wpb b k i
+          ≡ cond (eqb b book && ltb k j && eqb i (pos_of local k / 64))
+              (bit_or (word_of old levels wpb b k i) (mask_of (pos_of local k)))
+              (word_of old levels wpb b k i)
+
+-- The word the code stores when it clears bit `pos`: `word & !(1 << (pos & 63))`.
+abbrev pub clear_word : ℕ → ℕ → ℕ
+clear_word word pos = bit_and word ((2 ^ 64 - 1) - mask_of pos)
+
+-- Where `clear` has got to after the layers below `n`: of the words of valid books, layers and indices, exactly those
+-- that `clear` of level `local` in book `book` writes in layers below n have their bit removed.
+abbrev pub ClearZ : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ → List ℕ → ℕ → Type 0
+ClearZ levels wpb book_count layers book local old new n =
+    (b k i : ℕ) → b < book_count → k < layers → i < layer_size levels k
+      → word_of new levels wpb b k i
+          ≡ cond (eqb b book && ltb k n && eqb i (pos_of local k / 64))
+              (clear_word (word_of old levels wpb b k i) (pos_of local k))
+              (word_of old levels wpb b k i)
+
+-- What the constructor's first loop leaves: where each layer starts, how many layers, the top layer one word, and the words per book.
+abbrev pub NewShape : ℕ → List ℕ → ℕ → ℕ → Type 0
+NewShape levels first_word layers total =
+    (length first_word ≡ 6)
+    × ((k : ℕ) → k < layers → get_or first_word k 0 ≡ layer_start levels k)
+    × (1 ≤ layers) × (layers ≤ 6) × (layer_size levels (layers - 1) ≡ 1)
+    × (total ≡ layer_start levels layers) × (total ≤ levels)

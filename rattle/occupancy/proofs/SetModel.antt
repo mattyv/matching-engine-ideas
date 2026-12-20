@@ -1,0 +1,155 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use bit_or, bit_and,
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌%◌
+from native.Nat use mul-le-mul_left, mul-le-mul_right, div-lt_iff_lt-mul, div-add-mod', mod-lt
+from native.List use get_or, get_elem?, set, length-set, get_or-set_same, get_or-set-ne
+from std.Path use ap, sym, ◌∙◌
+from Rattle.occupancy.specs use layer_size, layer_start, Shape, is_occupied, bit_of, SetZ, pos_of, IsFirst, nil_level, Sound, Summaries, Tail
+from Rattle.occupancy.crate.proofs.Index use split_level, level_parts
+from Rattle.occupancy.crate.proofs.Geometry use address_lt
+from Rattle.occupancy.crate.proofs.SetLayers use set_bit, set_summaries, set_tail
+
+-- Two level indexes are equal exactly when their books and their levels in the book are.
+pub eqb_split : (levels g other : ℕ) → 0 < levels
+    → eqb g other ≡ (eqb (g / levels) (other / levels) && eqb (g % levels) (other % levels))
+eqb_split levels g other positive =
+    let dm_g = div-add-mod' g levels in
+    let dm_other = div-add-mod' other levels in
+    let lt_g = mod-lt g positive in
+    let lt_other = mod-lt other positive in
+    let cases : (g / levels ≡ other / levels) ⊎ (g / levels ≢ other / levels) = omega in
+    elim cases [
+      inl same ↦
+        let product : g / levels * levels ≡ other / levels * levels = ap (λ quotient. quotient * levels) same in
+        grind_qf (dm_g, dm_other, product, same)
+    | inr different ↦ grind_qf different ]
+
+-- After `set` of a level, a level of the books is occupied if it was, or if it is that level.
+pub occupied_after_set : (levels wpb book_count layers book local : ℕ) (old new : List ℕ) (g : ℕ)
+    → 0 < levels → 1 ≤ layers → book < book_count → local < levels → g < book_count * levels
+    → SetZ levels wpb book_count layers book local old new layers
+    → is_occupied new levels wpb book_count g
+        ≡ (is_occupied old levels wpb book_count g || eqb g (book * levels + local))
+occupied_after_set levels wpb book_count layers book local old new g positive layers_ok book_ok local_ok g_ok done =
+    let split = split_level levels book_count g positive g_ok in
+    let parts = level_parts levels book local positive local_ok in
+    let tail_room : g % levels < 64 * layer_size levels 0 = omega only (split.1) in
+    let bit = set_bit levels wpb book_count layers book local old new (g / levels) 0 (g % levels) done split.0 (omega only layers_ok) tail_room in
+    let eq = eqb_split levels g (book * levels + local) positive in
+    rw (eq, parts.0, parts.1) (grind_qf (bit, g_ok))
+
+-- Two levels of one book are the same level exactly when their places in the book are.
+pub same_in_book : (levels book first second : ℕ) → 0 < levels → first < levels → second < levels
+    → eqb (book * levels + first) (book * levels + second) ≡ eqb first second
+same_in_book levels book first second positive first_ok second_ok =
+    let eq = eqb_split levels (book * levels + first) (book * levels + second) positive in
+    let first_parts = level_parts levels book first positive first_ok in
+    let second_parts = level_parts levels book second positive second_ok in
+    rw (eq, first_parts.0, first_parts.1, second_parts.0, second_parts.1) grind_qf
+
+-- `set` of a level of a book moves the book's remembered best only when the level is better.
+pub first_after_set : (levels book book_count local best_old best_new : ℕ) (occ_old occ_new : ℕ → Bool)
+    → 0 < levels → book < book_count → local < levels → book_count * levels < 4294967296
+    → ((g : ℕ) → g < book_count * levels → occ_new g ≡ (occ_old g || eqb g (book * levels + local)))
+    → IsFirst levels book occ_old best_old
+    → best_new ≡ cond (eqb best_old nil_level || ltb (book * levels + local) best_old) (book * levels + local) best_old
+    → IsFirst levels book occ_new best_new
+first_after_set levels book book_count local best_old best_new occ_old occ_new positive book_ok local_ok fits diff old best_is =
+    let inside : (m : ℕ) → m < levels → book * levels + m < book_count * levels =
+        λ m m_ok. address_lt levels book_count book m book_ok m_ok in
+    let at_local = diff (book * levels + local) (inside local local_ok) in
+    let self_eq : eqb (book * levels + local) (book * levels + local) ≡ true = same_in_book levels book local local positive local_ok local_ok ∙ grind_qf in
+    let new_true : occ_new (book * levels + local) ≡ true = rw (at_local, self_eq) grind_qf in
+    let others : (m : ℕ) → m < levels → m < local → occ_old (book * levels + m) ≡ false → occ_new (book * levels + m) ≡ false =
+        λ m m_ok below was_false.
+            let step = diff (book * levels + m) (inside m m_ok) in
+            let apart : eqb (book * levels + m) (book * levels + local) ≡ false =
+                same_in_book levels book m local positive m_ok local_ok ∙ grind_qf in
+            rw (step, was_false, apart) grind_qf in
+    elim old [
+      inl empty ↦
+        let new_is : best_new ≡ book * levels + local = rw (best_is, empty.0) grind_qf in
+        inr (local, new_is, local_ok, new_true, λ m below. others m (omega only (below, local_ok)) below (empty.1 m (omega only (below, local_ok))))
+    | inr found ↦
+        let place = found.0 in
+        let place_ok : place < levels = found.2 in
+        let old_inside = inside place place_ok in
+        let not_nil : eqb best_old nil_level ≡ false = grind_qf (found.1, old_inside, fits) in
+        let cases : (local < place) ⊎ (place ≤ local) = omega in
+        elim cases [
+          inl better ↦
+            let new_is : best_new ≡ book * levels + local = rw (best_is, not_nil) (grind_qf (found.1, better)) in
+            inr (local, new_is, local_ok, new_true, λ m below. others m (omega only (below, local_ok)) below (found.4 m (omega only (below, better))))
+        | inr no_better ↦
+            let new_is : best_new ≡ best_old = rw (best_is, not_nil) (grind_qf (found.1, no_better)) in
+            let still_true : occ_new (book * levels + place) ≡ true =
+                rw (diff (book * levels + place) old_inside, found.3) grind_qf in
+            inr (place, rw new_is found.1, place_ok, still_true,
+              λ m below. others m (omega only (below, place_ok)) (omega only (below, no_better)) (found.4 m below)) ] ]
+
+-- The first occupied level of a book only depends on what the book's levels say.
+pub first_congruence : (levels book result : ℕ) (first second : ℕ → Bool)
+    → IsFirst levels book first result
+    → ((l : ℕ) → l < levels → second (book * levels + l) ≡ first (book * levels + l))
+    → IsFirst levels book second result
+first_congruence levels book result first second old same =
+    elim old [
+      inl empty ↦ inl (empty.0, λ l l_ok. rw (same l l_ok) (empty.1 l l_ok))
+    | inr found ↦
+        inr (found.0, found.1, found.2, rw (same found.0 found.2) found.3,
+             λ m below. rw (same m (omega only (below, found.2))) (found.4 m below)) ]
+
+-- Everything that `Sound` says still holds after `set` of one level.
+pub sound_after_set : (levels layers wpb book local : ℕ) (words new_words best best_new first_word : List ℕ)
+    → Sound levels words best layers first_word wpb
+    → book < length best → local < levels
+    → SetZ levels wpb (length best) layers book local words new_words layers
+    → length new_words ≡ length words
+    → length best_new ≡ length best
+    → ((other : ℕ) → other ≢ book → get_or best_new other 0 ≡ get_or best other 0)
+    → get_or best_new book 0 ≡ cond (eqb (get_or best book 0) nil_level || ltb (book * levels + local) (get_or best book 0))
+          (book * levels + local) (get_or best book 0)
+    → Sound levels new_words best_new layers first_word wpb
+sound_after_set levels layers wpb book local words new_words best best_new first_word sound book_ok local_ok done words_len best_len others this_one =
+    let shape = sound.shape in
+    record {
+      shape = rw best_len sound.shape;
+      words_len = rw (best_len) (words_len ∙ sound.words_len);
+      summaries = rw best_len (set_summaries levels wpb (length best) layers book local words new_words local_ok done sound.summaries);
+      tail = rw best_len (set_tail levels wpb (length best) layers book local words new_words shape.layers_pos local_ok done sound.tail);
+      firsts = λ other other_ok.
+        rw best_len
+          (let other_old : other < length best = rw (sym best_len) other_ok in
+           let cases : (other ≡ book) ⊎ (other ≢ book) = omega in
+           elim cases [
+             inl same ↦
+               rw same
+                 (first_after_set levels book (length best) local (get_or best book 0) (get_or best_new book 0)
+                   (λ g. is_occupied words levels wpb (length best) g) (λ g. is_occupied new_words levels wpb (length best) g)
+                   shape.positive book_ok local_ok shape.books_fit
+                   (λ g g_ok. occupied_after_set levels wpb (length best) layers book local words new_words g shape.positive shape.layers_pos book_ok local_ok g_ok done)
+                   (rw (sym same) (sound.firsts other other_old)) this_one)
+           | inr apart ↦
+               rw (others other apart)
+                 (first_congruence levels other (get_or best other 0)
+                   (λ g. is_occupied words levels wpb (length best) g) (λ g. is_occupied new_words levels wpb (length best) g)
+                   (sound.firsts other other_old)
+                   (λ l l_ok.
+                     let inside = address_lt levels (length best) other l other_old l_ok in
+                     let changed = occupied_after_set levels wpb (length best) layers book local words new_words (other * levels + l) shape.positive shape.layers_pos book_ok local_ok inside done in
+                     let split = eqb_split levels (other * levels + l) (book * levels + local) shape.positive in
+                     let first_parts = level_parts levels other l shape.positive l_ok in
+                     let second_parts = level_parts levels book local shape.positive local_ok in
+                     rw (changed, split, first_parts.0, second_parts.0) (grind_qf apart))) ])
+    }
+
+-- Writing one entry of the list of bests: same length, other books keep theirs, and the book has the value.
+pub best_after_write : (best best_new : List ℕ) (book value : ℕ) → book < length best → best_new ≡ set best book value
+    → (length best_new ≡ length best)
+      × ((other : ℕ) → other ≢ book → get_or best_new other 0 ≡ get_or best other 0)
+      × (get_or best_new book 0 ≡ value)
+best_after_write best best_new book value book_ok written =
+    ( rw written (length-set best book value),
+      λ other apart. rw written (get_or-set-ne best book other value 0 (λ equal. apart (sym equal))),
+      rw written (get_or-set_same best book value 0 book_ok) )

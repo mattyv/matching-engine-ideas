@@ -11,6 +11,9 @@
 //!
 //! A level index is book * LEVELS + ladder position. Ladder position 0 is a book's best price on both sides.
 
+#![total]
+use core::marker::Model;
+
 pub const NIL: u32 = u32::MAX;
 
 /// The most layers a book can have: 64^6 > 2^32.
@@ -25,10 +28,23 @@ pub struct Occupancy<const LEVELS: u32> {
     /// Where each layer starts inside a book's run of words.
     first_word: [u32; 6],
     words_per_book: u32,
+    ghost sound: { specs.Sound LEVELS words best layers first_word words_per_book },
+}
+
+impl<const LEVELS: u32> Model for Occupancy<LEVELS> {
+    ghost Value = { specs.Model };
+    ghost given: { ℕ } = { LEVELS };
+    ghost Occupancy = { λ words best layers first_word words_per_book levels. specs.model_of words levels words_per_book (length best) };
+    ghost any = { specs.empty_model 0 };
 }
 
 impl<const LEVELS: u32> Occupancy<LEVELS> {
-    pub fn new(book_count: u32) -> Occupancy<LEVELS> {
+    pub fn new(book_count: u32) -> Occupancy<LEVELS>
+        requires { 0 < LEVELS }
+        requires { LEVELS + 63 < 4294967296 }
+        requires { book_count * LEVELS < 4294967296 }
+        ensures { result ≡ specs.empty_model book_count }
+    {
         let mut first_word = [0u32; 6];
         let mut layers = 0u32;
         let mut words = (LEVELS + 63) / 64;
@@ -62,7 +78,11 @@ impl<const LEVELS: u32> Occupancy<LEVELS> {
 
     /// Marks a level occupied: sets its bit in every layer, then lowers the book's best if this level is better.
     #[inline(always)]
-    pub fn set(&mut self, level_index: u32) {
+    pub fn set(&mut self, level_index: u32)
+        requires { level_index < self.old.book_count * LEVELS }
+        ensures occupied { (level : ℕ) → self.new.occupied level ≡ cond (eqb level level_index) true (self.old.occupied level) }
+        ensures books { self.new.book_count ≡ self.old.book_count }
+    {
         let book = level_index / LEVELS;
         let base = (book * self.words_per_book) as usize;
         let mut bit = level_index % LEVELS;
@@ -82,7 +102,11 @@ impl<const LEVELS: u32> Occupancy<LEVELS> {
     /// Marks a level empty: clears its bit, and the bit above it only if its word is now zero, and so on up.
     /// If it was the best level, finds the next best (or NIL).
     #[inline(always)]
-    pub fn clear(&mut self, level_index: u32) {
+    pub fn clear(&mut self, level_index: u32)
+        requires { level_index < self.old.book_count * LEVELS }
+        ensures occupied { (level : ℕ) → self.new.occupied level ≡ cond (eqb level level_index) false (self.old.occupied level) }
+        ensures books { self.new.book_count ≡ self.old.book_count }
+    {
         let book = level_index / LEVELS;
         let base = (book * self.words_per_book) as usize;
         let mut bit = level_index % LEVELS;
@@ -100,12 +124,16 @@ impl<const LEVELS: u32> Occupancy<LEVELS> {
             }
         }
         if self.best[book as usize] == level_index {
-            self.best[book as usize] = self.search(book);
+            let found = Self::search(&self.words, &self.best, self.layers, &self.first_word, self.words_per_book, book);
+            self.best[book as usize] = found;
         }
     }
 
     /// Whether the level is marked occupied (its bit in layer 0).
-    pub fn is_set(&self, level_index: u32) -> bool {
+    pub fn is_set(&self, level_index: u32) -> bool
+        requires { level_index < self.now.book_count * LEVELS }
+        ensures { result ≡ self.now.occupied level_index }
+    {
         let book = level_index / LEVELS;
         let local = level_index % LEVELS;
         let word_at = (book * self.words_per_book + self.first_word[0] + (local >> 6)) as usize;
@@ -114,29 +142,41 @@ impl<const LEVELS: u32> Occupancy<LEVELS> {
 
     /// The level index of the book's best price, or NIL if the book is empty: the remembered value, one load.
     #[inline(always)]
-    pub fn best_level(&self, book: u32) -> u32 {
+    pub fn best_level(&self, book: u32) -> u32
+        requires { book < self.now.book_count }
+        ensures { specs.IsFirst LEVELS book self.now.occupied result }
+    {
         self.best[book as usize]
     }
 
     /// The best level found afresh from the layers, ignoring the remembered one.
-    pub fn recomputed_best(&self, book: u32) -> u32 {
-        self.search(book)
+    pub fn recomputed_best(&self, book: u32) -> u32
+        requires { book < self.now.book_count }
+        ensures { specs.IsFirst LEVELS book self.now.occupied result }
+    {
+        Self::search(&self.words, &self.best, self.layers, &self.first_word, self.words_per_book, book)
     }
 
     /// The lowest occupied level of a book, from the top layer down: the lowest set bit of the top word names a
     /// word of the layer below, and so on to layer 0.
+    /// It takes the fields, not `&self`, because `clear` calls it while the struct's invariant does not hold (the words
+    /// have just changed and `best` is stale), and a method on `&self` would need the invariant.
     #[inline(always)]
-    fn search(&self, book: u32) -> u32 {
-        let base = (book * self.words_per_book) as usize;
-        let top = self.layers - 1;
-        let top_word = self.words[base + self.first_word[top as usize] as usize];
+    fn search(words: &Vec<u64>, best: &Vec<u32>, layers: u32, first_word: &[u32; 6], words_per_book: u32, book: u32) -> u32
+        requires structure { specs.Structure LEVELS words.now best.now layers first_word.now words_per_book }
+        requires book { book < length best.now }
+        ensures { specs.IsFirst LEVELS book (λ level. specs.is_occupied words.now LEVELS words_per_book (length best.now) level) result }
+    {
+        let base = (book * words_per_book) as usize;
+        let top = layers - 1;
+        let top_word = words[base + first_word[top as usize] as usize];
         if top_word == 0 {
             return NIL;
         }
         let mut position = top_word.trailing_zeros();
         let mut layer = top;
         while layer > 0 {
-            let word = self.words[base + (self.first_word[(layer - 1) as usize] + position) as usize];
+            let word = words[base + (first_word[(layer - 1) as usize] + position) as usize];
             position = (position << 6) + word.trailing_zeros();
             layer -= 1;
         }

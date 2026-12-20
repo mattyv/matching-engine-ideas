@@ -1,0 +1,21 @@
+from RattleGenerated.Prelude use ThisTarget
+mod BestAnswers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use bit_or, bit_and,
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌%◌
+from native.List use get_or, get_elem?, get_elem?-eq-get_or
+from std.Path use ap, sym, ◌∙◌
+from Rattle.occupancy.crate.needs use impl-Occupancy-LEVELS-best_level-returns-goal
+
+pub impl-Occupancy-LEVELS-best_level-returns {𝓁} : impl-Occupancy-LEVELS-best_level-returns-goal {𝓁}
+impl-Occupancy-LEVELS-best_level-returns generics known =
+    let books : known.args.self.now.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let in_range : known.args.book < length known.fields_of-self.best = rw (sym books) known.requires in
+    let firsts = known.invariant_of-self.sound.firsts known.args.book in_range in
+    let same : known.deref.result.now ≡ known.fields_of-self.best = known.deref.ensures.value in
+    let element_at : get_elem? known.fields_of-self.best known.args.book ≡ Some known.element-value.value = rw (sym same) known.element-value.is in
+    let there = get_elem?-eq-get_or known.fields_of-self.best 0 in_range in
+    let got : known.element-value.value ≡ get_or known.fields_of-self.best known.args.book 0 = grind_qf (there, element_at) in
+    rw (known.fields_of-self.is, got) firsts

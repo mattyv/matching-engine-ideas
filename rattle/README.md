@@ -59,10 +59,10 @@ Fast loop while editing: `bazel run //book:book.dev` (about a second, says "book
 
 ## The engine (unproved so far)
 
-- `ticket/`, `node/`: the ticket table and the node's row operations, **proved** (their `specs/` say what). The engine is built
+- `ticket/`, `node/`, `occupancy/`: the ticket table, the node's row operations and the price bitmap, **proved** (their `specs/` say what). The engine is built
   from them. The order and state of the proof is in `PROOF_PLAN.md`. A plain build of `//engine` does not check their
   proofs; `//engine:with_proofs` does, and `engine_check/run.sh` builds that first.
-- `engine/`: the rest of the C++ `rt16` design in Rattle (`engine.rt`, `occupancy.rt`), not proved. Built at O3 with
+- `engine/`: the rest of the C++ `rt16` design in Rattle (`engine.rt`), not proved. Built at O3 with
   `proved = False`, so **no bounds or overflow checks**. Its prefetch is the patched compiler's `std::hint::prefetch`.
 - `engine_check/run.sh`: random streams against a plain model, in that build and in one with every check on, then
   fills, results and merge counts against the C++ on both ES days and two stress streams (the ticket table runs out; the node pool does not).

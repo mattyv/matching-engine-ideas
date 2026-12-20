@@ -1,0 +1,5 @@
+from RattleGenerated.Prelude use Bool, ℕ, ◌≡◌
+from Rattle.occupancy.specs use Model, mk_model
+
+pub funext_bool : (first second : ℕ → Bool) → ((g : ℕ) → first g ≡ second g) → first ≡ second
+funext_bool first second same = λ i g. same g i
