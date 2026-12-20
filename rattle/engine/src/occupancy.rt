@@ -1,0 +1,145 @@
+//! Which levels hold orders, and which level is each book's best (lob/common/price_ladder.hpp, `occupancy`).
+//!
+//! Per book: one bit per level, set while the level holds an order (layer 0); one bit per 64-bit word of the layer
+//! below, set while that word has any bit set (layer 1), and so on until a layer is one word; and the level index of
+//! the book's best price, remembered, or NIL. The crossing check of every add reads the remembered best (one load);
+//! the search after the best level empties is one step per layer.
+//!
+//! Example, 4,096 levels = 64 words, so layer 1 is one word with one bit per word. Occupied levels 2,049 and 3,000:
+//! 2,049 = 32 * 64 + 1 is bit 1 of word 32, so summary bit 32 is set. The search: lowest summary bit is 32, so word
+//! 32; its lowest bit is 1, so level 32 * 64 + 1 = 2,049.
+//!
+//! A level index is book * LEVELS + ladder position. Ladder position 0 is a book's best price on both sides.
+
+pub const NIL: u32 = u32::MAX;
+
+/// The most layers a book can have: 64^6 > 2^32.
+const MAX_LAYERS: usize = 6;
+
+#[derive(Drop)]
+pub struct Occupancy<const LEVELS: u32> {
+    words: Vec<u64>,
+    /// Per book: the best level index, or NIL.
+    best: Vec<u32>,
+    layers: u32,
+    /// Where each layer starts inside a book's run of words.
+    first_word: [u32; 6],
+    words_per_book: u32,
+}
+
+impl<const LEVELS: u32> Occupancy<LEVELS> {
+    pub fn new(book_count: u32) -> Occupancy<LEVELS> {
+        let mut first_word = [0u32; 6];
+        let mut layers = 0u32;
+        let mut words = (LEVELS + 63) / 64;
+        let mut total = 0u32;
+        let mut finished = false;
+        while !finished {
+            first_word[layers as usize] = total;
+            total += words;
+            layers += 1;
+            if words == 1 {
+                finished = true;
+            } else {
+                words = (words + 63) / 64;
+            }
+        }
+        let mut word_list = Vec::new();
+        let mut at = 0u64;
+        let word_count = (book_count as u64) * (total as u64);
+        while at < word_count {
+            word_list.push(0u64);
+            at += 1;
+        }
+        let mut best = Vec::new();
+        let mut book = 0;
+        while book < book_count {
+            best.push(NIL);
+            book += 1;
+        }
+        Occupancy { words: word_list, best, layers, first_word, words_per_book: total }
+    }
+
+    /// Marks a level occupied: sets its bit in every layer, then lowers the book's best if this level is better.
+    #[inline(always)]
+    pub fn set(&mut self, level_index: u32) {
+        let book = level_index / LEVELS;
+        let base = (book * self.words_per_book) as usize;
+        let mut bit = level_index % LEVELS;
+        let mut layer = 0u32;
+        while layer < self.layers {
+            let word_at = base + (self.first_word[layer as usize] + (bit >> 6)) as usize;
+            self.words[word_at] |= 1u64 << (bit & 63);
+            bit >>= 6;
+            layer += 1;
+        }
+        let best = self.best[book as usize];
+        if best == NIL || level_index < best {
+            self.best[book as usize] = level_index;
+        }
+    }
+
+    /// Marks a level empty: clears its bit, and the bit above it only if its word is now zero, and so on up.
+    /// If it was the best level, finds the next best (or NIL).
+    #[inline(always)]
+    pub fn clear(&mut self, level_index: u32) {
+        let book = level_index / LEVELS;
+        let base = (book * self.words_per_book) as usize;
+        let mut bit = level_index % LEVELS;
+        let mut layer = 0u32;
+        let mut climbing = true;
+        while climbing && layer < self.layers {
+            let word_at = base + (self.first_word[layer as usize] + (bit >> 6)) as usize;
+            let word = self.words[word_at] & !(1u64 << (bit & 63));
+            self.words[word_at] = word;
+            if word != 0 {
+                climbing = false;
+            } else {
+                bit >>= 6;
+                layer += 1;
+            }
+        }
+        if self.best[book as usize] == level_index {
+            self.best[book as usize] = self.search(book);
+        }
+    }
+
+    /// Whether the level is marked occupied (its bit in layer 0).
+    pub fn is_set(&self, level_index: u32) -> bool {
+        let book = level_index / LEVELS;
+        let local = level_index % LEVELS;
+        let word_at = (book * self.words_per_book + self.first_word[0] + (local >> 6)) as usize;
+        ((self.words[word_at] >> (local & 63)) & 1) != 0
+    }
+
+    /// The level index of the book's best price, or NIL if the book is empty: the remembered value, one load.
+    #[inline(always)]
+    pub fn best_level(&self, book: u32) -> u32 {
+        self.best[book as usize]
+    }
+
+    /// The best level found afresh from the layers, ignoring the remembered one.
+    pub fn recomputed_best(&self, book: u32) -> u32 {
+        self.search(book)
+    }
+
+    /// The lowest occupied level of a book, from the top layer down: the lowest set bit of the top word names a
+    /// word of the layer below, and so on to layer 0.
+    #[inline(always)]
+    fn search(&self, book: u32) -> u32 {
+        let base = (book * self.words_per_book) as usize;
+        let top = self.layers - 1;
+        let top_word = self.words[base + self.first_word[top as usize] as usize];
+        if top_word == 0 {
+            return NIL;
+        }
+        let mut position = top_word.trailing_zeros();
+        let mut layer = top;
+        while layer > 0 {
+            let word = self.words[base + (self.first_word[(layer - 1) as usize] + position) as usize];
+            position = (position << 6) + word.trailing_zeros();
+            layer -= 1;
+        }
+        book * LEVELS + position
+    }
+}

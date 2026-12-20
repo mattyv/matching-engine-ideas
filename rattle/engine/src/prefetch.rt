@@ -1,0 +1,7 @@
+//! Every prefetch of the engine goes through `prefetch_line`, called where the C++ engine calls `_mm_prefetch`.
+//! The body is empty for now: stock Rattle has no prefetch, and another agent is adding a real one here.
+
+/// Asks the CPU to start loading the cache line that holds `target`. Changes nothing the program can see.
+#[inline(always)]
+pub fn prefetch_line<T>(target: &T) {
+}

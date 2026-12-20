@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# The correctness check of the Rattle engine against a plain list model. UNPROVED, O3 whole-program like the benchmark,
+# so it tests the code that is timed. engine_check/run.sh also builds a copy of the engine with the Rust dialect's
+# overflow and index checks and runs the same check against that.
+rattle_binary(
+    name = "engine_check",
+    deps = [
+        "//engine",
+        "@rattle//library/std",
+    ],
+    o3 = True,
+    proved = False,
+    whole_program = True,
+)

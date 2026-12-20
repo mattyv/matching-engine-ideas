@@ -1,0 +1,147 @@
+//! The 64-byte node of the rt16 engine (lob/rt/node.hpp, `rt16_node`) and its row operations, in AVX2 form.
+//!
+//! A node holds a run of orders at one price level, up to 16. Its rows, by slot (an order's place in the node):
+//!   totals  running size up to and including each slot, strictly increasing over the first `count` slots
+//!   tags    the tag of the order in each slot; the order's id row entry is indexed by tag, so orders can shuffle
+//!           down a slot without its ticket's entry changing
+//! Example: orders of 5, 3 and 10 lots in tags 4, 0 and 9: totals 5 8 18, tags 4 0 9, count 3.
+//! `free_tags` has a bit set for each tag not in use. There are no wide nodes in this port.
+//!
+//! Every row operation works on the whole 16 lanes, as the C++ does, so the lanes past `count` hold whatever they
+//! hold; nothing reads them (`count_at_or_below` masks them, the rest never look past `count`).
+
+use std::simd::prelude::*;
+use std::simd::ToBytes;
+
+#[derive(Copy, Clone)]
+#[repr(C, align(64))]
+pub struct Node {
+    /// The next and previous node of the same level, or NIL (u32::MAX). A free node's `next` is the free list's link.
+    pub next: u32,
+    pub prev: u32,
+    /// The index of the level this node belongs to.
+    pub level: u32,
+    pub free_tags: u16,
+    pub count: u8,
+    /// Always 0: this port has no wide nodes. Kept so the node is the C++ node.
+    pub wide: u8,
+    pub totals: [u16; 16],
+    pub tags: [u8; 16],
+}
+
+const SLOT_NUMBERS_SIGNED: [i16; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+const TAG_NUMBERS_SIGNED: [i8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+const TAG_NUMBERS: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+
+/// Every lane moved one place down (lane i takes lane i + 1), 0 in the last lane.
+#[inline(always)]
+fn shift_down_one_u16(row: u16x16) -> u16x16 {
+    row.shuffle(u16x16::splat(0), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
+}
+
+#[inline(always)]
+fn shift_down_one_u8(row: u8x16) -> u8x16 {
+    row.shuffle(u8x16::splat(0), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
+}
+
+/// Lane i takes lane i + by, or 0 past the end. Done on bytes, as two byte shuffles for each half.
+#[inline(always)]
+fn slide_down_u16(row: u16x16, by: u32) -> u16x16 {
+    let bytes = row.to_le_bytes();
+    let low = bytes.swizzle([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+    let high = bytes.swizzle([16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]);
+    let numbers = u8x16::from_array(TAG_NUMBERS);
+    let source_low = numbers + u8x16::splat((by * 2) as u8);
+    let source_high = source_low - u8x16::splat(16);
+    let result_low = low.swizzle_dyn(source_low) | high.swizzle_dyn(source_high);
+    let source_low2 = source_low + u8x16::splat(16);
+    let source_high2 = source_low;
+    let result_high = low.swizzle_dyn(source_low2) | high.swizzle_dyn(source_high2);
+    u16x16::from_le_bytes(result_low.shuffle(result_high, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]))
+}
+
+impl Node {
+    pub fn empty() -> Node {
+        Node { next: 0, prev: 0, level: 0, free_tags: 0, count: 0, wide: 0, totals: [0; 16], tags: [0; 16] }
+    }
+
+    /// The running total after the last order: the lots the node holds. Needs count >= 1.
+    #[inline(always)]
+    pub fn last_total(&self) -> u32 {
+        self.totals[(self.count - 1) as usize] as u32
+    }
+
+    /// The size of the order in `slot`.
+    #[inline(always)]
+    pub fn slot_qty(&self, slot: u32) -> u32 {
+        let total = self.totals[slot as usize] as u32;
+        if slot != 0 {
+            total - self.totals[(slot - 1) as usize] as u32
+        } else {
+            total
+        }
+    }
+
+    /// The slot that holds `tag`. Needs the tag to be in use.
+    #[inline(always)]
+    pub fn find_tag_slot(&self, tag: u32) -> u32 {
+        let row = u8x16::from_array(self.tags);
+        let hits = row.simd_eq(u8x16::splat(tag as u8)).to_bitmask() as u32;
+        (hits & ((1u32 << (self.count as u32)) - 1)).trailing_zeros()
+    }
+
+    /// Removes the order in `slot` from the totals: later totals drop by `qty`, and the row closes up.
+    /// Example: totals 5 8 18 20, remove slot 1 (qty 3): 5 15 17 0.
+    #[inline(always)]
+    pub fn remove_totals_slot(&mut self, slot: u32, qty: u32) {
+        let numbers = i16x16::from_array(SLOT_NUMBERS_SIGNED);
+        let slot_row = i16x16::splat(slot as i16);
+        let after_slot = numbers.simd_gt(slot_row);
+        let row = u16x16::from_array(self.totals);
+        let row = row - after_slot.select(u16x16::splat(qty as u16), u16x16::splat(0));
+        let from_slot = numbers.simd_ge(slot_row);
+        self.totals = from_slot.select(shift_down_one_u16(row), row).to_array();
+    }
+
+    /// Makes the order in `slot` smaller by `diff`: that total and every later one drop by `diff`.
+    #[inline(always)]
+    pub fn reduce_totals_slot(&mut self, slot: u32, diff: u32) {
+        let numbers = i16x16::from_array(SLOT_NUMBERS_SIGNED);
+        let from_slot = numbers.simd_ge(i16x16::splat(slot as i16));
+        let row = u16x16::from_array(self.totals);
+        self.totals = (row - from_slot.select(u16x16::splat(diff as u16), u16x16::splat(0))).to_array();
+    }
+
+    /// Closes the gap that removing `slot` leaves in the tag row. Example: tags 2 0 7 5, remove slot 1: 2 7 5 0.
+    #[inline(always)]
+    pub fn remove_tag_slot(&mut self, slot: u32) {
+        let numbers = i8x16::from_array(TAG_NUMBERS_SIGNED);
+        let from_slot = numbers.simd_ge(i8x16::splat(slot as i8));
+        let row = u8x16::from_array(self.tags);
+        self.tags = from_slot.select(shift_down_one_u8(row), row).to_array();
+    }
+
+    /// How many of the first `count` totals are at or below `qty`: the orders a trade of `qty` fills whole.
+    #[inline(always)]
+    pub fn count_at_or_below(&self, qty: u32) -> u32 {
+        let row = u16x16::from_array(self.totals);
+        let at_or_below = row.simd_le(u16x16::splat(qty as u16));
+        let counted = (1u64 << (self.count as u64)) - 1;
+        (at_or_below.to_bitmask() & counted).count_ones()
+    }
+
+    /// After a trade of `qty` lots that fills the first `whole_slots` orders whole: every total drops by `qty`
+    /// (not below 0) and, if `whole_slots` > 0, both rows slide down by that many places.
+    #[inline(always)]
+    pub fn drop_first_k_slots(&mut self, whole_slots: u32, qty: u32) {
+        let row = u16x16::from_array(self.totals).saturating_sub(u16x16::splat(qty as u16));
+        if whole_slots != 0 {
+            self.totals = slide_down_u16(row, whole_slots).to_array();
+            let tags = u8x16::from_array(self.tags);
+            let source = u8x16::from_array(TAG_NUMBERS) + u8x16::splat(whole_slots as u8);
+            self.tags = tags.swizzle_dyn(source).to_array();
+        } else {
+            self.totals = row.to_array();
+        }
+    }
+}

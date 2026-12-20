@@ -1,0 +1,10 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The rt16 matching engine (include/lob/rt/engine.hpp, 16-bit totals, AVX2 node operations) in Rattle.
+# UNPROVED: `proved = False`. Written so a proof can follow: indices, no raw pointers, small functions.
+rattle_library(
+    name = "engine",
+    deps = ["@rattle//library/std"],
+    proved = False,
+    visibility = ["//visibility:public"],
+)

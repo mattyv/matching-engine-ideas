@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# The ES replay benchmark over the Rattle engine, the twin of replay/cpp/replay_twin.cpp. UNPROVED, O3, whole program.
+rattle_binary(
+    name = "replay",
+    deps = [
+        "//engine",
+        "@rattle//library/std",
+    ],
+    o3 = True,
+    proved = False,
+    whole_program = True,
+)

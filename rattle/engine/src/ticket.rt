@@ -1,0 +1,192 @@
+//! The ticket table (lob/common/ticket_table.hpp). Tickets name resting orders; a client's handle is
+//! `generation << 32 | ticket`. A ticket is reused, and each reuse raises its generation, so an old handle never
+//! names a newer order. Free tickets are chained through the table itself, most recently freed first (LIFO).
+//!
+//! Example: ticket 7 goes to order A (handle: generation 1, ticket 7). A is cancelled; ticket 7 goes to order B
+//! with generation 2. A's late cancel says generation 1, finds 2, and is refused.
+//!
+//! A handle of 0 never names an order (generations start at 1), so `alloc` returns 0 for "no ticket".
+
+/// The top bit of an entry's `location` marks the ticket free; the rest then names the next free ticket.
+pub const FREE_BIT: u32 = 1 << 31;
+pub const LINK_MASK: u32 = FREE_BIT - 1;
+/// Ends the free list (all ones below the free bit).
+pub const LIST_END: u32 = LINK_MASK;
+
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct TicketEntry {
+    /// A live ticket: where its order sits (node << 4 | tag). A free one: FREE_BIT | the next free ticket.
+    pub location: u32,
+    /// The latest generation handed out. It survives freeing, so the next hand-out adds one.
+    pub generation: u32,
+}
+
+#[derive(Drop)]
+pub struct TicketTable<const MAX_LIVE: u32, const GENERATION_BITS: u32> {
+    entries: Vec<TicketEntry>,
+    /// The most recently freed ticket, or LIST_END.
+    free_head: u32,
+    /// Tickets ever issued: entries 0 up to here have been used.
+    fresh: u32,
+}
+
+#[inline(always)]
+pub fn ticket_of(handle: u64) -> u32 {
+    // Masked first: in plain Rattle `as` is a promise that the value fits, not a truncation.
+    (handle & 0xFFFF_FFFF) as u32
+}
+
+#[inline(always)]
+pub fn generation_of(handle: u64) -> u32 {
+    (handle >> 32) as u32
+}
+
+#[inline(always)]
+pub fn make_handle(ticket: u32, generation: u32) -> u64 {
+    ((generation as u64) << 32) | (ticket as u64)
+}
+
+impl<const MAX_LIVE: u32, const GENERATION_BITS: u32> TicketTable<MAX_LIVE, GENERATION_BITS> {
+    /// The highest generation a ticket can have; one that has used it is retired when freed.
+    #[inline(always)]
+    fn generation_max() -> u32 {
+        if GENERATION_BITS >= 32 {
+            u32::MAX
+        } else {
+            (1u32 << GENERATION_BITS) - 1
+        }
+    }
+
+    pub fn new() -> TicketTable<MAX_LIVE, GENERATION_BITS> {
+        let mut entries = Vec::with_capacity(MAX_LIVE as usize);
+        let mut at = 0;
+        while at < MAX_LIVE {
+            entries.push(TicketEntry { location: 0, generation: 0 });
+            at += 1;
+        }
+        TicketTable { entries, free_head: LIST_END, fresh: 0 }
+    }
+
+    /// Hands out a ticket for a new order, as a handle, or returns 0 if none is available. The ticket is the one
+    /// freed most recently (its entry is the likeliest to be in cache); if none was freed, a never used one.
+    /// A ticket that has used every generation is dropped from the free list for good.
+    #[inline(always)]
+    pub fn alloc(&mut self) -> u64 {
+        while self.free_head != LIST_END {
+            let free_ticket = self.free_head;
+            // Two separate 4-byte reads: a freed entry was just written with a 4-byte store, and one 8-byte read
+            // could not take its data from that store.
+            let link = self.entries[free_ticket as usize].location;
+            let last_generation = self.entries[free_ticket as usize].generation;
+            self.free_head = link & LINK_MASK;
+            if last_generation < Self::generation_max() {
+                let generation = last_generation + 1;
+                self.entries[free_ticket as usize].generation = generation;
+                return make_handle(free_ticket, generation);
+            }
+        }
+        if self.fresh < MAX_LIVE {
+            let fresh_ticket = self.fresh;
+            self.fresh += 1;
+            self.entries[fresh_ticket as usize].generation = 1;
+            return make_handle(fresh_ticket, 1);
+        }
+        0
+    }
+
+    /// True while a never used ticket remains; `alloc` cannot fail then.
+    #[inline(always)]
+    pub fn has_fresh(&self) -> bool {
+        self.fresh < MAX_LIVE
+    }
+
+    /// Whether `alloc` would succeed now. Drops retired tickets from the front of the free list, as `alloc` would.
+    pub fn can_alloc(&mut self) -> bool {
+        while self.free_head != LIST_END {
+            let link = self.entries[self.free_head as usize].location;
+            let last_generation = self.entries[self.free_head as usize].generation;
+            if last_generation < Self::generation_max() {
+                return true;
+            }
+            self.free_head = link & LINK_MASK;
+        }
+        self.fresh < MAX_LIVE
+    }
+
+    /// Whether this ticket could be handed out again once freed.
+    #[inline(always)]
+    pub fn reusable(&self, ticket: u32) -> bool {
+        self.entries[ticket as usize].generation < Self::generation_max()
+    }
+
+    /// Takes a ticket back: one write, no read of the entry.
+    #[inline(always)]
+    pub fn release(&mut self, ticket: u32) {
+        self.entries[ticket as usize].location = FREE_BIT | self.free_head;
+        self.free_head = ticket;
+    }
+
+    /// Whether the handle names a live order. Safe for any 64-bit value.
+    #[inline(always)]
+    pub fn is_live(&self, handle: u64) -> bool {
+        let ticket = ticket_of(handle);
+        if ticket >= self.fresh {
+            return false;
+        }
+        let location = self.entries[ticket as usize].location;
+        let generation = self.entries[ticket as usize].generation;
+        (location & FREE_BIT) == 0 && generation == generation_of(handle)
+    }
+
+    /// Where a live ticket's order sits.
+    #[inline(always)]
+    pub fn location(&self, ticket: u32) -> u32 {
+        self.entries[ticket as usize].location
+    }
+
+    #[inline(always)]
+    pub fn set_location(&mut self, ticket: u32, location: u32) {
+        self.entries[ticket as usize].location = location;
+    }
+
+    // Look-ahead helpers: they only pick addresses to load early, and nothing they return is trusted.
+
+    /// A ticket that was never handed out is replaced by ticket 0, whose entry always exists.
+    #[inline(always)]
+    pub fn ticket_to_preload(&self, raw_handle: u64) -> u32 {
+        let ticket = ticket_of(raw_handle);
+        if ticket < self.fresh {
+            ticket
+        } else {
+            0
+        }
+    }
+
+    #[inline(always)]
+    pub fn entry(&self, ticket: u32) -> &TicketEntry {
+        &self.entries[ticket as usize]
+    }
+
+    /// Where a ticket's order sits, read without checking that the order still exists: for a freed ticket it is a
+    /// free-list link, so the node it names is some unrelated one (or past the pool; the caller clamps).
+    #[inline(always)]
+    pub fn location_unchecked(&self, ticket: u32) -> u32 {
+        self.entries[ticket as usize].location
+    }
+
+    // Reporting and checks (cold).
+
+    pub fn issued(&self) -> u32 {
+        self.fresh
+    }
+
+    /// Whether the ticket has been handed out and is free now.
+    pub fn is_free(&self, ticket: u32) -> bool {
+        ticket < self.fresh && (self.entries[ticket as usize].location & FREE_BIT) != 0
+    }
+
+    pub fn generation(&self, ticket: u32) -> u32 {
+        self.entries[ticket as usize].generation
+    }
+}

@@ -1,0 +1,10 @@
+#![targets("x86_64-linux")]
+
+//! The rt16 matching engine of lob/rt/engine.hpp, ported to Rattle: 16-bit running totals in 64-byte nodes, a tail
+//! cache, a ticket table, deferred merging. See engine.rt.
+
+pub mod engine;
+pub mod node;
+pub mod occupancy;
+pub mod prefetch;
+pub mod ticket;

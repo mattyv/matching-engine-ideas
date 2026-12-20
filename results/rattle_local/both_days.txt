@@ -1,0 +1,27 @@
+before 13:47:00 governor=performance no_turbo=0 throttle=0/0 load=0.99
+== 2026-11-24
+variant          passes       min    median       max   (ns per message)
+rattle                7     13.36     13.47     13.71
+rattle_nolook         7     14.72     14.98     15.47
+cpp_rt16              7     18.42     18.76     18.92
+cpp_nolook            7     17.05     18.20     18.40
+cpp_classic           7     15.16     15.36     15.56
+hashes: all variants agree
+35
+pass 7 cpp_nolook: RESULT variant=rt16_nolook pass=0 requests=23181433 ns=422029183 ns_per_msg=18.205 fills=1343956 window_hash=2f68f3050c621aa1 day_h
+pass 7 cpp_classic: RESULT variant=classic pass=0 requests=23181433 ns=355992680 ns_per_msg=15.357 fills=1343956 window_hash=2f68f3050c621aa1 day_hash
+== 2026-11-05
+variant          passes       min    median       max   (ns per message)
+rattle                7     13.02     13.04     13.08
+rattle_nolook         7     14.43     14.69     14.91
+cpp_rt16              7     18.09     18.20     18.47
+cpp_nolook            7     16.86     17.56     17.83
+cpp_classic           7     14.81     14.87     14.88
+hashes: all variants agree
+35
+pass 7 cpp_nolook: RESULT variant=rt16_nolook pass=0 requests=35431579 ns=600063436 ns_per_msg=16.936 fills=2720110 window_hash=4763df7df1a76b06 day_h
+pass 7 cpp_classic: RESULT variant=classic pass=0 requests=35431579 ns=526963267 ns_per_msg=14.873 fills=2720110 window_hash=4763df7df1a76b06 day_hash
+after 13:48:52 governor=performance no_turbo=0 throttle=0/0 load=1.00
+build resumed
+
+[exited with code 0]

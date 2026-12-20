@@ -1,7 +1,7 @@
 # A formal specification of the order book, in Rattle/AnTT
 
 A specification of an exchange order book (add, cancel, amend, with matching inside), and machine-checked proofs that
-it trades fairly. There is **no engine code here**: this is the specification the later engine will be proved against.
+it trades fairly. `engine/` holds an engine in Rattle, matched to the C++ `rt16` by test but **not yet proved** against this specification.
 
 ## What to read to trust it
 
@@ -34,7 +34,7 @@ the fuel of `trade` suffices; legal runs stay reachable. No axioms, no `unproved
 
 ## What is not proved, and what is trusted
 
-- **No engine yet.** Nothing here says the C++ (or any engine) does this; that is the refinement still to be done.
+- **No proved engine yet.** No theorem says that the C++, or `engine/`, does this; that is the refinement still to be done.
 - **The ticket table is open.** `Allowed` says what offers a table may make; every theorem holds for every allowed
   offer. **Before `generations` handles have been issued the refusal rule is exact**: an add is refused exactly when
   its price is outside the book, or it is a Rest order and no ticket is offered, and a `None` offer is allowed only
@@ -57,10 +57,19 @@ cd rattle && taskset -c 4-11,16-23 bazel build --jobs=8 //book
 
 Fast loop while editing: `bazel run //book:book.dev` (about a second, says "book passes its trial").
 
-## Performance runs (planned, none done yet)
+## The engine (unproved so far)
 
-Two, both on the perf box (i7-13700), never the laptop: one before the engine is proved and one after, to show what
-verification costs. Same ES replay, interleaved with the C++ `rt16` and `classic` engines.
+- `engine/`: the C++ `rt16` design in Rattle (`engine.rt`, `node.rt`, `ticket.rt`, `occupancy.rt`). Built at O3 with
+  `proved = False`, so **no bounds or overflow checks**. `prefetch_line` is empty, so it has no look-ahead yet.
+- `engine_check/run.sh`: random streams against a plain model, in that build and in one with every check on, then
+  fills, results and merge counts against the C++ on both ES days and two streams that fill the pools.
+- `replay/run.sh`: the ES replay benchmark. Its header says which variants may be compared. Never time on the laptop.
+
+## Performance runs
+
+On the perf box (i7-13700), never the laptop: one before the engine is proved (20 Dec 2026, `results/rattle_local`)
+and one after, to show what verification costs. Before: Rattle 13.66 ns per message on ES, C++ `rt16` by Clang 22
+13.58 with its look-ahead off, which is the like-for-like pair.
 
 ## Wrong outcomes refuted, and planted bugs
 
@@ -113,9 +122,9 @@ theorem can use its branches (this is why `Refuted.antt` exists: it names the cl
 | cancel removes the wrong order | `Cases.readd_is` | exact edits (via `Cases`) |
 | shrink goes last | `Cases.step_is` | place kept, exact edits (via `Cases`) |
 
-## Changes from the brief
+## Changes from the first draft
 
-- A Rest add offered no ticket is always refused before it trades (the brief refused only if a remainder would
+- A Rest add offered no ticket is always refused before it trades (the first draft refused only if a remainder would
   rest), so the specification and the C++ agree on the cautious refusal.
 - `Allowed` is true for every ticket wherever `step` ignores it: cancel, amend, Ioc adds, adds outside the book.
   A Rest add offered `Some h` needs room or a trade; `None` needs a full table. `Allowed` is `⊤` for a cancel or
