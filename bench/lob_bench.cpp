@@ -78,6 +78,7 @@
 #include <x86intrin.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -1438,7 +1439,7 @@ int main(int argc, char** argv) {
   for (int i = 0; i < 5; ++i) calibrate();
 
   const char* mixName[4] = {"1-lots", "small", "large", "mixed"};
-  const int R = 5, MAXV = 5;
+  const int R = 5, MAXV = 6;
   FILE* csv = fopen(csvName, "w");
   FILE* bcsv = fopen((std::string(csvName) + ".bins.csv").c_str(), "w");
   fprintf(bcsv, "books,mix,variant,type,size,depth,queue,count,mean,p50,p99\n");
@@ -1481,7 +1482,7 @@ int main(int argc, char** argv) {
       Cfg c{nb, perBook, mixi, 0.5, timed, churn, 99 + nb * 7 + mixi + seedOff * 1000,
             amendFrac, wideFrac, wideRest};
       Workload w = generate(c);
-      Variant v[MAXV];
+      std::array<Variant, MAXV> v;
       int NV = 0;
       auto want = [&](const char* nm, bool dflt) {
         if (only.empty()) return dflt;
@@ -1489,21 +1490,21 @@ int main(int argc, char** argv) {
         return ("," + only + ",").find("," + std::string(nm) + ",") !=
                std::string::npos;
       };
-      if (want("noop", loadMode)) bind<NoopBook>(v[NV++]);
-      if (want("noopblk", false)) bind<NoopBlkBook>(v[NV++]);
+      if (want("noop", loadMode)) bind<NoopBook>(v.at(NV++));
+      if (want("noopblk", false)) bind<NoopBlkBook>(v.at(NV++));
       if (want("rt16hdr", false)) {
-        if (g_stats) bind<RT16HdrStatsT>(v[NV++]);
-        else bind<RT16HdrT>(v[NV++]);
+        if (g_stats) bind<RT16HdrStatsT>(v.at(NV++));
+        else bind<RT16HdrT>(v.at(NV++));
       }
       if (want("rt16blk", true)) {
-        if (g_stats) bind<RT16BlkStatsT>(v[NV++]);
-        else bind<RT16BlkT>(v[NV++]);
+        if (g_stats) bind<RT16BlkStatsT>(v.at(NV++));
+        else bind<RT16BlkT>(v.at(NV++));
       }
       if (want("rt32blk", false)) {
-        if (g_stats) bind<RT32BlkStatsT>(v[NV++]);
-        else bind<RT32BlkT>(v[NV++]);
+        if (g_stats) bind<RT32BlkStatsT>(v.at(NV++));
+        else bind<RT32BlkT>(v.at(NV++));
       }
-      if (want("classicblk", true)) bind<ClassicBlkT>(v[NV++]);
+      if (want("classicblk", true)) bind<ClassicBlkT>(v.at(NV++));
       if (NV == 0) {
         fprintf(stderr, "no variant matches only=%s\n", only.c_str());
         return 1;
