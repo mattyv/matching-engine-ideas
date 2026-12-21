@@ -90,6 +90,7 @@
 #include <functional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "lob/classic/engine.hpp"
@@ -100,81 +101,102 @@ using u16 = uint16_t;
 using u32 = uint32_t;
 using u64 = uint64_t;
 static const u32 NIL = 0xFFFFFFFFu;
-static const u32 P = 128;  // price levels per book
+static const u32 kLevelsPerBook = 128;  // price levels per book
 
-static inline u64 mix(u64 x) {
-  x ^= x >> 33;
-  x *= 0xff51afd7ed558ccdULL;
-  x ^= x >> 33;
-  x *= 0xc4ceb9fe1a85ec53ULL;
-  x ^= x >> 33;
-  return x;
+// Pack or split the workload's flat book-and-price level index.
+static inline size_t level_index(u32 book, u32 price) { return (size_t)book * kLevelsPerBook + price; }
+static inline u32 book_of(u32 level) { return level / kLevelsPerBook; }
+static inline u32 price_of(u32 level) { return level % kLevelsPerBook; }
+
+static inline u64 mix(u64 value) {
+  value ^= value >> 33;
+  value *= 0xff51afd7ed558ccdULL;
+  value ^= value >> 33;
+  value *= 0xc4ceb9fe1a85ec53ULL;
+  value ^= value >> 33;
+  return value;
 }
-static inline void keep(u64 v) { asm volatile("" : : "r"(v) : "memory"); }
-struct Rng {
-  u64 s;
-  explicit Rng(u64 seed) : s(seed * 0x9E3779B97F4A7C15ULL + 1) {}
+static inline void keep(u64 value) { asm volatile("" : : "r"(value) : "memory"); }
+struct WorkloadRng {
+  u64 state;
+  explicit WorkloadRng(u64 seed) : state(seed * 0x9E3779B97F4A7C15ULL + 1) {}
   u64 next() {
-    s ^= s << 13;
-    s ^= s >> 7;
-    s ^= s << 17;
-    return s;
+    state ^= state << 13;
+    state ^= state >> 7;
+    state ^= state << 17;
+    return state;
   }
-  double uni() { return (next() >> 11) * (1.0 / 9007199254740992.0); }
-  u32 below(u32 n) { return (u32)((next() >> 32) * (u64)n >> 32); }
+  double unit_interval() { return (next() >> 11) * (1.0 / 9007199254740992.0); }
+  u32 below(u32 limit) { return (u32)((next() >> 32) * (u64)limit >> 32); }
 };
 
 struct Arena {
-  void* p = nullptr;
-  size_t sz = 0;
+  void* base = nullptr;
+  size_t mappedBytes = 0;
   void init(size_t bytes, bool touch) {
-    sz = (bytes + (1u << 21) - 1) & ~(size_t)((1u << 21) - 1);
-    if (!sz) sz = 1u << 21;
-    p = mmap(nullptr, sz, PROT_READ | PROT_WRITE,
+    mappedBytes = (bytes + (1u << 21) - 1) & ~(size_t)((1u << 21) - 1);
+    if (!mappedBytes) mappedBytes = 1u << 21;
+    base = mmap(nullptr, mappedBytes, PROT_READ | PROT_WRITE,
              MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (p == MAP_FAILED) {
+    if (base == MAP_FAILED) {
       perror("mmap");
       exit(1);
     }
-    madvise(p, sz, MADV_HUGEPAGE);
-    if (touch) memset(p, 0, sz);
+    madvise(base, mappedBytes, MADV_HUGEPAGE);
+    if (touch) memset(base, 0, mappedBytes);
   }
   ~Arena() {
-    if (p) munmap(p, sz);
+    if (base) munmap(base, mappedBytes);
   }
 };
 
 
-static u32 g_blk = 64;  // blk=N: cap on a process() block
-[[maybe_unused]] static bool g_stats = false;  // stats=1: rt16 variants count and report (see main)
+static u32 g_maxBlockRequests = 64;  // blk=N: cap on a process() block
+[[maybe_unused]] static bool g_collectStats = false;  // stats=1: rt16 variants count and report (see main)
 
-// AMEND (amend=F): ext names the live order; book, price and qty are its new
+// AMEND (amend=F): orderId names the live order; book, price and qty are its new
 // price and size. Same price and a lower size reduces in place (keeps queue
 // priority); anything else is cancel + re-add at the back, as
 // lob::rt_engine::amend() does. Adds are all sells, so a re-add never trades.
-enum : u32 { ADD = 0, CANCEL = 1, MATCH = 2, AMEND = 3 };
-struct Msg {
-  u32 type, book, price, qty, ext;
+enum message_kind : u32 { ADD = 0, CANCEL = 1, MATCH = 2, AMEND = 3 };
+struct Message {
+  u32 type, book, price, qty, orderId;
 };
+
+// Classify synthetic requests and the type codes recorded for their samples.
+static inline message_kind kind_of(u32 type) {
+  return type == ADD ? ADD : type == CANCEL ? CANCEL : type == AMEND ? AMEND : MATCH;
+}
+static inline message_kind kind_of(const Message& request) { return kind_of(request.type); }
+
+// Give each synthetic kind its CSV label.
+static const char* kind_name(message_kind kind) {
+  switch (kind) {
+    case ADD: return "add";
+    case CANCEL: return "cancel";
+    case AMEND: return "amend";
+    default: return "match";
+  }
+}
 
 // ---------------------------------------------------------------- noop
 struct NoopBook {
   static const char* name() { return "noop"; }
-  u64 cks = 0;
+  u64 checksum = 0;
   NoopBook(u32, u32, bool) {}
-  u64 add(u32 g, u32 q, u32 e) {
-    keep(g + q + e);
+  u64 add(u32 level, u32 qty, u32 orderId) {
+    keep(level + qty + orderId);
     return 0;
   }
-  void cancel(u64 h) { keep(h); }
-  u64 amend(u64 h, u32 g, u32 q) {
-    keep(h + g + q);
-    return h;
+  void cancel(u64 handle) { keep(handle); }
+  u64 amend(u64 handle, u32 level, u32 qty) {
+    keep(handle + level + qty);
+    return handle;
   }
-  void match(u32 b, u32 q) { keep(b + q); }
+  void match(u32 book, u32 qty) { keep(book + qty); }
   u64 lots() const { return 0; }
   u32 high_water() const { return 0; }
-  double mb() const { return 0; }
+  double megabytes() const { return 0; }
 };
 
 // ------------------------------------------------------------- classic
@@ -197,31 +219,55 @@ static const char* const kQueueBin[4][4] = {
     {"oldest", "front half", "back half", "newest"},
     {"1", "2-3", "4-7", "8+"},
     {"size down", "price move", "-", "-"}};  // amend: its kind
-static inline u8 size_bin(u32 q) {
-  return q <= 1 ? 0 : q <= 4 ? 1 : q <= 19 ? 2 : q <= 99 ? 3 : 4;
+static inline u8 size_bin(u32 qty) {
+  return qty <= 1 ? 0 : qty <= 4 ? 1 : qty <= 19 ? 2 : qty <= 99 ? 3 : 4;
 }
-static inline u8 depth_bin(u32 p) {
-  return p == 0 ? 0 : p <= 7 ? 1 : p <= 31 ? 2 : 3;
+static inline u8 depth_bin(u32 price) {
+  return price == 0 ? 0 : price <= 7 ? 1 : price <= 31 ? 2 : 3;
 }
-static inline u8 make_bin(u8 sz, u8 dp, u8 qu) {
-  return (u8)(sz | (dp << 3) | (qu << 5));
+// Group adds by how many orders are already at the price.
+static inline u8 queue_bin_for_add(u32 resting) {
+  return resting == 0 ? 0 : resting <= 15 ? 1 : resting <= 63 ? 2 : 3;
 }
+
+// Group cancels by the order's arrival relative to the queue ends.
+static inline u8 queue_bin_for_cancel(u32 seq, u32 oldest, u32 newest) {
+  return seq == oldest ? 0 : seq == newest ? 3
+                        : (u64)(seq - oldest) * 2 < (u64)(newest - oldest) ? 1 : 2;
+}
+
+// Group matches by the number of resting orders they touch.
+static inline u8 sweep_bin(u32 touched) {
+  return touched <= 1 ? 0 : touched <= 3 ? 1 : touched <= 7 ? 2 : 3;
+}
+
+// Pack and unpack the size, depth and queue fields of a bin label.
+static constexpr int kBinLabels = 128;
+static constexpr size_t kMinBinSamples = 50;
+static inline u8 make_bin(u8 sizeBin, u8 depthBin, u8 queueBin) {
+  return (u8)(sizeBin | (depthBin << 3) | (queueBin << 5));
+}
+static inline u8 bin_size(u8 label) { return label & 7; }
+static inline u8 bin_depth(u8 label) { return (label >> 3) & 3; }
+static inline u8 bin_queue(u8 label) { return (label >> 5) & 3; }
 struct Workload {
-  std::vector<u8> bin;  // one label per message, parallel to msgs
-  std::vector<Msg> msgs;
+  std::vector<u8> bin;  // one label per message, parallel to messages
+  std::vector<Message> messages;
   size_t timedFrom = 0;
-  u32 nAdds = 0, nBooks = 0, liveTarget = 0;
-  u64 refCks = 0, refLots = 0;
+  u32 totalAdds = 0, bookCount = 0, liveTarget = 0;
+  u64 referenceChecksum = 0, refLots = 0;
   u64 refOrders = 0;   // orders resting at the end of the workload
   std::vector<u32> refBookOrders;  // the same, for each benchmark book
   u64 refTraded = 0;   // resting orders traded (whole or in part), all matches
   size_t nAdd = 0, nCancel = 0, nMatch = 0, nAmend = 0;
   size_t nAmendAll = 0;  // amends anywhere, warm-up included
 };
-struct Cfg {
-  u32 nBooks, perBook;
-  int mix;
-  double loc;
+enum size_mix { one_lot, small, large, mixed };
+
+struct WorkloadConfig {
+  u32 bookCount, perBook;
+  size_mix mix;
+  double locality;
   size_t timed;
   double churn;
   u64 seed;
@@ -239,259 +285,272 @@ struct Cfg {
 #endif
 };
 
-static u32 draw_qty(Rng& r, int mix) {
-  if (mix == 0) return 1;
-  if (mix == 1) {
-    u32 q = 1;
-    while (q < 20 && r.uni() < 0.7) ++q;
-    return q;
+static u32 draw_qty(WorkloadRng& rng, size_mix mix) {
+  constexpr double kSmallLotContinuation = 0.7;
+  constexpr double kMixedOneLotCutoff = 0.50;
+  constexpr double kMixedFiveLotCutoff = 0.75;
+  constexpr double kMixedTwentyLotCutoff = 0.90;
+  constexpr double kMixedHundredLotCutoff = 0.98;
+
+  if (mix == one_lot) return 1;
+  if (mix == small) {
+    u32 qty = 1;
+    while (qty < 20 && rng.unit_interval() < kSmallLotContinuation) ++qty;
+    return qty;
   }
-  if (mix == 2) return 40 + r.below(361);
+  if (mix == large) return 40 + rng.below(361);
   // mix 3, "mixed": an assumed exchange-like spread, not fitted to any data.
   // Half the orders are one lot, sizes cluster on round numbers, and a 2% tail
   // of 200 to 1000 lots carries about 60% of the volume. Median 1 lot, mean
   // about 20, 98% of orders under 256 lots.
-  double u = r.uni();
-  if (u < 0.50) return 1;
-  if (u < 0.75) return 2 + r.below(4);  // 2-5
-  if (u < 0.90) {
-    u32 k = r.below(5);
-    return k < 2 ? 10 : k == 2 ? 20 : 6 + r.below(15);
+  double draw = rng.unit_interval();
+  if (draw < kMixedOneLotCutoff) return 1;
+  if (draw < kMixedFiveLotCutoff) return 2 + rng.below(4);  // 2-5
+  if (draw < kMixedTwentyLotCutoff) {
+    u32 lotChoice = rng.below(5);
+    return lotChoice < 2 ? 10 : lotChoice == 2 ? 20 : 6 + rng.below(15);
   }  // 6-20
-  if (u < 0.98) {
-    u32 k = r.below(5);
-    return k == 0 ? 25 : k == 1 ? 50 : k == 2 ? 100 : 21 + r.below(80);
+  if (draw < kMixedHundredLotCutoff) {
+    u32 lotChoice = rng.below(5);
+    return lotChoice == 0 ? 25 : lotChoice == 1 ? 50 : lotChoice == 2 ? 100 : 21 + rng.below(80);
   }                               // 21-100
-  return 100 * (2 + r.below(9));  // 200-1000
+  return 100 * (2 + rng.below(9));  // 200-1000
 }
-static u32 draw_match(Rng& r, int mix) {
-  if (mix == 0) return 1 + r.below(5);
-  if (mix == 1) return 1 + r.below(10);
-  if (mix == 2) return 40 + r.below(361);
-  return draw_qty(r, 3) +
-         draw_qty(r, 3);  // aggressors run a little larger than resting orders
+static u32 draw_match(WorkloadRng& rng, size_mix mix) {
+  if (mix == one_lot) return 1 + rng.below(5);
+  if (mix == small) return 1 + rng.below(10);
+  if (mix == large) return 40 + rng.below(361);
+  return draw_qty(rng, mixed) +
+         draw_qty(rng, mixed);  // aggressors run a little larger than resting orders
 }
 
 // wide=F: a size from 65536 to 262143 lots. size_bin() puts these in its top
 // bin (100+). Keep F small: engine level totals are u32, so a level must stay
 // under 4 billion lots (per=10000, F<=0.05 is far below that).
-static u32 draw_wide(Rng& r) { return 65536 + r.below(262144 - 65536); }
+static u32 draw_wide(WorkloadRng& rng) { return 65536 + rng.below(262144 - 65536); }
 
-static Workload generate(const Cfg& c) {
+static Workload generate(const WorkloadConfig& config) {
+  constexpr u32 kRecentRing = 4096;
+  constexpr double kAmendReductionFraction = 0.7;
+  constexpr double kMatchFraction = 0.05;
+  constexpr double kAddFractionBelowTarget = 0.6;
+  constexpr double kAddFractionAtTarget = 0.4;
+  constexpr double kStepsPerChurnOrder = 2.1;
+
   // seq: arrival order at the order's current level. Equal to its index
   // unless an amend re-added it, so amend=0 workloads are unchanged.
-  struct RO {
-    u32 g, qty;
+  struct RestingOrder {
+    u32 level, qty;
     bool alive;
     u32 seq;
   };
   // A queue entry is stale once its order is dead or re-added elsewhere.
-  struct QE {
-    u32 e, seq;
+  struct QueueEntry {
+    u32 orderId, seq;
   };
-  Workload w;
-  w.nBooks = c.nBooks;
-  Rng r(c.seed);
-  u32 target = c.nBooks * c.perBook;
-  w.liveTarget = target;
-  size_t G = (size_t)c.nBooks * P;
-  std::vector<RO> o;
-  std::vector<std::deque<QE>> q(G);
-  u32 nextSeq = 0;
-  std::vector<u64> tot(G, 0);
-  std::vector<u32> cnt(G, 0);
-  std::vector<u32> live, pos;
-  std::vector<u32> recent(4096, NIL);
-  u32 rc = 0;
+  Workload workload;
+  workload.bookCount = config.bookCount;
+  WorkloadRng rng(config.seed);
+  u32 target = config.bookCount * config.perBook;
+  workload.liveTarget = target;
+  size_t levelCount = (size_t)config.bookCount * kLevelsPerBook;
+  std::vector<RestingOrder> orders;
+  std::vector<std::deque<QueueEntry>> queues(levelCount);
+  u32 nextArrival = 0;
+  std::vector<u64> levelLots(levelCount, 0);
+  std::vector<u32> levelOrderCounts(levelCount, 0);
+  std::vector<u32> live, livePositions;
+  std::vector<u32> recent(kRecentRing, NIL);
+  u32 recentCursor = 0;
   auto pick_book = [&]() {
-    double u = r.uni();
-    u32 b = (u32)(c.nBooks * u * u);
-    return b >= c.nBooks ? c.nBooks - 1 : b;
+    double draw = rng.unit_interval();
+    u32 book = (u32)(config.bookCount * draw * draw);
+    return book >= config.bookCount ? config.bookCount - 1 : book;
   };
-  auto kill = [&](u32 e) {
-    u32 p = pos[e], last = live.back();
-    live[p] = last;
-    pos[last] = p;
+  auto kill = [&](u32 orderId) {
+    u32 livePosition = livePositions[orderId], last = live.back();
+    live[livePosition] = last;
+    livePositions[last] = livePosition;
     live.pop_back();
-    pos[e] = NIL;
-    o[e].alive = false;
-    --cnt[o[e].g];
+    livePositions[orderId] = NIL;
+    orders[orderId].alive = false;
+    --levelOrderCounts[orders[orderId].level];
   };
   auto do_add = [&]() {
     u32 book = pick_book();
-    double u = r.uni();
-    u32 price = (u32)(P * u * u);
-    if (price >= P) price = P - 1;
-    u32 g = book * P + price, qty = draw_qty(r, c.mix), e = (u32)o.size();
-    if (c.wide > 0 && c.wideRest && r.uni() < c.wide) qty = draw_wide(r);
-    o.push_back({g, qty, true, nextSeq});
-    q[g].push_back({e, nextSeq++});
-    tot[g] += qty;
-    pos.push_back((u32)live.size());
-    live.push_back(e);
-    recent[rc++ & 4095] = e;
-    u32 n = cnt[g]++;
-    w.bin.push_back(make_bin(size_bin(qty), depth_bin(price),
-                             n == 0    ? 0
-                             : n <= 15 ? 1
-                             : n <= 63 ? 2
-                                       : 3));
-    w.msgs.push_back({ADD, book, price, qty, e});
-    w.refLots += qty;
+    double draw = rng.unit_interval();
+    u32 price = (u32)(kLevelsPerBook * draw * draw);
+    if (price >= kLevelsPerBook) price = kLevelsPerBook - 1;
+    u32 level = level_index(book, price), qty = draw_qty(rng, config.mix), orderId = (u32)orders.size();
+    if (config.wide > 0 && config.wideRest && rng.unit_interval() < config.wide) qty = draw_wide(rng);
+    orders.push_back({level, qty, true, nextArrival});
+    queues[level].push_back({orderId, nextArrival++});
+    levelLots[level] += qty;
+    livePositions.push_back((u32)live.size());
+    live.push_back(orderId);
+    recent[recentCursor++ & (kRecentRing - 1)] = orderId;
+    u32 restingCount = levelOrderCounts[level]++;
+    workload.bin.push_back(make_bin(size_bin(qty), depth_bin(price), queue_bin_for_add(restingCount)));
+    workload.messages.push_back({ADD, book, price, qty, orderId});
+    workload.refLots += qty;
   };
-  auto valid = [&](const QE& x) {
-    return o[x.e].alive && o[x.e].seq == x.seq;
+  auto valid = [&](const QueueEntry& entry) {
+    return orders[entry.orderId].alive && orders[entry.orderId].seq == entry.seq;
   };
   auto pick_live = [&]() {  // cancel's and amend's target
-    u32 e = NIL;
-    if (c.loc > 0 && r.uni() < c.loc)
-      for (int k = 0; k < 4 && e == NIL; ++k) {
-        u32 cand = recent[r.below(4096)];
-        if (cand != NIL && o[cand].alive) e = cand;
+    u32 orderId = NIL;
+    if (config.locality > 0 && rng.unit_interval() < config.locality)
+      for (int attempt = 0; attempt < 4 && orderId == NIL; ++attempt) {
+        u32 candidate = recent[rng.below(kRecentRing)];
+        if (candidate != NIL && orders[candidate].alive) orderId = candidate;
       }
-    if (e == NIL) e = live[r.below((u32)live.size())];
-    return e;
+    if (orderId == NIL) orderId = live[rng.below((u32)live.size())];
+    return orderId;
   };
   auto do_cancel = [&]() {
-    u32 e = pick_live();
+    u32 orderId = pick_live();
     {  // seq rises with arrival, so within a level it gives the queue order
-      auto& dq = q[o[e].g];
-      while (!valid(dq.front())) dq.pop_front();
-      while (!valid(dq.back())) dq.pop_back();
-      u32 s = o[e].seq, f = dq.front().seq, b = dq.back().seq;
-      u8 where = s == f                            ? 0
-                 : s == b                          ? 3
-                 : (u64)(s - f) * 2 < (u64)(b - f) ? 1
-                                                   : 2;
-      w.bin.push_back(
-          make_bin(size_bin(o[e].qty), depth_bin(o[e].g % P), where));
+      auto& queue = queues[orders[orderId].level];
+      while (!valid(queue.front())) queue.pop_front();
+      while (!valid(queue.back())) queue.pop_back();
+      u32 arrival = orders[orderId].seq, oldest = queue.front().seq, newest = queue.back().seq;
+      u8 where = queue_bin_for_cancel(arrival, oldest, newest);
+      workload.bin.push_back(make_bin(size_bin(orders[orderId].qty),
+                                      depth_bin(price_of(orders[orderId].level)), where));
     }
-    tot[o[e].g] -= o[e].qty;
-    w.refLots -= o[e].qty;
-    kill(e);
-    w.msgs.push_back({CANCEL, 0, 0, 0, e});
+    levelLots[orders[orderId].level] -= orders[orderId].qty;
+    workload.refLots -= orders[orderId].qty;
+    kill(orderId);
+    workload.messages.push_back({CANCEL, 0, 0, 0, orderId});
   };
   // 70% size down in place (new size uniform in [1, old-1]); 30%, or any
   // 1-lot, a price move of 1-3 ticks either way at the same size (re-added at
   // the back). All resting orders are sells and matches are IOC, so nothing
   // ever crosses. The live count does not change.
   auto do_amend = [&]() {
-    u32 e = pick_live();
-    RO& x = o[e];
-    const u32 book = x.g / P, price = x.g % P, old = x.qty;
-    const bool move = old == 1 || r.uni() >= 0.7;
-    w.bin.push_back(make_bin(size_bin(old), depth_bin(price), move ? 1 : 0));
+    u32 orderId = pick_live();
+    RestingOrder& order = orders[orderId];
+    const u32 book = book_of(order.level), price = price_of(order.level), old = order.qty;
+    const bool move = old == 1 || rng.unit_interval() >= kAmendReductionFraction;
+    workload.bin.push_back(make_bin(size_bin(old), depth_bin(price), move ? 1 : 0));
     if (!move) {
-      const u32 nq = 1 + r.below(old - 1);
-      x.qty = nq;
-      tot[x.g] -= old - nq;
-      w.refLots -= old - nq;
-      w.msgs.push_back({AMEND, book, price, nq, e});
+      const u32 newQty = 1 + rng.below(old - 1);
+      order.qty = newQty;
+      levelLots[order.level] -= old - newQty;
+      workload.refLots -= old - newQty;
+      workload.messages.push_back({AMEND, book, price, newQty, orderId});
       return;
     }
-    const u32 d = 1 + r.below(3);
-    const bool up = r.below(2) != 0;
-    u32 np = up ? price + d : price - d;  // wraps past 0: caught below
-    if (np >= P) np = up ? price - d : price + d;
-    tot[x.g] -= old;
-    --cnt[x.g];
-    x.g = book * P + np;
-    tot[x.g] += old;
-    ++cnt[x.g];
-    x.seq = nextSeq++;
-    q[x.g].push_back({e, x.seq});
-    w.msgs.push_back({AMEND, book, np, old, e});
+    const u32 priceDelta = 1 + rng.below(3);
+    const bool up = rng.below(2) != 0;
+    u32 newPrice = up ? price + priceDelta : price - priceDelta;  // wraps past 0: caught below
+    if (newPrice >= kLevelsPerBook) newPrice = up ? price - priceDelta : price + priceDelta;
+    levelLots[order.level] -= old;
+    --levelOrderCounts[order.level];
+    order.level = level_index(book, newPrice);
+    levelLots[order.level] += old;
+    ++levelOrderCounts[order.level];
+    order.seq = nextArrival++;
+    queues[order.level].push_back({orderId, order.seq});
+    workload.messages.push_back({AMEND, book, newPrice, old, orderId});
   };
   auto do_match = [&]() {
-    u32 book = pick_book(), Q = draw_match(r, c.mix);
-    if (c.wide > 0 && r.uni() < c.wide) Q = draw_wide(r);
-    w.msgs.push_back({MATCH, book, 0, Q, 0});
+    u32 book = pick_book(), remainingQty = draw_match(rng, config.mix);
+    if (config.wide > 0 && rng.unit_interval() < config.wide) remainingQty = draw_wide(rng);
+    workload.messages.push_back({MATCH, book, 0, remainingQty, 0});
     u32 touched = 0;
-    u8 szb = size_bin(Q);
-    size_t at = w.bin.size();
-    w.bin.push_back(0);
-    for (u32 p = 0; p < P && Q; ++p) {
-      size_t g = (size_t)book * P + p;
-      while (tot[g] && Q) {
-        if (!valid(q[g].front())) {
-          q[g].pop_front();
+    u8 sizeBin = size_bin(remainingQty);
+    size_t binIndex = workload.bin.size();
+    workload.bin.push_back(0);
+    for (u32 price = 0; price < kLevelsPerBook && remainingQty; ++price) {
+      size_t level = level_index(book, price);
+      while (levelLots[level] && remainingQty) {
+        if (!valid(queues[level].front())) {
+          queues[level].pop_front();
           continue;
         }
-        u32 e = q[g].front().e;
-        u32 t = Q < o[e].qty ? Q : o[e].qty;
-        w.refCks += mix(e) * t;
-        o[e].qty -= t;
-        tot[g] -= t;
-        w.refLots -= t;
-        Q -= t;
+        u32 orderId = queues[level].front().orderId;
+        u32 filledQty = remainingQty < orders[orderId].qty ? remainingQty : orders[orderId].qty;
+        workload.referenceChecksum += mix(orderId) * filledQty;
+        orders[orderId].qty -= filledQty;
+        levelLots[level] -= filledQty;
+        workload.refLots -= filledQty;
+        remainingQty -= filledQty;
         ++touched;
-        ++w.refTraded;
-        if (o[e].qty == 0) {
-          kill(e);
-          q[g].pop_front();
+        ++workload.refTraded;
+        if (orders[orderId].qty == 0) {
+          kill(orderId);
+          queues[level].pop_front();
         }
       }
     }
-    w.bin[at] = make_bin(szb, 0,
-                         touched <= 1   ? 0
-                         : touched <= 3 ? 1
-                         : touched <= 7 ? 2
-                                        : 3);
+    workload.bin[binIndex] = make_bin(sizeBin, 0, sweep_bin(touched));
   };
   auto step = [&](bool count) {
     // amend=0 draws nothing extra, so existing workloads are unchanged.
-    if (c.amend > 0 && !live.empty() && r.uni() < c.amend) {
+    if (config.amend > 0 && !live.empty() && rng.unit_interval() < config.amend) {
       do_amend();
-      ++w.nAmendAll;
-      if (count) ++w.nAmend;
+      ++workload.nAmendAll;
+      if (count) ++workload.nAmend;
       return;
     }
-    double u = r.uni();
-    if (u < 0.05) {
+    double draw = rng.unit_interval();
+    if (draw < kMatchFraction) {
       do_match();
-      if (count) ++w.nMatch;
+      if (count) ++workload.nMatch;
       return;
     }
-    double pAdd = live.size() < target ? 0.6 : 0.4;
-    if (live.empty() || r.uni() < pAdd) {
+    double pAdd = live.size() < target ? kAddFractionBelowTarget : kAddFractionAtTarget;
+    if (live.empty() || rng.unit_interval() < pAdd) {
       do_add();
-      if (count) ++w.nAdd;
+      if (count) ++workload.nAdd;
     } else {
       do_cancel();
-      if (count) ++w.nCancel;
+      if (count) ++workload.nCancel;
     }
   };
   while (live.size() < target) do_add();
-  size_t churnMsgs = (size_t)(c.churn * 2.1 * target);
-  for (size_t i = 0; i < churnMsgs; ++i) step(false);
-  w.timedFrom = w.msgs.size();
-  for (size_t i = 0; i < c.timed; ++i) step(true);
-  w.nAdds = (u32)o.size();
-  w.refOrders = live.size();
-  w.refBookOrders.assign(c.nBooks, 0);
-  for (u32 resting : live) ++w.refBookOrders[o[resting].g / P];
-  return w;
+  size_t churnMessages = (size_t)(config.churn * kStepsPerChurnOrder * target);
+  for (size_t stepIndex = 0; stepIndex < churnMessages; ++stepIndex) step(false);
+  workload.timedFrom = workload.messages.size();
+  for (size_t stepIndex = 0; stepIndex < config.timed; ++stepIndex) step(true);
+  workload.totalAdds = (u32)orders.size();
+  workload.refOrders = live.size();
+  workload.refBookOrders.assign(config.bookCount, 0);
+  for (u32 resting : live) ++workload.refBookOrders[book_of(orders[resting].level)];
+  return workload;
+}
+
+// Leave room for the order count to fluctuate while recording handles.
+static inline u32 recording_node_capacity(u32 liveTarget) {
+  return 2 * liveTarget + 65536;
+}
+
+// Check the fill checksum and remaining lots against the generated workload.
+template <class Book>
+static bool matches_reference(const Book& book, const Workload& workload) {
+  return book.checksum == workload.referenceChecksum && book.lots() == workload.refLots;
 }
 
 // -------------------------------------------------------------- harness
 // A variant with BLOCK is driven through prepare() and run(), not apply();
 // the others (noop, rt16hdr) take one call per message through apply().
-template <class B>
-inline constexpr bool IsBlk = requires { B::BLOCK; };
-template <class B>
-static inline void apply(B& b, const Msg& m, u64 h) {
-  switch (m.type) {
+template <class Adapter>
+inline constexpr bool IsBlockAdapter = requires { Adapter::BLOCK; };
+template <class Adapter>
+static inline void apply(Adapter& adapter, const Message& message, u64 handle) {
+  switch (message.type) {
     case ADD:
-      b.add(m.book * P + m.price, m.qty, m.ext);
+      adapter.add(message.book * kLevelsPerBook + message.price, message.qty, message.orderId);
       break;
     case CANCEL:
-      b.cancel(h);
+      adapter.cancel(handle);
       break;
     case AMEND:
-      b.amend(h, m.book * P + m.price, m.qty);
+      adapter.amend(handle, message.book * kLevelsPerBook + message.price, message.qty);
       break;
     default:
-      b.match(m.book, m.qty);
+      adapter.match(message.book, message.qty);
   }
 }
 static double now_ns() {
@@ -499,6 +558,16 @@ static double now_ns() {
              std::chrono::steady_clock::now().time_since_epoch())
       .count();
 }
+// Estimate the TSC's nanoseconds per tick against the monotonic clock.
+static double calibrate_ns_per_tick() {
+  constexpr double kCalibrationNs = 2e8;
+  const u64 start_tick = __rdtsc();
+  const double start_ns = now_ns();
+  while (now_ns() - start_ns < kCalibrationNs) {
+  }
+  return (now_ns() - start_ns) / (double)(__rdtsc() - start_tick);
+}
+
 // hist=1: a latency histogram with fixed bucket edges. Buckets 0..99 are 1 ns
 // wide ([0,1), [1,2), ... [99,100)); from 100 ns up each bucket is 1% wider than
 // the one before (bucket 100 is [100, 101), bucket 101 is [101, 102.01), ...).
@@ -508,7 +577,7 @@ static double now_ns() {
 // RDTSC tick counts already kept for the percentiles, converted to ns: the
 // histogram keeps what the clock saw (ticks are about 10 ns apart on this CPU)
 // and invents no finer resolution.
-static bool g_hist = false;
+static bool g_collectHistograms = false;
 struct LatHist {
   static constexpr size_t kLinearBuckets = 100;
   static constexpr double kGrowth = 1.01;
@@ -544,10 +613,11 @@ struct LatHist {
   }
 };
 // The five histograms of one run: every message, then each type.
-static constexpr const char* kHistTypeNames[5] = {"all", "add", "cancel",
+enum hist_slot { hist_all, hist_add, hist_cancel, hist_match, hist_amend, hist_count };
+static constexpr const char* kHistTypeNames[hist_count] = {"all", "add", "cancel",
                                                    "match", "amend"};
 struct RunHist {
-  LatHist type[5];
+  LatHist type[hist_count];
 };
 // Appends one run's non-empty buckets. rate and burst are empty for a run that
 // has neither (the serialised latency pass).
@@ -568,15 +638,15 @@ struct RunHist {
 static constexpr const char* kHistHeader =
     "books,mix,variant,rate,burst,type,bucket_low_ns,bucket_high_ns,count\n";
 
-// mu = mean per message type. On AMD Zen, RDTSC ticks in ~10 ns steps, so
-// p50/p99 are coarse there; use mu.
+// On AMD Zen, RDTSC ticks in ~10 ns steps, so the means per message type
+// have finer resolution than p50 and p99.
 struct BinStat {
   u8 type, bin;
-  u32 n;
+  u32 sampleCount;
   double mean, p50, p99;
 };
-struct OpLat {
-  double p50[4] = {}, p99[4] = {}, mu[4] = {}, mean = 0;
+struct OperationLatency {
+  double p50[4] = {}, p99[4] = {}, meanByType[4] = {}, mean = 0;
   std::vector<BinStat> bins;
   RunHist hist;  // filled only under hist=1
 };
@@ -584,53 +654,53 @@ struct OpLat {
 // repeated nth_element (each call is a correct order statistic over the whole
 // range regardless of prior partitioning).
 struct PctFull {
-  double mean = 0, p50 = 0, p90 = 0, p99 = 0, p999 = 0, p9999 = 0, mx = 0;
+  double mean = 0, p50 = 0, p90 = 0, p99 = 0, p999 = 0, p9999 = 0, max = 0;
 };
-static PctFull pct_full(std::vector<u64>& x, double nsPerTick) {
-  PctFull r;
-  if (x.empty()) return r;
+static PctFull pct_full(std::vector<u64>& samples, double nsPerTick) {
+  PctFull percentiles;
+  if (samples.empty()) return percentiles;
   double sum = 0;
-  for (u64 t : x) sum += (double)t;
-  size_t n = x.size();
-  r.mean = sum / (double)n * nsPerTick;
-  auto nth = [&](double frac) {
-    size_t idx = (size_t)(frac * (double)(n - 1));
-    if (idx >= n) idx = n - 1;
-    std::nth_element(x.begin(), x.begin() + idx, x.end());
-    return (double)x[idx] * nsPerTick;
+  for (u64 ticks : samples) sum += (double)ticks;
+  size_t sampleCount = samples.size();
+  percentiles.mean = sum / (double)sampleCount * nsPerTick;
+  auto nth = [&](double fraction) {
+    size_t sampleIndex = (size_t)(fraction * (double)(sampleCount - 1));
+    if (sampleIndex >= sampleCount) sampleIndex = sampleCount - 1;
+    std::nth_element(samples.begin(), samples.begin() + sampleIndex, samples.end());
+    return (double)samples[sampleIndex] * nsPerTick;
   };
-  r.p50 = nth(0.50);
-  r.p90 = nth(0.90);
-  r.p99 = nth(0.99);
-  r.p999 = nth(0.999);
-  r.p9999 = nth(0.9999);
-  std::nth_element(x.begin(), x.end() - 1, x.end());
-  r.mx = (double)x[n - 1] * nsPerTick;
-  return r;
+  percentiles.p50 = nth(0.50);
+  percentiles.p90 = nth(0.90);
+  percentiles.p99 = nth(0.99);
+  percentiles.p999 = nth(0.999);
+  percentiles.p9999 = nth(0.9999);
+  std::nth_element(samples.begin(), samples.end() - 1, samples.end());
+  percentiles.max = (double)samples[sampleCount - 1] * nsPerTick;
+  return percentiles;
 }
-// Overall and per-type (add/cancel/match) percentiles for one (variant, rate,
+// Overall and per-type (add/cancel/match/amend) percentiles for one (variant, rate,
 // burst) load run, plus the fraction of messages that started late (arrived
 // before being picked up -- see the load loop) and the largest backlog
 // observed, in messages.
 struct LoadStat {
   bool ok = false;
-  size_t n = 0;
-  double mean = 0, p50 = 0, p90 = 0, p99 = 0, p999 = 0, p9999 = 0, mx = 0;
-  double addP50 = 0, addP99 = 0, addP999 = 0, addMax = 0;
-  double cxlP50 = 0, cxlP99 = 0, cxlP999 = 0, cxlMax = 0;
-  double matchP50 = 0, matchP99 = 0, matchP999 = 0, matchMax = 0;
-  double amdP50 = 0, amdP99 = 0, amdP999 = 0, amdMax = 0;
+  size_t messageCount = 0;
+  PctFull all;
+  struct ByKind {
+    double p50 = 0, p99 = 0, p999 = 0, max = 0;
+  };
+  ByKind add, cancel, match, amend;
   double lateFrac = 0;
   u64 maxBacklog = 0;
   RunHist hist;  // filled only under hist=1
 };
 struct Variant {
   const char* name;
-  std::vector<u64> hnd;    // message i's handle value (generation << 32 | ticket)
-  std::vector<u32> hbook;  // message i's book: the look-ahead hint for cancel/amend
-  u32 hw = 0;
+  std::vector<u64> messageHandles;  // handle for each message (generation << 32 | ticket)
+  std::vector<u32> messageBooks;    // book for each cancel/amend as a look-ahead hint
+  u32 highWater = 0;
   bool ok = false;
-  double mb = 0;
+  double megabytes = 0;
   // stats=1, rt16 variants only: the engine's counters and census at the end
   // of a pass over the whole workload on a fresh engine. rt16hdr: the
   // correctness pass, message by message. rt16blk: a second pass, warm-up
@@ -640,367 +710,378 @@ struct Variant {
   const char* statsNote = "per-message pass";
   lob::rt_stats stats;
   lob::rt_census census;
-  std::function<void(const Workload&)> rec;
-  std::function<double(const Workload&)> thr;
-  std::function<OpLat(const Workload&, double)> lat;
+  std::function<void(const Workload&)> record;
+  std::function<double(const Workload&)> throughput;
+  std::function<OperationLatency(const Workload&, double)> latency;
   std::function<LoadStat(const Workload&, double, double, u32)>
       load;  // nsPerTick, rate (msg/s), burst
 };
-template <class B>
-concept CountsStats = requires { requires B::COUNTS_STATS; };
-template <class B>
-static void bind(Variant& v) {
-  v.name = B::name();
-  v.rec = [&v](const Workload& w) {
+template <class Adapter>
+concept CountsStats = requires { requires Adapter::COUNTS_STATS; };
+template <class Adapter>
+static void bind(Variant& variant) {
+  variant.name = Adapter::name();
+  variant.record = [&variant](const Workload& workload) {
     {
-    B b(w.nBooks, 2 * w.liveTarget + 65536, false);
-    std::vector<u64> h(w.nAdds);
-    std::vector<u32> hb(w.nAdds);  // each order's book, kept beside its handle
-    v.hnd.assign(w.msgs.size(), 0);
-    v.hbook.assign(w.msgs.size(), 0);
-    for (size_t i = 0; i < w.msgs.size(); ++i) {
-      const Msg& m = w.msgs[i];
-      if (m.type == ADD) {
-        h[m.ext] = b.add(m.book * P + m.price, m.qty, m.ext);
-        hb[m.ext] = m.book;
-      } else if (m.type == CANCEL) {
-        v.hnd[i] = h[m.ext];
-        v.hbook[i] = hb[m.ext];
-        b.cancel(v.hnd[i]);
-      } else if (m.type == AMEND) {
-        v.hnd[i] = h[m.ext];  // a re-add may hand back a new handle
-        v.hbook[i] = hb[m.ext];
-        h[m.ext] = b.amend(v.hnd[i], m.book * P + m.price, m.qty);
+    Adapter adapter(workload.bookCount, recording_node_capacity(workload.liveTarget), false);
+    std::vector<u64> orderHandles(workload.totalAdds);
+    std::vector<u32> orderBooks(workload.totalAdds);  // each order's book, kept beside its handle
+    variant.messageHandles.assign(workload.messages.size(), 0);
+    variant.messageBooks.assign(workload.messages.size(), 0);
+    for (size_t messageIndex = 0; messageIndex < workload.messages.size(); ++messageIndex) {
+      const Message& message = workload.messages[messageIndex];
+      const auto kind = kind_of(message);
+      if (kind == ADD) {
+        orderHandles[message.orderId] =
+            adapter.add(level_index(message.book, message.price), message.qty, message.orderId);
+        orderBooks[message.orderId] = message.book;
+      } else if (kind == CANCEL) {
+        variant.messageHandles[messageIndex] = orderHandles[message.orderId];
+        variant.messageBooks[messageIndex] = orderBooks[message.orderId];
+        adapter.cancel(variant.messageHandles[messageIndex]);
+      } else if (kind == AMEND) {
+        // A re-add may hand back a new handle.
+        variant.messageHandles[messageIndex] = orderHandles[message.orderId];
+        variant.messageBooks[messageIndex] = orderBooks[message.orderId];
+        orderHandles[message.orderId] = adapter.amend(variant.messageHandles[messageIndex],
+                                                      level_index(message.book, message.price),
+                                                      message.qty);
       } else
-        b.match(m.book, m.qty);
+        adapter.match(message.book, message.qty);
     }
-    v.hw = b.high_water();
-    v.mb = b.mb();
-    v.ok = std::string(B::name()).starts_with("noop") ||
-           (b.cks == w.refCks && b.lots() == w.refLots);
-    if constexpr (CountsStats<B> && !IsBlk<B>) {
-      v.hasStats = true;
-      v.stats = b.b.stats();
-      v.census = b.b.census();
+    variant.highWater = adapter.high_water();
+    variant.megabytes = adapter.megabytes();
+    variant.ok = std::string(Adapter::name()).starts_with("noop") ||
+           matches_reference(adapter, workload);
+    if constexpr (CountsStats<Adapter> && !IsBlockAdapter<Adapter>) {
+      variant.hasStats = true;
+      variant.stats = adapter.engine.stats();
+      variant.census = adapter.engine.census();
     }
     }  // the first engine is gone before the stats pass below makes another
     // A block variant's counters come from a second pass that drives the
     // timed part through process() in blocks, as the timed pass does, so the
     // block-size counters mean something. Warm-up goes message by message.
-    if constexpr (CountsStats<B> && IsBlk<B>) {
-      B counted_book(w.nBooks, v.hw + 1, true);
-      const Msg* messages = w.msgs.data();
-      const u64* handles = v.hnd.data();
-      for (size_t index = 0; index < w.timedFrom; ++index)
+    if constexpr (CountsStats<Adapter> && IsBlockAdapter<Adapter>) {
+      Adapter counted_book(workload.bookCount, variant.highWater + 1, true);
+      const Message* messages = workload.messages.data();
+      const u64* handles = variant.messageHandles.data();
+      for (size_t index = 0; index < workload.timedFrom; ++index)
         apply(counted_book, messages[index], handles[index]);
-      counted_book.prepare(w, handles, v.hbook.data());
-      const size_t timed_count = w.msgs.size() - w.timedFrom;
+      counted_book.prepare(workload, handles, variant.messageBooks.data());
+      const size_t timed_count = workload.messages.size() - workload.timedFrom;
       for (size_t first = 0; first < timed_count;) {
-        const size_t count = std::min<size_t>(g_blk, timed_count - first);
+        const size_t count = std::min<size_t>(g_maxBlockRequests, timed_count - first);
         counted_book.run(first, count, [](size_t, const auto&) {});
         first += count;
       }
       // The counters are only worth reading if this pass did what the
       // reference did: the same fills (checksum) and the same lots resting.
-      if (counted_book.cks != w.refCks || counted_book.lots() != w.refLots) {
-        v.ok = false;
+      if (!matches_reference(counted_book, workload)) {
+        variant.ok = false;
         fprintf(stderr,
                 "MISMATCH: %s stats pass through process() differs from the "
                 "reference (cks %llu vs %llu, lots %llu vs %llu)\n",
-                B::name(), (unsigned long long)counted_book.cks,
-                (unsigned long long)w.refCks,
+                Adapter::name(), (unsigned long long)counted_book.checksum,
+                (unsigned long long)workload.referenceChecksum,
                 (unsigned long long)counted_book.lots(),
-                (unsigned long long)w.refLots);
+                (unsigned long long)workload.refLots);
       }
-      v.hasStats = true;
-      v.statsNote = "warm-up message by message, timed part through process()";
-      v.stats = counted_book.b.stats();
-      v.census = counted_book.b.census();
+      variant.hasStats = true;
+      variant.statsNote = "warm-up message by message, timed part through process()";
+      variant.stats = counted_book.engine.stats();
+      variant.census = counted_book.engine.census();
     }
   };
-  v.thr = [&v](const Workload& w) {
-    B b(w.nBooks, v.hw + 1, true);
-    const Msg* m = w.msgs.data();
-    const u64* h = v.hnd.data();
-    size_t n = w.msgs.size();
-    for (size_t i = 0; i < w.timedFrom; ++i) apply(b, m[i], h[i]);
-    double t0, t1;
-    if constexpr (IsBlk<B>) {
-      b.prepare(w, h, v.hbook.data());
-      const size_t nt = n - w.timedFrom;
-      t0 = now_ns();
-      for (size_t k = 0; k < nt;) {
-        const size_t cnt = std::min<size_t>(g_blk, nt - k);
-        b.run(k, cnt, [](size_t, const auto&) {});
-        k += cnt;
+  variant.throughput = [&variant](const Workload& workload) {
+    Adapter adapter(workload.bookCount, variant.highWater + 1, true);
+    const Message* messages = workload.messages.data();
+    const u64* handles = variant.messageHandles.data();
+    size_t messageCount = workload.messages.size();
+    for (size_t messageIndex = 0; messageIndex < workload.timedFrom; ++messageIndex)
+      apply(adapter, messages[messageIndex], handles[messageIndex]);
+    double startNs, endNs;
+    if constexpr (IsBlockAdapter<Adapter>) {
+      adapter.prepare(workload, handles, variant.messageBooks.data());
+      const size_t timedCount = messageCount - workload.timedFrom;
+      startNs = now_ns();
+      for (size_t first = 0; first < timedCount;) {
+        const size_t blockCount = std::min<size_t>(g_maxBlockRequests, timedCount - first);
+        adapter.run(first, blockCount, [](size_t, const auto&) {});
+        first += blockCount;
       }
-      t1 = now_ns();
+      endNs = now_ns();
     } else {
-      t0 = now_ns();
-      for (size_t i = w.timedFrom; i < n; ++i) apply(b, m[i], h[i]);
-      t1 = now_ns();
+      startNs = now_ns();
+      for (size_t messageIndex = workload.timedFrom; messageIndex < messageCount; ++messageIndex)
+        apply(adapter, messages[messageIndex], handles[messageIndex]);
+      endNs = now_ns();
     }
-    keep(b.cks);
-    return (t1 - t0) / (double)(n - w.timedFrom);
+    keep(adapter.checksum);
+    return (endNs - startNs) / (double)(messageCount - workload.timedFrom);
   };
-  v.lat = [&v](const Workload& w, double nsPerTick) {
-    B b(w.nBooks, v.hw + 1, true);
-    const Msg* m = w.msgs.data();
-    const u64* h = v.hnd.data();
-    size_t n = w.msgs.size();
-    for (size_t i = 0; i < w.timedFrom; ++i) apply(b, m[i], h[i]);
-    std::vector<u32> lat[4];
-    for (auto& x : lat) x.reserve(n - w.timedFrom);
-    double sum = 0, sumk[4] = {0, 0, 0, 0};
+  variant.latency = [&variant](const Workload& workload, double nsPerTick) {
+    Adapter adapter(workload.bookCount, variant.highWater + 1, true);
+    const Message* messages = workload.messages.data();
+    const u64* handles = variant.messageHandles.data();
+    size_t messageCount = workload.messages.size();
+    for (size_t messageIndex = 0; messageIndex < workload.timedFrom; ++messageIndex)
+      apply(adapter, messages[messageIndex], handles[messageIndex]);
+    std::vector<u32> latencySamples[4];
+    for (auto& samples : latencySamples) samples.reserve(messageCount - workload.timedFrom);
+    double sum = 0, totalTicksByType[4] = {0, 0, 0, 0};
     std::vector<std::vector<u32>> binned[4];
-    for (auto& x : binned) x.resize(128);
-    for (size_t i = w.timedFrom; i < n; ++i) {
+    for (auto& samples : binned) samples.resize(kBinLabels);
+    for (size_t messageIndex = workload.timedFrom; messageIndex < messageCount; ++messageIndex) {
       _mm_lfence();
-      u64 t0 = __rdtsc();
+      u64 startTick = __rdtsc();
       _mm_lfence();
-      apply(b, m[i], h[i]);
+      apply(adapter, messages[messageIndex], handles[messageIndex]);
       _mm_lfence();
-      u64 t1 = __rdtsc();
+      u64 endTick = __rdtsc();
       _mm_lfence();
-      lat[m[i].type].push_back((u32)(t1 - t0));
-      sum += (double)(t1 - t0);
-      sumk[m[i].type] += (double)(t1 - t0);
-      binned[m[i].type][w.bin[i] & 127].push_back((u32)(t1 - t0));
+      latencySamples[messages[messageIndex].type].push_back((u32)(endTick - startTick));
+      sum += (double)(endTick - startTick);
+      totalTicksByType[messages[messageIndex].type] += (double)(endTick - startTick);
+      binned[messages[messageIndex].type][workload.bin[messageIndex] & 127].push_back(
+          (u32)(endTick - startTick));
     }
-    OpLat r;
-    if (g_hist) {  // before the percentiles below reorder the samples
+    OperationLatency result;
+    if (g_collectHistograms) {  // before the percentiles below reorder the samples
       for (int type = 0; type < 4; ++type) {
-        r.hist.type[1 + type].add_ticks(lat[type], nsPerTick);
-        r.hist.type[0].add_ticks(lat[type], nsPerTick);
+        result.hist.type[1 + type].add_ticks(latencySamples[type], nsPerTick);
+        result.hist.type[0].add_ticks(latencySamples[type], nsPerTick);
       }
     }
-    r.mean = sum / (double)(n - w.timedFrom) * nsPerTick;
-    for (int k = 0; k < 4; ++k) {
-      auto& x = lat[k];
-      if (x.empty()) continue;
-      r.mu[k] = sumk[k] / (double)x.size() * nsPerTick;
-      size_t a = x.size() / 2, z = (size_t)(x.size() * 0.99);
-      std::nth_element(x.begin(), x.begin() + a, x.end());
-      r.p50[k] = x[a] * nsPerTick;
-      std::nth_element(x.begin(), x.begin() + z, x.end());
-      r.p99[k] = x[z] * nsPerTick;
+    result.mean = sum / (double)(messageCount - workload.timedFrom) * nsPerTick;
+    for (int type = 0; type < 4; ++type) {
+      auto& samples = latencySamples[type];
+      if (samples.empty()) continue;
+      result.meanByType[type] = totalTicksByType[type] / (double)samples.size() * nsPerTick;
+      size_t medianIndex = samples.size() / 2, p99Index = (size_t)(samples.size() * 0.99);
+      std::nth_element(samples.begin(), samples.begin() + medianIndex, samples.end());
+      result.p50[type] = samples[medianIndex] * nsPerTick;
+      std::nth_element(samples.begin(), samples.begin() + p99Index, samples.end());
+      result.p99[type] = samples[p99Index] * nsPerTick;
     }
-    for (int k = 0; k < 4; ++k)
-      for (int bi = 0; bi < 128; ++bi) {
-        auto& x = binned[k][bi];
-        if (x.size() < 50) continue;  // too few to mean anything
-        double sm = 0;
-        for (u32 t : x) sm += t;
-        size_t a = x.size() / 2, z = (size_t)(x.size() * 0.99);
-        std::nth_element(x.begin(), x.begin() + a, x.end());
-        double p50 = x[a] * nsPerTick;
-        std::nth_element(x.begin(), x.begin() + z, x.end());
-        r.bins.push_back({(u8)k, (u8)bi, (u32)x.size(),
-                          sm / (double)x.size() * nsPerTick, p50,
-                          x[z] * nsPerTick});
+    for (int type = 0; type < 4; ++type)
+      for (int binIndex = 0; binIndex < kBinLabels; ++binIndex) {
+        auto& samples = binned[type][binIndex];
+        if (samples.size() < kMinBinSamples) continue;  // too few to mean anything
+        double binTotalTicks = 0;
+        for (u32 ticks : samples) binTotalTicks += ticks;
+        size_t medianIndex = samples.size() / 2, p99Index = (size_t)(samples.size() * 0.99);
+        std::nth_element(samples.begin(), samples.begin() + medianIndex, samples.end());
+        double p50 = samples[medianIndex] * nsPerTick;
+        std::nth_element(samples.begin(), samples.begin() + p99Index, samples.end());
+        result.bins.push_back({(u8)type, (u8)binIndex, (u32)samples.size(),
+                               binTotalTicks / (double)samples.size() * nsPerTick, p50,
+                               samples[p99Index] * nsPerTick});
       }
-    return r;
+    return result;
   };
-  v.load = [&v](const Workload& w, double nsPerTick, double rateHz,
-                u32 burstN) {
-    B b(w.nBooks, v.hw + 1, true);
-    const Msg* m = w.msgs.data();
-    const u64* h = v.hnd.data();
-    size_t n = w.msgs.size();
-    for (size_t i = 0; i < w.timedFrom; ++i) apply(b, m[i], h[i]);
-    size_t nTimed = n - w.timedFrom;
-    LoadStat ls;
-    if (nTimed == 0) {
-      ls.ok = std::string(B::name()).starts_with("noop") ||
-              (b.cks == w.refCks && b.lots() == w.refLots);
-      return ls;
+  variant.load = [&variant](const Workload& workload, double nsPerTick, double rateHz,
+                            u32 burstSize) {
+    Adapter adapter(workload.bookCount, variant.highWater + 1, true);
+    const Message* messages = workload.messages.data();
+    const u64* handles = variant.messageHandles.data();
+    size_t messageCount = workload.messages.size();
+    for (size_t messageIndex = 0; messageIndex < workload.timedFrom; ++messageIndex)
+      apply(adapter, messages[messageIndex], handles[messageIndex]);
+    size_t timedCount = messageCount - workload.timedFrom;
+    LoadStat summary;
+    if (timedCount == 0) {
+      summary.ok = std::string(Adapter::name()).starts_with("noop") ||
+              (adapter.checksum == workload.referenceChecksum && adapter.lots() == workload.refLots);
+      return summary;
     }
-    u32 N = burstN < 1 ? 1 : burstN;
-    // Ticks per message at rateHz, rounded to the nearest tick and floored at 1
-    // -- on a coarse- ticking TSC (the AMD box ticks in ~10 ns steps) a very
-    // high rate could otherwise round to 0.
+    u32 messagesPerBurst = burstSize < 1 ? 1 : burstSize;
+    // Round to ticks and keep a one-tick minimum.
     u64 period = (u64)(1e9 / (nsPerTick * rateHz) + 0.5);
     if (period < 1) period = 1;
-    struct Rec {
+    struct LatencySample {
       u64 ticks;
       u8 type;
     };
-    std::vector<Rec> recs(nTimed);  // value-initialised: zeroed, so touched,
-                                    // before the timed loop
-    u64 maxBacklog = 0, prevArr = 0;
+    // Value-initialised so the memory is touched before the timed loop.
+    std::vector<LatencySample> samples(timedCount);
+    u64 maxBacklog = 0, previousArrival = 0;
     size_t lateCount = 0;
-    if constexpr (IsBlk<B>) b.prepare(w, h, v.hbook.data());  // before the clock starts
+    if constexpr (IsBlockAdapter<Adapter>)
+      adapter.prepare(workload, handles, variant.messageBooks.data());  // before the clock starts
     _mm_lfence();
-    u64 t0 = __rdtsc();
+    u64 startTick = __rdtsc();
     _mm_lfence();
-    if constexpr (IsBlk<B>) {
+    if constexpr (IsBlockAdapter<Adapter>) {
       // Block mode: each step takes every message that has arrived and is not
-      // yet applied (at least the one it waited for), up to g_blk, and gives
+      // yet applied (at least the one it waited for), up to the block limit, and gives
       // each its own plain rdtsc as it completes.
-      for (size_t k = 0; k < nTimed;) {
-        u64 arr = t0 + (k / N) * (u64)N * period;
+      for (size_t timedIndex = 0; timedIndex < timedCount;) {
+        u64 arrival = startTick + (timedIndex / messagesPerBurst) * (u64)messagesPerBurst * period;
         u64 now = __rdtsc();
-        bool late = now >= arr;
+        bool late = now >= arrival;
         if (!late) {
           do {
             now = __rdtsc();
-          } while (now < arr);
+          } while (now < arrival);
         }
-        u64 gmax = (now - t0) / ((u64)N * period);
+        u64 lastBurst = (now - startTick) / ((u64)messagesPerBurst * period);
         size_t lastArrived =
-            (size_t)std::min<u64>((u64)nTimed - 1, (gmax + 1) * (u64)N - 1);
-        u64 backlog = (u64)(lastArrived - k + 1);
+            (size_t)std::min<u64>((u64)timedCount - 1, (lastBurst + 1) * (u64)messagesPerBurst - 1);
+        u64 backlog = (u64)(lastArrived - timedIndex + 1);
         if (backlog > maxBacklog) maxBacklog = backlog;
-        size_t cnt = (size_t)std::min<u64>(backlog, g_blk);
-        lateCount += late ? cnt : cnt - 1;
-        b.run(k, cnt, [&](size_t j, const auto&) {
-          size_t kk = k + j;
-          recs[kk].ticks = __rdtsc() - (t0 + (kk / N) * (u64)N * period);
-          recs[kk].type = (u8)m[w.timedFrom + kk].type;
+        size_t blockCount = (size_t)std::min<u64>(backlog, g_maxBlockRequests);
+        lateCount += late ? blockCount : blockCount - 1;
+        adapter.run(timedIndex, blockCount, [&](size_t blockOffset, const auto&) {
+          size_t sampleIndex = timedIndex + blockOffset;
+          samples[sampleIndex].ticks =
+              __rdtsc() - (startTick + (sampleIndex / messagesPerBurst) * (u64)messagesPerBurst * period);
+          samples[sampleIndex].type = (u8)messages[workload.timedFrom + sampleIndex].type;
         });
-        k += cnt;
+        timedIndex += blockCount;
       }
     } else
-    for (size_t k = 0; k < nTimed; ++k) {
-      size_t i = w.timedFrom + k;
-      u64 arr = t0 + (k / N) * (u64)N * period;
+    for (size_t timedIndex = 0; timedIndex < timedCount; ++timedIndex) {
+      size_t messageIndex = workload.timedFrom + timedIndex;
+      u64 arrival = startTick + (timedIndex / messagesPerBurst) * (u64)messagesPerBurst * period;
       // One plain rdtsc per message: this read is also the previous message's
       // completion time. A serialised read after every message (lfence) cost
       // about 30 ns and stopped work on one message overlapping the next, which
       // swamped the 10 to 20 ns being measured (run 13, first try).
       u64 now = __rdtsc();
-      if (k) recs[k - 1].ticks = now - prevArr;
-      prevArr = arr;
-      bool late = now >= arr;
+      if (timedIndex) samples[timedIndex - 1].ticks = now - previousArrival;
+      previousArrival = arrival;
+      bool late = now >= arrival;
       if (!late) {
         do {
           now = __rdtsc();
-        } while (now < arr);
+        } while (now < arrival);
       } else
         ++lateCount;  // no pause: it would overshoot the arrival by tens of ns
       // Backlog: every timed message (this one included) whose arrival tick is
       // <= now and that has not been applied yet. Arrival only ever increases
-      // with k, so that is a contiguous run ending at the last message whose
+      // with the timed index, so that is a contiguous run ending at the last message whose
       // group has fully arrived by now.
-      u64 gmax = (now - t0) / ((u64)N * period);
+      u64 lastBurst = (now - startTick) / ((u64)messagesPerBurst * period);
       size_t lastArrived =
-          (size_t)std::min<u64>((u64)nTimed - 1, (gmax + 1) * (u64)N - 1);
-      u64 backlog = (u64)(lastArrived - k + 1);
+          (size_t)std::min<u64>((u64)timedCount - 1, (lastBurst + 1) * (u64)messagesPerBurst - 1);
+      u64 backlog = (u64)(lastArrived - timedIndex + 1);
       if (backlog > maxBacklog) maxBacklog = backlog;
-      apply(b, m[i], h[i]);
-      recs[k].type = (u8)m[i].type;
+      apply(adapter, messages[messageIndex], handles[messageIndex]);
+      samples[timedIndex].type = (u8)messages[messageIndex].type;
     }
-    if constexpr (!IsBlk<B>) recs[nTimed - 1].ticks = __rdtsc() - prevArr;
-    keep(b.cks);
-    ls.ok = std::string(B::name()).starts_with("noop") ||
-            (b.cks == w.refCks && b.lots() == w.refLots);
-    ls.n = nTimed;
-    ls.lateFrac = (double)lateCount / (double)nTimed;
-    ls.maxBacklog = maxBacklog;
-    std::vector<u64> all, addL, cxlL, matL, amdL;
-    all.reserve(nTimed);
-    for (const Rec& rr : recs) {
-      all.push_back(rr.ticks);
-      if (rr.type == ADD)
-        addL.push_back(rr.ticks);
-      else if (rr.type == CANCEL)
-        cxlL.push_back(rr.ticks);
-      else if (rr.type == AMEND)
-        amdL.push_back(rr.ticks);
+    if constexpr (!IsBlockAdapter<Adapter>) samples[timedCount - 1].ticks = __rdtsc() - previousArrival;
+    keep(adapter.checksum);
+    summary.ok = std::string(Adapter::name()).starts_with("noop") ||
+            (adapter.checksum == workload.referenceChecksum && adapter.lots() == workload.refLots);
+    summary.messageCount = timedCount;
+    summary.lateFrac = (double)lateCount / (double)timedCount;
+    summary.maxBacklog = maxBacklog;
+    std::vector<u64> all, addTicks, cancelTicks, matchTicks, amendTicks;
+    all.reserve(timedCount);
+    for (const LatencySample& sample : samples) {
+      all.push_back(sample.ticks);
+      if (sample.type == ADD)
+        addTicks.push_back(sample.ticks);
+      else if (sample.type == CANCEL)
+        cancelTicks.push_back(sample.ticks);
+      else if (sample.type == AMEND)
+        amendTicks.push_back(sample.ticks);
       else
-        matL.push_back(rr.ticks);
+        matchTicks.push_back(sample.ticks);
     }
-    if (g_hist) {
-      ls.hist.type[0].add_ticks(all, nsPerTick);
-      ls.hist.type[1].add_ticks(addL, nsPerTick);
-      ls.hist.type[2].add_ticks(cxlL, nsPerTick);
-      ls.hist.type[3].add_ticks(matL, nsPerTick);
-      ls.hist.type[4].add_ticks(amdL, nsPerTick);
+    if (g_collectHistograms) {
+      summary.hist.type[hist_all].add_ticks(all, nsPerTick);
+      summary.hist.type[hist_add].add_ticks(addTicks, nsPerTick);
+      summary.hist.type[hist_cancel].add_ticks(cancelTicks, nsPerTick);
+      summary.hist.type[hist_match].add_ticks(matchTicks, nsPerTick);
+      summary.hist.type[hist_amend].add_ticks(amendTicks, nsPerTick);
     }
-    PctFull af = pct_full(all, nsPerTick);
-    ls.mean = af.mean;
-    ls.p50 = af.p50;
-    ls.p90 = af.p90;
-    ls.p99 = af.p99;
-    ls.p999 = af.p999;
-    ls.p9999 = af.p9999;
-    ls.mx = af.mx;
-    PctFull pa = pct_full(addL, nsPerTick);
-    ls.addP50 = pa.p50;
-    ls.addP99 = pa.p99;
-    ls.addP999 = pa.p999;
-    ls.addMax = pa.mx;
-    PctFull pc = pct_full(cxlL, nsPerTick);
-    ls.cxlP50 = pc.p50;
-    ls.cxlP99 = pc.p99;
-    ls.cxlP999 = pc.p999;
-    ls.cxlMax = pc.mx;
-    PctFull pm = pct_full(matL, nsPerTick);
-    ls.matchP50 = pm.p50;
-    ls.matchP99 = pm.p99;
-    ls.matchP999 = pm.p999;
-    ls.matchMax = pm.mx;
-    PctFull pd = pct_full(amdL, nsPerTick);
-    ls.amdP50 = pd.p50;
-    ls.amdP99 = pd.p99;
-    ls.amdP999 = pd.p999;
-    ls.amdMax = pd.mx;
-    return ls;
+    // Scalar assignments preserve the measured loop's register allocation.
+    const PctFull overall = pct_full(all, nsPerTick);
+    summary.all.mean = overall.mean;
+    summary.all.p50 = overall.p50;
+    summary.all.p90 = overall.p90;
+    summary.all.p99 = overall.p99;
+    summary.all.p999 = overall.p999;
+    summary.all.p9999 = overall.p9999;
+    summary.all.max = overall.max;
+    const PctFull addPercentiles = pct_full(addTicks, nsPerTick);
+    summary.add.p50 = addPercentiles.p50;
+    summary.add.p99 = addPercentiles.p99;
+    summary.add.p999 = addPercentiles.p999;
+    summary.add.max = addPercentiles.max;
+    const PctFull cancelPercentiles = pct_full(cancelTicks, nsPerTick);
+    summary.cancel.p50 = cancelPercentiles.p50;
+    summary.cancel.p99 = cancelPercentiles.p99;
+    summary.cancel.p999 = cancelPercentiles.p999;
+    summary.cancel.max = cancelPercentiles.max;
+    const PctFull matchPercentiles = pct_full(matchTicks, nsPerTick);
+    summary.match.p50 = matchPercentiles.p50;
+    summary.match.p99 = matchPercentiles.p99;
+    summary.match.p999 = matchPercentiles.p999;
+    summary.match.max = matchPercentiles.max;
+    const PctFull amendPercentiles = pct_full(amendTicks, nsPerTick);
+    summary.amend.p50 = amendPercentiles.p50;
+    summary.amend.p99 = amendPercentiles.p99;
+    summary.amend.p999 = amendPercentiles.p999;
+    summary.amend.max = amendPercentiles.max;
+    return summary;
   };
 }
 
 // ------------------------------------------------- VM noise calibration
 [[maybe_unused]] static double cal_cpu() {
-  u64 x = 88172645463325252ULL;
-  double t0 = now_ns();
-  for (int i = 0; i < 40000000; ++i) {
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
+  u64 state = 88172645463325252ULL;
+  double startNs = now_ns();
+  for (int iteration = 0; iteration < 40000000; ++iteration) {
+    state ^= state << 13;
+    state ^= state >> 7;
+    state ^= state << 17;
   }
-  double t1 = now_ns();
-  keep(x);
-  return (t1 - t0) / 40e6;
+  double endNs = now_ns();
+  keep(state);
+  return (endNs - startNs) / 40e6;
 }
-static Arena g_chaseA;
+static Arena g_chaseArena;
 static u32* g_chase = nullptr;
-static const u32 CHASE_N = 1u << 23;
+static const u32 kChaseEntries = 1u << 23;
 [[maybe_unused]] static double cal_mem() {
   if (!g_chase) {
-    g_chaseA.init((size_t)CHASE_N * 4, true);
-    g_chase = (u32*)g_chaseA.p;
-    std::vector<u32> perm(CHASE_N);
-    for (u32 i = 0; i < CHASE_N; ++i) perm[i] = i;
-    Rng r(7);
-    for (u32 i = CHASE_N - 1; i > 0; --i)
-      std::swap(perm[i], perm[r.below(i + 1)]);
-    for (u32 i = 0; i < CHASE_N; ++i)
-      g_chase[perm[i]] = perm[(i + 1) % CHASE_N];
+    g_chaseArena.init((size_t)kChaseEntries * 4, true);
+    g_chase = (u32*)g_chaseArena.base;
+    std::vector<u32> permutation(kChaseEntries);
+    for (u32 index = 0; index < kChaseEntries; ++index) permutation[index] = index;
+    WorkloadRng rng(7);
+    for (u32 index = kChaseEntries - 1; index > 0; --index)
+      std::swap(permutation[index], permutation[rng.below(index + 1)]);
+    for (u32 index = 0; index < kChaseEntries; ++index)
+      g_chase[permutation[index]] = permutation[(index + 1) % kChaseEntries];
   }
-  u32 p = 0;
-  double t0 = now_ns();
-  for (int i = 0; i < 3000000; ++i) p = g_chase[p];
-  double t1 = now_ns();
-  keep(p);
-  return (t1 - t0) / 3e6;
+  u32 position = 0;
+  double startNs = now_ns();
+  for (int index = 0; index < 3000000; ++index) position = g_chase[position];
+  double endNs = now_ns();
+  keep(position);
+  return (endNs - startNs) / 3e6;
 }
 [[maybe_unused]] static u64 steal_ticks() {
-  std::ifstream f("/proc/stat");
+  std::ifstream statFile("/proc/stat");
   std::string cpu;
-  u64 v[8] = {0};
-  f >> cpu;
-  for (int i = 0; i < 8; ++i) f >> v[i];
-  return v[7];
+  u64 cpuTicks[8] = {0};
+  statFile >> cpu;
+  for (int fieldIndex = 0; fieldIndex < 8; ++fieldIndex) statFile >> cpuTicks[fieldIndex];
+  return cpuTicks[7];
 }
 
 // ------------------------------------------------- header engine adapters
-// Benchmark book b is instrument b: an ADD rests on the SELL side at the given
+// Each benchmark book has the same index as its instrument. An ADD rests on the SELL side at the given
 // price; a MATCH is an immediate_or_cancel BUY at the most aggressive price,
 // which can only trade against those resting sells. The u64 these variants
 // pass around is the engine's handle (generation << 32 | ticket) whole; a
 // cancel or amend needs no instrument, and the book travels in a parallel array
-// (Variant::hbook) only as process()'s look-ahead hint. The owner of each add is
-// the workload's per-order id (Msg::ext), which fills report and the checksum
+// (Variant::messageBooks) only as process()'s look-ahead hint. The owner of each add is
+// the workload's per-order id (Message::orderId), which fills report and the checksum
 // mixes, as before tickets carried a separate owner.
 // Sized for the documented maximum run (up to 500 books, 10,000 resting orders
 // per book -- liveTarget 5,000,000), with the same 2x + slack margin the
@@ -1036,40 +1117,40 @@ struct ClassicHdrPolicy : lob::classic_default_policy {
   static constexpr std::size_t max_live_orders = 5'100'000;
 };
 
-// The request the block variants feed to process() for timed message i;
-// h is the handle recorded for it (generation << 32 | ticket) and book the
+// The request the block variants feed to process() for a timed message.
+// The handle is recorded for that message (generation << 32 | ticket). The book is the
 // order's book, which cancel and amend carry as a look-ahead hint only.
 template <class Book>
-static lob::request to_request(const Msg& m, u64 h, u32 book) {
-  static_assert(Book::levels_per_book == P);
-  lob::request q{};
-  if (m.type == ADD) {
-    q.type = (u8)lob::request_type::add;
-    q.instrument = m.book;
-    q.price = m.price;
-    q.qty = m.qty;
-    q.owner = m.ext;
-    q.side = (u8)Book::side::sell;
-  } else if (m.type == CANCEL) {
-    q.type = (u8)lob::request_type::cancel;
-    q.instrument = book;
-    q.handle = h;
-  } else if (m.type == AMEND) {
-    q.type = (u8)lob::request_type::amend;
-    q.side = (u8)Book::side::sell;  // every resting order in the workload
-    q.instrument = book;
-    q.handle = h;
-    q.price = m.price;
-    q.qty = m.qty;
+static lob::request to_request(const Message& message, u64 handle, u32 book) {
+  static_assert(Book::levels_per_book == kLevelsPerBook);
+  lob::request request{};
+  if (message.type == ADD) {
+    request.type = (u8)lob::request_type::add;
+    request.instrument = message.book;
+    request.price = message.price;
+    request.qty = message.qty;
+    request.owner = message.orderId;
+    request.side = (u8)Book::side::sell;
+  } else if (message.type == CANCEL) {
+    request.type = (u8)lob::request_type::cancel;
+    request.instrument = book;
+    request.handle = handle;
+  } else if (message.type == AMEND) {
+    request.type = (u8)lob::request_type::amend;
+    request.side = (u8)Book::side::sell;  // every resting order in the workload
+    request.instrument = book;
+    request.handle = handle;
+    request.price = message.price;
+    request.qty = message.qty;
   } else {
-    q.type = (u8)lob::request_type::add;
-    q.instrument = m.book;
-    q.price = Book::levels_per_book - 1;
-    q.qty = m.qty;
-    q.side = (u8)Book::side::buy;
-    q.tif = (u8)Book::time_in_force::immediate_or_cancel;
+    request.type = (u8)lob::request_type::add;
+    request.instrument = message.book;
+    request.price = Book::levels_per_book - 1;
+    request.qty = message.qty;
+    request.side = (u8)Book::side::buy;
+    request.tif = (u8)Book::time_in_force::immediate_or_cancel;
   }
-  return q;
+  return request;
 }
 
 // rt16hdr: lob::rt_engine<>, one call per message.
@@ -1081,12 +1162,12 @@ struct RT16HdrBase {
   static const char* name() {
     return Policy::total_bits == 32 ? "rt32hdr" : "rt16hdr";
   }
-  Book b;
-  u64 cks = 0;
+  Book engine;
+  u64 checksum = 0;
   // capacity is the harness's generic per-phase sizing hint (2 * liveTarget
   // + 65536 while recording, node_high_water() + 1 while timing). The pools
   // are fixed on RT16HdrPolicy, so it only feeds the check below.
-  RT16HdrBase(u32 nBooks, u32 capacity, bool) : b(nBooks) {
+  RT16HdrBase(u32 bookCount, u32 capacity, bool) : engine(bookCount) {
     // Only the node pool is checked here. Tickets bound live orders; a run that
     // outgrows max_live_orders gets rejects, which the reference check reports
     // as MISMATCH.
@@ -1099,68 +1180,69 @@ struct RT16HdrBase {
       exit(1);
     }
   }
-  static Handle unpack(u64 h) { return Handle(h); }
-  u64 add(u32 g, u32 qty, u32 ext) {
-    u32 book = g / Book::levels_per_book, price = g % Book::levels_per_book;
-    auto res = b.add(book, Book::side::sell, price, qty, ext,
+  static Handle unpack(u64 handle) { return Handle(handle); }
+  u64 add(u32 level, u32 qty, u32 orderId) {
+    u32 book = level / Book::levels_per_book, price = level % Book::levels_per_book;
+    auto result = engine.add(book, Book::side::sell, price, qty, orderId,
                      [](u32, u32, u32, u32, u32) {});
-    return res.resting.value();
+    return result.resting.value();
   }
-  void cancel(u64 h) { b.cancel(unpack(h)); }
-  u64 amend(u64 h, u32 g, u32 qty) {
-    auto res = b.amend(unpack(h), g % Book::levels_per_book, qty,
-                       [&](u32, u32 owner, u32 q, u32, u32) {
-                         cks += mix(owner) * (u64)q;
+  void cancel(u64 handle) { engine.cancel(unpack(handle)); }
+  u64 amend(u64 handle, u32 level, u32 qty) {
+    auto result = engine.amend(unpack(handle), level % Book::levels_per_book, qty,
+                       [&](u32, u32 owner, u32 filledQty, u32, u32) {
+                         checksum += mix(owner) * (u64)filledQty;
                        });
-    return res.resting.value();
+    return result.resting.value();
   }
-  void match(u32 book, u32 Qty) {
-    b.add(
-        book, Book::side::buy, Book::levels_per_book - 1, Qty, 0,
+  void match(u32 book, u32 matchQty) {
+    engine.add(
+        book, Book::side::buy, Book::levels_per_book - 1, matchQty, 0,
         [&](u32, u32 owner, u32 qty, u32, u32) {
-          cks += mix(owner) * (u64)qty;
+          checksum += mix(owner) * (u64)qty;
         },
         Book::time_in_force::immediate_or_cancel);
   }
-  u64 lots() const { return b.resting_lots(); }
-  u32 high_water() const { return (u32)b.node_high_water(); }
+  u64 lots() const { return engine.resting_lots(); }
+  u32 high_water() const { return (u32)engine.node_high_water(); }
   // high_water_bytes() counts the whole ID table (sized to max_live_orders, not to
   // this run), so subtract that fixed size to keep the column comparable.
-  double mb() const {
-    return (double)(b.high_water_bytes() - Book::max_live_orders * 8) / 1e6;
+  double megabytes() const {
+    return (double)(engine.high_water_bytes() - Book::max_live_orders * 8) / 1e6;
   }
 };
 
 // rt16blk: the same engine and policy, driven through process(). The harness
 // builds the request array for the timed messages before the clock starts
 // (that is the input side's work, not the matcher's) and hands process()
-// blocks of at most g_blk requests. Warm-up still goes through add/cancel.
+// blocks capped at the configured request limit. Warm-up still goes through add/cancel.
 template <class Policy>
 struct RT16BlkBase : RT16HdrBase<Policy> {
   using Base = RT16HdrBase<Policy>;
   using Base::Base;
   using Book = typename Base::Book;
-  using Base::b;
-  using Base::cks;
+  using Base::engine;
+  using Base::checksum;
   static const char* name() {
     return Policy::total_bits == 32 ? "rt32blk" : "rt16blk";
   }
   static constexpr bool BLOCK = true;
-  std::vector<lob::request> reqs;  // reqs[k] is timed message timedFrom + k
-  // h[i] is message i's recorded handle, hb[i] its book (the look-ahead hint).
-  void prepare(const Workload& w, const u64* h, const u32* hb) {
-    reqs.resize(w.msgs.size() - w.timedFrom);
-    for (size_t k = 0; k < reqs.size(); ++k)
-      reqs[k] = to_request<Book>(w.msgs[w.timedFrom + k], h[w.timedFrom + k],
-                                 hb[w.timedFrom + k]);
+  std::vector<lob::request> requests;  // indexed from workload.timedFrom
+  // Handles and books are parallel to workload.messages.
+  void prepare(const Workload& workload, const u64* handles, const u32* books) {
+    requests.resize(workload.messages.size() - workload.timedFrom);
+    for (size_t timedIndex = 0; timedIndex < requests.size(); ++timedIndex)
+      requests[timedIndex] = to_request<Book>(workload.messages[workload.timedFrom + timedIndex],
+                                             handles[workload.timedFrom + timedIndex],
+                                             books[workload.timedFrom + timedIndex]);
   }
-  // Applies timed messages k .. k+cnt-1; done(j, result) gets j relative to k.
+  // Applies count timed messages from first. The callback gets an offset from first.
   template <class Done>
-  void run(size_t k, size_t cnt, Done&& done) {
-    b.process(
-        std::span<const lob::request>(reqs.data() + k, cnt),
+  void run(size_t first, size_t count, Done&& done) {
+    engine.process(
+        std::span<const lob::request>(requests.data() + first, count),
         [&](u32, u32 owner, u32 qty, u32, u32) {
-          cks += mix(owner) * (u64)qty;
+          checksum += mix(owner) * (u64)qty;
         },
         done);
   }
@@ -1188,10 +1270,10 @@ struct NoopBlkBook : NoopBook {
   using NoopBook::NoopBook;
   std::vector<lob::request> requests;  // requests[index] is timed message timedFrom + index
   void prepare(const Workload& workload, const u64* handles, const u32* books) {
-    requests.resize(workload.msgs.size() - workload.timedFrom);
+    requests.resize(workload.messages.size() - workload.timedFrom);
     for (size_t index = 0; index < requests.size(); ++index)
       requests[index] = to_request<RT16BlkT::Book>(
-          workload.msgs[workload.timedFrom + index], handles[workload.timedFrom + index],
+          workload.messages[workload.timedFrom + index], handles[workload.timedFrom + index],
           books[workload.timedFrom + index]);
   }
   // Applies timed messages first .. first+count-1; done(offset, result) gets the
@@ -1200,7 +1282,7 @@ struct NoopBlkBook : NoopBook {
   void run(size_t first, size_t count, Done&& done) {
     for (size_t offset = 0; offset < count; ++offset) {
       const lob::request& request = requests[first + offset];
-      cks += (u64)request.qty + request.price + request.type + request.side;
+      checksum += (u64)request.qty + request.price + request.type + request.side;
       done(offset, 0);
     }
   }
@@ -1208,70 +1290,71 @@ struct NoopBlkBook : NoopBook {
 
 // classicblk: lob::classic_engine<> (include/lob/classic/engine.hpp), the
 // baseline with rt_engine's full contract (tickets, crossing check, results,
-// leaves, rejects), driven exactly as rt16blk is: process() blocks of at most
-// g_blk requests built before the clock starts, warm-up through add/cancel.
+// leaves, rejects), driven exactly as rt16blk is: capped process() blocks of
+// requests built before the clock starts, warm-up through add/cancel.
 struct ClassicBlkT {
   using Book = lob::classic_engine<ClassicHdrPolicy>;
   using Handle = Book::handle;
   static const char* name() { return "classicblk"; }
   static constexpr bool BLOCK = true;
-  Book b;
-  u64 cks = 0;
+  Book engine;
+  u64 checksum = 0;
   // The pool holds live orders; the harness's capacity hint is 2 * liveTarget
   // + 65536 (nodes, with slack), so only the ticket table bounds this run.
-  ClassicBlkT(u32 nBooks, u32, bool) : b(nBooks) {}
-  static Handle unpack(u64 h) { return Handle(h); }
-  u64 add(u32 g, u32 qty, u32 ext) {
-    u32 book = g / Book::levels_per_book, price = g % Book::levels_per_book;
-    auto res = b.add(book, Book::side::sell, price, qty, ext,
+  ClassicBlkT(u32 bookCount, u32, bool) : engine(bookCount) {}
+  static Handle unpack(u64 handle) { return Handle(handle); }
+  u64 add(u32 level, u32 qty, u32 orderId) {
+    u32 book = level / Book::levels_per_book, price = level % Book::levels_per_book;
+    auto result = engine.add(book, Book::side::sell, price, qty, orderId,
                      [](u32, u32, u32, u32, u32) {});
-    return res.resting.value();
+    return result.resting.value();
   }
-  void cancel(u64 h) { b.cancel(unpack(h)); }
-  u64 amend(u64 h, u32 g, u32 qty) {
-    auto res = b.amend(unpack(h), g % Book::levels_per_book, qty,
-                       [&](u32, u32 owner, u32 q, u32, u32) {
-                         cks += mix(owner) * (u64)q;
+  void cancel(u64 handle) { engine.cancel(unpack(handle)); }
+  u64 amend(u64 handle, u32 level, u32 qty) {
+    auto result = engine.amend(unpack(handle), level % Book::levels_per_book, qty,
+                       [&](u32, u32 owner, u32 filledQty, u32, u32) {
+                         checksum += mix(owner) * (u64)filledQty;
                        });
-    return res.resting.value();
+    return result.resting.value();
   }
-  void match(u32 book, u32 Qty) {
-    b.add(
-        book, Book::side::buy, Book::levels_per_book - 1, Qty, 0,
+  void match(u32 book, u32 matchQty) {
+    engine.add(
+        book, Book::side::buy, Book::levels_per_book - 1, matchQty, 0,
         [&](u32, u32 owner, u32 qty, u32, u32) {
-          cks += mix(owner) * (u64)qty;
+          checksum += mix(owner) * (u64)qty;
         },
         Book::time_in_force::immediate_or_cancel);
   }
-  u64 lots() const { return b.resting_lots(); }
-  u32 high_water() const { return (u32)b.node_high_water(); }
+  u64 lots() const { return engine.resting_lots(); }
+  u32 high_water() const { return (u32)engine.node_high_water(); }
   // high_water_bytes() counts the whole ticket table; subtract it as rt16hdr does.
-  double mb() const {
-    return (double)(b.high_water_bytes() - Book::max_live_orders * 8) / 1e6;
+  double megabytes() const {
+    return (double)(engine.high_water_bytes() - Book::max_live_orders * 8) / 1e6;
   }
-  std::vector<lob::request> reqs;  // reqs[k] is timed message timedFrom + k
-  void prepare(const Workload& w, const u64* h, const u32* hb) {
-    reqs.resize(w.msgs.size() - w.timedFrom);
-    for (size_t k = 0; k < reqs.size(); ++k)
-      reqs[k] = to_request<Book>(w.msgs[w.timedFrom + k], h[w.timedFrom + k],
-                                 hb[w.timedFrom + k]);
+  std::vector<lob::request> requests;  // indexed from workload.timedFrom
+  void prepare(const Workload& workload, const u64* handles, const u32* books) {
+    requests.resize(workload.messages.size() - workload.timedFrom);
+    for (size_t timedIndex = 0; timedIndex < requests.size(); ++timedIndex)
+      requests[timedIndex] = to_request<Book>(workload.messages[workload.timedFrom + timedIndex],
+                                             handles[workload.timedFrom + timedIndex],
+                                             books[workload.timedFrom + timedIndex]);
   }
   template <class Done>
-  void run(size_t k, size_t cnt, Done&& done) {
-    b.process(
-        std::span<const lob::request>(reqs.data() + k, cnt),
+  void run(size_t first, size_t count, Done&& done) {
+    engine.process(
+        std::span<const lob::request>(requests.data() + first, count),
         [&](u32, u32 owner, u32 qty, u32, u32) {
-          cks += mix(owner) * (u64)qty;
+          checksum += mix(owner) * (u64)qty;
         },
         done);
   }
 };
 // The per-workload header line. Unchanged at amend=0 (scripts parse it).
-[[maybe_unused]] static void print_workload(u32 nb, const Workload& w, const char* mix) {
+[[maybe_unused]] static void print_workload(u32 bookCount, const Workload& workload, const char* mix) {
   printf("\nbooks=%u live=%u mix=%s  (timed adds %zu, cancels %zu, matches %zu",
-         nb, w.liveTarget, mix, w.nAdd, w.nCancel, w.nMatch);
-  if (w.nAmendAll) printf(", amends %zu", w.nAmend);
-  printf("; %zu warm-up msgs)\n", w.timedFrom);
+         bookCount, workload.liveTarget, mix, workload.nAdd, workload.nCancel, workload.nMatch);
+  if (workload.nAmendAll) printf(", amends %zu", workload.nAmend);
+  printf("; %zu warm-up msgs)\n", workload.timedFrom);
 }
 
 // stats=1: prints one rt16 variant's counters and census as a compact block.
@@ -1340,309 +1423,329 @@ static void print_counter_lines(const Counters& counters) {
   variant.census.for_each_counter(write_row);
 }
 
+// Return the value after an option prefix, backed by argv.
+static const char* option_value(const char* argument, std::string_view prefix) {
+  return std::string_view(argument).starts_with(prefix) ? argument + prefix.size() : nullptr;
+}
+
+// Parse comma-separated option values, including empty tokens.
+static auto parse_list(const std::string& list, auto parseOne) {
+  using ParsedValue = decltype(parseOne(std::string()));
+  std::vector<ParsedValue> out;
+  size_t tokenStart = 0;
+  while (tokenStart <= list.size()) {
+    size_t comma = list.find(',', tokenStart);
+    out.push_back(parseOne(
+        list.substr(tokenStart, comma == std::string::npos ? std::string::npos : comma - tokenStart)));
+    if (comma == std::string::npos) break;
+    tokenStart = comma + 1;
+  }
+  return out;
+}
+
+// Accept rates in messages per second, with optional K or M suffixes.
+static double parse_rate(const std::string& token) {
+  double multiplier = 1;
+  std::string rateText = token;
+  if (!rateText.empty() && (rateText.back() == 'K' || rateText.back() == 'k')) {
+    multiplier = 1e3;
+    rateText.pop_back();
+  } else if (!rateText.empty() && (rateText.back() == 'M' || rateText.back() == 'm')) {
+    multiplier = 1e6;
+    rateText.pop_back();
+  }
+  return atof(rateText.c_str()) * multiplier;
+}
+
 #ifndef LOB_NO_MAIN  // the check programs and aeron_e2e include this file for
                      // the workload and the variants
 int main(int argc, char** argv) {
   std::vector<u32> books;
   u32 perBook = 10000;
   size_t timed = 2000000;
-  const char* csvName = "results.csv";
+  std::string csvName = "results.csv";
   std::string only;
   double churn = 2.0, amendFrac = 0, wideFrac = 0;
-  Cfg defaults{};
+  WorkloadConfig defaults{};
   bool wideRest = defaults.wideRest;
-  u64 seedOff = 0;  // seed=N: a different workload draw; 0 = the historical one
+  u64 seedOffset = 0;  // seed=N: a different workload draw; 0 = the historical one
   std::vector<double> loadRates;
   std::vector<u32> burstSizes{1};
   bool loadMode = false;
-  // LIST parsing shared by load= and burst=: comma-separated tokens, each
-  // turned into T by parseOne.
-  auto parse_list = [](const std::string& s, auto parseOne) {
-    using T = decltype(parseOne(std::string()));
-    std::vector<T> out;
-    size_t i = 0;
-    while (i <= s.size()) {
-      size_t j = s.find(',', i);
-      out.push_back(parseOne(
-          s.substr(i, j == std::string::npos ? std::string::npos : j - i)));
-      if (j == std::string::npos) break;
-      i = j + 1;
-    }
-    return out;
-  };
-  auto parse_rate = [](const std::string& tok) {
-    double mult = 1;
-    std::string t = tok;
-    if (!t.empty() && (t.back() == 'K' || t.back() == 'k')) {
-      mult = 1e3;
-      t.pop_back();
-    } else if (!t.empty() && (t.back() == 'M' || t.back() == 'm')) {
-      mult = 1e6;
-      t.pop_back();
-    }
-    return atof(t.c_str()) * mult;
-  };
-  for (int i = 1; i < argc; ++i) {
-    std::string a = argv[i];
-    if (a.rfind("per=", 0) == 0)
-      perBook = (u32)atoi(a.c_str() + 4);
-    else if (a.rfind("timed=", 0) == 0)
-      timed = (size_t)atol(a.c_str() + 6);
-    else if (a.rfind("csv=", 0) == 0)
-      csvName = argv[i] + 4;
-    else if (a.rfind("churn=", 0) == 0)
-      churn = atof(a.c_str() + 6);
-    else if (a.rfind("amend=", 0) == 0)
-      amendFrac = atof(a.c_str() + 6);
-    else if (a.rfind("wide=", 0) == 0)
-      wideFrac = atof(a.c_str() + 5);
-    else if (a.rfind("widerest=", 0) == 0)
-      wideRest = atoi(a.c_str() + 9) != 0;
-    else if (a.rfind("seed=", 0) == 0)
-      seedOff = strtoull(a.c_str() + 5, nullptr, 10);
-    else if (a.rfind("stats=", 0) == 0)
-      g_stats = atoi(a.c_str() + 6) != 0;
-    else if (a.rfind("hist=", 0) == 0)
-      g_hist = atoi(a.c_str() + 5) != 0;
-    else if (a.rfind("blk=", 0) == 0)
-      g_blk = (u32)std::max(1, atoi(a.c_str() + 4));
-    else if (a.rfind("only=", 0) == 0)
-      only = a.substr(5);
-    else if (a.rfind("load=", 0) == 0) {
+  for (int argumentIndex = 1; argumentIndex < argc; ++argumentIndex) {
+    const char* argument = argv[argumentIndex];
+    if (auto value = option_value(argument, "per="))
+      perBook = (u32)atoi(value);
+    else if (auto value = option_value(argument, "timed="))
+      timed = (size_t)atol(value);
+    else if (auto value = option_value(argument, "csv="))
+      csvName = value;
+    else if (auto value = option_value(argument, "churn="))
+      churn = atof(value);
+    else if (auto value = option_value(argument, "amend="))
+      amendFrac = atof(value);
+    else if (auto value = option_value(argument, "wide="))
+      wideFrac = atof(value);
+    else if (auto value = option_value(argument, "widerest="))
+      wideRest = atoi(value) != 0;
+    else if (auto value = option_value(argument, "seed="))
+      seedOffset = strtoull(value, nullptr, 10);
+    else if (auto value = option_value(argument, "stats="))
+      g_collectStats = atoi(value) != 0;
+    else if (auto value = option_value(argument, "hist="))
+      g_collectHistograms = atoi(value) != 0;
+    else if (auto value = option_value(argument, "blk="))
+      g_maxBlockRequests = (u32)std::max(1, atoi(value));
+    else if (auto value = option_value(argument, "only="))
+      only = value;
+    else if (auto value = option_value(argument, "load=")) {
       loadMode = true;
-      loadRates = parse_list(a.substr(5), parse_rate);
-    } else if (a.rfind("burst=", 0) == 0)
-      burstSizes = parse_list(a.substr(6), [](const std::string& t) {
-        return (u32)atoi(t.c_str());
+      loadRates = parse_list(value, parse_rate);
+    } else if (auto value = option_value(argument, "burst="))
+      burstSizes = parse_list(value, [](const std::string& token) {
+        return (u32)atoi(token.c_str());
       });
     else
-      books.push_back((u32)atoi(a.c_str()));
+      books.push_back((u32)atoi(argument));
   }
   if (books.empty()) books = {1, 10};
-  u64 t0 = __rdtsc();
-  double a = now_ns();
-  while (now_ns() - a < 2e8) {
-  }
-  double nsPerTick = (now_ns() - a) / (double)(__rdtsc() - t0);
+  double nsPerTick = calibrate_ns_per_tick();
   printf("tsc %.3f GHz, %u orders per book, %zu timed messages",
          1.0 / nsPerTick, perBook, timed);
   if (amendFrac > 0) printf(", amend=%g", amendFrac);
   if (wideFrac > 0) printf(", wide=%g", wideFrac);
   printf("\n");
 
-  std::vector<double> calC, calM;
-  u64 steal0 = steal_ticks();
+  std::vector<double> cpuSamples, memorySamples;
+  u64 startStealTicks = steal_ticks();
   auto calibrate = [&]() {
-    calC.push_back(cal_cpu());
-    calM.push_back(cal_mem());
+    cpuSamples.push_back(cal_cpu());
+    memorySamples.push_back(cal_mem());
   };
-  for (int i = 0; i < 5; ++i) calibrate();
+  for (int pass = 0; pass < 5; ++pass) calibrate();
 
   const char* mixName[4] = {"1-lots", "small", "large", "mixed"};
-  const int R = 5, MAXV = 6;
-  FILE* csv = fopen(csvName, "w");
-  FILE* bcsv = fopen((std::string(csvName) + ".bins.csv").c_str(), "w");
-  fprintf(bcsv, "books,mix,variant,type,size,depth,queue,count,mean,p50,p99\n");
+  const int throughputPasses = 5, maxVariants = 6;
+  FILE* csv = fopen(csvName.c_str(), "w");
+  FILE* binsCsv = fopen((std::string(csvName) + ".bins.csv").c_str(), "w");
+  fprintf(binsCsv, "books,mix,variant,type,size,depth,queue,count,mean,p50,p99\n");
   fprintf(csv,
           "books,live,mix,variant,thr_min,thr_med,thr_max,lat_mean,add_p50,"
           "cancel_p50,match_p50,add_p99,cancel_p99,match_p99,slots,mb,ok,add_"
           "mean,cancel_mean,match_mean,amend_p50,amend_p99,amend_mean,stats\n");
-  FILE* scsv = nullptr;
-  if (g_stats) {
-    scsv = fopen((std::string(csvName) + ".stats.csv").c_str(), "w");
-    if (!scsv) {
+  FILE* statsCsv = nullptr;
+  if (g_collectStats) {
+    statsCsv = fopen((std::string(csvName) + ".stats.csv").c_str(), "w");
+    if (!statsCsv) {
       perror("stats csv");
       return 1;
     }
-    fprintf(scsv, "books,mix,variant,key,value\n");
+    fprintf(statsCsv, "books,mix,variant,key,value\n");
   }
-  FILE* hcsv = nullptr;
-  if (g_hist) {
-    hcsv = fopen((std::string(csvName) + ".hist.csv").c_str(), "w");
-    if (!hcsv) {
+  FILE* histCsv = nullptr;
+  if (g_collectHistograms) {
+    histCsv = fopen((std::string(csvName) + ".hist.csv").c_str(), "w");
+    if (!histCsv) {
       perror("hist csv");
       return 1;
     }
-    fputs(kHistHeader, hcsv);
+    fputs(kHistHeader, histCsv);
   }
-  FILE* lcsv = nullptr;
+  FILE* loadCsv = nullptr;
   if (loadMode) {
-    lcsv = fopen((std::string(csvName) + ".load.csv").c_str(), "w");
+    loadCsv = fopen((std::string(csvName) + ".load.csv").c_str(), "w");
     fprintf(
-        lcsv,
+        loadCsv,
         "books,mix,variant,rate,burst,ok,n,mean,p50,p90,p99,p999,p9999,max,add_"
         "p50,add_p99,add_p999,add_max,cancel_p50,cancel_p99,cancel_p999,cancel_"
         "max,match_p50,match_p99,match_p999,match_max,late_frac,max_backlog,"
         "amend_p50,amend_p99,amend_p999,amend_max,stats\n");
   }
-  for (u32 nb : books)
+  for (u32 bookCount : books)
     // retired: the 1-lots and small mixes (settled). To bring them back, start
-    // mixi at 0.
-    for (int mixi = 2; mixi < 4; ++mixi) {
-      Cfg c{nb, perBook, mixi, 0.5, timed, churn, 99 + nb * 7 + mixi + seedOff * 1000,
-            amendFrac, wideFrac, wideRest};
-      Workload w = generate(c);
-      std::array<Variant, MAXV> v;
-      int NV = 0;
-      auto want = [&](const char* nm, bool dflt) {
-        if (only.empty()) return dflt;
+    // mixIndex at 0.
+    for (int mixIndex = 2; mixIndex < 4; ++mixIndex) {
+      WorkloadConfig config{bookCount, perBook, static_cast<size_mix>(mixIndex), 0.5, timed,
+                            churn, 99 + bookCount * 7 + mixIndex + seedOffset * 1000,
+                            amendFrac, wideFrac, wideRest};
+      Workload workload = generate(config);
+      std::array<Variant, maxVariants> variants;
+      int variantCount = 0;
+      auto want = [&](const char* name, bool enabledByDefault) {
+        if (only.empty()) return enabledByDefault;
         if (only == "all") return true;
-        return ("," + only + ",").find("," + std::string(nm) + ",") !=
+        return ("," + only + ",").find("," + std::string(name) + ",") !=
                std::string::npos;
       };
-      if (want("noop", loadMode)) bind<NoopBook>(v.at(NV++));
-      if (want("noopblk", false)) bind<NoopBlkBook>(v.at(NV++));
+      if (want("noop", loadMode)) bind<NoopBook>(variants.at(variantCount++));
+      if (want("noopblk", false)) bind<NoopBlkBook>(variants.at(variantCount++));
       if (want("rt16hdr", false)) {
-        if (g_stats) bind<RT16HdrStatsT>(v.at(NV++));
-        else bind<RT16HdrT>(v.at(NV++));
+        if (g_collectStats) bind<RT16HdrStatsT>(variants.at(variantCount++));
+        else bind<RT16HdrT>(variants.at(variantCount++));
       }
       if (want("rt16blk", true)) {
-        if (g_stats) bind<RT16BlkStatsT>(v.at(NV++));
-        else bind<RT16BlkT>(v.at(NV++));
+        if (g_collectStats) bind<RT16BlkStatsT>(variants.at(variantCount++));
+        else bind<RT16BlkT>(variants.at(variantCount++));
       }
       if (want("rt32blk", false)) {
-        if (g_stats) bind<RT32BlkStatsT>(v.at(NV++));
-        else bind<RT32BlkT>(v.at(NV++));
+        if (g_collectStats) bind<RT32BlkStatsT>(variants.at(variantCount++));
+        else bind<RT32BlkT>(variants.at(variantCount++));
       }
-      if (want("classicblk", true)) bind<ClassicBlkT>(v.at(NV++));
-      if (NV == 0) {
+      if (want("classicblk", true)) bind<ClassicBlkT>(variants.at(variantCount++));
+      if (variantCount == 0) {
         fprintf(stderr, "no variant matches only=%s\n", only.c_str());
         return 1;
       }
-      for (int k = 0; k < NV; ++k)
-        v[k].rec(w);  // correctness check: runs in every mode
-      const bool am = w.nAmend > 0;
+      for (int variantIndex = 0; variantIndex < variantCount; ++variantIndex)
+        variants[variantIndex].record(workload);  // correctness check: runs in every mode
+      const bool hasAmends = workload.nAmend > 0;
       // stats=1: the counters of each rt16 variant, once the header line is out.
       auto report_stats = [&]() {
-        if (!g_stats) return;
-        for (int index = 0; index < NV; ++index) {
-          if (v[index].hasStats) {
-            print_stats(v[index], nb, mixName[mixi]);
-            write_stats_csv(scsv, v[index], nb, mixName[mixi]);
+        if (!g_collectStats) return;
+        for (int index = 0; index < variantCount; ++index) {
+          if (variants[index].hasStats) {
+            print_stats(variants[index], bookCount, mixName[mixIndex]);
+            write_stats_csv(statsCsv, variants[index], bookCount, mixName[mixIndex]);
           } else {
-            printf("  stats: not supported for %s\n", v[index].name);
+            printf("  stats: not supported for %s\n", variants[index].name);
           }
         }
       };
       if (loadMode) {
-        print_workload(nb, w, mixName[mixi]);
+        print_workload(bookCount, workload, mixName[mixIndex]);
         report_stats();
-        for (int k = 0; k < NV; ++k) {
+        for (int variantIndex = 0; variantIndex < variantCount; ++variantIndex) {
           for (double rate : loadRates) {
             for (u32 burst : burstSizes) {
-              LoadStat ls = v[k].load(w, nsPerTick, rate, burst);
+              LoadStat summary = variants[variantIndex].load(workload, nsPerTick, rate, burst);
               printf(
                   "  %-13s rate %10.0f burst %5u n %8zu %s | mean %6.1f p50 "
                   "%6.1f p90 %7.1f p99 %8.1f p999 %9.1f p9999 %10.1f max "
                   "%10.1f | add p50 %6.1f p99 %8.1f | cxl p50 %6.1f p99 %8.1f "
                   "| match p50 %6.1f p99 %8.1f | late %5.2f%% backlog %llu%s\n",
-                  v[k].name, rate, burst, ls.n, ls.ok ? "OK" : "MISMATCH",
-                  ls.mean, ls.p50, ls.p90, ls.p99, ls.p999, ls.p9999, ls.mx,
-                  ls.addP50, ls.addP99, ls.cxlP50, ls.cxlP99, ls.matchP50,
-                  ls.matchP99, ls.lateFrac * 100.0,
-                  (unsigned long long)ls.maxBacklog,
-                  v[k].hasStats ? "  [stats on: not a clean timing]" : "");
-              if (am)
+                  variants[variantIndex].name, rate, burst, summary.messageCount, summary.ok ? "OK" : "MISMATCH",
+                  summary.all.mean, summary.all.p50, summary.all.p90, summary.all.p99,
+                  summary.all.p999, summary.all.p9999, summary.all.max,
+                  summary.add.p50, summary.add.p99, summary.cancel.p50, summary.cancel.p99,
+                  summary.match.p50, summary.match.p99, summary.lateFrac * 100.0,
+                  (unsigned long long)summary.maxBacklog,
+                  variants[variantIndex].hasStats ? "  [stats on: not a clean timing]" : "");
+              if (hasAmends)
                 printf("  %-13s   amend p50 %6.1f p99 %8.1f p999 %9.1f max %10.1f\n",
-                       "", ls.amdP50, ls.amdP99, ls.amdP999, ls.amdMax);
-              fprintf(lcsv,
+                       "", summary.amend.p50, summary.amend.p99, summary.amend.p999,
+                       summary.amend.max);
+              fprintf(loadCsv,
                       "%u,%s,%s,%.0f,%u,%d,%zu,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%."
                       "2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%."
                       "2f,%.2f,%.4f,%llu,%.2f,%.2f,%.2f,%.2f,%d\n",
-                      nb, mixName[mixi], v[k].name, rate, burst, (int)ls.ok,
-                      ls.n, ls.mean, ls.p50, ls.p90, ls.p99, ls.p999, ls.p9999,
-                      ls.mx, ls.addP50, ls.addP99, ls.addP999, ls.addMax,
-                      ls.cxlP50, ls.cxlP99, ls.cxlP999, ls.cxlMax, ls.matchP50,
-                      ls.matchP99, ls.matchP999, ls.matchMax, ls.lateFrac,
-                      (unsigned long long)ls.maxBacklog, ls.amdP50, ls.amdP99,
-                      ls.amdP999, ls.amdMax, (int)v[k].hasStats);
-              if (hcsv) {
+                      bookCount, mixName[mixIndex], variants[variantIndex].name, rate, burst, (int)summary.ok,
+                      summary.messageCount, summary.all.mean, summary.all.p50, summary.all.p90,
+                      summary.all.p99, summary.all.p999, summary.all.p9999, summary.all.max,
+                      summary.add.p50, summary.add.p99, summary.add.p999, summary.add.max,
+                      summary.cancel.p50, summary.cancel.p99, summary.cancel.p999, summary.cancel.max,
+                      summary.match.p50, summary.match.p99, summary.match.p999, summary.match.max,
+                      summary.lateFrac, (unsigned long long)summary.maxBacklog,
+                      summary.amend.p50, summary.amend.p99, summary.amend.p999, summary.amend.max,
+                      (int)variants[variantIndex].hasStats);
+              if (histCsv) {
                 char rateText[32], burstText[32];
                 snprintf(rateText, sizeof rateText, "%.0f", rate);
                 snprintf(burstText, sizeof burstText, "%u", burst);
-                write_hist_rows(hcsv, nb, mixName[mixi], v[k].name, rateText,
-                                burstText, ls.hist);
+                write_hist_rows(histCsv, bookCount, mixName[mixIndex], variants[variantIndex].name, rateText,
+                                burstText, summary.hist);
               }
             }
           }
         }
         fflush(stdout);
-        fflush(lcsv);
+        fflush(loadCsv);
       } else {
-        std::vector<double> t[MAXV];
-        OpLat ol[MAXV];
-        for (int rep = 0; rep < R; ++rep)
-          for (int k = 0; k < NV; ++k) t[k].push_back(v[k].thr(w));
-        for (int k = 0; k < NV; ++k) ol[k] = v[k].lat(w, nsPerTick);
+        std::vector<double> throughputSamples[maxVariants];
+        OperationLatency latencies[maxVariants];
+        for (int pass = 0; pass < throughputPasses; ++pass)
+          for (int variantIndex = 0; variantIndex < variantCount; ++variantIndex)
+            throughputSamples[variantIndex].push_back(variants[variantIndex].throughput(workload));
+        for (int variantIndex = 0; variantIndex < variantCount; ++variantIndex)
+          latencies[variantIndex] = variants[variantIndex].latency(workload, nsPerTick);
         calibrate();
-        print_workload(nb, w, mixName[mixi]);
+        print_workload(bookCount, workload, mixName[mixIndex]);
         report_stats();
-        for (int k = 0; k < NV; ++k) {
-          std::sort(t[k].begin(), t[k].end());
+        for (int variantIndex = 0; variantIndex < variantCount; ++variantIndex) {
+          std::sort(throughputSamples[variantIndex].begin(), throughputSamples[variantIndex].end());
           printf(
               "  %-13s thr ns/msg min %6.1f med %6.1f max %6.1f | lat mean "
               "%6.1f  p50 add %5.0f cxl %5.0f match %5.0f | p99 add %5.0f cxl "
               "%5.0f match %5.0f | mean add %5.1f cxl %5.1f match %5.1f | %8u "
               "slots %7.1f MB %s%s\n",
-              v[k].name, t[k][0], t[k][R / 2], t[k][R - 1], ol[k].mean,
-              ol[k].p50[0], ol[k].p50[1], ol[k].p50[2], ol[k].p99[0],
-              ol[k].p99[1], ol[k].p99[2], ol[k].mu[0], ol[k].mu[1], ol[k].mu[2],
-              v[k].hw, v[k].mb, v[k].ok ? "OK" : "MISMATCH",
-              v[k].hasStats ? "  [stats on: not a clean timing]" : "");
-          if (am)
+              variants[variantIndex].name, throughputSamples[variantIndex][0],
+              throughputSamples[variantIndex][throughputPasses / 2],
+              throughputSamples[variantIndex][throughputPasses - 1], latencies[variantIndex].mean,
+              latencies[variantIndex].p50[0], latencies[variantIndex].p50[1],
+              latencies[variantIndex].p50[2], latencies[variantIndex].p99[0],
+              latencies[variantIndex].p99[1], latencies[variantIndex].p99[2],
+              latencies[variantIndex].meanByType[0], latencies[variantIndex].meanByType[1],
+              latencies[variantIndex].meanByType[2], variants[variantIndex].highWater,
+              variants[variantIndex].megabytes, variants[variantIndex].ok ? "OK" : "MISMATCH",
+              variants[variantIndex].hasStats ? "  [stats on: not a clean timing]" : "");
+          if (hasAmends)
             printf("  %-13s amend p50 %5.0f p99 %5.0f mean %5.1f\n", "",
-                   ol[k].p50[3], ol[k].p99[3], ol[k].mu[3]);
+                   latencies[variantIndex].p50[3], latencies[variantIndex].p99[3],
+                   latencies[variantIndex].meanByType[3]);
           fprintf(csv,
                   "%u,%u,%s,%s,%.2f,%.2f,%.2f,%.2f,%.1f,%.1f,%.1f,%.1f,%.1f,%."
                   "1f,%u,%.1f,%d,%.2f,%.2f,%.2f,%.1f,%.1f,%.2f,%d\n",
-                  nb, w.liveTarget, mixName[mixi], v[k].name, t[k][0],
-                  t[k][R / 2], t[k][R - 1], ol[k].mean, ol[k].p50[0],
-                  ol[k].p50[1], ol[k].p50[2], ol[k].p99[0], ol[k].p99[1],
-                  ol[k].p99[2], v[k].hw, v[k].mb, (int)v[k].ok, ol[k].mu[0],
-                  ol[k].mu[1], ol[k].mu[2], ol[k].p50[3], ol[k].p99[3],
-                  ol[k].mu[3], (int)v[k].hasStats);
+                  bookCount, workload.liveTarget, mixName[mixIndex], variants[variantIndex].name,
+                  throughputSamples[variantIndex][0],
+                  throughputSamples[variantIndex][throughputPasses / 2],
+                  throughputSamples[variantIndex][throughputPasses - 1], latencies[variantIndex].mean,
+                  latencies[variantIndex].p50[0], latencies[variantIndex].p50[1],
+                  latencies[variantIndex].p50[2], latencies[variantIndex].p99[0],
+                  latencies[variantIndex].p99[1], latencies[variantIndex].p99[2],
+                  variants[variantIndex].highWater, variants[variantIndex].megabytes,
+                  (int)variants[variantIndex].ok, latencies[variantIndex].meanByType[0],
+                  latencies[variantIndex].meanByType[1], latencies[variantIndex].meanByType[2],
+                  latencies[variantIndex].p50[3], latencies[variantIndex].p99[3],
+                  latencies[variantIndex].meanByType[3], (int)variants[variantIndex].hasStats);
         }
-        if (hcsv)
-          for (int variant_index = 0; variant_index < NV; ++variant_index)
-            write_hist_rows(hcsv, nb, mixName[mixi], v[variant_index].name, "", "",
-                            ol[variant_index].hist);
-        for (int variant_index = 0; variant_index < NV; ++variant_index)
-          for (const BinStat& bin : ol[variant_index].bins)
-            fprintf(bcsv, "%u,%s,%s,%s,%s,%s,%s,%u,%.2f,%.1f,%.1f\n", nb,
-                    mixName[mixi], v[variant_index].name,
-                    bin.type == ADD      ? "add"
-                    : bin.type == CANCEL ? "cancel"
-                    : bin.type == AMEND  ? "amend"
-                                         : "match",
-                    kSizeBin[bin.bin & 7], kDepthBin[(bin.bin >> 3) & 3],
-                    kQueueBin[bin.type][(bin.bin >> 5) & 3], bin.n, bin.mean,
+        if (histCsv)
+          for (int variant_index = 0; variant_index < variantCount; ++variant_index)
+            write_hist_rows(histCsv, bookCount, mixName[mixIndex], variants[variant_index].name, "", "",
+                            latencies[variant_index].hist);
+        for (int variant_index = 0; variant_index < variantCount; ++variant_index)
+          for (const BinStat& bin : latencies[variant_index].bins)
+            fprintf(binsCsv, "%u,%s,%s,%s,%s,%s,%s,%u,%.2f,%.1f,%.1f\n", bookCount,
+                    mixName[mixIndex], variants[variant_index].name,
+                    kind_name(kind_of(bin.type)),
+                    kSizeBin[bin_size(bin.bin)], kDepthBin[bin_depth(bin.bin)],
+                    kQueueBin[bin.type][bin_queue(bin.bin)], bin.sampleCount, bin.mean,
                     bin.p50, bin.p99);
         fflush(stdout);
         fflush(csv);
-        fflush(bcsv);
+        fflush(binsCsv);
       }
     }
   fclose(csv);
-  fclose(bcsv);
-  if (lcsv) fclose(lcsv);
-  if (hcsv) fclose(hcsv);
-  if (scsv) fclose(scsv);
-  for (int i = 0; i < 5; ++i) calibrate();
-  auto spread = [](std::vector<double> x, const char* nm) {
-    std::sort(x.begin(), x.end());
+  fclose(binsCsv);
+  if (loadCsv) fclose(loadCsv);
+  if (histCsv) fclose(histCsv);
+  if (statsCsv) fclose(statsCsv);
+  for (int pass = 0; pass < 5; ++pass) calibrate();
+  auto spread = [](std::vector<double> samples, const char* name) {
+    std::sort(samples.begin(), samples.end());
     printf(
         "noise %-4s n=%zu  min %.3f  med %.3f  max %.3f ns/op  (max/min "
         "%.2fx)\n",
-        nm, x.size(), x[0], x[x.size() / 2], x.back(), x.back() / x[0]);
+        name, samples.size(), samples[0], samples[samples.size() / 2], samples.back(),
+        samples.back() / samples[0]);
   };
   printf("\n");
-  spread(calC, "cpu");
-  spread(calM, "mem");
+  spread(cpuSamples, "cpu");
+  spread(memorySamples, "mem");
   printf("steal ticks during run: %llu\n",
-         (unsigned long long)(steal_ticks() - steal0));
-  std::ifstream mi("/proc/meminfo");
+         (unsigned long long)(steal_ticks() - startStealTicks));
+  std::ifstream memoryInfo("/proc/meminfo");
   std::string line;
-  while (std::getline(mi, line))
+  while (std::getline(memoryInfo, line))
     if (line.rfind("AnonHugePages", 0) == 0)
       printf("%s (at exit)\n", line.c_str());
   return 0;

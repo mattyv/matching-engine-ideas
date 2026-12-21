@@ -644,6 +644,24 @@ class RunSet:
         chosen = [panel for panel in HEADLINE_PANELS.get(set_name, []) if panel in have]
         return chosen or have[:2]
 
+    def passes(self, set_name, mix, rate, burst, variant):
+        """Return the sorted seeds with a CSV row for this run."""
+        return sorted(self.rows.get((set_name, mix, rate, burst, variant), {}))
+
+    def bins_of(self, mix, variant):
+        """Return the set A bins rows by seed."""
+        return self.bins.get((mix, variant), {})
+
+    def hist_values(self, set_name, mix, rate, burst, variant, fraction):
+        """Return one histogram quantile per seed."""
+        return {seed: histogram.quantile(fraction)
+                for seed, histogram in self.hist(set_name, mix, rate, burst, variant).items()}
+
+    def csv_values(self, set_name, mix, rate, burst, variant, column):
+        """Return one numeric CSV column by seed."""
+        return {seed: to_float(row.get(column))
+                for seed, row in self.rows.get((set_name, mix, rate, burst, variant), {}).items()}
+
 
 # ----------------------------------------------------------------- spectrum maths
 def quantile_grid(sample_count, points=70):
@@ -798,11 +816,10 @@ def chart_spectrum(runset, figures):
 
 def load_point(runset, set_name, mix, rate, burst, variant, column):
     """(min, median, max) over passes of one csv column."""
-    rows = runset.rows.get((set_name, mix, rate, burst, variant), {})
-    return spread([to_float(row.get(column)) for row in rows.values()])
+    return spread(runset.csv_values(set_name, mix, rate, burst, variant, column).values())
 
 
-def late_start_fraction(row, burst):
+def late_start_fraction(late, burst):
     """Fraction of arrival groups whose first message started late, from the harness's late_frac.
 
     The harness counts every message of a block except the first as late (it has
@@ -810,20 +827,19 @@ def late_start_fraction(row, burst):
     sits at (N-1)/N even when the engine keeps up. Taking that baseline off and
     scaling by N leaves the fraction of bursts that began before the previous
     one had been finished. For burst 1 this is the raw late_frac."""
-    late = to_float(row.get("late_frac"))
     size = max(burst, 1)
     return max(0.0, late * size - (size - 1.0))
 
 
 def is_saturated(runset, set_name, mix, rate, burst, variant):
     """True if this (panel, variant) is past saturation: its latency is queueing, not service time."""
-    rows = runset.rows.get((set_name, mix, rate, burst, variant), {})
     if set_name == "B":  # median over passes
-        late = spread([late_start_fraction(row, burst) for row in rows.values()])
-        backlog = spread([to_float(row.get("max_backlog")) for row in rows.values()])
+        late = spread(late_start_fraction(value, burst)
+                      for value in runset.csv_values(set_name, mix, rate, burst, variant, "late_frac").values())
+        backlog = load_point(runset, set_name, mix, rate, burst, variant, "max_backlog")
         return bool((late and late[1] > LATE_FRACTION_LIMIT) or (backlog and backlog[1] > BACKLOG_LIMIT))
     if set_name == "C":  # any pass
-        return any(to_float(row.get("backpressure"), 0.0) > 0 for row in rows.values())
+        return any(value > 0 for value in runset.csv_values(set_name, mix, rate, burst, variant, "backpressure").values())
     return False
 
 
@@ -852,7 +868,7 @@ def chart_load(runset, figures):
                         points = [(rate, point) for rate, point in points if point]
                         if not points:
                             continue
-                        pass_count = max(pass_count, len(runset.rows.get((set_name, mix, rates[0], burst, variant), {})))
+                        pass_count = max(pass_count, len(runset.passes(set_name, mix, rates[0], burst, variant)))
                         clear = [(rate, point) for rate, point in points
                                  if not is_saturated(runset, set_name, mix, rate, burst, variant)]
                         past = [(rate, point) for rate, point in points
@@ -878,8 +894,8 @@ def chart_load(runset, figures):
                                 marker=dict(size=6, color=SATURATED_COLOUR), showlegend=False, legendgroup=variant,
                                 hovertemplate=f"{label} {percentile} (saturated) %{{y:,.0f}} ns at %{{x:,.0f}}/s<extra></extra>"), **side)
                     if has_late:
-                        late_points = [(rate, spread([late_start_fraction(row, burst) for row in
-                                                                      runset.rows.get((set_name, mix, rate, burst, variant), {}).values()]))
+                        late_points = [(rate, spread(late_start_fraction(value, burst) for value in
+                                                     runset.csv_values(set_name, mix, rate, burst, variant, "late_frac").values()))
                                        for rate in rates]
                         late_points = [(rate, point) for rate, point in late_points if point]
                         if late_points:
@@ -959,11 +975,10 @@ def chart_cost(runset, figures):
                                                "serialised mean latency by type (ns)"])
         seed_total = 0
         for variant in variants:
-            rows = runset.rows.get(("A", mix, 0, 0, variant), {})
-            seed_total = max(seed_total, len(rows))
+            seed_total = max(seed_total, len(runset.passes("A", mix, 0, 0, variant)))
             colour = VARIANT_COLOUR[variant]
             label = VARIANT_LABEL[variant]
-            per_message = spread([to_float(row.get("thr_med")) for row in rows.values()])
+            per_message = load_point(runset, "A", mix, 0, 0, variant, "thr_med")
             if per_message:
                 # The engines' throughput pass runs in blocks; the plain noop runs per message.
                 bar_label = "noop floor<br>(per-message harness,<br>not comparable)" if variant == "noop" else label
@@ -975,7 +990,7 @@ def chart_cost(runset, figures):
                     row=1, col=1)
             xs, ys, up, down = [], [], [], []
             for kind in TYPE_LIST:
-                values = spread([to_float(row.get(f"{kind}_mean")) for row in rows.values()])
+                values = load_point(runset, "A", mix, 0, 0, variant, f"{kind}_mean")
                 if values and values[1] > 0:
                     xs.append(kind)
                     ys.append(values[1])
@@ -1014,8 +1029,8 @@ def chart_heatmap(runset, figures):
     size_order = ["1", "2-4", "5-19", "20-99", "100+"]
     depth_order = ["top", "1-7", "8-31", "32+"]
     for mix in runset.mixes("A"):
-        rt16 = runset.bins.get((mix, "rt16blk"), {})
-        classic = runset.bins.get((mix, "classicblk"), {})
+        rt16 = runset.bins_of(mix, "rt16blk")
+        classic = runset.bins_of(mix, "classicblk")
         shared_seeds = sorted(set(rt16) & set(classic))
         if not shared_seeds:
             continue
@@ -1123,53 +1138,32 @@ def verdict_rows(runset):
                 # difference under 10 ns as a tie; means do not.
                 metrics = []
                 if set_name == "A":
-                    metrics.append(("ns/msg", lambda variant: {
-                        seed: to_float(row.get("thr_med"))
-                        for seed, row in runset.rows.get((set_name, mix, rate, burst, variant), {}).items()}, False))
+                    metrics.append(("ns/msg", lambda variant:
+                                    runset.csv_values(set_name, mix, rate, burst, variant, "thr_med"), False))
                     # Per-type means: a mean is not quantised to the 10 ns tick the way a median is.
                     for kind in TYPE_LIST:
-                        metrics.append((f"{kind} mean", lambda variant, kind=kind: {
-                            seed: to_float(row.get(f"{kind}_mean"))
-                            for seed, row in runset.rows.get((set_name, mix, rate, burst, variant), {}).items()}, False))
+                        metrics.append((f"{kind} mean", lambda variant, kind=kind:
+                                        runset.csv_values(set_name, mix, rate, burst, variant, f"{kind}_mean"), False))
                 for label, fraction, column in (("p50", 0.50, "p50"), ("p99", 0.99, "p99"), ("p99.9", 0.999, "p999")):
                     if set_name == "A":
-                        metrics.append((label, lambda variant, fraction=fraction: {
-                            seed: histogram.quantile(fraction)
-                            for seed, histogram in runset.hist(set_name, mix, rate, burst, variant).items()}, True))
+                        metrics.append((label, lambda variant, fraction=fraction:
+                                        runset.hist_values(set_name, mix, rate, burst, variant, fraction), True))
                     else:
-                        metrics.append((label, lambda variant, column=column: {
-                            seed: to_float(row.get(column))
-                            for seed, row in runset.rows.get((set_name, mix, rate, burst, variant), {}).items()}, True))
+                        metrics.append((label, lambda variant, column=column:
+                                        runset.csv_values(set_name, mix, rate, burst, variant, column), True))
                 for label, getter, is_percentile in metrics:
                     rt16_values, classic_values = getter("rt16blk"), getter("classicblk")
-                    seeds = sorted(set(rt16_values) & set(classic_values))
-                    seeds = [seed for seed in seeds
-                             if not math.isnan(rt16_values[seed]) and not math.isnan(classic_values[seed])
-                             and (not label.endswith("mean") or (rt16_values[seed] > 0 and classic_values[seed] > 0))]
-                    if not seeds:
+                    if label.endswith("mean"):
+                        rt16_values = {seed: value for seed, value in rt16_values.items() if value > 0}
+                        classic_values = {seed: value for seed, value in classic_values.items() if value > 0}
+                    outcome = decide(rt16_values, classic_values, is_percentile, MIN_PASSES[set_name])
+                    if outcome is None:
                         continue
-                    differences = [rt16_values[seed] - classic_values[seed] for seed in seeds]
-                    signs = [0 if (is_percentile and abs(difference) < TICK_NS) or difference == 0
-                             else (-1 if difference < 0 else 1) for difference in differences]
-                    rt16_median = statistics.median(rt16_values[seed] for seed in seeds)
-                    classic_median = statistics.median(classic_values[seed] for seed in seeds)
                     if saturated:
-                        verdict, direction = "saturated", ""
-                    elif len(seeds) < MIN_PASSES[set_name]:
-                        verdict, direction = "too few passes", ""
-                    elif all(sign == 0 for sign in signs):
-                        verdict, direction = "tie", ""
-                    elif all(sign < 0 for sign in signs):
-                        verdict, direction = "holds", "rt16 lower"
-                    elif all(sign > 0 for sign in signs):
-                        verdict, direction = "holds", "rt16 higher"
-                    else:
-                        verdict, direction = "overlap", ""
+                        outcome["verdict"], outcome["direction"] = "saturated", ""
                     result.append({
                         "set": set_name, "mix": mix, "rate": rate, "burst": burst, "metric": label,
-                        "classic": classic_median, "rt16": rt16_median, "passes": len(seeds),
-                        "delta_pct": (rt16_median / classic_median - 1.0) * 100.0 if classic_median else float("nan"),
-                        "verdict": verdict, "direction": direction,
+                        **outcome,
                     })
     return result
 
@@ -1312,10 +1306,9 @@ def highlight_cost(runset, verdicts):
     for variant in ("classicblk", "rt16blk"):
         xs, ys, up, down = [], [], [], []
         for mix in mixes:
-            rows = runset.rows.get(("A", mix, 0, 0, variant), {})
-            values = spread([to_float(row.get("thr_med")) for row in rows.values()])
+            values = load_point(runset, "A", mix, 0, 0, variant, "thr_med")
             if values:
-                seed_total = max(seed_total, len(rows))
+                seed_total = max(seed_total, len(runset.passes("A", mix, 0, 0, variant)))
                 xs.append(MIX_LABEL.get(mix, mix))
                 ys.append(values[1])
                 up.append(values[2] - values[1])
@@ -1343,7 +1336,7 @@ def match_cost_by_sweep(runset, mix):
     """{variant: {sweep_bin: (median over seeds of the count-weighted mean ns, matches)}} from the set A bins."""
     result = {}
     for variant in ENGINE_VARIANTS:
-        per_seed = runset.bins.get((mix, variant), {})
+        per_seed = runset.bins_of(mix, variant)
         by_bin = defaultdict(list)
         counts = defaultdict(float)
         for rows in per_seed.values():
@@ -1404,7 +1397,7 @@ def highlight_sweep(runset, verdicts):
                      "ratio that falls as the sweep grows is where rt16's design pays; how often long sweeps "
                      "happen depends on the size mix, which is assumed here (see Terms).")
     caption = caption_for("Set A serialised pass, mean latency of match messages, median over seeds; "
-                          "count-weighted over order size and book depth.", max(len(runset.bins.get((mix, "rt16blk"), {}))
+                          "count-weighted over order size and book depth.", max(len(runset.bins_of(mix, "rt16blk"))
                                                                               for mix, _, _ in panels))
     return dict(name="highlight_sweep", title="Match cost by sweep length", figure=figure, sentences=sentences,
                 caption=caption, page="inprocess")

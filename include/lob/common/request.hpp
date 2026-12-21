@@ -37,14 +37,20 @@ class huge_page_memory_resource final : public std::pmr::memory_resource {
   [[noreturn, gnu::cold, gnu::noinline]] static void refuse_allocation() {
     throw std::bad_alloc();
   }
+
+  // Rounds a byte count up to a whole number of huge pages.
+  static constexpr std::size_t rounded_to_huge_pages(
+      std::size_t bytes) noexcept {
+    return (bytes + huge_page_size - 1) & ~(huge_page_size - 1);
+  }
+
   void* do_allocate(std::size_t bytes,
                     [[maybe_unused]] std::size_t align) override {
 #ifdef __linux__
     if (align > page_size) [[unlikely]] {
       refuse_allocation();
     }
-    std::size_t mapped_bytes =
-        (bytes + huge_page_size - 1) & ~(huge_page_size - 1);
+    std::size_t mapped_bytes = rounded_to_huge_pages(bytes);
     void* memory = mmap(nullptr, mapped_bytes, PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (memory == MAP_FAILED) [[unlikely]] {
@@ -59,7 +65,7 @@ class huge_page_memory_resource final : public std::pmr::memory_resource {
   void do_deallocate(void* memory, std::size_t bytes,
                      [[maybe_unused]] std::size_t align) override {
 #ifdef __linux__
-    munmap(memory, (bytes + huge_page_size - 1) & ~(huge_page_size - 1));
+    munmap(memory, rounded_to_huge_pages(bytes));
 #else
     std::pmr::new_delete_resource()->deallocate(memory, bytes, align);
 #endif
@@ -115,9 +121,10 @@ struct request {
 // on them, and "two to a cache line" below is checked, not assumed.
 inline constexpr std::size_t request_bytes = 32;
 inline constexpr std::size_t request_alignment = 8;
+inline constexpr std::size_t cache_line_size_bytes = 64;
 static_assert(sizeof(request) == request_bytes &&
               alignof(request) == request_alignment);
-static_assert(2 * request_bytes == 64,
+static_assert(2 * request_bytes == cache_line_size_bytes,
               "two requests are meant to fill one 64-byte cache line");
 static_assert(std::is_trivially_copyable_v<request> &&
               std::is_standard_layout_v<request>);

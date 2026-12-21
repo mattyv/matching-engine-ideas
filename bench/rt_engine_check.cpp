@@ -6,7 +6,7 @@
 // Build and run: make check or make quick (GCC 16.2, named in toolchain.mk), make
 // check-clang (Clang 22); the binary is build/rt_engine_check.
 //
-// Reuses lob_bench.cpp's generate()/Workload/Msg/mix() (via LOB_NO_MAIN, as
+// Reuses lob_bench.cpp's generate()/Workload/Message/mix() (via LOB_NO_MAIN, as
 // lob_gbench.cpp does) so the same reference checksum and lots total that the
 // benchmark's own correctness check uses are the ones compared against here.
 // The header has no checksum logic of its own -- this program supplies the fill
@@ -35,8 +35,8 @@
 // benchmark's table=all mode (the default -- table=live is a harness-only
 // indirection through g_slotOf/tix() that the header does not implement).
 // The handle each add() returns (generation << 32 | ticket) is what gets
-// passed to cancel(); the external order id (Msg::ext) is only ever carried
-// through as the owner reported on a fill, never used to index anything.
+// passed to cancel(). The engine carries the external order ID (Message::orderId)
+// as the owner reported on a fill.
 #define LOB_NO_MAIN
 #include <cstdio>
 #include <algorithm>
@@ -86,7 +86,7 @@ struct TinyLookahead : lob::rt16_default_policy {
 };
 // Exercises the per-book occupancy bitmap at a levels_per_book that is neither
 // 64 nor a multiple of it (200, needing four 64-bit words where the default 128
-// needs exactly two). The workload's prices are all below P (128), so they fit
+// needs exactly two). The workload's prices are all below kLevelsPerBook (128), so they fit
 // within this wider level space unchanged.
 struct WideBook : lob::rt16_default_policy {
   static constexpr std::uint32_t levels_per_book = 200;
@@ -249,15 +249,15 @@ bool replay(const Workload& workload, std::vector<std::uint64_t>* recorded,
   using Side = typename Book::side;
   using Tif = typename Book::time_in_force;
   using Result = typename Book::result;
-  static_assert(Book::levels_per_book >= P,
+  static_assert(Book::levels_per_book >= kLevelsPerBook,
                 "rt_engine_check: a BookConfig's levels_per_book must be at "
                 "least as wide as the "
-                "workload's own P, or generated prices will not fit");
+                "workload's own kLevelsPerBook, or generated prices will not fit");
   // node_capacity and max_live_orders are fixed on BookConfig now, not
   // constructor arguments -- check this workload against them rather than
   // sizing an argument.
   const std::size_t neededNodes =
-      static_cast<std::size_t>(2 * workload.liveTarget + 65536);
+      recording_node_capacity(workload.liveTarget);
   if (neededNodes > Book::node_capacity ||
       static_cast<std::size_t>(workload.liveTarget) > Book::max_live_orders) {
     std::fprintf(stderr,
@@ -268,12 +268,12 @@ bool replay(const Workload& workload, std::vector<std::uint64_t>* recorded,
                  Book::node_capacity, Book::max_live_orders);
     std::exit(1);
   }
-  Book book(workload.nBooks);
-  std::vector<Handle> handles(workload.nAdds);
+  Book book(workload.bookCount);
+  std::vector<Handle> handles(workload.totalAdds);
   // The generator never gave a CANCEL message its order's book (the old
   // single-sided engine's cancel() didn't take one), so this program must
   // remember it itself, keyed by the same external id as `handles`.
-  std::vector<u32> extBook(workload.nAdds);
+  std::vector<u32> extBook(workload.totalAdds);
   u64 cks = 0;
   Observed seen;
   auto fillcb = [&](std::uint32_t /*ticket*/, std::uint32_t owner,
@@ -283,11 +283,11 @@ bool replay(const Workload& workload, std::vector<std::uint64_t>* recorded,
   };
   auto restfill = [](std::uint32_t, std::uint32_t, std::uint32_t,
                      std::uint32_t, std::uint32_t) {};
-  const size_t message_count = workload.msgs.size();
+  const size_t message_count = workload.messages.size();
   if (use_process) {
     std::vector<lob::request> reqs(message_count);
     for (size_t index = 0; index < message_count; ++index) {
-      const Msg& message = workload.msgs[index];
+      const Message& message = workload.messages[index];
       lob::request built{};
       built.instrument = message.book;
       built.price = message.price;
@@ -295,7 +295,7 @@ bool replay(const Workload& workload, std::vector<std::uint64_t>* recorded,
       built.side = static_cast<std::uint8_t>(Side::sell);
       if (message.type == ADD) {
         built.type = static_cast<std::uint8_t>(lob::request_type::add);
-        built.owner = message.ext;
+        built.owner = message.orderId;
       } else if (message.type == CANCEL) {
         built.type = static_cast<std::uint8_t>(lob::request_type::cancel);
         built.handle = (*recorded)[index];
@@ -312,18 +312,18 @@ bool replay(const Workload& workload, std::vector<std::uint64_t>* recorded,
     }
     // A cancel names its order's book, which only the order's add knows.
     for (size_t index = 0; index < message_count; ++index) {
-      const Msg& message = workload.msgs[index];
+      const Message& message = workload.messages[index];
       if (message.type == ADD) {
-        extBook[message.ext] = message.book;
+        extBook[message.orderId] = message.book;
       } else if (message.type == CANCEL) {
-        reqs[index].instrument = extBook[message.ext];
+        reqs[index].instrument = extBook[message.orderId];
       }
     }
     // Block index at which each request's result is reported.
     size_t blockStart = 0;
     const auto done = [&](size_t index, const Result& result) {
       const size_t message = blockStart + index;
-      switch (workload.msgs[message].type) {
+      switch (workload.messages[message].type) {
         case ADD:
           observe_add<Result, Handle>(seen, result, false);
           break;
@@ -355,24 +355,24 @@ bool replay(const Workload& workload, std::vector<std::uint64_t>* recorded,
       recorded->assign(message_count, 0);
     }
     for (size_t index = 0; index < message_count; ++index) {
-      const Msg& message = workload.msgs[index];
+      const Message& message = workload.messages[index];
       if (message.type == ADD) {
-        extBook[message.ext] = message.book;
-        const Result result = book.add(message.book, Side::sell, message.price, message.qty, message.ext,
+        extBook[message.orderId] = message.book;
+        const Result result = book.add(message.book, Side::sell, message.price, message.qty, message.orderId,
                                     restfill, Tif::rest);
         observe_add<Result, Handle>(seen, result, false);
-        handles[message.ext] = result.resting;
+        handles[message.orderId] = result.resting;
       } else if (message.type == CANCEL) {
         if (recorded != nullptr) {
-          (*recorded)[index] = handles[message.ext].value();
+          (*recorded)[index] = handles[message.orderId].value();
         }
         ++seen.cancel_calls;
-        seen.cancel_stale += static_cast<std::uint64_t>(!book.cancel(handles[message.ext]));
+        seen.cancel_stale += static_cast<std::uint64_t>(!book.cancel(handles[message.orderId]));
       } else if (message.type == AMEND) {
         if (recorded != nullptr) {
-          (*recorded)[index] = handles[message.ext].value();
+          (*recorded)[index] = handles[message.orderId].value();
         }
-        const Result result = book.amend(handles[message.ext], message.price, message.qty, fillcb);
+        const Result result = book.amend(handles[message.orderId], message.price, message.qty, fillcb);
         observe_amend<Result, Handle>(seen, result);
       } else {
         observe_add<Result, Handle>(
@@ -383,9 +383,9 @@ bool replay(const Workload& workload, std::vector<std::uint64_t>* recorded,
       }
     }
   }
-  bool ok = cks == workload.refCks && book.resting_lots() == workload.refLots;
+  bool ok = cks == workload.referenceChecksum && book.resting_lots() == workload.refLots;
   if constexpr (BookConfig::collect_stats) {
-    ok &= counters_consistent(book, seen, use_process, workload.nBooks, label);
+    ok &= counters_consistent(book, seen, use_process, workload.bookCount, label);
     if constexpr (BookConfig::total_bits == 32 || !BookConfig::allow_wide_orders) {
       // No wide nodes at 32 bits, or with allow_wide_orders off: nothing is
       // placed as wide, and (these workloads' orders being small) no add is
@@ -440,7 +440,7 @@ bool replay(const Workload& workload, std::vector<std::uint64_t>* recorded,
   if (!ok) {
     std::fprintf(
         stderr, "  %-28s cks=%llu refCks=%llu lots=%llu refLots=%llu\n", label,
-        (unsigned long long)cks, (unsigned long long)workload.refCks,
+        (unsigned long long)cks, (unsigned long long)workload.referenceChecksum,
         (unsigned long long)book.resting_lots(), (unsigned long long)workload.refLots);
   }
   return ok;
@@ -1443,7 +1443,7 @@ int main(int argc, char** argv) {
   for (u32 book_count : {1u, 100u}) {
     for (int mixIdx = 0; mixIdx < 4; ++mixIdx) {
       Workload workload =
-          generate(Cfg{book_count, 10000, mixIdx, 0.5, 2000000, 2.0,
+          generate(WorkloadConfig{book_count, 10000, static_cast<size_mix>(mixIdx), 0.5, 2000000, 2.0,
                        99 + (u64)book_count * 7 + (u64)mixIdx});
       std::printf("-- books=%u mix=%d (%s) --\n", book_count, mixIdx,
                   mixName[mixIdx]);
@@ -1475,7 +1475,7 @@ int main(int argc, char** argv) {
   // Workloads with amends and with orders too big for a shared node. The
   // counters are held against the reference model and what the calls returned.
   for (u32 book_count : {1u, 100u}) {
-    Workload workload = generate(Cfg{book_count, 10000, 3, 0.5, 2000000, 2.0,
+    Workload workload = generate(WorkloadConfig{book_count, 10000, mixed, 0.5, 2000000, 2.0,
                                      991 + (u64)book_count * 7, 0.2, 0.01});
     std::printf("-- books=%u amends and wide orders --\n", book_count);
     std::vector<std::uint64_t> recorded;
@@ -1490,7 +1490,7 @@ int main(int argc, char** argv) {
     // 16-bit totals with wide orders off: the same stream, but only the
     // immediate-or-cancel orders are above 65,535 lots (nothing that rests is).
     {
-      Workload resting_small = generate(Cfg{book_count, 10000, 3, 0.5, 2000000, 2.0,
+      Workload resting_small = generate(WorkloadConfig{book_count, 10000, mixed, 0.5, 2000000, 2.0,
                                             991 + (u64)book_count * 7, 0.2, 0.01, false});
       allOk &= replay<NoWideDefault>(resting_small, &recorded, false, "no wide orders",
                                      book_count, 3);

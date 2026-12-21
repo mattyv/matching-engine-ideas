@@ -230,7 +230,7 @@ TEST(RTEngineFuzz, StatsRejectedForBadPrice) {
   ASSERT_NE(live, engine_t::handle{});
   EXPECT_TRUE(book.add(0, sell, 3, 1, 2, k_ignore_fills).rejected);
   EXPECT_TRUE(book.amend(live, 3, 2, k_ignore_fills).rejected);
-  EXPECT_TRUE(book.amend(engine_t::handle{(7ULL << 32) | 5ULL}, 3, 2,
+  EXPECT_TRUE(book.amend(engine_t::handle{make_handle(5, 7)}, 3, 2,
                          k_ignore_fills)
                   .stale);
   EXPECT_TRUE(book.cancel(live));

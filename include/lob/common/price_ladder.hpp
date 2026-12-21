@@ -56,15 +56,24 @@ struct book_layout {
 
   // Books are laid out instrument 0 buy, instrument 0 sell, instrument 1 buy,
   // instrument 1 sell, ... so book = instrument * 2 + side (buy 0, sell 1).
+  static constexpr u32 books_per_instrument = 2;
+  // The number of buy and sell books across all instruments.
+  [[nodiscard]] static constexpr u32 book_count(u32 instrument_count) noexcept {
+    return instrument_count * books_per_instrument;
+  }
   [[nodiscard]] static constexpr u32 book_index(u32 instrument,
                                                 side book_side) noexcept {
-    return (instrument * 2) + static_cast<u32>(book_side);
+    return (instrument * books_per_instrument) + static_cast<u32>(book_side);
   }
   [[nodiscard]] static constexpr u32 instrument_of(u32 book) noexcept {
-    return book / 2;
+    return book / books_per_instrument;
+  }
+  // Picks a book side from the request byte even when its side is invalid.
+  [[nodiscard]] static constexpr side side_hint(std::uint8_t raw_side) noexcept {
+    return static_cast<side>(raw_side & (books_per_instrument - 1U));
   }
   [[nodiscard]] static constexpr side side_of(u32 book) noexcept {
-    return static_cast<side>(book & 1U);
+    return static_cast<side>(book & (books_per_instrument - 1U));
   }
 
   // A level's index is its book's first level plus its ladder position.
@@ -74,6 +83,11 @@ struct book_layout {
   [[nodiscard]] static constexpr u32 level_index(u32 book,
                                                  u32 ladder) noexcept {
     return book_base(book) + ladder;
+  }
+  // A level index with wide arithmetic for walking the levels in storage.
+  [[nodiscard]] static constexpr u64 storage_level_index(u64 book,
+                                                 u32 ladder) noexcept {
+    return book * levels_per_book + ladder;
   }
   [[nodiscard]] static constexpr u32 book_of(u32 level_index) noexcept {
     return level_index / levels_per_book;

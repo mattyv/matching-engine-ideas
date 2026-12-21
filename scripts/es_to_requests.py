@@ -109,6 +109,20 @@ SIDE_BID, SIDE_ASK, SIDE_NONE = 66, 65, 78  # 'B', 'A', 'N'
 SNAPSHOT_FLAG = 32
 CHUNK = 1_000_000
 TYPE_ADD, TYPE_CANCEL, TYPE_AMEND = 0, 1, 2
+SIDE_BUY, SIDE_SELL = 0, 1  # the engine's side codes
+TIF_REST, TIF_IOC = 0, 1  # time in force: rest the remainder, or immediate-or-cancel
+NS_PER_DAY = 86_400_000_000_000
+
+# One live order, as a list (a class would slow the per-record loop), indexed by:
+# its replay index (DROPPED if the ladder dropped it), side code, price index,
+# size still unfilled, and the timestamp of its latest fill.
+ORDER_INDEX, ORDER_SIDE, ORDER_PRICE, ORDER_REMAINING, ORDER_LAST_FILL = range(5)
+DROPPED = -1
+
+# The .req and .fills file layout (the header; the records follow it).
+REQUEST_MAGIC = b"ESREQ001"
+FILLS_MAGIC = b"ESFIL001"
+FILL_FLAG_TAINTED = 1  # in an aggressor's fills entry: some fill hit an order we do not hold
 
 record_dtype = np.dtype(
     [
@@ -126,6 +140,46 @@ record_dtype = np.dtype(
     ]
 )
 assert record_dtype.itemsize == 40
+
+
+def is_dropped(state):
+    """Whether the live venue order has no replay index because it was outside the ladder."""
+    return state[ORDER_INDEX] == DROPPED
+
+
+def is_used_up(state):
+    """Whether the order has no remaining lots."""
+    return state[ORDER_REMAINING] == 0
+
+
+def engine_side(side_byte):
+    """Translate a Databento side byte on a sided record into the engine's side code."""
+    return SIDE_BUY if side_byte == SIDE_BID else SIDE_SELL
+
+
+def append_fills_entry(fill_words, slot, fills, tainted):
+    """The only code that knows one aggressor's entry in the .fills file: its request
+    slot, the number of fills, the flags, then (resting index, size) per fill."""
+    fill_words.append(slot)
+    fill_words.append(len(fills))
+    fill_words.append(FILL_FLAG_TAINTED if tainted else 0)
+    for resting_index, qty in fills:
+        fill_words.append(resting_index)
+        fill_words.append(qty)
+
+
+def write_request_file(path, table):
+    """Write the .req header and the encoded request table."""
+    with open(path, "wb") as stream:
+        stream.write(REQUEST_MAGIC + np.array([len(table), record_dtype.itemsize, 0], dtype="<u8").tobytes())
+        table.tofile(stream)
+
+
+def write_fills_file(path, aggressor_count, fill_words):
+    """Write the .fills header and the packed aggressor entries."""
+    with open(path, "wb") as stream:
+        stream.write(FILLS_MAGIC + np.array([aggressor_count], dtype="<u8").tobytes())
+        np.frombuffer(fill_words, dtype=np.uint32).tofile(stream)
 
 
 def find_remainders(actions, order_ids, count):
@@ -182,7 +236,7 @@ def main():
     sizes = records["size"]
     timestamps = records["ts_event"]
     flags = records["flags"]
-    midnight_ns = int(records["ts_recv"][0]) // 86_400_000_000_000 * 86_400_000_000_000
+    midnight_ns = int(records["ts_recv"][0]) // NS_PER_DAY * NS_PER_DAY
 
     # The ladder band: centred on the day's traded range, in ticks.
     trade_mask = (actions == ACTION_TRADE) & (sides != SIDE_NONE)
@@ -254,12 +308,26 @@ def main():
         "price_not_on_tick_grid": 0,
     }
 
-    # Live state per venue order id: [replay_index (-1 if dropped), side (0/1),
-    # price_index, remaining_qty, time of its latest fill]. A fully filled order
+    # Live state per venue order id (a list indexed by the ORDER_* constants). A fully filled order
     # stays here with remaining 0 until its bookkeeping cancel arrives.
     orders = {}
     state_next = {"index": 0, "live": 0, "max_live": 0}
     group = None  # the open aggressor or implied trade being collected from T/F records
+
+    def ladder_price(price_units):
+        """Convert feed price units to an index relative to the ladder's base."""
+        return price_units // TICK_UNITS - base_ticks
+
+    def in_band(price_index):
+        """Whether the price index fits on the replay ladder."""
+        return 0 <= price_index < levels
+
+    def new_replay_index(order_id):
+        """Reserve a replay index and record its venue order id."""
+        index = state_next["index"]
+        index_order_id.append(order_id)
+        state_next["index"] += 1
+        return index
 
     def emit(request_type, side, tif, price, qty, ref, timestamp, snapshot):
         out_type.append(request_type)
@@ -270,6 +338,10 @@ def main():
         out_ref.append(ref)
         out_ts.append(timestamp)
         out_from_snapshot.append(snapshot)
+
+    def emit_cancel(side, index, timestamp, snapshot):
+        """Emit a cancel for an order's replay index."""
+        emit(TYPE_CANCEL, side, TIF_REST, 0, 0, index, timestamp, snapshot)
 
     def live_up():
         state_next["live"] += 1
@@ -311,8 +383,8 @@ def main():
         limit_price = current["worst_price"]
         if remainder_record >= 0:
             remainder_size = int(sizes[remainder_record])
-            remainder_ticks = int(prices[remainder_record]) // TICK_UNITS - base_ticks
-            if 0 <= remainder_ticks < levels and remainder_size > 0:
+            remainder_ticks = ladder_price(int(prices[remainder_record]))
+            if in_band(remainder_ticks) and remainder_size > 0:
                 resting = True
                 limit_price = remainder_ticks
                 folded[remainder_record] = True
@@ -329,21 +401,19 @@ def main():
             remainder_size = prior_remaining - filled
             counters["aggressors_already_live_with_remainder"] += 1
         if resting:
-            tif = 0
+            tif = TIF_REST
             quantity = filled + remainder_size
             counters["aggressors_resting_remainder"] += 1
-            if (side_code == 0 and limit_price < worst) or (side_code == 1 and limit_price > worst):
+            if (side_code == SIDE_BUY and limit_price < worst) or (side_code == SIDE_SELL and limit_price > worst):
                 counters["aggressor_limit_worse_than_worst_trade"] += 1
         else:
-            tif = 1
+            tif = TIF_IOC
             quantity = filled
         if current["trade_size"] > filled:
             counters["aggressor_trade_size_exceeds_fills"] += 1
         elif current["trade_size"] < filled:
             counters["aggressor_trade_size_below_fills"] += 1
-        index = state_next["index"]
-        index_order_id.append(current["order_id"])
-        state_next["index"] += 1
+        index = new_replay_index(current["order_id"])
         if resting:
             orders[current["order_id"]] = [index, side_code, limit_price, remainder_size, 0]
             live_up()
@@ -360,7 +430,7 @@ def main():
         if current_block is None:
             return
         for side_code, old_index, hoisted_timestamp, hoisted_snapshot in current_block["hoisted"]:
-            emit(TYPE_CANCEL, side_code, 0, 0, 0, old_index, hoisted_timestamp, hoisted_snapshot)
+            emit_cancel(side_code, old_index, hoisted_timestamp, hoisted_snapshot)
         for current in current_block["groups"]:
             plain = current.get("plain")
             if plain is not None:
@@ -370,7 +440,7 @@ def main():
             snapshot = current["snapshot"]
             if current["prior_cancel"] is not None:
                 side_code, old_index = current["prior_cancel"]
-                emit(TYPE_CANCEL, side_code, 0, 0, 0, old_index, timestamp, snapshot)
+                emit_cancel(side_code, old_index, timestamp, snapshot)
             if current["add"] is None:
                 continue
             side_code, tif, limit_price, quantity, index = current["add"]
@@ -381,16 +451,11 @@ def main():
                 counters["aggressors_tainted"] += 1
             fills = current["fills"]
             if current["filled"] > 0:
-                fill_words.append(slot)
-                fill_words.append(len(fills))
-                fill_words.append(1 if current["tainted"] else 0)
-                for resting_index, qty in fills:
-                    fill_words.append(resting_index)
-                    fill_words.append(qty)
+                append_fills_entry(fill_words, slot, fills, current["tainted"])
                 counters["fills_expected"] += len(fills)
                 aggressor_entries[0] += 1
         for side_code, old_index, after_timestamp, after_snapshot in current_block["after"]:
-            emit(TYPE_CANCEL, side_code, 0, 0, 0, old_index, after_timestamp, after_snapshot)
+            emit_cancel(side_code, old_index, after_timestamp, after_snapshot)
 
     started_loop = time.time()
     for chunk_start in range(0, count, CHUNK):
@@ -424,13 +489,13 @@ def main():
                     continue
                 price_units = chunk_prices[offset]
                 size = chunk_sizes[offset]
-                side_code = 0 if chunk_sides[offset] == SIDE_BID else 1
+                side_code = engine_side(chunk_sides[offset])
                 if price_units % TICK_UNITS:
                     counters["price_not_on_tick_grid"] += 1
-                price_index = price_units // TICK_UNITS - base_ticks
-                if price_index < 0 or price_index >= levels:
+                price_index = ladder_price(price_units)
+                if not in_band(price_index):
                     counters["adds_dropped_by_ladder"] += 1
-                    orders[order_id] = [-1, side_code, price_index, size, 0]
+                    orders[order_id] = [DROPPED, side_code, price_index, size, 0]
                     continue
                 counters["adds"] += 1
                 counters["snapshot_adds"] += snapshot
@@ -439,24 +504,23 @@ def main():
                     and chunk_actions[offset + 1] == ACTION_CANCEL
                     and chunk_times[offset + 1] == timestamp
                 )
+                replay_index = new_replay_index(order_id)
                 if block is not None or next_is_same_instant_cancel:
                     # A cancel stamped with this add's instant may have to be
                     # written before it (see the C handler): park the add.
-                    park({"timestamp": timestamp, "plain": (side_code, 0, price_index, size, state_next["index"], timestamp, snapshot),
-                          "add": (side_code, 0, price_index, size, state_next["index"])})
+                    park({"timestamp": timestamp, "plain": (side_code, TIF_REST, price_index, size, replay_index, timestamp, snapshot),
+                          "add": (side_code, TIF_REST, price_index, size, replay_index)})
                 else:
-                    emit(TYPE_ADD, side_code, 0, price_index, size, state_next["index"], timestamp, snapshot)
-                orders[order_id] = [state_next["index"], side_code, price_index, size, 0]
-                index_order_id.append(order_id)
-                state_next["index"] += 1
+                    emit(TYPE_ADD, side_code, TIF_REST, price_index, size, replay_index, timestamp, snapshot)
+                orders[order_id] = [replay_index, side_code, price_index, size, 0]
                 live_up()
             elif action == ACTION_CANCEL:
                 state = orders.pop(order_id, None)
                 if state is None:
                     counters["cancels_unknown_order"] += 1
-                elif state[0] < 0:
+                elif is_dropped(state):
                     counters["cancels_of_dropped_order"] += 1
-                elif state[3] == 0:
+                elif is_used_up(state):
                     counters["cancels_skipped_bookkeeping"] += 1
                 else:
                     counters["cancels"] += 1
@@ -467,14 +531,14 @@ def main():
                         # prevention: the venue cancels the resting order
                         # instead of trading with it). It happened before the
                         # sweep reached that order, so it is written first.
-                        entry = (state[1], state[0], timestamp, snapshot)
-                        if block["first_index"] is not None and state[0] >= block["first_index"]:
+                        entry = (state[ORDER_SIDE], state[ORDER_INDEX], timestamp, snapshot)
+                        if block["first_index"] is not None and state[ORDER_INDEX] >= block["first_index"]:
                             block["after"].append(entry)
                         else:
                             counters["cancels_hoisted_before_aggressor"] += 1
                             block["hoisted"].append(entry)
                     else:
-                        emit(TYPE_CANCEL, state[1], 0, 0, 0, state[0], timestamp, snapshot)
+                        emit_cancel(state[ORDER_SIDE], state[ORDER_INDEX], timestamp, snapshot)
             elif action == ACTION_MODIFY:
                 state = orders.get(order_id)
                 if state is None:
@@ -484,46 +548,44 @@ def main():
                 size = chunk_sizes[offset]
                 if price_units % TICK_UNITS:
                     counters["price_not_on_tick_grid"] += 1
-                price_index = price_units // TICK_UNITS - base_ticks
-                if state[0] >= 0 and state[3] > 0 and price_index == state[2] and size == state[3] and state[4] == timestamp:
+                price_index = ladder_price(price_units)
+                if (not is_dropped(state) and state[ORDER_REMAINING] > 0 and price_index == state[ORDER_PRICE]
+                        and size == state[ORDER_REMAINING] and state[ORDER_LAST_FILL] == timestamp):
                     # The venue restates an order's size right after filling
                     # part of it (same instant, same price, size equal to what
                     # is left). Nothing changed, so there is nothing to replay.
                     counters["modifies_echo_dropped"] += 1
                     continue
                 counters["modifies"] += 1
-                if state[0] >= 0 and price_index == state[2] and size == state[3]:
+                if not is_dropped(state) and price_index == state[ORDER_PRICE] and size == state[ORDER_REMAINING]:
                     counters["modifies_unchanged_kept"] += 1
-                in_band = 0 <= price_index < levels
-                if state[0] < 0:
+                if is_dropped(state):
                     counters["modifies_of_dropped_order"] += 1
-                    if in_band:
+                    if in_band(price_index):
                         # It moved into the band: it now enters as a new resting order.
                         counters["modifies_moved_into_band"] += 1
-                        emit(TYPE_ADD, state[1], 0, price_index, size, state_next["index"], timestamp, snapshot)
-                        state[0] = state_next["index"]
-                        index_order_id.append(order_id)
-                        state_next["index"] += 1
+                        replay_index = new_replay_index(order_id)
+                        emit(TYPE_ADD, state[ORDER_SIDE], TIF_REST, price_index, size, replay_index, timestamp, snapshot)
+                        state[ORDER_INDEX] = replay_index
                         live_up()
-                elif not in_band:
+                elif not in_band(price_index):
                     counters["modifies_moved_out_of_band"] += 1
-                    emit(TYPE_CANCEL, state[1], 0, 0, 0, state[0], timestamp, snapshot)
+                    emit_cancel(state[ORDER_SIDE], state[ORDER_INDEX], timestamp, snapshot)
                     state_next["live"] -= 1
-                    state[0] = -1
-                elif state[3] == 0:
+                    state[ORDER_INDEX] = DROPPED
+                elif is_used_up(state):
                     # A modify of an order that its fills used up: an iceberg
                     # (reserve) order showing its next slice. The slice joins
                     # the back of the queue, so it is a new resting order.
                     counters["modifies_of_fully_filled_order"] += 1
-                    emit(TYPE_ADD, state[1], 0, price_index, size, state_next["index"], timestamp, snapshot)
-                    state[0] = state_next["index"]
-                    index_order_id.append(order_id)
-                    state_next["index"] += 1
+                    replay_index = new_replay_index(order_id)
+                    emit(TYPE_ADD, state[ORDER_SIDE], TIF_REST, price_index, size, replay_index, timestamp, snapshot)
+                    state[ORDER_INDEX] = replay_index
                     live_up()
                 else:
-                    emit(TYPE_AMEND, state[1], 0, price_index, size, state[0], timestamp, snapshot)
-                state[2] = price_index
-                state[3] = size
+                    emit(TYPE_AMEND, state[ORDER_SIDE], TIF_REST, price_index, size, state[ORDER_INDEX], timestamp, snapshot)
+                state[ORDER_PRICE] = price_index
+                state[ORDER_REMAINING] = size
             elif action == ACTION_TRADE:
                 side_byte = chunk_sides[offset]
                 if side_byte == SIDE_NONE:
@@ -532,17 +594,17 @@ def main():
                     flush_block()
                     group = {"implied": True}
                     continue
-                price_index = chunk_prices[offset] // TICK_UNITS - base_ticks
+                price_index = ladder_price(chunk_prices[offset])
                 size = chunk_sizes[offset]
+                side_code = engine_side(side_byte)
                 if group is not None and not group["implied"] and group["order_id"] == order_id:
                     group["trade_size"] += size
-                    if side_byte == SIDE_BID:
+                    if side_code == SIDE_BUY:
                         group["worst_price"] = max(group["worst_price"], price_index)
                     else:
                         group["worst_price"] = min(group["worst_price"], price_index)
                     continue
                 finish_group()
-                side_code = 0 if side_byte == SIDE_BID else 1
                 old = orders.pop(order_id, None)
                 prior_remaining = 0
                 prior_cancel = None
@@ -552,9 +614,9 @@ def main():
                     # shows up too, and its old entry is cancelled afterwards).
                     # Remove the old entry so the aggressor add starts clean.
                     counters["aggressors_order_already_live"] += 1
-                    if old[0] >= 0 and old[3] > 0:
-                        prior_remaining = old[3]
-                        prior_cancel = (old[1], old[0])
+                    if not is_dropped(old) and old[ORDER_REMAINING] > 0:
+                        prior_remaining = old[ORDER_REMAINING]
+                        prior_cancel = (old[ORDER_SIDE], old[ORDER_INDEX])
                         state_next["live"] -= 1
                 group = {
                     "implied": False,
@@ -580,20 +642,20 @@ def main():
                     # our book stays aligned with the venue's.
                     counters["implied_fill_records"] += 1
                     flush_block()
-                    if state is None or state[0] < 0:
+                    if state is None or is_dropped(state):
                         counters["implied_fills_unknown_or_dropped"] += 1
                         continue
-                    left = state[3] - size
-                    state[4] = timestamp
+                    left = state[ORDER_REMAINING] - size
+                    state[ORDER_LAST_FILL] = timestamp
                     if left <= 0:
-                        emit(TYPE_CANCEL, state[1], 0, 0, 0, state[0], timestamp, snapshot)
+                        emit_cancel(state[ORDER_SIDE], state[ORDER_INDEX], timestamp, snapshot)
                         counters["implied_resting_orders_removed"] += 1
                         state_next["live"] -= 1
-                        state[3] = 0
+                        state[ORDER_REMAINING] = 0
                     else:
-                        emit(TYPE_AMEND, state[1], 0, state[2], left, state[0], timestamp, snapshot)
+                        emit(TYPE_AMEND, state[ORDER_SIDE], TIF_REST, state[ORDER_PRICE], left, state[ORDER_INDEX], timestamp, snapshot)
                         counters["implied_resting_orders_reduced"] += 1
-                        state[3] = left
+                        state[ORDER_REMAINING] = left
                     continue
                 if order_id == group["order_id"]:
                     counters["aggressor_self_fill_records"] += 1
@@ -602,24 +664,24 @@ def main():
                     counters["fills_on_unknown_order"] += 1
                     group["tainted"] = True
                     continue
-                if state[0] < 0:
+                if is_dropped(state):
                     counters["fills_on_dropped_order"] += 1
                     group["tainted"] = True
-                    state[3] = max(0, state[3] - size)
+                    state[ORDER_REMAINING] = max(0, state[ORDER_REMAINING] - size)
                     continue
-                if size > state[3]:
+                if size > state[ORDER_REMAINING]:
                     # Larger than the size we show for the order: an iceberg
                     # (reserve) order, whose hidden part traded too. The engine
                     # has no hidden size, so only the shown part is replayed
                     # (and the aggressor is sized to match); the rest is counted.
                     counters["fills_exceed_remaining"] += 1
-                    counters["hidden_lots_not_replayed"] += size - state[3]
-                    size = state[3]
-                state[4] = timestamp
+                    counters["hidden_lots_not_replayed"] += size - state[ORDER_REMAINING]
+                    size = state[ORDER_REMAINING]
+                state[ORDER_LAST_FILL] = timestamp
                 if size > 0:
-                    group["fills"].append((state[0], size))
-                    state[3] -= size
-                    if state[3] == 0:
+                    group["fills"].append((state[ORDER_INDEX], size))
+                    state[ORDER_REMAINING] -= size
+                    if is_used_up(state):
                         state_next["live"] -= 1
             elif action == ACTION_CLEAR:
                 counters["records_clear"] += 1
@@ -634,12 +696,11 @@ def main():
     # Resting book at the end of the day, for the harness to compare against.
     totals = {}
     for state in orders.values():
-        if state[0] >= 0 and state[3] > 0:
-            key = (state[1], state[2])
-            totals[key] = totals.get(key, 0) + state[3]
+        if not is_dropped(state) and state[ORDER_REMAINING] > 0:
+            key = (state[ORDER_SIDE], state[ORDER_PRICE])
+            totals[key] = totals.get(key, 0) + state[ORDER_REMAINING]
     end_levels = sorted([side, price, total] for (side, price), total in totals.items())
 
-    fill_array = np.frombuffer(fill_words, dtype=np.uint32)
     def kept(column, dtype):
         return np.frombuffer(column, dtype=dtype)
 
@@ -656,15 +717,11 @@ def main():
     table["owner"] = np.where(is_add, reference, 0)
     table["handle"] = np.where(is_add, 0, reference).astype(np.uint64)
     table["ts_event"] = kept(out_ts, np.uint64)
-    with open(args.out_prefix + ".req", "wb") as stream:
-        stream.write(b"ESREQ001" + np.array([requests, 40, 0], dtype="<u8").tobytes())
-        table.tofile(stream)
+    write_request_file(args.out_prefix + ".req", table)
     if args.ids:
         np.frombuffer(index_order_id, dtype=np.uint64).tofile(args.out_prefix + ".ids")
     aggressor_count = aggressor_entries[0]
-    with open(args.out_prefix + ".fills", "wb") as stream:
-        stream.write(b"ESFIL001" + np.array([aggressor_count], dtype="<u8").tobytes())
-        fill_array.tofile(stream)
+    write_fills_file(args.out_prefix + ".fills", aggressor_count, fill_words)
 
     timestamps_out = table["ts_event"]
     snapshot_flags = kept(out_from_snapshot, np.uint8)

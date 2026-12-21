@@ -387,12 +387,13 @@ class rt_engine {
       : nodes_(node_capacity, &memory),
         id_rows_(node_capacity * slots_per_node, &memory),
         tickets_(memory),
-        occ_(instrument_count * 2),
+        occ_(layout::book_count(instrument_count)),
         instrument_count_(instrument_count) {
     LOB_PRE(instrument_count > 0);
     LOB_PRE(instrument_count <=
-            std::numeric_limits<u32>::max() / 2 / levels_per_book);
-    const u32 book_count = instrument_count * 2;
+            std::numeric_limits<u32>::max() / layout::books_per_instrument /
+                levels_per_book);
+    const u32 book_count = layout::book_count(instrument_count);
     levels_.assign(static_cast<std::size_t>(book_count) * levels_per_book,
                    level_entry{});
     pend_.fill(nil);
@@ -643,9 +644,9 @@ class rt_engine {
     const u32 ladder = layout::ladder_of(node.level);
     const u32 current_price = layout::ladder_index(book_side, ladder);
 
-    // A wide node holds exactly one order, and its tag is 0.
+    // A wide node holds exactly one order, and its tag is the first tag.
     const bool wide = is_wide(node);
-    LOB_INVARIANT(!wide || tag == 0);
+    LOB_INVARIANT(!wide || tag == first_tag);
     u32 slot = 0;
     u32 current_qty;
     if (wide) [[unlikely]] {
@@ -828,8 +829,7 @@ class rt_engine {
       const u32 price = req.price < levels_per_book ? req.price : 0U;
       const u32 instrument =
           req.instrument < instrument_count_ ? req.instrument : 0U;
-      return own_level_index(instrument, static_cast<side>(req.side & 1U),
-                             price);
+      return own_level_index(instrument, layout::side_hint(req.side), price);
     };
     // lookahead_table requests ahead: start loading the ticket-table entry
     // and the level entry. It uses _mm_prefetch, not __builtin_prefetch,
@@ -955,7 +955,7 @@ class rt_engine {
     rt_census out;
     out.tickets_issued = tickets_.issued();
     out.tickets_retired = tickets_.retired();
-    const u32 book_count = instrument_count_ * 2;
+    const u32 book_count = instrument_count_ * layout::books_per_instrument;
     for (u32 book = 0; book < book_count; ++book) {
       std::uint64_t book_nodes = 0;
       std::uint64_t book_orders = 0;
@@ -964,7 +964,7 @@ class rt_engine {
       u32 worst_ladder = 0;
       for (u32 ladder = 0; ladder < levels_per_book; ++ladder) {
         const level_entry& level =
-            levels_[static_cast<std::size_t>(book) * levels_per_book + ladder];
+            levels_[layout::storage_level_index(book, ladder)];
         if (level.head == nil) {
           continue;
         }
@@ -1026,6 +1026,7 @@ class rt_engine {
   static constexpr u32 max_node_total = std::numeric_limits<total_type>::max();
   // A node's free_tags has one bit per tag, set while no order holds that
   // tag. A new node's first order takes tag 0.
+  static constexpr u32 first_tag = 0;
   using free_tags_type = typename node_type::free_tags_type;
   static constexpr free_tags_type all_tags_free =
       static_cast<free_tags_type>((u32{1} << slots_per_node) - 1);
@@ -1204,6 +1205,10 @@ class rt_engine {
         id_rows_.data() + (static_cast<std::size_t>(node_idx) * slots_per_node),
         slots_per_node);
   }
+  // Reads the ticket and owner stored under a tag in a node's id row.
+  [[nodiscard]] const row_entry& id_entry(u32 node_idx, u32 tag) const noexcept {
+    return id_rows_[(static_cast<std::size_t>(node_idx) * slots_per_node) + tag];
+  }
 
   // Decides whether an add that is going to trade must be refused for lack of
   // a ticket. It is asked only once every ticket has been handed out at least
@@ -1228,13 +1233,13 @@ class rt_engine {
     const u32 node_idx = levels_[level].head;
     const node_type& node = nodes_[node_idx];
     u32 first = 0;  // stays 0 only where is_wide() is always false (32 bits)
-    u32 tag = 0;
+    u32 tag = first_tag;
     if (is_wide(node)) [[unlikely]] {
       if constexpr (has_wide_nodes) {
         first = node.wide_qty();
       }
     } else {
-      first = node.totals[0];
+      first = node.slot_qty(0);
       tag = node.tags[0];
     }
     return qty > first && !tickets_.reusable(id_row(node_idx)[tag].ticket);
@@ -1493,14 +1498,14 @@ class rt_engine {
       if constexpr (has_wide_nodes) {
         node.wide = 1;
         node.count = 1;
-        node.tags[0] = 0;
+        node.tags[0] = first_tag;
         node.free_tags = 0;
         node.set_wide_qty(qty);
       }
     } else {
       node.wide = 0;
       node.totals[0] = static_cast<total_type>(qty);
-      node.tags[0] = 0;
+      node.tags[0] = first_tag;
       node.count = 1;
       node.free_tags = all_tags_free_except_0;
     }
@@ -1511,16 +1516,16 @@ class rt_engine {
       occ_.set(level_index);
     }
     level.tail = new_node_idx;
-    id_row(new_node_idx)[0] = row_entry{ticket, owner};
+    id_row(new_node_idx)[first_tag] = row_entry{ticket, owner};
     level.cache = is_wide(node)
                       ? cache_type{0}
                       : pack_tail_cache(qty, all_tags_free_except_0);
     LOB_CONTRACT_CALL(
-        tickets_.set_location(ticket, pack_location(new_node_idx, 0)));
+        tickets_.set_location(ticket, pack_location(new_node_idx, first_tag)));
     LOB_CONTRACT_CALL(tickets_.record_placed(
         ticket, layout::ladder_of(level_index), owner, qty));
     LOB_CONTRACT_CALL(contract_check_node(new_node_idx));
-    return {make_handle(new_node_idx, 0, ticket, gen), true};
+    return {make_handle(new_node_idx, first_tag, ticket, gen), true};
   }
 
   // Removes the order at (node_idx, tag) from its node and level. The caller
@@ -1743,7 +1748,7 @@ class rt_engine {
   // NOLINTNEXTLINE(bugprone-exception-escape): a throwing fill is fatal by design
   u32 match(u32 book, u32 qty, u32 limit_ladder, Fill&& fill) noexcept {
     // clang-format on
-    LOB_INVARIANT(book < instrument_count_ * 2);
+    LOB_INVARIANT(book < layout::book_count(instrument_count_));
     const side book_side = layout::side_of(book);
     const u32 book_base = layout::book_base(book);
     u32 remaining = qty;
@@ -1776,13 +1781,13 @@ class rt_engine {
           const auto ids = id_row(node_idx);
           const u32 order_qty = node.wide_qty();
           const u32 taken = remaining < order_qty ? remaining : order_qty;
-          fill(auto(ids[0].ticket), auto(ids[0].owner), auto(taken), auto(price),
-               u32{order_qty - taken});
+          fill(auto(ids[first_tag].ticket), auto(ids[first_tag].owner),
+               auto(taken), auto(price), u32{order_qty - taken});
           level.total -= taken;
           total_lots_ -= taken;
           remaining -= taken;
           if (taken == order_qty) {
-            release_filled(ids[0]);
+            release_filled(ids[first_tag]);
             drop_node(node_idx, node, level);
             if constexpr (collect_stats) {
               stats_.levels_emptied_by_match += static_cast<u64>(level.head == nil);
@@ -2002,8 +2007,8 @@ class rt_engine {
     if (!tickets_.is_live(order_handle)) {
       return detail::order_info{false, 0, nil, 0, 0, 0};
     }
-    const auto [node_idx, tag] =
-        resolve(ticket_table_type::ticket_of(order_handle));
+    const u32 ticket = ticket_table_type::ticket_of(order_handle);
+    const auto [node_idx, tag] = resolve(ticket);
     const node_type& node = nodes_[node_idx];
     u32 qty = 0;
     if constexpr (has_wide_nodes) {
@@ -2014,8 +2019,7 @@ class rt_engine {
     }
     return detail::order_info{
         true, qty, node.level, layout::instrument_of(layout::book_of(node.level)),
-        tickets_.arrival_of(ticket_table_type::ticket_of(order_handle)),
-        tickets_.records().owners[ticket_table_type::ticket_of(order_handle)]};
+        tickets_.arrival_of(ticket), tickets_.records().owners[ticket]};
   }
   // Will this amend take the order out and put it back (so that it goes to the
   // back of the queue, and may trade)? Not if the handle is stale, the price
@@ -2134,8 +2138,10 @@ class rt_engine {
     LOB_INVARIANT((node.prev != nil || node.next != nil ||
                    level.total == contract_node_lots(node)) &&
                   "a level of one node totals what that node holds");
-    LOB_INVARIANT(!wide || (node.count == 1 && node.tags[0] == 0 &&
-                            node.free_tags == 0 && contract_wide_size_ok(node)));
+    if constexpr (has_wide_nodes) {
+      LOB_INVARIANT(!wide || (node.count == 1 && node.tags[0] == first_tag &&
+                              node.free_tags == 0 && node.wide_qty() >= 1));
+    }
     LOB_INVARIANT((wide || node.totals_strictly_increase()) &&
                   "running totals strictly increase over the first count slots");
     LOB_INVARIANT((wide || node.tags_match_free_tags()) &&
@@ -2188,9 +2194,7 @@ class rt_engine {
   [[nodiscard]] bool contract_slot_is_backed(u32 node_idx,
                                              u32 slot) const noexcept {
     const u32 tag = nodes_[node_idx].tags[slot];
-    const u32 ticket =
-        id_rows_[(static_cast<std::size_t>(node_idx) * slots_per_node) + tag]
-            .ticket;
+    const u32 ticket = id_entry(node_idx, tag).ticket;
     return static_cast<std::size_t>(ticket) < tickets_.issued() &&
            !tickets_.is_free(ticket) &&
            tickets_.location(ticket) == pack_location(node_idx, tag);
@@ -2221,19 +2225,15 @@ class rt_engine {
   // The arrival number of the order in a slot of a node.
   [[nodiscard]] u64 contract_arrival_at(u32 node_idx, u32 slot) const noexcept {
     return tickets_.arrival_of(
-        id_rows_[(static_cast<std::size_t>(node_idx) * slots_per_node) +
-                 nodes_[node_idx].tags[slot]]
-            .ticket);
+        id_entry(node_idx, nodes_[node_idx].tags[slot]).ticket);
   }
   // The lots a node holds: a wide node's one order, or its last running total.
   [[nodiscard]] static u32 contract_node_lots(const node_type& node) noexcept {
-    if constexpr (has_wide_nodes) { return node.wide ? node.wide_qty() : node.last_total(); } else { return node.last_total(); }
-  }
-  // A wide node's size is at least 1 lot (always true at 32 bits: no wide
-  // nodes).
-  [[nodiscard]] static bool contract_wide_size_ok(
-      [[maybe_unused]] const node_type& node) noexcept {
-    if constexpr (has_wide_nodes) { return node.wide_qty() >= 1; } else { return true; }
+    if constexpr (has_wide_nodes) {
+      return node.wide ? node.wide_qty() : node.last_total();
+    } else {
+      return node.last_total();
+    }
   }
   // The same checks on a level's last node, if it has one; a level with none
   // has no orders, so its total is 0 and it is not marked occupied (rule 11).
@@ -2251,9 +2251,9 @@ class rt_engine {
   // node (a wide node's one order).
   [[nodiscard]] u32 contract_oldest_ticket(u32 level_index) const noexcept {
     const u32 node_idx = levels_[level_index].head;
-    const u32 tag = is_wide(nodes_[node_idx]) ? 0U : nodes_[node_idx].tags[0];
-    return id_rows_[(static_cast<std::size_t>(node_idx) * slots_per_node) + tag]
-        .ticket;
+    const node_type& node = nodes_[node_idx];
+    const u32 tag = is_wide(node) ? first_tag : node.tags[0];
+    return id_entry(node_idx, tag).ticket;
   }
   // What an aggressing order may do, found before it runs (an add, or the
   // re-add of an amend): see detail::aggressor_facts.
@@ -2285,12 +2285,15 @@ class rt_engine {
     const u32 ticket = ticket_table_type::ticket_of(resting);
     const detail::order_info actual = contract_order(resting);
     const detail::order_record_view record = tickets_.records();
-    return actual.live && actual.level_index == level_index &&
-           actual.qty == qty && id_rows_[(static_cast<std::size_t>(resolve(ticket).first) *
-                      slots_per_node) +
-                     resolve(ticket).second].owner == owner &&
+    return actual.live && actual.level_index == level_index && actual.qty == qty &&
+           contract_owner(ticket) == owner &&
            record.ladders[ticket] == layout::ladder_of(level_index) &&
            record.owners[ticket] == owner && record.quantities[ticket] == qty;
+  }
+  // Read the owner from the live ticket's node and tag.
+  [[nodiscard]] owner_id contract_owner(u32 ticket) const noexcept {
+    const auto [node_idx, tag] = resolve(ticket);
+    return id_entry(node_idx, tag).owner;
   }
   void contract_check_add(u32 level_before, const detail::book_state& before,
                           u32 qty, time_in_force tif, const result& outcome,

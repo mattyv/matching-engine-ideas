@@ -932,6 +932,7 @@ struct alignas(rt_node_bytes) rt_node {
     bool valid = true;
     u32 in_use = 0;
     for (u32 slot = 0; slot < count; ++slot) {
+      // A bad tag must not make the shift undefined: keep it below 32.
       const u32 bit = u32{1} << (tags[slot] & 31U);
       valid = valid && tags[slot] < slots && (in_use & bit) == 0;
       in_use |= bit;

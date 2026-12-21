@@ -218,10 +218,20 @@ struct cfg_no_wide_merge_delay1 : cfg_no_wide {
   static constexpr std::size_t max_live_orders = 256;
 };
 
-// A handle is generation << 32 | ticket.
+// Handle words are packed and unpacked here.
+constexpr std::uint64_t make_handle(std::uint32_t ticket, std::uint32_t gen) {
+  return (static_cast<std::uint64_t>(gen) << 32U) | ticket;
+}
+
+// Identify the ticket in a raw handle.
+constexpr std::uint32_t ticket_of(std::uint64_t handle) {
+  return static_cast<std::uint32_t>(handle);
+}
+
+// Identify the ticket in a typed handle.
 template <class H>
 std::uint32_t ticket_of(H h) {
-  return static_cast<std::uint32_t>(h.value());
+  return ticket_of(h.value());
 }
 template <class H>
 std::uint32_t gen_of(H h) {
@@ -275,15 +285,25 @@ struct add_op {
 struct cancel_op {
   std::uint32_t ref_sel;
 };
+enum class amend_kind : std::uint8_t { unchanged, reduce_qty, increase_qty, change_price };
 struct amend_op {
   std::uint32_t ref_sel;
-  std::uint8_t kind_sel;  // 0 unchanged, 1 qty down, 2 qty up, 3 price+qty
+  std::uint8_t kind_sel;
   std::uint32_t qty_sel;
   std::uint32_t price_sel;
   std::uint32_t price_over = 0;  // as add_op's; only a price-changing amend
 };
+// Decode the fuzzed byte before the model applies the amend.
+constexpr amend_kind kind_of(const amend_op& request) {
+  return static_cast<amend_kind>(request.kind_sel);
+}
+
 // A cancel or amend whose handle names no live order: kind_sel picks where the
 // handle comes from (run_ops' forge_handle), ref_sel which one.
+enum class stale_kind : std::uint8_t {
+  graveyard, null_handle, all_ones, generation_high, generation_low,
+  unissued_ticket, out_of_range_ticket, noise, count
+};
 struct stale_op {
   std::uint32_t ref_sel;
   std::uint8_t kind_sel;
@@ -291,6 +311,11 @@ struct stale_op {
   std::uint32_t qty_sel;
   std::uint32_t price_sel;
 };
+// Select how a stale handle should be forged.
+constexpr stale_kind kind_of(const stale_op& request) {
+  return static_cast<stale_kind>(request.kind_sel % static_cast<unsigned>(stale_kind::count));
+}
+
 enum class request_kind { add, cancel, amend };
 using sub_op = std::variant<add_op, cancel_op, amend_op, stale_op>;
 // A block handed to process(). Its requests are built in order against the
@@ -348,8 +373,7 @@ inline auto stale_op_domain() {
 inline auto amend_op_domain() {
   return fuzztest::StructOf<amend_op>(
       ref_domain(), fuzztest::InRange<std::uint8_t>(0, 3), qty_domain(),
-      fuzztest::InRange<std::uint32_t>(0, k_price_sel_max),
-      price_over_domain());
+      fuzztest::InRange<std::uint32_t>(0, k_price_sel_max), price_over_domain());
 }
 inline constexpr std::size_t k_max_block = 24;
 inline auto block_op_domain() {
@@ -516,7 +540,7 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
   constexpr std::uint8_t k_sell = 1;
   constexpr std::uint32_t k_gen_max = static_cast<std::uint32_t>(
       (std::uint64_t{1} << Policy::generation_bits) - 1U);
-  constexpr std::uint64_t k_gen_one = std::uint64_t{1} << 32U;
+  constexpr std::uint64_t k_gen_one = make_handle(0, 1);
   constexpr std::size_t k_graveyard_max = 256;
 
   const std::uint32_t instrument_count = 1U + (instrument_count_sel % 3U);
@@ -624,21 +648,21 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
       const std::uint32_t t = t_free.back();
       t_free.pop_back();
       if (t_gen[t] < k_gen_max) {
-        h = (static_cast<std::uint64_t>(++t_gen[t]) << 32U) | t;
+        h = make_handle(t, ++t_gen[t]);
         return true;
       }
     }
     if (t_fresh < Book::max_live_orders) {
       const std::uint32_t t = t_fresh++;
       t_gen[t] = 1;
-      h = k_gen_one | t;
+      h = make_handle(t, t_gen[t]);
       return true;
     }
     return false;
   };
   // The order named by h is gone: its ticket is free and h is dead for good.
   const auto t_release = [&](std::uint64_t h) {
-    t_free.push_back(static_cast<std::uint32_t>(h));
+    t_free.push_back(ticket_of(h));
     if (graveyard.size() < k_graveyard_max) {
       graveyard.push_back(h);
     } else {
@@ -678,7 +702,7 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
       model_order& front = dq.front();
       const std::uint32_t take = front.qty < remaining ? front.qty : remaining;
       const std::uint32_t leaves = front.qty - take;
-      fills.push_back({static_cast<std::uint32_t>(front.h), front.id, take,
+      fills.push_back({ticket_of(front.h), front.id, take,
                        price, leaves});
       remaining -= take;
       model_total -= take;
@@ -829,33 +853,32 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
   };
   const auto forge_handle = [&](const stale_op& o) {
     std::uint64_t h = ~std::uint64_t{0};
-    switch (o.kind_sel % 8U) {
-      case 0:
+    switch (kind_of(o)) {
+      case stale_kind::graveyard:
         if (!graveyard.empty()) {
           h = graveyard[o.ref_sel % graveyard.size()];
         }
         break;
-      case 1:
+      case stale_kind::null_handle:
         h = 0;
         break;
-      case 2:
+      case stale_kind::all_ones:
         break;
-      case 3:
+      case stale_kind::generation_high:
         if (!live.empty()) {
           h = live[pick_live_index(o.ref_sel, live.size())].h + k_gen_one;
         }
         break;
-      case 4:
+      case stale_kind::generation_low:
         if (!live.empty()) {
           h = live[pick_live_index(o.ref_sel, live.size())].h - k_gen_one;
         }
         break;
-      case 5:
+      case stale_kind::unissued_ticket:
         // Generation 0 included: a ticket not yet issued has a zeroed entry.
-        h = (static_cast<std::uint64_t>((o.ref_sel >> 8U) % 5U) << 32U) |
-            (t_fresh + (o.ref_sel % 3U));
+        h = make_handle(t_fresh + (o.ref_sel % 3U), (o.ref_sel >> 8U) % 5U);
         break;
-      case 6: {
+      case stale_kind::out_of_range_ticket: {
         static constexpr std::uint32_t k_far[] = {0x7FFFFFFFU, 0x80000000U,
                                                   0xFFFFFFFFU, 0x80000001U};
         const std::uint32_t ticket =
@@ -863,11 +886,11 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
                 ? static_cast<std::uint32_t>(Book::max_live_orders) +
                       ((o.ref_sel >> 1U) % 1000U)
                 : k_far[(o.ref_sel >> 1U) % std::size(k_far)];
-        h = (static_cast<std::uint64_t>((o.ref_sel >> 8U) % 5U) << 32U) |
-            ticket;
+        h = make_handle(ticket, (o.ref_sel >> 8U) % 5U);
         break;
       }
-      default:
+      case stale_kind::count:
+      case stale_kind::noise:
         h = (static_cast<std::uint64_t>(o.ref_sel) * 0x9E3779B97F4A7C15ULL) ^
             (static_cast<std::uint64_t>(o.price_sel) << 29U);
         break;
@@ -1108,7 +1131,7 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
           }
           const std::size_t idx = pick_live_index(o->ref_sel, live.size());
           const Live entry = live[idx];
-          if (o->kind_sel == 3 && o->price_over != 0) {
+          if (kind_of(*o) == amend_kind::change_price && o->price_over != 0) {
             // A price outside the book: refused, the order stays as it was
             // and keeps its handle.
             e.kind = request_kind::amend;
@@ -1138,11 +1161,11 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
           const std::uint32_t qty_cur = it->qty;
           std::uint32_t new_price = entry.price;
           std::uint32_t new_qty = qty_cur;
-          if (o->kind_sel == 1 && qty_cur > 1) {
+          if (kind_of(*o) == amend_kind::reduce_qty && qty_cur > 1) {
             new_qty = 1U + (o->qty_sel % (qty_cur - 1));
-          } else if (o->kind_sel == 2) {
+          } else if (kind_of(*o) == amend_kind::increase_qty) {
             new_qty = qty_cur + 1U + (o->qty_sel % k_qty_up_jitter);
-          } else if (o->kind_sel == 3) {
+          } else if (kind_of(*o) == amend_kind::change_price) {
             new_price = cluster_price(o->price_sel);
             new_qty = o->qty_sel;
           }
@@ -1408,7 +1431,7 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
       ASSERT_EQ(snapshot(), before)
           << "op " << r << " a refused request changed the engine";
     } else if (const auto* off = std::get_if<amend_op>(&ops[r]);
-               off != nullptr && off->kind_sel == 3 && off->price_over != 0) {
+               off != nullptr && kind_of(*off) == amend_kind::change_price && off->price_over != 0) {
       // An amend to a price outside the book: refused, the order stays as it
       // was and keeps its handle.
       if (!live.empty()) {
@@ -1437,11 +1460,11 @@ void run_ops(std::uint32_t instrument_count_sel, bool reverse_drain,
         const std::uint32_t qty_cur = it->qty;
         std::uint32_t new_price = entry.price;
         std::uint32_t new_qty = qty_cur;
-        if (o->kind_sel == 1 && qty_cur > 1) {
+        if (kind_of(*o) == amend_kind::reduce_qty && qty_cur > 1) {
           new_qty = 1U + (o->qty_sel % (qty_cur - 1));
-        } else if (o->kind_sel == 2) {
+        } else if (kind_of(*o) == amend_kind::increase_qty) {
           new_qty = qty_cur + 1U + (o->qty_sel % k_qty_up_jitter);
-        } else if (o->kind_sel == 3) {
+        } else if (kind_of(*o) == amend_kind::change_price) {
           new_price = cluster_price(o->price_sel);
           new_qty = o->qty_sel;
         }

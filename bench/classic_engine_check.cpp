@@ -54,6 +54,21 @@ namespace {
 using u32 = std::uint32_t;
 using u64 = std::uint64_t;
 
+// This is the only test helper layer that packs or unpacks handle words.
+constexpr u64 one_generation = u64{1} << 32;
+constexpr u64 largest_level_total = 0xFFFFFFFFU;
+
+// Build a handle with the chosen ticket and generation.
+constexpr u64 make_handle(u32 ticket, u32 generation) {
+  return (u64{generation} << 32) | ticket;
+}
+
+// Identify the ticket named by a handle.
+constexpr u32 ticket_of(u64 handle) { return static_cast<u32>(handle); }
+
+// Identify the generation named by a handle.
+constexpr u32 generation_of(u64 handle) { return static_cast<u32>(handle >> 32); }
+
 static int g_failures = 0;
 #define EXPECT(cond, ...)                                      \
   do {                                                         \
@@ -198,7 +213,7 @@ struct Runner {
       r.handle = graveyard[rnd(static_cast<u32>(graveyard.size()))];
     } else if (k == 3 && !ids.empty()) {  // a live ticket, generation off by one
       const u64 h = live.at(ids[rnd(static_cast<u32>(ids.size()))]).handle;
-      r.handle = rnd(2) == 0 ? h + (u64{1} << 32) : h - (u64{1} << 32);
+      r.handle = rnd(2) == 0 ? h + one_generation : h - one_generation;
     } else if (k == 4) {
       r.handle = rnd(2) == 0 ? 0 : ~u64{0};
     } else if (k == 5) {  // ticket never issued, any generation
@@ -232,14 +247,16 @@ struct Runner {
     r.instrument = rnd(cfg.instruments);
     r.side = static_cast<std::uint8_t>(rnd(2));
     r.owner = static_cast<u32>(next_id++);
-    r.tif = static_cast<std::uint8_t>(rnd(100) < 25 ? 1 : 0);
+    r.tif = static_cast<std::uint8_t>(rnd(100) < 25
+                                       ? lob::time_in_force::immediate_or_cancel
+                                       : lob::time_in_force::rest);
     return r;
   }
   // Update the model from one op's fills and result (uses the generator's).
   void note_fills(const std::vector<Fill>& fs) {
     for (const Fill& f : fs) {
       // The fill names the resting order's ticket: the low half of its handle.
-      EXPECT(f.ticket == static_cast<u32>(live.at(f.owner).handle),
+      EXPECT(f.ticket == ticket_of(live.at(f.owner).handle),
              "fill ticket %u vs handle %llx", f.ticket,
              (unsigned long long)live.at(f.owner).handle);
       if (f.leaves == 0) {
@@ -269,12 +286,16 @@ struct Runner {
     const u32 mid = LPB / 2;
     const u32 span = std::min(cfg.price_span, mid - 1);
     if (rnd(100) < 25) return mid - span + rnd(2 * span + 1);
-    return side == 0 ? mid - 1 - rnd(span) : mid + rnd(span);
+    return static_cast<lob::side>(side) == lob::side::buy ? mid - 1 - rnd(span) : mid + rnd(span);
   }
   // Phases: 2000 ops with few cancels (books grow into the pool limits), then
   // 2000 with many (they drain, tickets and orders recycle).
-  u32 cancel_pct() const { return (op_count / 2000) % 2 == 0 ? 4 : 30; }
-  u32 amend_pct() const { return (op_count / 2000) % 2 == 0 ? 4 : 20; }
+  bool growing_phase() const {
+    constexpr u32 phase_length = 2000;
+    return (op_count / phase_length) % 2 == 0;
+  }
+  u32 cancel_pct() const { return growing_phase() ? 4 : 30; }
+  u32 amend_pct() const { return growing_phase() ? 4 : 20; }
 
   // The engines' precondition on a level's lots: the total at one price, with
   // an order that rests there, fits in 32 bits. The huge sizes would break it,
@@ -286,11 +307,11 @@ struct Runner {
     const RT& view = gen_used ? gen : rt;
     const auto type = static_cast<lob::request_type>(request.type);
     if (type == lob::request_type::add) {
-      const u64 room = u64{0xFFFFFFFFU} -
+      const u64 room = largest_level_total -
           view.level_total(request.instrument, static_cast<typename RT::side>(request.side), request.price);
       if (request.qty > room) {
         if (room == 0) {
-          request.tif = 1;
+          request.tif = static_cast<std::uint8_t>(lob::time_in_force::immediate_or_cancel);
         } else {
           request.qty = static_cast<u32>(room);
         }
@@ -300,7 +321,7 @@ struct Runner {
       u64 others =
           view.level_total(resting.inst, static_cast<typename RT::side>(resting.side), request.price);
       if (request.price == resting.price) others -= resting.qty;
-      const u64 room = u64{0xFFFFFFFFU} - others;
+      const u64 room = largest_level_total - others;
       if (request.qty > room) {
         if (room == 0) {
           request.price = resting.price;
@@ -318,7 +339,8 @@ struct Runner {
   static void cut_resting_to_node_total(lob::request& request) {
     constexpr u32 largest_total = 65535;
     const auto type = static_cast<lob::request_type>(request.type);
-    const bool rests = type == lob::request_type::add && request.tif == 0;
+    const bool rests = type == lob::request_type::add &&
+                       static_cast<lob::time_in_force>(request.tif) == lob::time_in_force::rest;
     if ((rests || type == lob::request_type::amend) && request.qty > largest_total) {
       request.qty = largest_total;
     }
@@ -383,13 +405,15 @@ struct Runner {
     // aggressive so they cross and sweep several levels.
     const u32 a = rnd(100);
     if (a < 12) {
-      r.price = r.side == 0 ? LPB - 1 - rnd(3) : rnd(3);  // far through the book
+      r.price = static_cast<lob::side>(r.side) == lob::side::buy ? LPB - 1 - rnd(3) : rnd(3);  // far through the book
     } else {
       r.price = pick_price(r.side);
     }
     r.qty = pick_qty();
     r.owner = static_cast<u32>(next_id++);
-    r.tif = static_cast<std::uint8_t>(rnd(100) < 25 ? 1 : 0);
+    r.tif = static_cast<std::uint8_t>(rnd(100) < 25
+                                       ? lob::time_in_force::immediate_or_cancel
+                                       : lob::time_in_force::rest);
     return r;
   }
 
@@ -739,7 +763,7 @@ bool garbage_hints_stale(const char* name) {
     lob::request& r = blk[i];
     r = lob::request{};
     r.type = (i % 3 == 2) ? 2 : 1;  // cancel, cancel, amend
-    r.handle = (i % 2 == 0) ? 0 : (u64{0xDEAD} << 32) | 0xFFFFFFF0u;
+    r.handle = (i % 2 == 0) ? 0 : make_handle(0xFFFFFFF0u, 0xDEAD);
     r.instrument = inst[i % 4];
     r.side = static_cast<std::uint8_t>(200 + i);
     r.price = (i % 2 == 0) ? 0xFFFFFFFFu : 1000000u;
@@ -1066,7 +1090,7 @@ bool block_sees_room_freed_earlier(const char* name) {
                   "the add after the cancel is not refused, and rests 7 lots");
     ok &= require(events[2].is_fill &&
                       events[2].fill ==
-                          Fill{static_cast<u32>(placed.handle), 2, 2, 101, 5},
+                          Fill{ticket_of(placed.handle), 2, 2, 101, 5},
                   "the buy trades 2 lots against the new order, leaving 5");
     ok &= require(!events[3].is_fill && events[3].request_index == 2 &&
                       events[3].result.filled == 2 &&
@@ -1231,8 +1255,8 @@ bool tickets_above_65535_come_back_whole(const char* name) {
                     placed[0].result.handle != 0,
                 "the add in the block rests");
   const typename E::handle returned{placed.empty() ? 0 : placed[0].result.handle};
-  ok &= require((returned.value() >> 32) == 1 &&
-                    static_cast<u32>(returned.value()) == resting_orders,
+  ok &= require(generation_of(returned.value()) == 1 &&
+                    ticket_of(returned.value()) == resting_orders,
                 "a new ticket: number 65,536, first generation");
   std::vector<Fill> fills;
   const auto record = [&](u32 ticket, u32 owner, u32 qty, u32 price, u32 leaves) {

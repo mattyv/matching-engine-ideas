@@ -437,6 +437,43 @@ template <class Done>
 
 #ifndef NDEBUG  // the checks exist only in builds that check contracts
 
+// Whether, after a call, nothing on the other side can still trade at the
+// limit the call was made with.
+inline bool nothing_tradeable_left(const settled_facts& settled,
+                                  const fill_tally& tally) noexcept {
+  return settled.best_after > tally.facts.limit;
+}
+
+// What must hold after an add, or an amend that took the order out and put it
+// back, has run against the book: no missed trades, and the level the last
+// fill was at.
+inline void check_settled(const result& outcome, const fill_tally& tally,
+                          const settled_facts& settled) {
+  LOB_POST((outcome.remaining == 0 || nothing_tradeable_left(settled, tally)) &&
+           "no missed trades: nothing tradeable is left opposite a remainder");
+  // After a call that traded, the level the last fill was at (rules 2 to 4,
+  // judged on the book that is left). Example: sells A 3 @101, B 5 @102, C 10
+  // @103, a buy of 10 @103 that filled A and then C passed over B: the best
+  // opposing price left is 102, better than the last fill's 103.
+  //  - no level with orders was passed over: the best price left is no better
+  //    than the last fill's;
+  //  - a part-filled last order is still there: if the last fill left lots,
+  //    the best price left is exactly the last fill's;
+  //  - no older order was passed over at that price: if the last fill's level
+  //    is still the best, its oldest order is newer than the order last filled
+  //    (or is that order, if the fill left lots).
+  LOB_POST((tally.calls == 0 || settled.best_after >= tally.previous_ladder) &&
+           "best price first: no level with orders was passed over");
+  LOB_POST((tally.calls == 0 || tally.previous_leaves == 0 ||
+            settled.best_after == tally.previous_ladder) &&
+           "finish before moving on: a part-filled order is still at the best price");
+  LOB_POST((tally.calls == 0 || settled.best_after != tally.previous_ladder ||
+            (tally.previous_leaves == 0
+                 ? settled.oldest_after > tally.previous_arrival
+                 : settled.oldest_after == tally.previous_arrival)) &&
+           "oldest first: no older order was passed over at the last price");
+}
+
 // An add of `qty` lots. `resting_is_live`: the handle in the result names a
 // live order. `emptied_are_free`: every remembered emptied ticket is
 // free, or held by what the order left resting.
@@ -473,29 +510,7 @@ inline void check_add(const book_state& before, const book_state& after,
   LOB_POST(tally.facts.active);
   // Rule 5: a remainder that rests, or an IOC remainder that is dropped,
   // means nothing on the other side can still trade at the limit.
-  LOB_POST((outcome.remaining == 0 || settled.best_after > tally.facts.limit) &&
-           "no missed trades: nothing tradeable is left opposite a remainder");
-  // After a call that traded, the level the last fill was at (rules 2 to 4,
-  // judged on the book that is left). Example: sells A 3 @101, B 5 @102, C 10
-  // @103, a buy of 10 @103 that filled A and then C passed over B: the best
-  // opposing price left is 102, better than the last fill's 103.
-  //  - no level with orders was passed over: the best price left is no better
-  //    than the last fill's;
-  //  - a part-filled last order is still there: if the last fill left lots,
-  //    the best price left is exactly the last fill's;
-  //  - no older order was passed over at that price: if the last fill's level
-  //    is still the best, its oldest order is newer than the order last filled
-  //    (or is that order, if the fill left lots).
-  LOB_POST((tally.calls == 0 || settled.best_after >= tally.previous_ladder) &&
-           "best price first: no level with orders was passed over");
-  LOB_POST((tally.calls == 0 || tally.previous_leaves == 0 ||
-            settled.best_after == tally.previous_ladder) &&
-           "finish before moving on: a part-filled order is still at the best price");
-  LOB_POST((tally.calls == 0 || settled.best_after != tally.previous_ladder ||
-            (tally.previous_leaves == 0
-                 ? settled.oldest_after > tally.previous_arrival
-                 : settled.oldest_after == tally.previous_arrival)) &&
-           "oldest first: no older order was passed over at the last price");
+  check_settled(outcome, tally, settled);
   // Rule 3: a new resting order is the newest in the queue.
   LOB_POST((!rests || settled.resting_arrival > tally.facts.newest_before) &&
            "oldest first: a new resting order gets a new, bigger arrival number");
@@ -549,7 +564,7 @@ inline void check_amend(const book_state& before, const book_state& after,
       // Its re-add found no room: the order is gone, its lots with it.
       LOB_POST(!still_live);
       // It may have crossed nothing only: nothing tradeable is left.
-      LOB_POST(settled.best_after > tally.facts.limit &&
+      LOB_POST(nothing_tradeable_left(settled, tally) &&
                "no missed trades: a re-add refused for room crossed nothing");
       LOB_POST(after.lots + order.qty == before.lots);
       LOB_POST(after.live_orders + 1 == before.live_orders);
@@ -583,29 +598,7 @@ inline void check_amend(const book_state& before, const book_state& after,
     return;
   }
   // Taken out and put back: it may have traded (rules 1 to 5 as for an add).
-  LOB_POST((outcome.remaining == 0 || settled.best_after > tally.facts.limit) &&
-           "no missed trades: nothing tradeable is left opposite a remainder");
-  // After a call that traded, the level the last fill was at (rules 2 to 4,
-  // judged on the book that is left). Example: sells A 3 @101, B 5 @102, C 10
-  // @103, a buy of 10 @103 that filled A and then C passed over B: the best
-  // opposing price left is 102, better than the last fill's 103.
-  //  - no level with orders was passed over: the best price left is no better
-  //    than the last fill's;
-  //  - a part-filled last order is still there: if the last fill left lots,
-  //    the best price left is exactly the last fill's;
-  //  - no older order was passed over at that price: if the last fill's level
-  //    is still the best, its oldest order is newer than the order last filled
-  //    (or is that order, if the fill left lots).
-  LOB_POST((tally.calls == 0 || settled.best_after >= tally.previous_ladder) &&
-           "best price first: no level with orders was passed over");
-  LOB_POST((tally.calls == 0 || tally.previous_leaves == 0 ||
-            settled.best_after == tally.previous_ladder) &&
-           "finish before moving on: a part-filled order is still at the best price");
-  LOB_POST((tally.calls == 0 || settled.best_after != tally.previous_ladder ||
-            (tally.previous_leaves == 0
-                 ? settled.oldest_after > tally.previous_arrival
-                 : settled.oldest_after == tally.previous_arrival)) &&
-           "oldest first: no older order was passed over at the last price");
+  check_settled(outcome, tally, settled);
   // Rule 6: back of the queue, with a new, bigger number.
   LOB_POST((!rests || settled.resting_arrival > tally.facts.newest_before) &&
            "keeping your place: a re-added order gets a new, bigger arrival number");

@@ -398,7 +398,7 @@ TEST(RTEngineFuzz, ProcessBlockSizes) {
                      : (i % 3 == 1 ? sub_op{cancel_op{static_cast<std::uint32_t>(
                                          k_pick_spread | (i * 5))}}
                                    : sub_op{amend_op{.ref_sel = 3,
-                                                     .kind_sel = 3,
+                                                     .kind_sel = static_cast<std::uint8_t>(amend_kind::change_price),
                                                      .qty_sel = 4,
                                                      .price_sel = 9}}));
     }
@@ -482,7 +482,7 @@ TEST(RTEngineFuzz, AmendDownAtTailRefreshesTailCache) {
              .qty = 7,
              .ioc = false},
       // pick_live_index(1, 2): b=0, a=1 -> idx = 1 % 2 == 1, the tail order.
-      amend_op{.ref_sel = 1, .kind_sel = 1, .qty_sel = 0, .price_sel = 0},
+      amend_op{.ref_sel = 1, .kind_sel = static_cast<std::uint8_t>(amend_kind::reduce_qty), .qty_sel = 0, .price_sel = 0},
       add_op{.instrument_sel = 0,
              .side_sel = 1,
              .price_sel = k_price,
@@ -505,7 +505,7 @@ TEST(RTEngineFuzz, AmendDownAtTailRefreshesTailCache) {
   // pick_live_index(65537, 17): b=1, a=1 -> idx = 17-1-(1%4) = 15, the last
   // slot of the first (non-tail) node.
   ops2.push_back(
-      amend_op{.ref_sel = 65537, .kind_sel = 1, .qty_sel = 0, .price_sel = 0});
+      amend_op{.ref_sel = 65537, .kind_sel = static_cast<std::uint8_t>(amend_kind::reduce_qty), .qty_sel = 0, .price_sel = 0});
   ops2.push_back(add_op{.instrument_sel = 0,
                         .side_sel = 1,
                         .price_sel = k_price,
@@ -1099,9 +1099,9 @@ TEST(RTEngineFuzz, PartFilledWideOrderStaysAloneInItsNode) {
 TEST(RTEngineFuzz, ModelAcceptsARefusalBehindAShrunkWideOrder) {
   std::vector<op> ops;
   ops.push_back(add_op{0, 1, 0, 70000, false});  // sell 70,000 at 60
-  ops.push_back(amend_op{0, 1, 9, 0});           // cut to 10 lots in place
+  ops.push_back(amend_op{0, static_cast<std::uint8_t>(amend_kind::reduce_qty), 9, 0});           // cut to 10 lots in place
   ops.push_back(add_op{0, 1, 1, 1, false});      // sell 1 at 61
   ops.push_back(add_op{0, 1, 1, 1, false});      // sell 1 at 61
-  ops.push_back(amend_op{1, 3, 1, 0});           // move the first of them to 60
+  ops.push_back(amend_op{1, static_cast<std::uint8_t>(amend_kind::change_price), 1, 0});           // move the first of them to 60
   run_ops<cfg_two_nodes>(0, false, false, ops);
 }

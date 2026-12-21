@@ -154,12 +154,13 @@ class classic_engine {
       std::pmr::memory_resource& memory = huge_page_resource())
       : orders_(node_capacity, &memory),
         tickets_(memory),
-        occ_(instrument_count * 2),
+        occ_(layout::book_count(instrument_count)),
         instrument_count_(instrument_count) {
     LOB_PRE(instrument_count > 0);
     LOB_PRE(instrument_count <=
-            std::numeric_limits<u32>::max() / 2 / levels_per_book);
-    const u32 book_count = instrument_count * 2;
+            std::numeric_limits<u32>::max() / layout::books_per_instrument /
+                levels_per_book);
+    const u32 book_count = layout::book_count(instrument_count);
     levels_.assign(static_cast<std::size_t>(book_count) * levels_per_book,
                    level_entry{});
     LOB_POST(total_lots_ == 0 && free_nodes() == node_capacity);
@@ -468,8 +469,7 @@ class classic_engine {
       const u32 price = req.price < levels_per_book ? req.price : 0U;
       const u32 instrument =
           req.instrument < instrument_count_ ? req.instrument : 0U;
-      return own_level_index(instrument, static_cast<side>(req.side & 1U),
-                             price);
+      return own_level_index(instrument, layout::side_hint(req.side), price);
     };
     // lookahead_table requests ahead: start loading the ticket-table entry
     // and the level entry. It uses _mm_prefetch, not __builtin_prefetch,
@@ -740,7 +740,7 @@ class classic_engine {
   // NOLINTNEXTLINE(bugprone-exception-escape): a throwing fill is fatal by design
   u32 match(u32 book, u32 qty, u32 limit_ladder, Fill&& fill) noexcept {
     // clang-format on
-    LOB_INVARIANT(book < instrument_count_ * 2);
+    LOB_INVARIANT(book < layout::book_count(instrument_count_));
     const side book_side = layout::side_of(book);
     const u32 book_base = layout::book_base(book);
     u32 remaining = qty;
@@ -885,13 +885,12 @@ class classic_engine {
     if (!tickets_.is_live(order_handle)) {
       return detail::order_info{false, 0, nil, 0, 0, 0};
     }
-    const order_type& order = orders_[tickets_.location(
-        ticket_table_type::ticket_of(order_handle))];
+    const u32 ticket = ticket_table_type::ticket_of(order_handle);
+    const order_type& order = orders_[tickets_.location(ticket)];
     return detail::order_info{
         true, order.qty, order.level,
         layout::instrument_of(layout::book_of(order.level)),
-        tickets_.arrival_of(ticket_table_type::ticket_of(order_handle)),
-        tickets_.records().owners[ticket_table_type::ticket_of(order_handle)]};
+        tickets_.arrival_of(ticket), tickets_.records().owners[ticket]};
   }
   // Will this amend take the order out and put it back (so that it goes to the
   // back of the queue, and may trade)? See rt_engine::contract_readds.

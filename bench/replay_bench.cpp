@@ -74,13 +74,20 @@
 
 #include <map>
 #include <optional>
+#include <string_view>
 
 namespace {
 
 // ------------------------------------------------------------------ files
+// This section is the only code that knows the .req and .fills file layouts.
 
 constexpr u32 no_aggressor = 0xFFFFFFFFu;
 constexpr u64 flagged_result_bit = u64{1} << 63;  // stale or rejected
+
+// Encode a result for comparison with the reference stream.
+static u64 result_word(const lob::result& result) {
+  return result.resting.value() | ((result.stale || result.rejected) ? flagged_result_bit : 0);
+}
 
 struct replay_record {
   lob::request request;
@@ -88,11 +95,15 @@ struct replay_record {
 };
 static_assert(sizeof(replay_record) == 40);
 
+struct end_level {
+  u64 side, price, total;
+};
+
 struct meta_file {
   u64 requests = 0, replay_indices = 0, midnight_ns = 0, first_non_snapshot = 0,
       max_live_orders = 0, levels = 0, aggressors = 0;
   std::map<std::string, u64> counters;
-  std::vector<std::array<u64, 3>> end_levels;  // side, price, total
+  std::vector<end_level> end_levels;
 };
 
 // The meta file is written by Python's json.dump(indent=1). It is read here with
@@ -105,6 +116,25 @@ std::optional<u64> number_after(const std::string& text, const std::string& key,
   if (position == std::string::npos) return std::nullopt;
   position += key.size() + 3;
   return (u64)strtoull(text.c_str() + position, nullptr, 10);
+}
+
+// Read the unsigned numbers following a metadata field through the end of the file.
+std::vector<u64> numbers_after(const std::string& text, const std::string& key) {
+  const std::string field = "\"" + key + "\":";
+  const size_t start = text.find(field);
+  if (start == std::string::npos) return {};
+  const char* cursor = text.c_str() + start + field.size();
+  std::vector<u64> numbers;
+  while (*cursor) {
+    if (*cursor >= '0' && *cursor <= '9') {
+      char* end = nullptr;
+      numbers.push_back(strtoull(cursor, &end, 10));
+      cursor = end;
+    } else {
+      ++cursor;
+    }
+  }
+  return numbers;
 }
 
 meta_file read_meta(const std::string& path) {
@@ -131,18 +161,7 @@ meta_file read_meta(const std::string& path) {
         "aggressor_self_fill_records", "cancels_unknown_order"}) {
     if (auto value = number_after(text, name, counters_at)) meta.counters[name] = *value;
   }
-  const size_t levels_at = text.find("\"end_levels\":");
-  const char* cursor = text.c_str() + levels_at + 13;
-  std::vector<u64> numbers;
-  while (*cursor) {
-    if (*cursor >= '0' && *cursor <= '9') {
-      char* end = nullptr;
-      numbers.push_back(strtoull(cursor, &end, 10));
-      cursor = end;
-    } else {
-      ++cursor;
-    }
-  }
+  const auto numbers = numbers_after(text, "end_levels");
   for (size_t index = 0; index + 2 < numbers.size(); index += 3)
     meta.end_levels.push_back({numbers[index], numbers[index + 1], numbers[index + 2]});
   return meta;
@@ -169,6 +188,69 @@ mapped_file map_file(const std::string& path) {
   madvise(mapping, (size_t)info.st_size, MADV_SEQUENTIAL);
   close(descriptor);
   return {(const unsigned char*)mapping, (size_t)info.st_size};
+}
+
+constexpr std::string_view request_magic = "ESREQ001";
+constexpr std::string_view fills_magic = "ESFIL001";
+constexpr size_t request_header_size = 32;
+constexpr size_t fills_header_size = 16;
+constexpr u32 fill_flag_tainted = 1;
+constexpr size_t aggressor_header_words = 3;
+constexpr size_t words_per_fill = 2;
+
+struct request_file_view {
+  size_t count;
+  const replay_record* records;
+};
+
+struct fills_file_view {
+  u64 aggressor_count;
+  const u32* words;
+};
+
+// Validate a mapped request file and expose its record count and records.
+std::optional<request_file_view> read_request_file(const mapped_file& file,
+                                                    const std::string& prefix) {
+  if (file.size < request_header_size ||
+      memcmp(file.bytes, request_magic.data(), request_magic.size()) != 0) {
+    fprintf(stderr, "%s.req is not an ESREQ001 file\n", prefix.c_str());
+    return std::nullopt;
+  }
+  return request_file_view{*(const u64*)(file.bytes + request_magic.size()),
+          (const replay_record*)(file.bytes + request_header_size)};
+}
+
+// Validate a mapped fills file and expose its aggressor count and word stream.
+std::optional<fills_file_view> read_fills_file(const mapped_file& file,
+                                               const std::string& prefix) {
+  if (file.size < fills_header_size ||
+      memcmp(file.bytes, fills_magic.data(), fills_magic.size()) != 0) {
+    fprintf(stderr, "%s.fills is not an ESFIL001 file\n", prefix.c_str());
+    return std::nullopt;
+  }
+  return fills_file_view{*(const u64*)(file.bytes + fills_magic.size()),
+          (const u32*)(file.bytes + fills_header_size)};
+}
+
+// View the venue's ordered fills and whether they can be checked.
+struct aggressor_entry {
+  u32 position, pair_count, flags;
+  const u32* pairs;
+
+  bool tainted() const { return (flags & fill_flag_tainted) != 0; }
+  u32 resting(size_t index) const { return pairs[words_per_fill * index]; }
+  u32 qty(size_t index) const { return pairs[words_per_fill * index + 1]; }
+};
+
+// Read one aggressor entry at its offset in the fills word stream.
+aggressor_entry entry_at(const u32* fills, size_t word) {
+  return {fills[word], fills[word + 1], fills[word + 2],
+          fills + word + aggressor_header_words};
+}
+
+// Give the span of one aggressor entry in words.
+size_t words_of(const aggressor_entry& entry) {
+  return aggressor_header_words + words_per_fill * entry.pair_count;
 }
 
 // ------------------------------------------------------------------ options
@@ -327,8 +409,7 @@ pass_result untimed_pass(const replay_input& input) {
         break;
     }
     if (result.rejected) ++outcome.rejected;
-    outcome.result_word[position] =
-        result.resting.value() | ((result.stale || result.rejected) ? flagged_result_bit : 0);
+    outcome.result_word[position] = result_word(result);
     const bool inside_window = position >= input.window_begin && position < input.window_end;
     for (const auto& [owner, qty] : fills_now) {
       hash_fill(day_hash, owner, qty);
@@ -356,10 +437,9 @@ pass_result untimed_pass(const replay_input& input) {
       }
       continue;
     }
-    const u32 pairs = input.fills[offset + 1];
-    const u32 flags = input.fills[offset + 2];
-    const u32* expected = input.fills + offset + 3;
-    if (flags & 1) {
+    const auto expected = entry_at(input.fills, offset);
+    const u32 pairs = expected.pair_count;
+    if (expected.tainted()) {
       ++outcome.aggressors_tainted;
       continue;
     }
@@ -370,11 +450,11 @@ pass_result untimed_pass(const replay_input& input) {
       cause = "count";
     } else {
       for (; at < pairs; ++at) {
-        if (fills_now[at].first != expected[2 * at]) {
+        if (fills_now[at].first != expected.resting(at)) {
           cause = "resting";
           break;
         }
-        if (fills_now[at].second != expected[2 * at + 1]) {
+        if (fills_now[at].second != expected.qty(at)) {
           cause = "qty";
           break;
         }
@@ -391,10 +471,11 @@ pass_result untimed_pass(const replay_input& input) {
         snprintf(text, sizeof text,
                  "aggressor at request %zu (venue ts %llu): %s differs at fill %zu; engine %zu "
                  "fills, venue %u fills; engine first=(%u,%u) venue first=(%u,%u)",
-                 position, (unsigned long long)record.ts_event, cause, at, fills_now.size(), pairs,
+                 position, (unsigned long long)record.ts_event, cause, at,
+                 fills_now.size(), pairs,
                  fills_now.empty() ? 0 : fills_now[0].first,
-                 fills_now.empty() ? 0 : fills_now[0].second, pairs ? expected[0] : 0,
-                 pairs ? expected[1] : 0);
+                 fills_now.empty() ? 0 : fills_now[0].second, pairs ? expected.resting(0) : 0,
+                 pairs ? expected.qty(0) : 0);
         outcome.first_differences.push_back(text);
       }
       if (outcome.aggressors_mismatched <= g_show_mismatches) {
@@ -404,8 +485,8 @@ pass_result untimed_pass(const replay_input& input) {
           text += " (" + std::to_string(owner) + "," + std::to_string(qty) + ")";
         text += "\n      venue: ";
         for (u32 pair = 0; pair < pairs; ++pair)
-          text += " (" + std::to_string(expected[2 * pair]) + "," +
-                  std::to_string(expected[2 * pair + 1]) + ")";
+          text += " (" + std::to_string(expected.resting(pair)) + "," +
+                  std::to_string(expected.qty(pair)) + ")";
         outcome.first_differences.push_back(text);
       }
     }
@@ -414,7 +495,7 @@ pass_result untimed_pass(const replay_input& input) {
   outcome.day_fill_hash = day_hash;
   // Level totals at the end of the day against the converter's book.
   std::map<std::pair<u64, u64>, u64> venue_levels;
-  for (const auto& level : input.meta->end_levels) venue_levels[{level[0], level[1]}] = level[2];
+  for (const auto& level : input.meta->end_levels) venue_levels[{level.side, level.price}] = level.total;
   for (u32 side = 0; side < 2; ++side)
     for (u32 price = 0; price < Engine::levels_per_book; ++price) {
       const u64 engine_total = engine.level_total(0, (lob::side)side, price);
@@ -478,6 +559,28 @@ struct timed_result {
   RunHist hist;
 };
 
+// Replay's sample kind order puts amend before match, unlike the synthetic harness.
+enum replay_kind : u8 { kind_add = 0, kind_cancel = 1, kind_amend = 2, kind_match = 3 };
+
+// Classify replay requests using venue fills to identify aggressors.
+replay_kind kind_of(const lob::request& request, bool is_match) {
+  if (is_match) return kind_match;
+  if (request.type == (u8)lob::request_type::cancel) return kind_cancel;
+  if (request.type == (u8)lob::request_type::amend) return kind_amend;
+  return kind_add;
+}
+
+// Give each replay kind its summary label.
+const char* kind_name(replay_kind kind) {
+  switch (kind) {
+    case kind_add: return "add";
+    case kind_cancel: return "cancel";
+    case kind_amend: return "amend";
+    case kind_match: return "match";
+  }
+  return "";
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -490,22 +593,17 @@ int main(int argc, char** argv) {
   bool want_hist = false;
   for (int index = 1; index < argc; ++index) {
     const std::string argument = argv[index];
-    const auto value_of = [&](const char* key) -> std::optional<std::string> {
-      const std::string head = std::string(key) + "=";
-      if (argument.rfind(head, 0) == 0) return argument.substr(head.size());
-      return std::nullopt;
-    };
-    if (auto value = value_of("variants")) variants_text = *value;
-    else if (auto value = value_of("from")) from_text = *value;
-    else if (auto value = value_of("to")) to_text = *value;
-    else if (auto value = value_of("speed")) speed_text = *value;
-    else if (auto value = value_of("max_gap")) gap_text = *value;
-    else if (auto value = value_of("csv")) csv_name = *value;
-    else if (auto value = value_of("hist")) want_hist = atoi(value->c_str()) != 0;
-    else if (auto value = value_of("tolerance")) g_tolerance = atof(value->c_str());
-    else if (auto value = value_of("keep")) g_keep_differences = (size_t)atoi(value->c_str());
-    else if (auto value = value_of("show")) g_show_mismatches = (size_t)atoi(value->c_str());
-    else if (auto value = value_of("blk")) g_blk = (u32)atoi(value->c_str());
+    if (auto value = option_value(argv[index], "variants=")) variants_text = value;
+    else if (auto value = option_value(argv[index], "from=")) from_text = value;
+    else if (auto value = option_value(argv[index], "to=")) to_text = value;
+    else if (auto value = option_value(argv[index], "speed=")) speed_text = value;
+    else if (auto value = option_value(argv[index], "max_gap=")) gap_text = value;
+    else if (auto value = option_value(argv[index], "csv=")) csv_name = value;
+    else if (auto value = option_value(argv[index], "hist=")) want_hist = atoi(value) != 0;
+    else if (auto value = option_value(argv[index], "tolerance=")) g_tolerance = atof(value);
+    else if (auto value = option_value(argv[index], "keep=")) g_keep_differences = (size_t)atoi(value);
+    else if (auto value = option_value(argv[index], "show=")) g_show_mismatches = (size_t)atoi(value);
+    else if (auto value = option_value(argv[index], "blk=")) g_maxBlockRequests = (u32)atoi(value);
     else if (argument.find('=') == std::string::npos && prefix.empty()) prefix = argument;
     else {
       fprintf(stderr, "unknown argument '%s'\n", argument.c_str());
@@ -517,7 +615,7 @@ int main(int argc, char** argv) {
                     "[speed=F|max] [max_gap=1ms] [csv=FILE] [hist=1] [blk=64]\n");
     return 2;
   }
-  g_hist = want_hist;
+  g_collectHistograms = want_hist;
   const bool speed_is_max = speed_text == "max";
   const double speed = speed_is_max ? 0.0 : atof(speed_text.c_str());
   if (!speed_is_max && !(speed > 0)) {
@@ -527,24 +625,21 @@ int main(int argc, char** argv) {
   const double max_gap_ns = gap_text.empty() ? -1.0 : parse_duration_ns(gap_text);
 
   const meta_file meta = read_meta(prefix + ".meta.json");
-  const mapped_file request_file = map_file(prefix + ".req");
-  const mapped_file fills_file = map_file(prefix + ".fills");
-  if (request_file.size < 32 || memcmp(request_file.bytes, "ESREQ001", 8) != 0) {
-    fprintf(stderr, "%s.req is not an ESREQ001 file\n", prefix.c_str());
-    return 1;
-  }
-  if (fills_file.size < 16 || memcmp(fills_file.bytes, "ESFIL001", 8) != 0) {
-    fprintf(stderr, "%s.fills is not an ESFIL001 file\n", prefix.c_str());
-    return 1;
-  }
+  const mapped_file request_mapping = map_file(prefix + ".req");
+  const mapped_file fills_mapping = map_file(prefix + ".fills");
+  const auto request_file = read_request_file(request_mapping, prefix);
+  if (!request_file) return 1;
+  const auto fills_file = read_fills_file(fills_mapping, prefix);
+  if (!fills_file) return 1;
   replay_input input;
-  input.count = *(const u64*)(request_file.bytes + 8);
-  input.records = (const replay_record*)(request_file.bytes + 32);
+  input.count = request_file->count;
+  input.records = request_file->records;
   input.meta = &meta;
-  const u64 aggressor_total = *(const u64*)(fills_file.bytes + 8);
-  input.fills = (const u32*)(fills_file.bytes + 16);
-  if (input.count != meta.requests || meta.levels != 4096) {
-    fprintf(stderr, "meta does not match the request file (or levels_per_book != 4096)\n");
+  const u64 aggressor_total = fills_file->aggressor_count;
+  input.fills = fills_file->words;
+  if (input.count != meta.requests || meta.levels != rt16_replay_policy::levels_per_book) {
+    fprintf(stderr, "meta does not match the request file (or levels_per_book != %u)\n",
+            rt16_replay_policy::levels_per_book);
     return 1;
   }
   // Where each aggressor's fills sit in the fills stream, by request position.
@@ -553,11 +648,12 @@ int main(int argc, char** argv) {
   {
     size_t word = 0;
     for (u64 entry = 0; entry < aggressor_total; ++entry) {
-      const u32 position = input.fills[word];
-      const u32 pairs = input.fills[word + 1];
+      const auto expected = entry_at(input.fills, word);
+      const u32 position = expected.position;
+      const u32 pairs = expected.pair_count;
       input.aggressor_at[position] = (u32)word;
       expected_swept[position] = pairs;
-      word += 3 + 2 * (size_t)pairs;
+      word += words_of(expected);
     }
   }
 
@@ -622,7 +718,7 @@ int main(int argc, char** argv) {
   //    whatever their times.
   constexpr double behind_time_ns = 10'000.0;
   constexpr size_t behind_count_messages = 64;
-  enum : u8 { kind_add = 0, kind_cancel = 1, kind_amend = 2, kind_match = 3 };
+  constexpr u32 big_sweep_orders = 16;
   std::vector<u8> kind(window_size);
   std::vector<u8> behind_time(window_size, 0), behind_count(window_size, 0);
   {
@@ -633,10 +729,7 @@ int main(int argc, char** argv) {
       const size_t position = input.window_begin + offset;
       const lob::request& request = input.records[position].request;
       const bool is_match = input.aggressor_at[position] != no_aggressor;
-      kind[offset] = is_match ? kind_match
-                              : request.type == (u8)lob::request_type::cancel ? kind_cancel
-                              : request.type == (u8)lob::request_type::amend ? kind_amend
-                                                                              : kind_add;
+      kind[offset] = kind_of(request, is_match);
       if (!is_match) {
         if (!speed_is_max && seen_big_sweep &&
             arrival_ns[offset] - last_big_sweep_arrival <= behind_time_ns)
@@ -644,7 +737,7 @@ int main(int argc, char** argv) {
         if (messages_left_after_sweep > 0) behind_count[offset] = 1;
       }
       if (messages_left_after_sweep > 0) --messages_left_after_sweep;
-      if (is_match && expected_swept[position] >= 16) {
+      if (is_match && expected_swept[position] >= big_sweep_orders) {
         seen_big_sweep = true;
         last_big_sweep_arrival = arrival_ns[offset];
         messages_left_after_sweep = behind_count_messages;
@@ -785,10 +878,10 @@ int main(int argc, char** argv) {
     std::vector<u64> result_words(window_size, 0);
     {
       std::vector<lob::request> block;
-      block.reserve(g_blk);
+      block.reserve(g_maxBlockRequests);
       for (size_t position = 0; position < input.window_begin;) {
         block.clear();
-        while (block.size() < g_blk && position < input.window_begin)
+        while (block.size() < g_maxBlockRequests && position < input.window_begin)
           block.push_back(patched_request(input.records[position++], pass.handle_of));
         engine.process(std::span<const lob::request>(block), fill, ignore);
       }
@@ -820,7 +913,7 @@ int main(int argc, char** argv) {
       while (arrived < count && start_tick + arrivals[arrived] <= now) ++arrived;
       const u64 backlog = arrived - first;
       if (backlog > max_backlog) max_backlog = backlog;
-      const size_t block_count = (size_t)std::min<u64>(backlog < 1 ? 1 : backlog, g_blk);
+      const size_t block_count = (size_t)std::min<u64>(backlog < 1 ? 1 : backlog, g_maxBlockRequests);
       late_count += late ? block_count : block_count - 1;
       engine.process(
           std::span<const lob::request>(requests.data() + first, block_count), fill,
@@ -884,12 +977,12 @@ int main(int argc, char** argv) {
         (behind_count[offset] ? behind_count_ticks : other_count_ticks).push_back(value);
       }
     }
-    if (g_hist) {
-      run.hist.type[0].add_ticks(all_ticks, ns_per_tick);
-      run.hist.type[1].add_ticks(add_ticks, ns_per_tick);
-      run.hist.type[2].add_ticks(cancel_ticks, ns_per_tick);
-      run.hist.type[3].add_ticks(match_ticks, ns_per_tick);
-      run.hist.type[4].add_ticks(amend_ticks, ns_per_tick);
+    if (g_collectHistograms) {
+      run.hist.type[hist_all].add_ticks(all_ticks, ns_per_tick);
+      run.hist.type[hist_add].add_ticks(add_ticks, ns_per_tick);
+      run.hist.type[hist_cancel].add_ticks(cancel_ticks, ns_per_tick);
+      run.hist.type[hist_match].add_ticks(match_ticks, ns_per_tick);
+      run.hist.type[hist_amend].add_ticks(amend_ticks, ns_per_tick);
     }
     run.all = summarize(all_ticks, ns_per_tick);
     run.add = summarize(add_ticks, ns_per_tick);
@@ -913,13 +1006,13 @@ int main(int argc, char** argv) {
       if (row.count == 0) return;
       printf("    %-8s n %9zu | mean %8.1f p50 %8.1f p90 %8.1f p99 %9.1f p99.9 %10.1f p99.99 %11.1f max %11.1f\n",
              label, row.count, row.stats.mean, row.stats.p50, row.stats.p90, row.stats.p99,
-             row.stats.p999, row.stats.p9999, row.stats.mx);
+             row.stats.p999, row.stats.p9999, row.stats.max);
     };
     print_row("all", run.all);
-    print_row("add", run.add);
-    print_row("cancel", run.cancel);
-    print_row("amend", run.amend);
-    print_row("match", run.match);
+    print_row(kind_name(kind_add), run.add);
+    print_row(kind_name(kind_cancel), run.cancel);
+    print_row(kind_name(kind_amend), run.amend);
+    print_row(kind_name(kind_match), run.match);
     printf("  matches by orders swept (venue's sweep size):\n");
     for (int bin = 0; bin < sweep_bin_count; ++bin)
       print_row(sweep_bin_names[bin], run.bins[bin]);
@@ -944,12 +1037,12 @@ int main(int argc, char** argv) {
               window_label.c_str(), name, speed_text.c_str(), max_gap_ns < 0 ? 0.0 : max_gap_ns,
               window_wall_seconds, (int)(run.ok && pass.within_tolerance), count, run.all.stats.mean,
               run.all.stats.p50, run.all.stats.p90, run.all.stats.p99, run.all.stats.p999,
-              run.all.stats.p9999, run.all.stats.mx, run.add.stats.mean, run.add.stats.p50,
-              run.add.stats.p99, run.add.stats.p999, run.add.stats.mx, run.cancel.stats.mean,
+              run.all.stats.p9999, run.all.stats.max, run.add.stats.mean, run.add.stats.p50,
+              run.add.stats.p99, run.add.stats.p999, run.add.stats.max, run.cancel.stats.mean,
               run.cancel.stats.p50, run.cancel.stats.p99, run.cancel.stats.p999,
-              run.cancel.stats.mx, run.amend.stats.mean, run.amend.stats.p50, run.amend.stats.p99,
-              run.amend.stats.p999, run.amend.stats.mx, run.match.stats.mean, run.match.stats.p50,
-              run.match.stats.p99, run.match.stats.p999, run.match.stats.mx, run.late_fraction,
+              run.cancel.stats.max, run.amend.stats.mean, run.amend.stats.p50, run.amend.stats.p99,
+              run.amend.stats.p999, run.amend.stats.max, run.match.stats.mean, run.match.stats.p50,
+              run.match.stats.p99, run.match.stats.p999, run.match.stats.max, run.late_fraction,
               (unsigned long long)run.max_backlog, run.wall_seconds,
               (double)count / run.wall_seconds);
       fflush(csv);
@@ -958,7 +1051,7 @@ int main(int argc, char** argv) {
         fprintf(bins_csv, "%s,%s,%s,%.0f,%s,%zu,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f\n",
                 window_label.c_str(), name, speed_text.c_str(), max_gap_ns < 0 ? 0.0 : max_gap_ns,
                 group.c_str(), row.count, row.stats.mean, row.stats.p50, row.stats.p90,
-                row.stats.p99, row.stats.p999, row.stats.mx);
+                row.stats.p99, row.stats.p999, row.stats.max);
       };
       for (int bin = 0; bin < sweep_bin_count; ++bin)
         bins_row(std::string("swept_") + sweep_bin_names[bin], run.bins[bin]);

@@ -81,11 +81,6 @@ void expect_stale(E& e, std::uint64_t value, const char* what) {
   EXPECT_EQ(state_of(e), before);
 }
 
-template <class E>
-std::uint64_t make_handle(std::uint32_t ticket, std::uint32_t gen) {
-  return (static_cast<std::uint64_t>(gen) << 32U) | ticket;
-}
-
 TEST(RTEngineGenerations, StaleAfterFullFill) {
   using E = lob::rt_engine<cfg_gen_default>;
   E book(1);
@@ -196,7 +191,7 @@ TEST(RTEngineGenerations, StaleNeverIssuedAndBoundary) {
   // Cold engine: nothing issued, so even ticket 0 is stale (its zeroed entry
   // would otherwise look live to generation 0).
   for (const std::uint32_t gen : {0U, 1U, 2U, 0xFFFFFFFFU}) {
-    expect_stale(book, make_handle<E>(0, gen), "cold engine, ticket 0");
+    expect_stale(book, make_handle(0, gen), "cold engine, ticket 0");
   }
   const auto a = book.add(0, E::side::sell, 10, 5, 1, k_no_fills);
   const auto b = book.add(0, E::side::sell, 11, 4, 2, k_no_fills);
@@ -206,12 +201,12 @@ TEST(RTEngineGenerations, StaleNeverIssuedAndBoundary) {
   // entry is zeroed, so generation 0 is the value a `<=` range check lets by.
   for (const std::uint32_t t : {2U, 3U, 50U, 95U}) {
     for (const std::uint32_t gen : {0U, 1U, 2U, 0xFFFFFFFFU}) {
-      expect_stale(book, make_handle<E>(t, gen), "never issued");
+      expect_stale(book, make_handle(t, gen), "never issued");
     }
   }
   // Having been refused, those did not use up ticket 2.
   const auto c = book.add(0, E::side::sell, 10, 1, 3, k_no_fills);
-  EXPECT_EQ(c.resting.value(), make_handle<E>(2, 1));
+  EXPECT_EQ(c.resting.value(), make_handle(2, 1));
   EXPECT_TRUE(book.cancel(a.resting));
   EXPECT_TRUE(book.cancel(b.resting));
   EXPECT_TRUE(book.cancel(c.resting));
@@ -226,13 +221,13 @@ TEST(RTEngineGenerations, StaleBeyondMaxLiveOrdersAndExtremeValues) {
        {max - 1U, max, max + 1U, 0x7FFFFFFFU, 0x80000000U, 0x80000001U,
         0xFFFFFFFEU, 0xFFFFFFFFU}) {
     for (const std::uint32_t gen : {0U, 1U, 0xFFFFFFFFU}) {
-      expect_stale(book, make_handle<E>(t, gen), "ticket out of range");
+      expect_stale(book, make_handle(t, gen), "ticket out of range");
     }
   }
   expect_stale(book, 0, "handle 0");
   expect_stale(book, ~std::uint64_t{0}, "handle all ones");
   expect_stale(book, std::uint64_t{0xFFFFFFFF}, "ticket all ones, generation 0");
-  expect_stale(book, std::uint64_t{0xFFFFFFFF} << 32, "ticket 0, generation all ones");
+  expect_stale(book, make_handle(0, 0xFFFFFFFFU), "ticket 0, generation all ones");
   EXPECT_TRUE(book.cancel(a.resting));
 }
 
@@ -247,10 +242,10 @@ TEST(RTEngineGenerations, LiveTicketWithGenerationOffByOne) {
       ASSERT_TRUE(book.cancel(h));
     }
   }
-  ASSERT_EQ(h.value(), make_handle<E>(0, 3));
-  expect_stale(book, make_handle<E>(0, 2), "generation one low");
-  expect_stale(book, make_handle<E>(0, 4), "generation one high");
-  expect_stale(book, make_handle<E>(0, 0), "generation zero");
+  ASSERT_EQ(h.value(), make_handle(0, 3));
+  expect_stale(book, make_handle(0, 2), "generation one low");
+  expect_stale(book, make_handle(0, 4), "generation one high");
+  expect_stale(book, make_handle(0, 0), "generation zero");
   EXPECT_EQ(book.resting_lots(), 5U);
   EXPECT_TRUE(book.cancel(h));
 }
@@ -280,7 +275,7 @@ TEST(RTEngineGenerations, BlockCancelAddCancelSameHandle) {
   ASSERT_EQ(results.size(), 3U);
   EXPECT_FALSE(results[0].stale);
   EXPECT_FALSE(results[1].rejected);
-  EXPECT_EQ(results[1].resting.value(), make_handle<E>(ticket_of(h), gen_of(h) + 1));
+  EXPECT_EQ(results[1].resting.value(), make_handle(ticket_of(h), gen_of(h) + 1));
   EXPECT_TRUE(results[2].stale);
   EXPECT_EQ(book.level_total(0, E::side::sell, 10), 6U) << "the new order stays";
   EXPECT_EQ(book.resting_lots(), 10U);
@@ -358,7 +353,7 @@ TEST(RTEngineGenerations, RefusalDoesNotAdvanceMergeRing) {
     for (std::uint32_t i = 0; i < 17; ++i) {
       h.push_back(book.add(0, E::side::sell, 10, 1, i, k_no_fills).resting);
     }
-    const auto stale = E::handle{make_handle<E>(5000, 1)};
+    const auto stale = E::handle{make_handle(5000, 1)};
     const auto block = [&](bool cancel, bool amend) {
       lob::request reqs[2] = {};
       std::size_t n = 0;
@@ -414,16 +409,16 @@ TEST(RTEngineGenerations, BlockLookAheadStaysInRangeForForgedHandles) {
     const auto a = book.add(0, E::side::sell, 10, 5, 1, k_no_fills).resting;
     const auto b = book.add(0, E::side::sell, 11, 4, 2, k_no_fills).resting;
     const std::uint64_t forged[] = {
-        make_handle<E>(2, 0),            // ticket == fresh_tickets_
-        make_handle<E>(2, 1),
-        make_handle<E>(max, 1),          // first beyond max_live_orders
-        make_handle<E>(max - 1, 1),      // in range, never issued
-        make_handle<E>(0x7FFFFFFFU, 1),
-        make_handle<E>(0x80000000U, 1),
+        make_handle(2, 0),            // ticket == fresh_tickets_
+        make_handle(2, 1),
+        make_handle(max, 1),          // first beyond max_live_orders
+        make_handle(max - 1, 1),      // in range, never issued
+        make_handle(0x7FFFFFFFU, 1),
+        make_handle(0x80000000U, 1),
         ~std::uint64_t{0},
-        a.value() + (std::uint64_t{1} << 32),  // live ticket, generation high
-        b.value() - (std::uint64_t{1} << 32),  // live ticket, generation low
-        make_handle<E>(0xFFFFFFFFU, 0),
+        make_handle(ticket_of(a), gen_of(a) + 1),  // live ticket, generation high
+        make_handle(ticket_of(b), gen_of(b) - 1),  // live ticket, generation low
+        make_handle(0xFFFFFFFFU, 0),
     };
     std::vector<lob::request> reqs(4);  // four harmless refusals first
     for (auto& q : reqs) {
@@ -481,10 +476,10 @@ TEST(RTEngineGenerations, BlockLookAheadWithTicketPoolFullyIssued) {
     q.type = static_cast<std::uint8_t>(lob::request_type::cancel);
   }
   for (const std::uint64_t h :
-       {make_handle<E>(max, 0), make_handle<E>(max, 1),
-        make_handle<E>(max + 1, 1), make_handle<E>(max, 0),
-        make_handle<E>(max, 1), make_handle<E>(max, 0), make_handle<E>(max, 2),
-        make_handle<E>(max, 0)}) {
+       {make_handle(max, 0), make_handle(max, 1),
+        make_handle(max + 1, 1), make_handle(max, 0),
+        make_handle(max, 1), make_handle(max, 0), make_handle(max, 2),
+        make_handle(max, 0)}) {
     lob::request q{};
     q.type = static_cast<std::uint8_t>(lob::request_type::cancel);
     q.handle = h;
@@ -556,7 +551,7 @@ TEST(RTEngineGenerations, AmendMoveKeepsHandleAndFillsReportTicketAndOwner) {
   EXPECT_EQ(book.level_total(0, E::side::sell, 10), 0U);
   EXPECT_EQ(book.level_total(0, E::side::sell, 11), 9U);
   const auto next = book.add(0, E::side::sell, 12, 1, 42, k_no_fills).resting;
-  EXPECT_EQ(next.value(), make_handle<E>(1, 1)) << "the move used no new ticket";
+  EXPECT_EQ(next.value(), make_handle(1, 1)) << "the move used no new ticket";
   std::vector<std::array<std::uint32_t, 5>> fills;
   book.add(0, E::side::buy, 11, 4, 0, [&](std::uint32_t t, std::uint32_t o,
                                           std::uint32_t q, std::uint32_t p,
@@ -580,7 +575,7 @@ TEST(RTEngineGenerations, WrapAndRetireWithThreeBitGenerations) {
     for (std::uint32_t gen = 1; gen <= 7; ++gen) {
       const auto r = book.add(0, E::side::sell, 5, 1, 1, k_no_fills);
       ASSERT_FALSE(r.rejected) << "ticket " << ticket << " gen " << gen;
-      ASSERT_EQ(r.resting.value(), make_handle<E>(ticket, gen));
+      ASSERT_EQ(r.resting.value(), make_handle(ticket, gen));
       ASSERT_TRUE(book.cancel(r.resting));
       dead.push_back(r.resting.value());
     }
@@ -609,18 +604,18 @@ TEST(RTEngineGenerations, RetiredTicketIsSkippedByTheFreeList) {
   E::handle a;  // ticket 0
   for (std::uint32_t gen = 1; gen <= 7; ++gen) {
     a = book.add(0, E::side::sell, 5, 1, 1, k_no_fills).resting;
-    ASSERT_EQ(a.value(), make_handle<E>(0, gen));
+    ASSERT_EQ(a.value(), make_handle(0, gen));
     if (gen < 7) {
       ASSERT_TRUE(book.cancel(a));
     }
   }
   // Ticket 0 (generation 7) is live. Take ticket 1 as well, then free 1, then 0.
   const auto b = book.add(0, E::side::sell, 6, 1, 2, k_no_fills).resting;
-  ASSERT_EQ(b.value(), make_handle<E>(1, 1));
+  ASSERT_EQ(b.value(), make_handle(1, 1));
   ASSERT_TRUE(book.cancel(b));
   ASSERT_TRUE(book.cancel(a));  // free list: 0 (retiring) on top, then 1
   const auto c = book.add(0, E::side::sell, 5, 1, 3, k_no_fills).resting;
-  EXPECT_EQ(c.value(), make_handle<E>(1, 2))
+  EXPECT_EQ(c.value(), make_handle(1, 2))
       << "ticket 0 is retired; ticket 1 is next, a generation on";
   EXPECT_FALSE(book.cancel(a));
   EXPECT_FALSE(book.cancel(b));

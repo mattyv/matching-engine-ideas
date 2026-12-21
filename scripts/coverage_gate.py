@@ -43,6 +43,18 @@ def squeeze(text):
     return " ".join(text.split())
 
 
+def parse_cov_line(raw):
+    """Read the llvm-cov line number, count and source text for a counted source line."""
+    parts = raw.split("|", 2)
+    if len(parts) != 3 or not parts[0].strip().isdigit():
+        return None
+    line, count, text = int(parts[0]), parts[1].strip(), parts[2]
+    source = text.strip()
+    if not count or not source or source.startswith("//"):
+        return None  # not instrumented in this build, or a blank or comment line
+    return line, count, text
+
+
 def read_modes(header, mode_dirs, missing):
     """Returns {line: (text, executed_in_any_mode)} over the lines any mode instrumented."""
     merged = {}
@@ -53,12 +65,10 @@ def read_modes(header, mode_dirs, missing):
             continue
         instrumented_here = 0
         for raw in path.read_text(errors="replace").splitlines():
-            parts = raw.split("|", 2)
-            if len(parts) != 3 or not parts[0].strip().isdigit():
+            parsed = parse_cov_line(raw)
+            if parsed is None:
                 continue
-            line, count, text = int(parts[0]), parts[1].strip(), parts[2]
-            if count == "" or text.strip() == "" or text.strip().startswith("//"):
-                continue  # not instrumented in this build, or a blank or comment line
+            line, count, text = parsed
             instrumented_here += 1
             executed = count != "0"
             previous = merged.get(line)
