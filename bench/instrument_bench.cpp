@@ -223,7 +223,8 @@ class NoInstrument {
 
 class ArraySink {
  public:
-  ArraySink(const InstrumentContext&, size_t slots) : values_(slots, 1), data_(values_.data()) {}
+  ArraySink(const InstrumentContext&, size_t slots)
+      : values_(slots, 1, &lob::huge_page_resource()), data_(values_.data()) {}
   void prepare() {}
   void put(size_t slot, u64 interval) { data_[slot] = interval; }
   void finish(InstrumentReport& report) {
@@ -234,7 +235,7 @@ class ArraySink {
   }
 
  private:
-  std::vector<u64> values_;
+  std::pmr::vector<u64> values_;
   u64* data_;
 };
 
@@ -596,7 +597,9 @@ class LogInstrument {
 struct Shared {
   const replay_input* input = nullptr;
   const pass_result* pass = nullptr;
-  std::vector<lob::request> requests;  // the timed window, handles patched in
+  // the timed window, handles patched in. Each run copies it onto huge pages
+  // after building its engine.
+  std::vector<lob::request> requests;
   u64 expected_checksum = 0;
   double ns_per_tick = 0;
 };
@@ -614,6 +617,7 @@ struct RunResult {
 };
 
 using Engine = lob::rt_engine<rt16_replay_policy>;
+static_assert(lob::staggered_levels(Engine::levels_per_book) == Engine::levels_per_book);
 
 template <class Instrument>
 RunResult run_instrumented(Shared& shared, const InstrumentContext& context) {
@@ -634,7 +638,15 @@ RunResult run_instrumented(Shared& shared, const InstrumentContext& context) {
   }
 
   const replay_input& input = *shared.input;
+  // The engine is built before the timed arrays, so that they cannot take the
+  // reserved pool from under it.
+  const huge_page_reading before_engine = read_huge_pages();
   Engine engine(1);
+  const huge_page_reading with_engine = read_huge_pages();
+  print_huge_pages(context.variant.c_str(), "with the engine built", with_engine);
+  warn_unless_on_huge_pages(context.variant.c_str(), before_engine, with_engine, engine.table_bytes());
+  const std::pmr::vector<lob::request> timed_requests(shared.requests.begin(), shared.requests.end(),
+                                                      &lob::huge_page_resource());
   {
     // Untimed: apply everything before the window to build the book (as replay_bench).
     std::vector<lob::request> block;
@@ -649,10 +661,10 @@ RunResult run_instrumented(Shared& shared, const InstrumentContext& context) {
     }
   }
 
-  const lob::request* requests = shared.requests.data();
-  const size_t message_count = shared.requests.size();
+  const lob::request* requests = timed_requests.data();
+  const size_t message_count = timed_requests.size();
   const size_t block_size = context.block;
-  std::vector<u64> block_stamps(context.blocks + 1, 1);
+  std::pmr::vector<u64> block_stamps(context.blocks + 1, 1, &lob::huge_page_resource());
   u64* const stamps = block_stamps.data();
   u64 results_hash = 0, fill_hash = 0, fill_count = 0, last_word = 0;
   const auto fill = [&](u32, u32 owner, u32 quantity, u32, u32) {
@@ -662,6 +674,12 @@ RunResult run_instrumented(Shared& shared, const InstrumentContext& context) {
 
   Instrument instrument(context);
   instrument.prepare();
+  print_huge_pages(context.variant.c_str(), "with the engine and the timed arrays built",
+                   read_huge_pages());
+  warn_unless_array_on_huge_pages(context.variant.c_str(), "timed_requests", timed_requests.data(),
+                                  timed_requests.size() * sizeof(lob::request));
+  warn_unless_array_on_huge_pages(context.variant.c_str(), "block_stamps", block_stamps.data(),
+                                  block_stamps.size() * sizeof(block_stamps[0]));
   std::this_thread::sleep_for(std::chrono::milliseconds(20));  // let the consumer settle
 
   _mm_lfence();
@@ -900,8 +918,9 @@ int main(int argc, char** argv) {
   input.meta = &meta;
   const u64 aggressor_total = *(const u64*)(fills_file.bytes + 8);
   input.fills = (const u32*)(fills_file.bytes + 16);
-  if (input.count != meta.requests || meta.levels != 4096) {
-    fprintf(stderr, "meta does not match the request file (or levels_per_book != 4096)\n");
+  if (input.count != meta.requests || !fits_the_ladder(input, meta)) {
+    fprintf(stderr, "meta does not match the request file (or it needs more than %u levels)\n",
+            file_levels);
     return 1;
   }
   input.aggressor_at.assign(input.count, no_aggressor);

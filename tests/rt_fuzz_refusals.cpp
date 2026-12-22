@@ -14,6 +14,32 @@ TEST(RTEngineFuzz, HugePageResourceIsSelfEqual) {
   EXPECT_TRUE(lob::huge_page_resource().is_equal(lob::huge_page_resource()));
 }
 
+// An engine sizes its table_block exactly, so no book operation makes it refuse
+// a table, or compares it with another resource.
+TEST(RTEngineFuzz, TableBlockRefusesWhatDoesNotFit) {
+  lob::detail::table_block block(lob::detail::table_alignment,
+                                 *std::pmr::new_delete_resource());
+  EXPECT_TRUE(block.is_equal(block));
+  EXPECT_THROW((void)block.allocate(lob::detail::table_alignment + 1, 1),
+               std::bad_alloc);
+  // Sizes that would wrap round to a small block. volatile: not constants.
+  volatile std::size_t huge = std::numeric_limits<std::size_t>::max();
+  EXPECT_THROW((void)lob::detail::table_span(huge), std::bad_alloc);
+  EXPECT_THROW((void)lob::detail::table_bytes_for<std::uint64_t>(huge / 4),
+               std::bad_alloc);
+}
+
+// The accessors only the engine checks call, and staggered_levels at run time:
+// the policies call it at compile time.
+TEST(RTEngineFuzz, TablesFillTheirBlockAndLevelsStagger) {
+  const lob::rt16_engine<> engine(1);
+  EXPECT_TRUE(engine.tables_fill_block());
+  EXPECT_GT(engine.table_bytes(), 0U);
+  volatile std::uint32_t ladder = 4096;
+  EXPECT_EQ(lob::staggered_levels(ladder), 4100U);
+  EXPECT_EQ(lob::staggered_levels(ladder, 32), 4098U);
+}
+
 namespace {
 
 // A pool small enough that random sequences fill it.

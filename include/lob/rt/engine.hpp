@@ -194,6 +194,10 @@ struct rt16_default_policy {
   // book costs almost nothing more.
   // A price at or above this is refused (result::rejected).
   //
+  // For a wide book (thousands of levels) use lob::staggered_levels(n)
+  // (lob/common/price_ladder.hpp), not a power of two: it keeps the same price
+  // in different books out of the same cache set.
+  //
   static constexpr std::uint32_t levels_per_book = 128;
 
   // How many orders are taken out (by a cancel, or by an amend that re-adds)
@@ -319,6 +323,8 @@ static_assert(rt_policy<rt32_default_policy>);
 // The order book. The header comments of this file and of lob/rt/node.hpp
 // say how orders are stored. Policy::total_bits chooses the width of the
 // running totals; rt16_engine and rt32_engine (below the class) name the two.
+// The memory resource given to the constructor must outlive the engine. An
+// engine cannot be moved or copied.
 template <rt_policy Policy = rt16_default_policy>
 class rt_engine {
  private:
@@ -380,23 +386,25 @@ class rt_engine {
   // On refusal: there is none; a caller that breaks the first line has a bug.
   //
   // instrument_count: how many instruments to serve, each with a buy book and
-  // a sell book. The pool sizes come from the policy. `memory` supplies the
-  // pools; the default asks for huge pages.
+  // a sell book. The pool sizes come from the policy. `memory` supplies every
+  // table the engine matches with (best prices, bitmap, levels, tickets, nodes
+  // and id rows) as one allocation, made here; the default asks for huge
+  // pages.
   explicit rt_engine(u32 instrument_count,
                        std::pmr::memory_resource& memory = huge_page_resource())
-      : nodes_(node_capacity, &memory),
-        id_rows_(node_capacity * slots_per_node, &memory),
-        tickets_(memory),
-        occ_(layout::book_count(instrument_count)),
+      : tables_(total_table_bytes(instrument_count), memory),
+        occ_(layout::book_count(instrument_count), tables_),
+        levels_(level_count(instrument_count), &tables_),
+        tickets_(tables_),
+        nodes_(node_capacity, &tables_),
+        id_rows_(node_capacity * slots_per_node, &tables_),
         instrument_count_(instrument_count) {
     LOB_PRE(instrument_count > 0);
     LOB_PRE(instrument_count <=
             std::numeric_limits<u32>::max() / layout::books_per_instrument /
                 levels_per_book);
-    const u32 book_count = layout::book_count(instrument_count);
-    levels_.assign(static_cast<std::size_t>(book_count) * levels_per_book,
-                   level_entry{});
     pend_.fill(nil);
+    LOB_POST(tables_.full() && "every table is in the engine's one block");
     LOB_POST(total_lots_ == 0 && free_nodes() == node_capacity);
   }
 
@@ -902,6 +910,15 @@ class rt_engine {
 
 
  public:
+  // The size of the one block that holds the engine's tables, and whether they
+  // use all of it. A table built anywhere else, or a size sum that is out,
+  // leaves the block short of full.
+  [[nodiscard]] std::size_t table_bytes() const noexcept {
+    return tables_.size();
+  }
+  [[nodiscard]] bool tables_fill_block() const noexcept {
+    return tables_.full();
+  }
   // Lots resting across all books.
   [[nodiscard]] u64 resting_lots() const noexcept { return total_lots_; }
   // Lots resting at one price level.
@@ -1159,6 +1176,22 @@ class rt_engine {
                 "comments say, or 32 bytes (two to a cache line) at 32 bits");
   static_assert(cache_line_bytes % sizeof(level_entry) == 0,
                 "a level entry must not straddle two cache lines");
+
+  [[nodiscard]] static std::size_t level_count(u32 instrument_count) noexcept {
+    return static_cast<std::size_t>(layout::book_count(instrument_count)) *
+           levels_per_book;
+  }
+  // The size of the engine's one allocation: every table of the member list
+  // below.
+  [[nodiscard]] static std::size_t total_table_bytes(
+      u32 instrument_count) {
+    return detail::occupancy<levels_per_book>::table_bytes(
+               layout::book_count(instrument_count)) +
+           detail::table_bytes_for<level_entry>(level_count(instrument_count)) +
+           ticket_table_type::table_bytes() +
+           detail::table_bytes_for<node_type>(node_capacity) +
+           detail::table_bytes_for<row_entry>(node_capacity * slots_per_node);
+  }
 
   [[nodiscard]] u32 own_level_index(u32 instrument, side book_side,
                                     u32 price) const noexcept {
@@ -2368,11 +2401,14 @@ class rt_engine {
   }
 #endif  // NDEBUG
 
+  // The tables, all in one block, in this order: the small hot ones first, the
+  // big pools last. tables_ comes before them, so it outlives them.
+  detail::table_block tables_;
+  detail::occupancy<levels_per_book> occ_;
+  std::pmr::vector<level_entry> levels_;  // every level of every book
+  ticket_table_type tickets_;
   std::pmr::vector<node_type> nodes_;  // the pool of nodes
   std::pmr::vector<row_entry> id_rows_;  // one entry per tag, node by node
-  ticket_table_type tickets_;
-  std::vector<level_entry> levels_;  // every level of every book
-  detail::occupancy<levels_per_book> occ_;
   u32 free_head_ = nil;  // the most recently freed node (chained by next)
   std::size_t free_count_ = 0;  // how many nodes are on that chain
   std::size_t fresh_ = 0;  // nodes taken from the never-used part so far

@@ -78,6 +78,7 @@
 #include <x86intrin.h>
 
 #include <algorithm>
+#include <charconv>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -102,7 +103,21 @@ using u16 = uint16_t;
 using u32 = uint32_t;
 using u64 = uint64_t;
 static const u32 NIL = 0xFFFFFFFFu;
-static const u32 kLevelsPerBook = 128;  // price levels per book
+static const u32 kLevelsPerBook = 128;  // price levels per book in the workload
+// The levels in each engine's books. -DLOB_BENCH_LEVELS=132 gives every engine
+// spare levels that the workload never uses, to time the staggered width
+// (lob::staggered_levels) against 128. 132 is staggered for 16-byte level
+// entries (rt16, classic); rt32's 32-byte entries are staggered at 130.
+#ifndef LOB_BENCH_LEVELS
+#define LOB_BENCH_LEVELS 128
+#endif
+static constexpr u32 kEngineLevels = LOB_BENCH_LEVELS;
+static_assert(kEngineLevels >= kLevelsPerBook);
+// Where the generated messages, handles and hints live, which the timed loops
+// read: huge pages, like the engines. A harness that forks (aeron_e2e) sets
+// ordinary memory before it generates any, because a private page from the
+// reserved pool cannot be safely shared with a child.
+static std::pmr::memory_resource* g_inputMemory = &lob::huge_page_resource();
 
 // Pack or split the workload's flat book-and-price level index.
 static inline size_t level_index(u32 book, u32 price) { return (size_t)book * kLevelsPerBook + price; }
@@ -250,8 +265,8 @@ static inline u8 bin_size(u8 label) { return label & 7; }
 static inline u8 bin_depth(u8 label) { return (label >> 3) & 3; }
 static inline u8 bin_queue(u8 label) { return (label >> 5) & 3; }
 struct Workload {
-  std::vector<u8> bin;  // one label per message, parallel to messages
-  std::vector<Message> messages;
+  std::pmr::vector<u8> bin{g_inputMemory};  // one label per message, parallel to messages
+  std::pmr::vector<Message> messages{g_inputMemory};
   size_t timedFrom = 0;
   u32 totalAdds = 0, bookCount = 0, liveTarget = 0;
   u64 referenceChecksum = 0, refLots = 0;
@@ -695,13 +710,16 @@ struct LoadStat {
 };
 struct Variant {
   const char* name;
-  std::vector<u64> messageHandles;  // handle for each message (generation << 32 | ticket)
-  std::vector<u32> messageBooks;    // book for each cancel/amend as a look-ahead hint
+  // handle for each message (generation << 32 | ticket)
+  std::pmr::vector<u64> messageHandles{g_inputMemory};
+  // book for each cancel/amend as a look-ahead hint
+  std::pmr::vector<u32> messageBooks{g_inputMemory};
   u32 highWater = 0;
   bool ok = false;
   double megabytes = 0;
   // Reserved-pool huge pages taken by the last timed engine built, in kB.
   u64 engineHugetlbKb = 0;
+  bool warnedSmallPages = false;  // the warnings below are printed once per variant
   // stats=1, rt16 variants only: the engine's counters and census at the end
   // of a pass over the whole workload on a fresh engine. rt16hdr: the
   // correctness pass, message by message. rt16blk: a second pass, warm-up
@@ -719,6 +737,29 @@ struct Variant {
 };
 template <class Adapter>
 concept CountsStats = requires { requires Adapter::COUNTS_STATS; };
+// Call after a timed loop, while its engine is alive: warns if the engine's
+// tables, or an input array the loop read, are not on huge pages. `before` and
+// `after` are the readings around the engine's construction.
+template <class Adapter>
+[[gnu::noinline]] static void warn_about_small_pages(Variant& variant, const Adapter& adapter,
+                                                     const Workload& workload,
+                                                     huge_page_reading before,
+                                                     huge_page_reading after) {
+  variant.engineHugetlbKb = after.reserved_kb - before.reserved_kb;
+  if (variant.warnedSmallPages) return;
+  const char* const name = Adapter::name();
+  bool warned = false;
+  if constexpr (requires { adapter.engine.table_bytes(); })
+    warned |= warn_unless_on_huge_pages(name, before, after, adapter.engine.table_bytes());
+  const auto check = [&](const char* array, const auto& input) {
+    warned |= warn_unless_array_on_huge_pages(name, array, input.data(),
+                                              input.size() * sizeof(input[0]));
+  };
+  check("messages", workload.messages);
+  check("messageHandles", variant.messageHandles);
+  if constexpr (requires { adapter.requests; }) check("requests", adapter.requests);
+  variant.warnedSmallPages = warned;
+}
 template <class Adapter>
 static void bind(Variant& variant) {
   variant.name = Adapter::name();
@@ -795,9 +836,9 @@ static void bind(Variant& variant) {
     }
   };
   variant.throughput = [&variant](const Workload& workload) {
-    const u64 hugetlbBefore = reserved_huge_kb();
+    const huge_page_reading before = read_huge_pages();
     Adapter adapter(workload.bookCount, variant.highWater + 1, true);
-    variant.engineHugetlbKb = reserved_huge_kb() - hugetlbBefore;
+    const huge_page_reading after = read_huge_pages();
     const Message* messages = workload.messages.data();
     const u64* handles = variant.messageHandles.data();
     size_t messageCount = workload.messages.size();
@@ -821,22 +862,28 @@ static void bind(Variant& variant) {
       endNs = now_ns();
     }
     keep(adapter.checksum);
+    warn_about_small_pages(variant, adapter, workload, before, after);
     return (endNs - startNs) / (double)(messageCount - workload.timedFrom);
   };
   variant.latency = [&variant](const Workload& workload, double nsPerTick) {
-    const u64 hugetlbBefore = reserved_huge_kb();
+    const huge_page_reading before = read_huge_pages();
     Adapter adapter(workload.bookCount, variant.highWater + 1, true);
-    variant.engineHugetlbKb = reserved_huge_kb() - hugetlbBefore;
+    const huge_page_reading after = read_huge_pages();
     const Message* messages = workload.messages.data();
     const u64* handles = variant.messageHandles.data();
     size_t messageCount = workload.messages.size();
     for (size_t messageIndex = 0; messageIndex < workload.timedFrom; ++messageIndex)
       apply(adapter, messages[messageIndex], handles[messageIndex]);
-    std::vector<u32> latencySamples[4];
-    for (auto& samples : latencySamples) samples.reserve(messageCount - workload.timedFrom);
-    double sum = 0, totalTicksByType[4] = {0, 0, 0, 0};
-    std::vector<std::vector<u32>> binned[4];
-    for (auto& samples : binned) samples.resize(kBinLabels);
+    // One per message type, on huge pages. Sized, and so touched, before the
+    // timed loop, which only stores into them.
+    size_t countByType[4] = {0, 0, 0, 0};
+    for (size_t messageIndex = workload.timedFrom; messageIndex < messageCount; ++messageIndex)
+      ++countByType[messages[messageIndex].type];
+    std::pmr::memory_resource* const huge = &lob::huge_page_resource();
+    std::pmr::vector<u32> latencySamples[4] = {
+        std::pmr::vector<u32>(countByType[0], huge), std::pmr::vector<u32>(countByType[1], huge),
+        std::pmr::vector<u32>(countByType[2], huge), std::pmr::vector<u32>(countByType[3], huge)};
+    size_t storedByType[4] = {0, 0, 0, 0};
     for (size_t messageIndex = workload.timedFrom; messageIndex < messageCount; ++messageIndex) {
       _mm_lfence();
       u64 startTick = __rdtsc();
@@ -845,11 +892,22 @@ static void bind(Variant& variant) {
       _mm_lfence();
       u64 endTick = __rdtsc();
       _mm_lfence();
-      latencySamples[messages[messageIndex].type].push_back((u32)(endTick - startTick));
-      sum += (double)(endTick - startTick);
-      totalTicksByType[messages[messageIndex].type] += (double)(endTick - startTick);
-      binned[messages[messageIndex].type][workload.bin[messageIndex] & 127].push_back(
-          (u32)(endTick - startTick));
+      const u32 type = messages[messageIndex].type;
+      latencySamples[type][storedByType[type]++] = (u32)(endTick - startTick);
+    }
+    warn_about_small_pages(variant, adapter, workload, before, after);
+    // The totals and bins come from the stored samples afterwards, so that no
+    // bin grows between two timed reads.
+    double sum = 0, totalTicksByType[4] = {0, 0, 0, 0};
+    std::vector<std::vector<u32>> binned[4];
+    for (auto& samples : binned) samples.resize(kBinLabels);
+    size_t binnedByType[4] = {0, 0, 0, 0};
+    for (size_t messageIndex = workload.timedFrom; messageIndex < messageCount; ++messageIndex) {
+      const u32 type = messages[messageIndex].type;
+      const u32 ticks = latencySamples[type][binnedByType[type]++];
+      sum += (double)ticks;
+      totalTicksByType[type] += (double)ticks;
+      binned[type][workload.bin[messageIndex] & 127].push_back(ticks);
     }
     OperationLatency result;
     if (g_collectHistograms) {  // before the percentiles below reorder the samples
@@ -887,9 +945,9 @@ static void bind(Variant& variant) {
   };
   variant.load = [&variant](const Workload& workload, double nsPerTick, double rateHz,
                             u32 burstSize) {
-    const u64 hugetlbBefore = reserved_huge_kb();
+    const huge_page_reading before = read_huge_pages();
     Adapter adapter(workload.bookCount, variant.highWater + 1, true);
-    variant.engineHugetlbKb = reserved_huge_kb() - hugetlbBefore;
+    const huge_page_reading after = read_huge_pages();
     const Message* messages = workload.messages.data();
     const u64* handles = variant.messageHandles.data();
     size_t messageCount = workload.messages.size();
@@ -898,6 +956,7 @@ static void bind(Variant& variant) {
     size_t timedCount = messageCount - workload.timedFrom;
     LoadStat summary;
     if (timedCount == 0) {
+      variant.engineHugetlbKb = after.reserved_kb - before.reserved_kb;
       summary.ok = std::string(Adapter::name()).starts_with("noop") ||
               (adapter.checksum == workload.referenceChecksum && adapter.lots() == workload.refLots);
       return summary;
@@ -911,7 +970,7 @@ static void bind(Variant& variant) {
       u8 type;
     };
     // Value-initialised so the memory is touched before the timed loop.
-    std::vector<LatencySample> samples(timedCount);
+    std::pmr::vector<LatencySample> samples(timedCount, &lob::huge_page_resource());
     u64 maxBacklog = 0, previousArrival = 0;
     size_t lateCount = 0;
     if constexpr (IsBlockAdapter<Adapter>)
@@ -979,6 +1038,7 @@ static void bind(Variant& variant) {
     }
     if constexpr (!IsBlockAdapter<Adapter>) samples[timedCount - 1].ticks = __rdtsc() - previousArrival;
     keep(adapter.checksum);
+    warn_about_small_pages(variant, adapter, workload, before, after);
     summary.ok = std::string(Adapter::name()).starts_with("noop") ||
             (adapter.checksum == workload.referenceChecksum && adapter.lots() == workload.refLots);
     summary.messageCount = timedCount;
@@ -1096,6 +1156,7 @@ static const u32 kChaseEntries = 1u << 23;
 // exit loudly rather than run out silently; raise the constants if a run ever
 // needs more.
 struct RT16HdrPolicy : lob::rt16_default_policy {
+  static constexpr std::uint32_t levels_per_book = kEngineLevels;
   static constexpr std::size_t node_capacity = 10'100'000;
   static constexpr std::size_t max_live_orders = 5'100'000;
 #ifdef LOB_RT16_NO_WIDE_ORDERS
@@ -1112,6 +1173,7 @@ struct RT16HdrStatsPolicy : RT16HdrPolicy {
 // the same node_capacity serves the same live orders (every node holds at least
 // one).
 struct RT32HdrPolicy : lob::rt32_default_policy {
+  static constexpr std::uint32_t levels_per_book = kEngineLevels;
   static constexpr std::size_t node_capacity = RT16HdrPolicy::node_capacity;
   static constexpr std::size_t max_live_orders = RT16HdrPolicy::max_live_orders;
 };
@@ -1120,6 +1182,7 @@ struct RT32HdrStatsPolicy : RT32HdrPolicy {
 };
 // classic_engine's node_capacity counts 32-byte orders.
 struct ClassicHdrPolicy : lob::classic_default_policy {
+  static constexpr std::uint32_t levels_per_book = kEngineLevels;
   static constexpr std::size_t node_capacity = 5'100'000;
   static constexpr std::size_t max_live_orders = 5'100'000;
 };
@@ -1129,7 +1192,7 @@ struct ClassicHdrPolicy : lob::classic_default_policy {
 // order's book, which cancel and amend carry as a look-ahead hint only.
 template <class Book>
 static lob::request to_request(const Message& message, u64 handle, u32 book) {
-  static_assert(Book::levels_per_book == kLevelsPerBook);
+  static_assert(Book::levels_per_book >= kLevelsPerBook);
   lob::request request{};
   if (message.type == ADD) {
     request.type = (u8)lob::request_type::add;
@@ -1189,14 +1252,14 @@ struct RT16HdrBase {
   }
   static Handle unpack(u64 handle) { return Handle(handle); }
   u64 add(u32 level, u32 qty, u32 orderId) {
-    u32 book = level / Book::levels_per_book, price = level % Book::levels_per_book;
+    u32 book = book_of(level), price = price_of(level);
     auto result = engine.add(book, Book::side::sell, price, qty, orderId,
                      [](u32, u32, u32, u32, u32) {});
     return result.resting.value();
   }
   void cancel(u64 handle) { engine.cancel(unpack(handle)); }
   u64 amend(u64 handle, u32 level, u32 qty) {
-    auto result = engine.amend(unpack(handle), level % Book::levels_per_book, qty,
+    auto result = engine.amend(unpack(handle), price_of(level), qty,
                        [&](u32, u32 owner, u32 filledQty, u32, u32) {
                          checksum += mix(owner) * (u64)filledQty;
                        });
@@ -1234,7 +1297,8 @@ struct RT16BlkBase : RT16HdrBase<Policy> {
     return Policy::total_bits == 32 ? "rt32blk" : "rt16blk";
   }
   static constexpr bool BLOCK = true;
-  std::vector<lob::request> requests;  // indexed from workload.timedFrom
+  // indexed from workload.timedFrom; on huge pages, as the timed loop reads it
+  std::pmr::vector<lob::request> requests{&lob::huge_page_resource()};
   // Handles and books are parallel to workload.messages.
   void prepare(const Workload& workload, const u64* handles, const u32* books) {
     requests.resize(workload.messages.size() - workload.timedFrom);
@@ -1275,7 +1339,8 @@ struct NoopBlkBook : NoopBook {
   static const char* name() { return "noopblk"; }
   static constexpr bool BLOCK = true;
   using NoopBook::NoopBook;
-  std::vector<lob::request> requests;  // requests[index] is timed message timedFrom + index
+  // requests[index] is timed message timedFrom + index
+  std::pmr::vector<lob::request> requests{&lob::huge_page_resource()};
   void prepare(const Workload& workload, const u64* handles, const u32* books) {
     requests.resize(workload.messages.size() - workload.timedFrom);
     for (size_t index = 0; index < requests.size(); ++index)
@@ -1311,14 +1376,14 @@ struct ClassicBlkT {
   ClassicBlkT(u32 bookCount, u32, bool) : engine(bookCount) {}
   static Handle unpack(u64 handle) { return Handle(handle); }
   u64 add(u32 level, u32 qty, u32 orderId) {
-    u32 book = level / Book::levels_per_book, price = level % Book::levels_per_book;
+    u32 book = book_of(level), price = price_of(level);
     auto result = engine.add(book, Book::side::sell, price, qty, orderId,
                      [](u32, u32, u32, u32, u32) {});
     return result.resting.value();
   }
   void cancel(u64 handle) { engine.cancel(unpack(handle)); }
   u64 amend(u64 handle, u32 level, u32 qty) {
-    auto result = engine.amend(unpack(handle), level % Book::levels_per_book, qty,
+    auto result = engine.amend(unpack(handle), price_of(level), qty,
                        [&](u32, u32 owner, u32 filledQty, u32, u32) {
                          checksum += mix(owner) * (u64)filledQty;
                        });
@@ -1338,7 +1403,8 @@ struct ClassicBlkT {
   double megabytes() const {
     return (double)(engine.high_water_bytes() - Book::max_live_orders * 8) / 1e6;
   }
-  std::vector<lob::request> requests;  // indexed from workload.timedFrom
+  // indexed from workload.timedFrom; on huge pages, as the timed loop reads it
+  std::pmr::vector<lob::request> requests{&lob::huge_page_resource()};
   void prepare(const Workload& workload, const u64* handles, const u32* books) {
     requests.resize(workload.messages.size() - workload.timedFrom);
     for (size_t timedIndex = 0; timedIndex < requests.size(); ++timedIndex)
@@ -1450,6 +1516,21 @@ static auto parse_list(const std::string& list, auto parseOne) {
   return out;
 }
 
+// An argument that is no known option is a book count: a whole number above 0
+// and nothing else. Anything else is printed and ends the program, before it can
+// be read as 0 books.
+[[maybe_unused]] static u32 book_count_or_exit(const char* argument) {
+  const char* const end = argument + strlen(argument);
+  u32 count = 0;
+  const auto [stopped_at, error] = std::from_chars(argument, end, count);
+  if (error != std::errc{} || stopped_at != end || count == 0) {
+    fprintf(stderr, "unknown argument '%s' (not a known option, and not a number of books above 0)\n",
+            argument);
+    exit(2);
+  }
+  return count;
+}
+
 // Accept rates in messages per second, with optional K or M suffixes.
 static double parse_rate(const std::string& token) {
   double multiplier = 1;
@@ -1513,10 +1594,13 @@ int main(int argc, char** argv) {
         return (u32)atoi(token.c_str());
       });
     else
-      books.push_back((u32)atoi(argument));
+      books.push_back(book_count_or_exit(argument));
   }
   if (books.empty()) books = {1, 10};
   double nsPerTick = calibrate_ns_per_tick();
+  if (kEngineLevels != kLevelsPerBook)
+    printf("engine books of %u levels (LOB_BENCH_LEVELS); the workload uses %u\n", kEngineLevels,
+           kLevelsPerBook);
   printf("tsc %.3f GHz, %u orders per book, %zu timed messages",
          1.0 / nsPerTick, perBook, timed);
   if (amendFrac > 0) printf(", amend=%g", amendFrac);

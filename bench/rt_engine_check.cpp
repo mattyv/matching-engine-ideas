@@ -97,6 +97,11 @@ struct WideBook : lob::rt16_default_policy {
 // The default config with the counters on. It must give the same fills and
 // totals as the others, and its counters must agree with each other, with the
 // reference model, and with what this program itself sees the engine return.
+// A staggered width (132 levels), as a wide book would have.
+struct Staggered : Default {
+  static constexpr std::uint32_t levels_per_book = lob::staggered_levels(128);
+};
+
 struct StatsOn : lob::rt16_default_policy {
   static constexpr std::size_t node_capacity = kCheckNodeCapacity;
   static constexpr std::size_t max_live_orders = kCheckMaxLiveOrders;
@@ -164,6 +169,11 @@ struct Rt32WideBook : lob::rt32_default_policy {
   static constexpr std::size_t node_capacity = kCheckNodeCapacity;
   static constexpr std::size_t max_live_orders = kCheckMaxLiveOrders;
 };
+struct Rt32Staggered : Rt32Default {
+  static constexpr std::uint32_t levels_per_book =
+      lob::staggered_levels(128, 32);
+};
+
 struct Rt32StatsOn : lob::rt32_default_policy {
   static constexpr std::size_t node_capacity = kCheckNodeCapacity;
   static constexpr std::size_t max_live_orders = kCheckMaxLiveOrders;
@@ -1464,11 +1474,13 @@ int main(int argc, char** argv) {
       allOk &= both(MergeDelay64{}, "merge_delay=64");
       allOk &= both(TinyLookahead{}, "lookahead 2/1");
       allOk &= both(WideBook{}, "levels_per_book=200");
+      allOk &= both(Staggered{}, "levels_per_book=132");
       allOk &= both(StatsOn{}, "collect_stats=true");
       // The same workloads on 32-bit totals (8 orders to a node).
       allOk &= both(Rt32Default{}, "rt32 default");
       allOk &= both(Rt32MergeDelay1{}, "rt32 merge_delay=1");
       allOk &= both(Rt32WideBook{}, "rt32 levels_per_book=200");
+      allOk &= both(Rt32Staggered{}, "rt32 levels_per_book=130");
       allOk &= both(Rt32StatsOn{}, "rt32 collect_stats=true");
     }
   }

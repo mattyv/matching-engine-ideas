@@ -117,7 +117,9 @@ struct classic_default_policy {
 static_assert(classic_policy<classic_default_policy>);
 
 // The baseline order book. The file's header comment says how orders are
-// stored. Its public functions mean the same as rt_engine's.
+// stored. Its public functions mean the same as rt_engine's. The memory
+// resource given to the constructor must outlive the engine. An engine cannot
+// be moved or copied.
 template <classic_policy Policy = classic_default_policy>
 class classic_engine {
  private:
@@ -147,22 +149,23 @@ class classic_engine {
   // On refusal: there is none; a caller that breaks the first line has a bug.
   //
   // instrument_count: how many instruments to serve, each with a buy book and
-  // a sell book. The pool sizes come from the policy. `memory` supplies the
-  // pools; the default asks for huge pages.
+  // a sell book. The pool sizes come from the policy. `memory` supplies every
+  // table the engine matches with (best prices, bitmap, levels, tickets and
+  // orders) as one allocation, made here; the default asks for huge pages.
   explicit classic_engine(
       u32 instrument_count,
       std::pmr::memory_resource& memory = huge_page_resource())
-      : orders_(node_capacity, &memory),
-        tickets_(memory),
-        occ_(layout::book_count(instrument_count)),
+      : tables_(total_table_bytes(instrument_count), memory),
+        occ_(layout::book_count(instrument_count), tables_),
+        levels_(level_count(instrument_count), &tables_),
+        tickets_(tables_),
+        orders_(node_capacity, &tables_),
         instrument_count_(instrument_count) {
     LOB_PRE(instrument_count > 0);
     LOB_PRE(instrument_count <=
             std::numeric_limits<u32>::max() / layout::books_per_instrument /
                 levels_per_book);
-    const u32 book_count = layout::book_count(instrument_count);
-    levels_.assign(static_cast<std::size_t>(book_count) * levels_per_book,
-                   level_entry{});
+    LOB_POST(tables_.full() && "every table is in the engine's one block");
     LOB_POST(total_lots_ == 0 && free_nodes() == node_capacity);
   }
 
@@ -534,6 +537,15 @@ class classic_engine {
 
 
  public:
+  // The size of the one block that holds the engine's tables, and whether they
+  // use all of it. A table built anywhere else, or a size sum that is out,
+  // leaves the block short of full.
+  [[nodiscard]] std::size_t table_bytes() const noexcept {
+    return tables_.size();
+  }
+  [[nodiscard]] bool tables_fill_block() const noexcept {
+    return tables_.full();
+  }
   // Lots resting across all books.
   [[nodiscard]] u64 resting_lots() const noexcept { return total_lots_; }
   // Lots resting at one price level.
@@ -591,6 +603,21 @@ class classic_engine {
   static_assert(sizeof(level_entry) == level_bytes,
                 "classic_engine: level must be exactly 16 bytes");
   static_assert(nil == detail::occupancy<levels_per_book>::none);
+
+  [[nodiscard]] static std::size_t level_count(u32 instrument_count) noexcept {
+    return static_cast<std::size_t>(layout::book_count(instrument_count)) *
+           levels_per_book;
+  }
+  // The size of the engine's one allocation: every table of the member list
+  // below.
+  [[nodiscard]] static std::size_t total_table_bytes(
+      u32 instrument_count) {
+    return detail::occupancy<levels_per_book>::table_bytes(
+               layout::book_count(instrument_count)) +
+           detail::table_bytes_for<level_entry>(level_count(instrument_count)) +
+           ticket_table_type::table_bytes() +
+           detail::table_bytes_for<order_type>(node_capacity);
+  }
 
   [[nodiscard]] u32 own_level_index(u32 instrument, side book_side,
                                     u32 price) const noexcept {
@@ -1141,10 +1168,13 @@ class classic_engine {
   }
 #endif  // NDEBUG
 
-  std::pmr::vector<order_type> orders_;  // the pool of orders
-  ticket_table_type tickets_;  // ticket -> order's pool position + generation
-  std::vector<level_entry> levels_;  // every level of every book
+  // The tables, all in one block, in this order: the small hot ones first, the
+  // big pools last. tables_ comes before them, so it outlives them.
+  detail::table_block tables_;
   detail::occupancy<levels_per_book> occ_;
+  std::pmr::vector<level_entry> levels_;  // every level of every book
+  ticket_table_type tickets_;  // ticket -> order's pool position + generation
+  std::pmr::vector<order_type> orders_;  // the pool of orders
   u32 free_head_ = nil;  // the most recently freed order (chained by next)
   std::size_t free_count_ = 0;  // how many orders are on that chain
   std::size_t fresh_ = 0;  // orders taken from the never-used part so far

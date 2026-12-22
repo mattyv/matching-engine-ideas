@@ -278,8 +278,14 @@ u64 parse_clock_seconds(const std::string& text) {
 
 // ------------------------------------------------------------------ engines
 
+// The widest price ladder a file may use: every engine here has at least this
+// many levels.
+constexpr u32 file_levels = 4096;
+
 struct rt16_replay_policy : lob::rt16_default_policy {
-  static constexpr std::uint32_t levels_per_book = 4096;
+  // Staggered, not file_levels: see lob::staggered_levels. The file's prices are
+  // below file_levels (fits_the_ladder), so the spare levels are never used.
+  static constexpr std::uint32_t levels_per_book = lob::staggered_levels(file_levels);
   static constexpr std::size_t node_capacity = std::size_t{1} << 18;
   static constexpr std::size_t max_live_orders = std::size_t{1} << 20;
 #ifdef LOB_RT16_NO_WIDE_ORDERS
@@ -291,15 +297,22 @@ struct rt16_replay_policy : lob::rt16_default_policy {
 // name (variants=rt32blk), not in the default list. Twice the nodes, since each
 // holds half as many orders.
 struct rt32_replay_policy : lob::rt32_default_policy {
-  static constexpr std::uint32_t levels_per_book = 4096;
+  static constexpr std::uint32_t levels_per_book = lob::staggered_levels(file_levels, 32);
   static constexpr std::size_t node_capacity = std::size_t{1} << 19;
   static constexpr std::size_t max_live_orders = std::size_t{1} << 20;
 };
 struct classic_replay_policy : lob::classic_default_policy {
-  static constexpr std::uint32_t levels_per_book = 4096;
+  static constexpr std::uint32_t levels_per_book = lob::staggered_levels(file_levels);
   static constexpr std::size_t node_capacity = std::size_t{1} << 20;
   static constexpr std::size_t max_live_orders = std::size_t{1} << 20;
 };
+// Every policy for the file's ladder must have staggered level tables.
+static_assert(lob::staggered_levels(rt16_replay_policy::levels_per_book) ==
+              rt16_replay_policy::levels_per_book);
+static_assert(lob::staggered_levels(rt32_replay_policy::levels_per_book, 32) ==
+              rt32_replay_policy::levels_per_book);
+static_assert(lob::staggered_levels(classic_replay_policy::levels_per_book) ==
+              classic_replay_policy::levels_per_book);
 
 // The harness floor: reads each request and keeps no book.
 struct noop_engine {
@@ -355,6 +368,18 @@ struct replay_input {
   const meta_file* meta = nullptr;
   size_t window_begin = 0, window_end = 0;     // request positions
 };
+
+// Does the file's price ladder fit the engines here, and does every price it
+// adds or amends to lie on that ladder? A price above it would be refused by a
+// narrower engine but taken by one with spare staggered levels.
+inline bool fits_the_ladder(const replay_input& input, const meta_file& meta) {
+  if (meta.levels > file_levels) return false;
+  for (size_t position = 0; position < input.count; ++position) {
+    const lob::request& request = input.records[position].request;
+    if (request.type != (u8)lob::request_type::cancel && request.price >= meta.levels) return false;
+  }
+  return true;
+}
 
 // The hash both passes use over the fill stream: order-sensitive.
 inline void hash_fill(u64& hash, u32 owner, u32 qty) {
@@ -640,9 +665,9 @@ int main(int argc, char** argv) {
   input.meta = &meta;
   const u64 aggressor_total = fills_file->aggressor_count;
   input.fills = fills_file->words;
-  if (input.count != meta.requests || meta.levels != rt16_replay_policy::levels_per_book) {
-    fprintf(stderr, "meta does not match the request file (or levels_per_book != %u)\n",
-            rt16_replay_policy::levels_per_book);
+  if (input.count != meta.requests || !fits_the_ladder(input, meta)) {
+    fprintf(stderr, "meta does not match the request file (or it needs more than %u levels)\n",
+            file_levels);
     return 1;
   }
   // Where each aggressor's fills sit in the fills stream, by request position.
@@ -863,9 +888,14 @@ int main(int argc, char** argv) {
     }
 
     // Untimed warm-up on a fresh engine, then the timed window.
+    // The engine is built before the timed arrays, so that they cannot take
+    // the reserved pool from under it.
+    const huge_page_reading before_engine = read_huge_pages();
     Engine engine(1);
-    printf("  huge pages with the engine built: AnonHugePages %llu kB, HugetlbPages %llu kB\n",
-           (unsigned long long)anon_huge_kb(), (unsigned long long)reserved_huge_kb());
+    const huge_page_reading with_engine = read_huge_pages();
+    print_huge_pages(name, "with the engine built", with_engine);
+    if constexpr (!is_noop)
+      warn_unless_on_huge_pages(name, before_engine, with_engine, engine.table_bytes());
     u64 fill_hash = 0;
     u64 fill_count = 0;
     const auto fill = [&](u32, u32 owner, u32 qty, u32, u32) {
@@ -875,12 +905,23 @@ int main(int argc, char** argv) {
     const auto ignore = [](size_t, const lob::result&) {};
     // Everything the timed loop will touch is built before the warm-up, so
     // that building it cannot push the warmed-up book out of the CPU's cache.
-    std::vector<lob::request> requests(window_size);
+    // What the timed loop reads and writes is on huge pages, like the engine.
+    std::pmr::memory_resource* const huge = &lob::huge_page_resource();
+    std::pmr::vector<lob::request> requests(window_size, huge);
     for (size_t offset = 0; offset < window_size; ++offset)
       requests[offset] = is_noop ? input.records[input.window_begin + offset].request
                                  : patched_request(input.records[input.window_begin + offset], pass.handle_of);
-    std::vector<u64> ticks(window_size, 0);
-    std::vector<u64> result_words(window_size, 0);
+    std::pmr::vector<u64> ticks(window_size, 0, huge);
+    std::pmr::vector<u64> result_words(window_size, 0, huge);
+    const std::pmr::vector<u64> arrivals_on_huge_pages(arrival_ticks.begin(), arrival_ticks.end(), huge);
+    print_huge_pages(name, "with the engine and the timed arrays built", read_huge_pages());
+    const auto check_pages = [&](const char* array, const auto& values) {
+      warn_unless_array_on_huge_pages(name, array, values.data(), values.size() * sizeof(values[0]));
+    };
+    check_pages("requests", requests);
+    check_pages("arrivals", arrivals_on_huge_pages);
+    check_pages("ticks", ticks);
+    check_pages("result_words", result_words);
     {
       std::vector<lob::request> block;
       block.reserve(g_maxBlockRequests);
@@ -893,7 +934,7 @@ int main(int argc, char** argv) {
     }
     fill_hash = 0;
     fill_count = 0;
-    const u64* arrivals = arrival_ticks.data();
+    const u64* arrivals = arrivals_on_huge_pages.data();
     const size_t count = window_size;
     // At speed=max every request has already arrived, so say so up front rather
     // than let the loop discover it by scanning the whole array once the clock runs.

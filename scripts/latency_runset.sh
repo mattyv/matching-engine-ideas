@@ -93,6 +93,10 @@ log_exit_code() {
   else
     echo "exit 0 $name" >> "$OUT_DIR/run.log"
   fi
+  # The harness warns when an engine or an input array missed the huge pages.
+  if grep -q "^ *WARNING: " "$name" 2> /dev/null; then
+    echo "SMALL PAGES in $name: see its WARNING lines" >> "$OUT_DIR/run.log"
+  fi
 }
 log_line() {
   if [ "$DRY_RUN" = 1 ]; then
@@ -155,7 +159,7 @@ DRIVER_PID=""
 AERON_DIR_NOW=""
 machine_remember_state
 restore_machine() {
-  # The media driver and its /dev/shm directory first, whatever interrupted us.
+  # The media driver and its directory first, whatever interrupted us.
   if [ "$DRY_RUN" != 1 ]; then
     if [ -n "$DRIVER_PID" ]; then
       kill "$DRIVER_PID" 2> /dev/null
@@ -231,15 +235,15 @@ if want_set C; then
     order=$(order_for "$((pass - 1))" noop)
     only_list=${order// /,}
     log_line "C pass $pass order $only_list $(date +%T)"
-    aeron_dir=/dev/shm/aeron-runset-$pass
+    aeron_dir=$AERON_DIR_ROOT/aeron-runset-$pass
     AERON_DIR_NOW=$aeron_dir
     run_cmd rm -rf "$aeron_dir"
     if [ "$DRY_RUN" = 1 ]; then
-      echo "DRY: AERON_DIR=$aeron_dir AERON_THREADING_MODE=SHARED AERON_PRE_TOUCH_MAPPED_MEMORY=true AERON_DIR_DELETE_ON_START=true AERON_DRIVER_TIMEOUT=60000 taskset -c $AERON_DRIVER_CORE $DRIVER &"
+      echo "DRY: AERON_DIR=$aeron_dir AERON_THREADING_MODE=SHARED AERON_PRE_TOUCH_MAPPED_MEMORY=true AERON_DIR_DELETE_ON_START=true AERON_DRIVER_TIMEOUT=60000 ${AERON_DRIVER_SETTINGS:+$AERON_DRIVER_SETTINGS }taskset -c $AERON_DRIVER_CORE $DRIVER &"
       driver_pid=0
     else
-      AERON_DIR=$aeron_dir AERON_THREADING_MODE=SHARED AERON_PRE_TOUCH_MAPPED_MEMORY=true \
-        AERON_DIR_DELETE_ON_START=true AERON_DRIVER_TIMEOUT=60000 \
+      env AERON_DIR=$aeron_dir AERON_THREADING_MODE=SHARED AERON_PRE_TOUCH_MAPPED_MEMORY=true \
+        AERON_DIR_DELETE_ON_START=true AERON_DRIVER_TIMEOUT=60000 $AERON_DRIVER_SETTINGS \
         taskset -c $AERON_DRIVER_CORE "$DRIVER" >> "$OUT_DIR/aeronmd.log" 2>&1 &
       driver_pid=$!
       DRIVER_PID=$driver_pid

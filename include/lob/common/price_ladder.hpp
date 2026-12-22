@@ -10,9 +10,51 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory_resource>
 #include <vector>
 
 #include "lob/common/request.hpp"
+
+namespace lob {
+
+// The smallest number of levels, at least `levels`, whose level table is an odd
+// number of whole 64-byte cache lines. A policy whose books are wide should set
+// levels_per_book to this: staggered_levels(4096) is 4100.
+//
+// The problem. A cache does not let a line go anywhere: its address picks one
+// small "set" of places, and addresses a large power of two apart pick the same
+// set. Level tables lie one after another, so with 4,096 levels of 16 bytes each
+// book's table is exactly 64 KiB, and the same price on the same side of every
+// instrument picks the same set. (One instrument's buy and sell tables run in
+// opposite directions, so this is a clash between instruments.) Instruments that
+// trade near the same price then push each other's lines out, although the rest
+// of the cache is idle. On huge pages nothing scrambles this, because
+// neighbouring 4 KB pieces stay neighbours in physical memory.
+//
+// The cure. A few spare levels make each table an odd number of lines, so each
+// book starts one set further round than the one before. The extra levels are
+// never used by a caller whose prices stay below `levels`.
+//
+// The cost. Above 4,096 levels the bitmap gains a third layer: about 0.1-0.3 ns
+// on one instrument, measured on the perf box. 128 against 132 levels made no
+// difference there.
+//
+// `entry_bytes` is the size of a level entry: 16 (rt16 and classic_engine) or
+// 32 (rt32). It must divide 64.
+[[nodiscard]] constexpr std::uint32_t staggered_levels(
+    std::uint32_t levels, std::uint32_t entry_bytes = 16) noexcept {
+  const std::uint32_t levels_per_line = 64 / entry_bytes;
+  std::uint32_t lines = (levels + levels_per_line - 1) / levels_per_line;
+  lines |= 1U;  // the next odd number, if it is even
+  return lines * levels_per_line;
+}
+static_assert(staggered_levels(4096) == 4100);
+static_assert(staggered_levels(4096, 32) == 4098);
+static_assert(staggered_levels(128) == 132);
+static_assert(staggered_levels(128, 32) == 130);
+static_assert(staggered_levels(4100) == 4100);
+
+}  // namespace lob
 
 namespace lob::detail {
 
@@ -152,8 +194,13 @@ class occupancy {
   static constexpr u32 none = std::numeric_limits<u32>::max();
 
 #ifdef LOB_LADDER_SEARCH_SCAN
-  explicit occupancy(u32 book_count)
-      : words_(static_cast<std::size_t>(book_count) * words_per_book, 0) {}
+  occupancy(u32 book_count, std::pmr::memory_resource& memory)
+      : words_(word_count(book_count), 0, &memory) {}
+  // The room the bitmap takes in an engine's table_block.
+  [[nodiscard]] static constexpr std::size_t table_bytes(
+      u32 book_count) {
+    return table_bytes_for<u64>(word_count(book_count));
+  }
 
   void set(u32 level_index) noexcept {
     const u32 book = layout::book_of(level_index);
@@ -199,7 +246,12 @@ class occupancy {
   }
 
  private:
-  std::vector<u64> words_;
+  [[nodiscard]] static constexpr std::size_t word_count(
+      u32 book_count) noexcept {
+    return static_cast<std::size_t>(book_count) * words_per_book;
+  }
+
+  std::pmr::vector<u64> words_;
 #else
  private:
   // How many layers a book needs, and where each starts inside the book's
@@ -243,11 +295,16 @@ class occupancy {
   static constexpr u32 top = layers - 1;
 
  public:
-  explicit occupancy(u32 book_count)
-      : words_(static_cast<std::size_t>(book_count) *
-                   shape.words_per_book_total,
-               0),
-        best_(book_count, none) {}
+  // The best prices come first in `memory`: they are read on every add.
+  occupancy(u32 book_count, std::pmr::memory_resource& memory)
+      : best_(book_count, none, &memory),
+        words_(word_count(book_count), 0, &memory) {}
+  // The room both tables take in an engine's table_block.
+  [[nodiscard]] static constexpr std::size_t table_bytes(
+      u32 book_count) {
+    return table_bytes_for<u32>(book_count) +
+           table_bytes_for<u64>(word_count(book_count));
+  }
 
   // Marks a level occupied. Sets its bit in every layer, then lowers the
   // book's remembered best if this level is better.
@@ -309,6 +366,10 @@ class occupancy {
   }
 
  private:
+  [[nodiscard]] static constexpr std::size_t word_count(
+      u32 book_count) noexcept {
+    return static_cast<std::size_t>(book_count) * shape.words_per_book_total;
+  }
   [[nodiscard]] u64* book_words(u32 book) noexcept {
     return words_.data() +
            (static_cast<std::size_t>(book) * shape.words_per_book_total);
@@ -336,8 +397,8 @@ class occupancy {
     return (book * LevelsPerBook) + position;
   }
 
-  std::vector<u64> words_;
-  std::vector<u32> best_;  // per book: best level index, or none
+  std::pmr::vector<u32> best_;  // per book: best level index, or none
+  std::pmr::vector<u64> words_;
 #endif
 };
 

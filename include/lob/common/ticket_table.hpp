@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "lob/common/contract.hpp"
+#include "lob/common/request.hpp"
 
 namespace lob {
 
@@ -184,6 +185,11 @@ class ticket_table {
       records_.owners.assign(MaxLiveOrders, 0);
       records_.quantities.assign(MaxLiveOrders, 0);
     }
+  }
+  // The room the entries take in an engine's table_block. The contract records
+  // (debug builds only) stay on the heap.
+  [[nodiscard]] static constexpr std::size_t table_bytes() {
+    return table_bytes_for<ticket_entry>(MaxLiveOrders);
   }
 
   [[nodiscard]] static u32 ticket_of(handle order_handle) noexcept {

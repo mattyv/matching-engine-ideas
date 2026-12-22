@@ -53,6 +53,36 @@
 #include "lob/classic/engine.hpp"
 #include "lob/rt/engine.hpp"
 
+// Every global operator new in this program is counted, so that an engine table
+// that goes back to the ordinary heap shows up (see
+// tables_come_from_one_allocation). The array and nothrow forms call these two.
+static std::size_t heap_allocations = 0;
+[[gnu::noinline]] void* operator new(std::size_t bytes) {
+  ++heap_allocations;
+  if (void* memory = std::malloc(bytes != 0 ? bytes : 1)) return memory;
+  throw std::bad_alloc();
+}
+[[gnu::noinline]] void* operator new(std::size_t bytes, std::align_val_t align) {
+  ++heap_allocations;
+  const auto alignment = static_cast<std::size_t>(align);
+  const std::size_t rounded = (bytes + alignment - 1) / alignment * alignment;
+  if (void* memory = std::aligned_alloc(alignment, rounded != 0 ? rounded : alignment)) {
+    return memory;
+  }
+  throw std::bad_alloc();
+}
+[[gnu::noinline]] void operator delete(void* memory) noexcept { std::free(memory); }
+[[gnu::noinline]] void operator delete(void* memory, std::size_t) noexcept {
+  std::free(memory);
+}
+[[gnu::noinline]] void operator delete(void* memory, std::align_val_t) noexcept {
+  std::free(memory);
+}
+[[gnu::noinline]] void operator delete(void* memory, std::size_t,
+                                       std::align_val_t) noexcept {
+  std::free(memory);
+}
+
 namespace {
 
 using u32 = std::uint32_t;
@@ -725,6 +755,10 @@ using P1nw = Pol<16, 64, 64, 4096, 32, 8, 4, 8, 16, false>;
 using P3nw = Pol<128, 1500, 1500, 5000, 32, 8, 4, 64, 16, false>;
 using P4nw = Pol<200, 40, 40, 5000, 32, 12, 3, 1, 16, false>;
 using P8nw = Pol<32, 2000, 5000, 2000, 3, 8, 4, 4, 16, false>;
+// Staggered widths (132 and 130 levels), as a wide book would have.
+using P12 = Pol<lob::staggered_levels(128), 300, 300, 300, 32, 8, 4, 8>;
+using P12x32 =
+    Pol<lob::staggered_levels(128, 32), 300, 300, 300, 32, 8, 4, 8, 32>;
 
 }  // namespace
 
@@ -1770,6 +1804,139 @@ bool huge_page_resource_gives_usable_memory() {
   return ok;
 }
 
+// ----- Where an engine's tables live: one allocation from the given resource.
+
+// Hands out huge-page memory and records what was asked for and given back.
+struct counting_resource final : std::pmr::memory_resource {
+  struct block {
+    void* memory = nullptr;
+    std::size_t bytes = 0, align = 0;
+    bool operator==(const block&) const = default;
+  };
+  std::size_t allocations = 0, deallocations = 0;
+  block taken, returned;  // the last of each
+
+ private:
+  void* do_allocate(std::size_t bytes, std::size_t align) override {
+    ++allocations;
+    taken = {lob::huge_page_resource().allocate(bytes, align), bytes, align};
+    return taken.memory;
+  }
+  void do_deallocate(void* memory, std::size_t bytes,
+                     std::size_t align) override {
+    ++deallocations;
+    returned = {memory, bytes, align};
+    lob::huge_page_resource().deallocate(memory, bytes, align);
+  }
+  bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override {
+    return this == &other;
+  }
+};
+
+// Adds, cancels, amends and matches on four instruments, one at a time and in a
+// block, without allocating. Returns the lots traded.
+template <class E>
+u64 churn(E& engine) {
+  constexpr u32 instruments = 4, steps = 4000, block_size = 16;
+  std::array<typename E::handle, 256> kept{};
+  std::array<lob::request, block_size> block{};
+  u64 traded = 0;
+  const auto fill = [&](u32, u32, u32 qty, u32, u32) { traded += qty; };
+  for (u32 step = 0; step < steps; ++step) {
+    const u32 instrument = step % instruments;
+    const lob::side order_side = (step / instruments) % 2 == 0 ? lob::side::buy
+                                                               : lob::side::sell;
+    const u32 price = 60 + (step * 5) % 9;
+    const u32 qty = 1 + step % 7;
+    kept[step % kept.size()] =
+        engine.add(instrument, order_side, price, qty, step, fill).resting;
+    if (step % 3 == 0) {
+      engine.cancel(kept[(step * 7) % kept.size()]);
+    }
+    if (step % 5 == 0) {
+      engine.amend(kept[(step * 11) % kept.size()], price, qty + 1, fill);
+    }
+    block[step % block_size] =
+        step % 2 == 0
+            ? add_request(instrument, order_side, price, qty, step)
+            : cancel_request(kept[(step * 13) % kept.size()].value(), instrument);
+    if (step % block_size == block_size - 1) {
+      engine.process(std::span<const lob::request>(block), fill,
+                     [](std::size_t, const lob::result&) {});
+    }
+  }
+  return traded;
+}
+
+// Has the ordinary heap been left alone since `before`? Builds that check
+// contracts keep their records there, so only a release build can ask.
+bool heap_untouched_since(std::size_t before, const char* what) {
+  return lob::detail::contracts_enabled ||
+         require(heap_allocations == before, what);
+}
+
+bool heap_counter_counts() {
+  const std::size_t before = heap_allocations;
+  ::operator delete(::operator new(8));
+  return require(heap_allocations == before + 1, "operator new is counted");
+}
+
+// What an engine's tables should take, worked out here and not by the engine, so
+// that a table built elsewhere and also left out of its total still shows.
+template <class E>
+std::size_t tables_expected_bytes(std::size_t instruments) {
+  const auto rounded = [](std::size_t bytes) { return (bytes + 127) / 128 * 128; };
+  const std::size_t books = 2 * instruments;
+  std::size_t layer = (E::levels_per_book + 63) / 64, words = layer;
+  std::size_t total = 0;
+#ifndef LOB_LADDER_SEARCH_SCAN
+  while (layer > 1) words += layer = (layer + 63) / 64;
+  total += rounded(books * 4);  // best level of each book
+#endif
+  total += rounded(books * words * 8);                // bitmap
+  total += rounded(E::max_live_orders * 8);           // tickets
+  constexpr bool is_rt = requires { E::slots_per_node; };
+  if constexpr (is_rt) {
+    total += rounded(books * E::levels_per_book * (E::total_bits == 32 ? 32 : 16));  // levels
+    total += rounded(E::node_capacity * 64);                                         // nodes
+    total += rounded(E::node_capacity * E::slots_per_node * 8);                      // id rows
+  } else {
+    total += rounded(books * E::levels_per_book * 16);  // levels
+    total += rounded(E::node_capacity * 32);            // orders
+  }
+  return total;
+}
+
+// The engine takes all its tables from `memory` in one allocation when built,
+// asks it for nothing more, never touches the ordinary heap, and gives the one
+// block back when destroyed.
+template <class E>
+bool tables_come_from_one_allocation(const char* name) {
+  counting_resource memory;
+  bool ok = heap_counter_counts();
+  {
+    const std::size_t heap_before = heap_allocations;
+    E engine(4, memory);
+    ok &= heap_untouched_since(heap_before, "building uses the ordinary heap");
+    ok &= require(memory.allocations == 1 && memory.deallocations == 0,
+                  "one allocation from the resource when built");
+    ok &= require(engine.tables_fill_block() &&
+                      memory.taken.bytes == engine.table_bytes(),
+                  "the tables fill the one block exactly");
+    ok &= require(engine.table_bytes() == tables_expected_bytes<E>(4),
+                  "the block holds every table");
+    const std::size_t heap_built = heap_allocations;
+    ok &= require(churn(engine) > 0, "the traffic traded");
+    ok &= heap_untouched_since(heap_built, "matching uses the ordinary heap");
+    ok &= require(memory.allocations == 1 && memory.deallocations == 0,
+                  "nothing more from the resource while matching");
+  }
+  ok &= require(memory.deallocations == 1 && memory.returned == memory.taken,
+                "the one block is given back as it was taken");
+  std::printf("%-26s %s\n", name, ok ? "OK" : "FAILED");
+  return ok;
+}
+
 // Policy numbers the engine stores as 32 bits must fit 32 bits. A look-ahead
 // of 2^32 + 4 would be stored as 4 and pass the "table > node" test on the
 // original values. A value that fits stays accepted, whatever its type.
@@ -1955,6 +2122,13 @@ int main(int argc, char** argv) {
   ok &= strided_view_reads_a_single_record();
   ok &= huge_page_resource_honours_alignment();
   ok &= huge_page_resource_gives_usable_memory();
+  using SmallTables = EnginesOf<128, 64, 64>;
+  ok &= tables_come_from_one_allocation<SmallTables::classic>("classic one block, small");
+  ok &= tables_come_from_one_allocation<SmallTables::rt16>("rt16 one block, small");
+  ok &= tables_come_from_one_allocation<SmallTables::rt32>("rt32 one block, small");
+  ok &= tables_come_from_one_allocation<lob::classic_engine<>>("classic one block");
+  ok &= tables_come_from_one_allocation<lob::rt_engine<>>("rt16 one block");
+  ok &= tables_come_from_one_allocation<lob::rt32_engine<>>("rt32 one block");
   ok &= callbacks_get_the_same_arguments_in_every_build<lob::classic_engine<>>("classic callback args");
   ok &= callbacks_get_the_same_arguments_in_every_build<lob::rt_engine<>>("rt16 callback args");
   ok &= callbacks_get_the_same_arguments_in_every_build<lob::rt32_engine<>>("rt32 callback args");
@@ -2011,6 +2185,10 @@ int main(int argc, char** argv) {
       ok &= run_config<P10x32>({"rt32 huge sizes", 1, 300, false, 5, 3, 30},
                                seed, N, blocks);
       ok &= run_config<P11x32>({"rt32 huge sizes, tiny", 2, 40, true, 3, 3, 40},
+                               seed, N, blocks);
+      ok &= run_config<P12>({"lpb132 staggered", 3, 300, false, 2, 20}, seed,
+                            N, blocks);
+      ok &= run_config<P12x32>({"rt32 lpb130 staggered", 3, 300, false, 2, 20, 1},
                                seed, N, blocks);
     }
   }

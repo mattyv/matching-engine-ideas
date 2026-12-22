@@ -8,14 +8,16 @@ handles, amends that lose their order, wide-ish sizes (65,535 lots) and sweeps o
   gen_stress.py OUTPUT_PREFIX SEED      writes OUTPUT_PREFIX.req and OUTPUT_PREFIX.meta.json
 
 A cancel or amend names its order by the replay index of the add that placed it, as in a converted day.
-The replay twins run with 4,096 levels, 2^20 tickets and 2^20 nodes (node refusals therefore need engine_check's
+Valid prices are below the file's 4,096 levels; prices "outside the book" are at or above the replay twins'
+4,100 (the file's ladder, staggered). The twins run with 4,100 levels, 2^20 tickets and 2^20 nodes (node refusals therefore need engine_check's
 small configurations: with equal pool sizes the tickets run out first).
 """
 import random
 import struct
 import sys
 
-LEVELS = 4096
+LEVELS = 4096  # the file's ladder: every valid price is below it
+ENGINE_LEVELS = 4100  # the twins' levels_per_book: a price is refused from here up
 RECORD = struct.Struct('<QIIIIIBBBBQ')  # handle, owner, reserved, instrument, price, qty, kind, side, tif, flags, ts
 
 output_prefix, seed = sys.argv[1], int(sys.argv[2])
@@ -59,7 +61,7 @@ def some_order():
 
 
 def price_outside_book():
-    return rng.choice([LEVELS, LEVELS + 1, 5000, 0xFFFFFFFF, 0x80000000])
+    return rng.choice([ENGINE_LEVELS, ENGINE_LEVELS + 1, 5000, 0xFFFFFFFF, 0x80000000])
 
 
 def random_operations(count, big_resting_share, middle):

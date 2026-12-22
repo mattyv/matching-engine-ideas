@@ -1,8 +1,13 @@
 //! replay: the ES day replayed through the Rattle engine, the twin of replay/cpp/replay_twin.cpp (keep them in step).
 //!
-//!   replay PREFIX [from=HH:MM:SS] [to=HH:MM:SS] [blk=64] [repeat=1] [lookahead=1] [instruments=1] [lat=0|1] [mlock=0|1|2]
+//!   replay PREFIX [from=HH:MM:SS] [to=HH:MM:SS] [blk=64] [repeat=1] [lookahead=1] [instruments=1] [lat=0|1] [mlock=0|1|2] [hugepages=0|1|2]
 //!   (lat=1 times each request alone; mlock=1, the default, locks memory once the first timed pass's engine is built, 2 before
 //!   the file is loaded, 0 not at all; repeat above 1 needs mlock=0 or 2)
+//!   (hugepages=1, the default: after each timed pass's engine is built, before the lock and the warm-up, the process's memory
+//!   is moved onto reserved 2 MiB pages (clock/huge_pages.c), carrying on with a note if that fails (the pool runs out);
+//!   2: stop then; 0: do not move. repeat above 1 needs hugepages=0: huge pages a pass gives back partly stay mapped, so a
+//!   later pass would run short. With mlock=2 the lock has already populated the runtime's 256 MiB of static tables, which
+//!   then take 128 pages too.)
 //!
 //! What it does:
 //!  1. Reads PREFIX.req (the converted ES day, see scripts/es_to_requests.py) and PREFIX.meta.json.
@@ -14,7 +19,7 @@
 //!     The timed pass must reproduce the untimed window hash.
 //!  4. Prints one RESULT line per repeat: window requests, nanoseconds, ns per message, the hashes, OK or MISMATCH.
 //!
-//! The engine has the caps of the C++ twin: 4,096 levels, 2^20 nodes, 2^20 tickets, merge delay 8, look-ahead 8 and 4,
+//! The engine has the caps of the C++ twin: 4,100 levels (see `LEVELS`), 2^20 nodes, 2^20 tickets, merge delay 8, look-ahead 8 and 4,
 //! 32 generation bits, no wide nodes. Only the processing loop is timed; hashing is a few multiplies per fill and
 //! per result, added into a running sum.
 //!
@@ -28,6 +33,10 @@ use std::time::Instant;
 
 mod clock;
 
+/// Levels per book. The files use a ladder of 4,096; the 4 spare levels stagger the books' level tables. At exactly
+/// 4,096 levels of 16 bytes a table is 64 KiB, so the same price in every book falls in the same cache sets; at 4,100 it
+/// is an odd number of cache lines and each book starts one set further on (lob::staggered_levels in the C++).
+const LEVELS: u32 = 4100;
 const LAT_BINS: usize = 65536;
 const SWEEP_CLASSES: usize = 8;
 const REQUEST_TYPES: usize = 3;
@@ -139,6 +148,13 @@ impl LatencyTable {
         LatencyTable { bins: vec![0u32; REQUEST_TYPES * SWEEP_CLASSES * LAT_BINS], maxima: vec![0u64; REQUEST_TYPES * SWEEP_CLASSES] }
     }
 
+    /// Writes every bin, so that the table's pages exist before memory is moved to huge pages (only used memory is moved).
+    fn touch(&mut self) {
+        for bin in self.bins.iter_mut() {
+            *bin = 0;
+        }
+    }
+
     fn add(&mut self, request_type: usize, sweep_class: usize, ticks: u64, ns_multiplier: u64) {
         let nanoseconds = ticks_to_ns(ticks, ns_multiplier);
         let cell = request_type * SWEEP_CLASSES + sweep_class;
@@ -218,9 +234,32 @@ fn ticks_to_ns(ticks: u64, ns_multiplier: u64) -> u64 {
     ticks.wrapping_mul(ns_multiplier) >> 24
 }
 
-/// The memory part of a RESULT line: how mlockall ended (ok, or off with mlock=0) and the page
-/// faults the timed window took.
-fn memory_report(lock_status: i32, faults_minor: u64, faults_major: u64) -> String {
+const HUGE_PAGES_OFF: u32 = 0;
+const HUGE_PAGES_IF_POSSIBLE: u32 = 1;
+const HUGE_PAGES_REQUIRED: u32 = 2;
+const POOL_RAN_OUT: i32 = 12; // ENOMEM
+
+/// Moves the memory built so far (the engine and the requests among it) onto reserved huge pages, as `hugepages=` asks.
+/// If the pool is short the requests are what stays on small pages, so the engine is on huge ones.
+fn move_to_huge_pages(requests: &[Request], huge_mode: u32) {
+    if huge_mode == HUGE_PAGES_OFF {
+        return;
+    }
+    let status = clock::move_to_huge_pages_now(requests.as_ptr() as *const u8, (requests.len() * size_of::<Request>()) as u64);
+    if status == 0 {
+        return;
+    }
+    let cause = if status == POOL_RAN_OUT { "the huge page pool ran out".to_string() } else { format!("errno {status}") };
+    let left = format!("cannot move all memory to huge pages ({cause}): small_kb={}", clock::small_page_kb());
+    if huge_mode == HUGE_PAGES_REQUIRED {
+        fatal(&format!("{left}; give hugepages=1 to run with that on small pages, or 0 not to move (run.sh: HUGE=1 or 0)"));
+    }
+    eprintln!("replay: note: {left}");
+}
+
+/// The memory part of a RESULT line: how mlockall ended (ok, or off with mlock=0), the page
+/// faults the timed window took, the process's memory on reserved huge pages, and the used memory the move left on small ones.
+fn memory_report(lock_status: i32, faults_minor: u64, faults_major: u64, huge_mode: u32) -> String {
     let lock_text = if lock_status == 0 {
         "ok".to_string()
     } else if lock_status < 0 {
@@ -228,7 +267,8 @@ fn memory_report(lock_status: i32, faults_minor: u64, faults_major: u64) -> Stri
     } else {
         format!("errno={lock_status}")
     };
-    format!("mlockall={lock_text} minflt={faults_minor} majflt={faults_major}")
+    let small_text = if huge_mode == HUGE_PAGES_OFF { "off".to_string() } else { clock::small_page_kb() };
+    format!("mlockall={lock_text} minflt={faults_minor} majflt={faults_major} hugetlb_kb={} small_kb={small_text}", clock::huge_page_kb())
 }
 
 fn fatal(message: &str) -> ! {
@@ -328,6 +368,7 @@ fn main() {
     let mut instruments = 1u32;
     let mut lat = 0u32;
     let mut lock_mode = 1u32;
+    let mut huge_mode = HUGE_PAGES_IF_POSSIBLE;
     for argument in std::env::args().skip(1) {
         if let Some(value) = argument.strip_prefix("from=") {
             from_text = value.to_string();
@@ -343,6 +384,13 @@ fn main() {
             lat = value.parse().unwrap_or_else(|_| fatal("bad lat"));
         } else if let Some(value) = argument.strip_prefix("mlock=") {
             lock_mode = value.parse().unwrap_or_else(|_| fatal("bad mlock"));
+        } else if let Some(value) = argument.strip_prefix("hugepages=") {
+            huge_mode = match value {
+                "0" => HUGE_PAGES_OFF,
+                "1" => HUGE_PAGES_IF_POSSIBLE,
+                "2" => HUGE_PAGES_REQUIRED,
+                _ => fatal("bad hugepages (0, 1 or 2)"),
+            };
         } else if let Some(value) = argument.strip_prefix("lookahead=") {
             lookahead = value != "0";
         } else if !argument.contains('=') && prefix.is_empty() {
@@ -352,7 +400,7 @@ fn main() {
         }
     }
     if prefix.is_empty() {
-        fatal("usage: replay PREFIX [from=HH:MM:SS] [to=HH:MM:SS] [blk=64] [repeat=1] [lookahead=1] [instruments=1] [lat=0|1] [mlock=0|1|2]");
+        fatal("usage: replay PREFIX [from=HH:MM:SS] [to=HH:MM:SS] [blk=64] [repeat=1] [lookahead=1] [instruments=1] [lat=0|1] [mlock=0|1|2] [hugepages=0|1|2]");
     }
     // mlock=2 locks memory now, before the file is loaded and any engine is made. The default, mlock=1, locks once the first
     // timed pass's engine is built (see replay_all): with MCL_FUTURE in force, a new mapping is populated at once, before
@@ -360,12 +408,18 @@ fn main() {
     if lock_mode == 1 && repeat > 1 {
         fatal("repeat above 1 with mlock=1: the engines of later passes are made after the lock and lose their huge pages; use mlock=0 or repeat=1");
     }
+    if huge_mode != HUGE_PAGES_OFF && repeat > 1 {
+        fatal("repeat above 1 needs hugepages=0: huge pages a pass gives back partly stay mapped, so later passes would be on small pages");
+    }
     let mut lock_status = -1;
     if lock_mode == 2 {
         lock_status = clock::lock_memory_now();
         if lock_status > 0 {
             fatal(&format!("mlockall failed (errno {lock_status}); give mlock=0 to run with unlocked memory"));
         }
+    }
+    if huge_mode != HUGE_PAGES_OFF {
+        clock::prepare_for_huge_pages(); // before the requests and the engines are allocated
     }
     let variant = if lookahead { "rattle_rt16" } else { "rattle_rt16_nolook" };
     let meta = std::fs::read_to_string(format!("{prefix}.meta.json")).unwrap_or_else(|error| fatal(&format!("cannot read meta: {error}")));
@@ -394,12 +448,12 @@ fn main() {
     // The clock is calibrated here, before any engine is made (the C++ twin does the same in main).
     let ns_per_tick = if lat != 0 { clock::calibrate() } else { 0.0 };
     if lookahead {
-        replay_all::<8, 4>(requests, window_begin, window_end, replay_indices, instruments, variant, block_size, repeat, lat, lock_mode, lock_status, ns_per_tick);
+        replay_all::<8, 4>(requests, window_begin, window_end, replay_indices, instruments, variant, block_size, repeat, lat, lock_mode, lock_status, huge_mode, ns_per_tick);
     } else {
         if block_size > 500 {
             fatal("lookahead=0 needs blk <= 500 (the look-ahead distances are 1000 and 500, so no block reaches ahead)");
         }
-        replay_all::<1000, 500>(requests, window_begin, window_end, replay_indices, instruments, variant, block_size, repeat, lat, lock_mode, lock_status, ns_per_tick);
+        replay_all::<1000, 500>(requests, window_begin, window_end, replay_indices, instruments, variant, block_size, repeat, lat, lock_mode, lock_status, huge_mode, ns_per_tick);
     }
 }
 
@@ -417,6 +471,7 @@ fn replay_all<const LOOKAHEAD_TABLE: u32, const LOOKAHEAD_NODE: u32>(
     lat: u32,
     lock_mode: u32,
     mut lock_status: i32,
+    huge_mode: u32,
     ns_per_tick: f64,
 ) {
     let count = requests.len();
@@ -425,7 +480,7 @@ fn replay_all<const LOOKAHEAD_TABLE: u32, const LOOKAHEAD_NODE: u32>(
     let mut handle_of = vec![0u64; replay_indices];
     let mut sink = UntimedSink { day: Hashes::new(), window: Hashes::new(), in_window: false };
     {
-        let mut engine = Engine::<4096, 8, LOOKAHEAD_TABLE, LOOKAHEAD_NODE, 1048576, 1048576, 32>::new(instruments);
+        let mut engine = Engine::<LEVELS, 8, LOOKAHEAD_TABLE, LOOKAHEAD_NODE, 1048576, 1048576, 32>::new(instruments);
         for position in 0..count {
             let request = requests[position];
             sink.in_window = position >= window_begin && position < window_end;
@@ -476,14 +531,20 @@ fn replay_all<const LOOKAHEAD_TABLE: u32, const LOOKAHEAD_NODE: u32>(
     let step = block_size;
     let mut status = 0;
     for pass in 0..repeat {
-        let mut engine = Engine::<4096, 8, LOOKAHEAD_TABLE, LOOKAHEAD_NODE, 1048576, 1048576, 32>::new(instruments);
+        let mut engine = Engine::<LEVELS, 8, LOOKAHEAD_TABLE, LOOKAHEAD_NODE, 1048576, 1048576, 32>::new(instruments);
+        // Made before the move so that it goes to huge pages too.
+        let mut table = if lat != 0 { Some(LatencyTable::new()) } else { None };
+        if let Some(table) = table.as_mut() {
+            table.touch();
+        }
+        move_to_huge_pages(&requests, huge_mode);
         if lock_mode == 1 && pass == 0 {
             lock_status = clock::lock_memory_now();
             if lock_status > 0 {
                 fatal(&format!("mlockall failed (errno {lock_status}); give mlock=0 to run with unlocked memory"));
             }
         }
-        if lat != 0 {
+        if let Some(mut table) = table {
             // Every request of the window alone: process() on a block of one, the clock read before and after.
             let mut timed = TimedSink { hashes: Hashes::new(), position_base: 0 };
             let mut position = 0usize;
@@ -495,7 +556,6 @@ fn replay_all<const LOOKAHEAD_TABLE: u32, const LOOKAHEAD_NODE: u32>(
             }
             timed.hashes = Hashes::new();
             let ns_multiplier = (ns_per_tick * 16777216.0 + 0.5) as u64;
-            let mut table = LatencyTable::new();
             let faults_minor_before = clock::faults_minor();
             let faults_major_before = clock::faults_major();
             position = window_begin;
@@ -539,7 +599,7 @@ fn replay_all<const LOOKAHEAD_TABLE: u32, const LOOKAHEAD_NODE: u32>(
                 window_end - window_begin,
                 timed.hashes.combined(),
                 if same { "OK" } else { "MISMATCH" },
-                memory_report(lock_status, faults_minor, faults_major)
+                memory_report(lock_status, faults_minor, faults_major, huge_mode)
             );
             continue;
         }
@@ -577,7 +637,7 @@ fn replay_all<const LOOKAHEAD_TABLE: u32, const LOOKAHEAD_NODE: u32>(
             timed.hashes.fill_count,
             timed.hashes.combined(),
             if same { "OK" } else { "MISMATCH" },
-            memory_report(lock_status, faults_minor, faults_major)
+            memory_report(lock_status, faults_minor, faults_major, huge_mode)
         );
     }
     exit(status);

@@ -1,5 +1,5 @@
-//! The C object of the replay (clock/clock_ticks.c), called out of line as the C++ twin calls it: the clock of latency mode
-//! (lfence; rdtsc), mlockall, and the process's page-fault counts.
+//! The C object of the replay (clock/clock_ticks.c and huge_pages.c), called out of line as the C++ twin calls it: the clock of latency mode
+//! (lfence; rdtsc), mlockall, the process's page-fault counts, and the move of its memory onto reserved huge pages.
 
 use std::time::Instant;
 
@@ -8,6 +8,10 @@ unsafe extern "C" {
     safe fn lock_memory() -> i32;
     safe fn page_faults_minor() -> u64;
     safe fn page_faults_major() -> u64;
+    safe fn keep_file_blocks_clear();
+    safe fn move_to_huge_pages(least_wanted: *const u8, least_wanted_bytes: u64) -> i32;
+    safe fn huge_pages_small_kb() -> u64;
+    safe fn huge_pages_total_kb() -> u64;
 }
 
 #[inline(always)]
@@ -26,6 +30,28 @@ pub fn faults_minor() -> u64 {
 
 pub fn faults_major() -> u64 {
     page_faults_major()
+}
+
+/// Call as the program starts if memory will be moved: no later allocation then shares a huge page block with a file.
+pub fn prepare_for_huge_pages() {
+    keep_file_blocks_clear()
+}
+
+/// Moves the process's memory onto reserved huge pages: 0, or errno (12: the pool ran out). The bytes of the array
+/// `least_wanted` go last, so they are what stays on small pages if the pool is short.
+pub fn move_to_huge_pages_now(least_wanted: *const u8, least_wanted_bytes: u64) -> i32 {
+    move_to_huge_pages(least_wanted, least_wanted_bytes)
+}
+
+/// The used memory the last move left on small pages, in kB, or "unknown" if it failed before counting.
+pub fn small_page_kb() -> String {
+    let kb = huge_pages_small_kb();
+    if kb == u64::MAX { "unknown".to_string() } else { kb.to_string() }
+}
+
+/// The process's memory on reserved huge pages (HugetlbPages), in kB.
+pub fn huge_page_kb() -> u64 {
+    huge_pages_total_kb()
 }
 
 /// Nanoseconds per tick, measured over a 200 ms sleep against Instant (clock_gettime).

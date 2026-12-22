@@ -39,8 +39,8 @@
 // and the pool ends up on 4 KB pages (measured: AnonHugePages 4096 kB without
 // it, 0 kB with it). That concerns transparent huge pages only: a pool that
 // came from the reserved pool (vm.nr_hugepages) is on 2 MiB pages however it
-// is populated. If the call fails (the memlock limit, `ulimit -l`, is 8 MB
-// here), the process prints one warning and carries on unlocked. The outcome
+// is populated. If the call fails (the memlock limit, `ulimit -l`, is
+// too small), the process prints one warning and carries on unlocked. The outcome
 // is in each result line (mlockall m/p, and the matcher's AnonHugePages and
 // HugetlbPages) and, for mlockall, in the mlockall_matcher and
 // mlockall_producer CSV columns.
@@ -286,8 +286,14 @@ static void matcher_main(const Workload& workload, Variant& variant, Shared* sh,
     _exit(2);
   }
   // Engine and warm-up, directly as the load test does.
+  const huge_page_reading before = read_huge_pages();
   auto bp = std::make_unique<Adapter>(workload.bookCount, variant.highWater + 1, true);
   Adapter& adapter = *bp;
+  if constexpr (requires { adapter.engine.table_bytes(); }) {
+    warn_unless_on_huge_pages(Adapter::name(), before, read_huge_pages(),
+                              adapter.engine.table_bytes());
+    fflush(stdout);  // this process ends with _exit
+  }
   const Message* messages = workload.messages.data();
   const u64* handles = variant.messageHandles.data();
   for (size_t messageIndex = 0; messageIndex < workload.timedFrom; ++messageIndex)
@@ -364,6 +370,10 @@ static void producer_main(const Pay* pay, size_t nTimed, double nsPerTick,
   u64 period = (u64)(1e9 / (nsPerTick * rateHz) + 0.5);
   if (period < 1) period = 1;
   u64 bp = 0, admin = 0, notc = 0;
+  // Read the requests once, so that a run that could not lock its memory does
+  // not fault their pages in inside the loop.
+  for (size_t index = 0; index < nTimed; ++index)
+    (void)*reinterpret_cast<const volatile char*>(pay + index);
   const u64 f0 = minflt();
   _mm_lfence();
   const u64 t0 = __rdtsc();
@@ -406,11 +416,44 @@ static void producer_main(const Pay* pay, size_t nTimed, double nsPerTick,
   _exit(0);
 }
 
+
+// ------------------------------------------------------------ shared arrays
+// An array the parent and both children share: huge pages from the reserved
+// pool if it has room, otherwise ordinary pages. `reserved` says which.
+static void* map_shared_array(size_t bytes, bool& reserved) {
+  constexpr int shared = MAP_SHARED | MAP_ANONYMOUS;
+  constexpr int access = PROT_READ | PROT_WRITE;
+  void* memory = mmap(nullptr, lob::detail::rounded_to_huge_pages(bytes), access,
+                      shared | MAP_HUGETLB | MAP_HUGE_2MB, -1, 0);
+  reserved = memory != MAP_FAILED;
+  if (!reserved) memory = mmap(nullptr, bytes, access, shared, -1, 0);
+  if (memory == MAP_FAILED) {
+    perror("mmap of a shared array");
+    exit(1);
+  }
+  return memory;
+}
+static const char* pages_of(bool reserved) {
+  return reserved ? "reserved huge pages" : "ordinary pages (no room in the reserved pool)";
+}
+static void unmap_shared_array(void* memory, size_t bytes, bool reserved) {
+  munmap(memory, reserved ? lob::detail::rounded_to_huge_pages(bytes) : bytes);
+}
+
 // ----------------------------------------------------------------- parent
 struct Eng {
   std::string name;
   Variant variant;
-  std::vector<Pay> pay;
+  // The producer's requests, one per timed message, in a shared mapping so that
+  // they can be on reserved huge pages without the children copying them.
+  std::span<Pay> pay;
+  bool payReserved = false;
+  Eng() = default;
+  Eng(const Eng&) = delete;
+  Eng& operator=(const Eng&) = delete;
+  ~Eng() {
+    if (!pay.empty()) unmap_shared_array(pay.data(), pay.size_bytes(), payReserved);
+  }
   void (*matcher)(const Workload&, Variant&, Shared*, u64*, u8*,
                   const Params&, int);
 };
@@ -422,13 +465,16 @@ static void build_blk(Eng& engine, const Workload& workload) {
   using RequestBook = typename std::conditional_t<std::is_same_v<Adapter, NoopBook>,
                                                   RT16BlkT, Adapter>::Book;
   const size_t timed_count = workload.messages.size() - workload.timedFrom;
-  engine.pay.resize(timed_count);
+  engine.pay = {static_cast<Pay*>(map_shared_array(timed_count * sizeof(Pay), engine.payReserved)),
+                timed_count};
   const u64* handles = engine.variant.messageHandles.data();
   const u32* books = engine.variant.messageBooks.data();
   for (size_t index = 0; index < timed_count; ++index)
     engine.pay[index] = to_request<RequestBook>(
         workload.messages[workload.timedFrom + index], handles[workload.timedFrom + index],
         books[workload.timedFrom + index]);
+  warn_unless_array_on_huge_pages(Adapter::name(), "pay (the producer's requests)",
+                                  engine.pay.data(), engine.pay.size_bytes());
 }
 
 struct Res {
@@ -480,6 +526,11 @@ int main(int argc, char** argv) {
     }
     return atof(text.c_str()) * mult;
   };
+  // The children lock all their memory after fork, which copies every writable
+  // private page; a copy from the reserved pool can fail. So the generated
+  // input stays in ordinary memory here. No timed loop reads it: the matcher
+  // takes its requests from the Aeron log.
+  g_inputMemory = std::pmr::new_delete_resource();
   for (int index = 1; index < argc; ++index) {
     std::string argument = argv[index];
     if (argument.rfind("per=", 0) == 0) perBook = (u32)atoi(argument.c_str() + 4);
@@ -501,7 +552,11 @@ int main(int argc, char** argv) {
       bursts = parse_list(argument.substr(6), [](const std::string& text) {
         return (u32)atoi(text.c_str());
       });
-    else books.push_back((u32)atoi(argument.c_str()));
+    else books.push_back(book_count_or_exit(argument.c_str()));
+  }
+  if (timed == 0) {
+    fprintf(stderr, "timed= must be a whole number of messages above 0\n");
+    return 2;
   }
   if (books.empty()) books = {10};
   if (loadRates.empty()) loadRates = {1e6};
@@ -529,10 +584,11 @@ int main(int argc, char** argv) {
 
   Shared* sh = (Shared*)mmap(nullptr, 4096, PROT_READ | PROT_WRITE,
                              MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-  u64* ticks = (u64*)mmap(nullptr, timed * 8, PROT_READ | PROT_WRITE,
-                          MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-  u8* types = (u8*)mmap(nullptr, timed, PROT_READ | PROT_WRITE,
-                        MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  bool ticksReserved = false, typesReserved = false;
+  u64* ticks = (u64*)map_shared_array(timed * 8, ticksReserved);
+  u8* types = (u8*)map_shared_array(timed, typesReserved);
+  printf("shared result arrays: ticks on %s, types on %s\n", pages_of(ticksReserved),
+         pages_of(typesReserved));
   FILE* csv = fopen(csvName, "w");
   fprintf(csv,
           "books,mix,variant,transport,rate,burst,ok,n,mean,p50,p90,p99,p999,"

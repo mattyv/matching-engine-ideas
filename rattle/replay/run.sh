@@ -34,7 +34,14 @@
 #   Both languages lock their memory (mlockall(MCL_CURRENT | MCL_FUTURE), in the same C object,
 #   once the first timed pass's engine is built, so its pools keep their huge pages (mlock=2: before the file is loaded, which
 #   leaves the pools on small pages); a failure stops the run, `mlock=0` turns it off). RESULT lines end with
-#   mlockall=ok|off minflt= majflt= (page faults inside the timed window).
+#   mlockall=ok|off minflt= majflt= (page faults inside the timed window) hugetlb_kb= (the process's memory on reserved
+#   huge pages) small_kb= (used memory the move left on small pages: that in 2 MiB blocks shared with something else and in
+#   runs it could not move; off with HUGE=0, unknown if the move failed before counting).
+#   HUGE=0|1|2  passed to both programs as hugepages= (default here: 2; theirs: 1). 1 and 2: once each timed pass's engine
+#             is built, before the lock and warm-up, they move their memory onto reserved 2 MiB pages (vm.nr_hugepages).
+#             If that fails (the pool runs out), 2 stops the run, 1 carries on with a note. 0: do not move. Never moved, so
+#             on small pages whatever small_kb says: code, the stack, .data, libraries' data, and what was untouched at the
+#             move. A variant with a run whose small_kb is above 1024 or whose hugetlb_kb is 0 is marked in the table.
 #   WHICH PAIRS COMPARE: rattle with cpp_rt16 and clang_rt16 (look-ahead); rattle_nolook with cpp_rt16_blocks_nolook and
 #   clang_rt16_blocks_nolook (same blocks, no look-ahead). cpp_rt16_nolook feeds blocks of one and has no Rattle partner.
 #   cpp_classic_blocks_nolook is the matching baseline for classic. Compiler: GCC against LLVM is a large part of any gap
@@ -78,15 +85,16 @@ build_twin() {  # build_twin NAME COMPILER_COMMAND_WORDS...  (the flags follow i
   local name=$1; shift
   local binary="$OUT/$name"
   local sources
-  sources=$(cat "$here/cpp/replay_twin.cpp" "$here/clock/clock_ticks.c" $(find "$repo/include/lob" -type f | sort) | sha1sum | cut -c1-16)
+  sources=$(cat "$here/cpp/replay_twin.cpp" "$here"/clock/clock_ticks.c "$here"/clock/huge_pages.[ch] $(find "$repo/include/lob" -type f | sort) | sha1sum | cut -c1-16)
   local identity
   identity="$("$1" --version | head -n 1) @ $(command -v "$1") | $* $twin_flags | sources $sources"
   if [ "$BUILD" = 1 ] && { [ ! -x "$binary" ] || [ "$(cat "$binary.stamp" 2>/dev/null)" != "$identity" ]; }; then
     echo "building $binary: $*  $twin_flags" >&2
-    # The clock is a separate C object, built by the C compiler that goes with the C++ one (gcc-16.2 with g++-16.2, clang-22 with clang++-22).
+    # The clock and the huge page mover are separate C objects, built by the C compiler that goes with the C++ one (gcc-16.2 with g++-16.2, clang-22 with clang++-22).
     local c_compiler=${1/clang++/clang}; c_compiler=${c_compiler/g++/gcc}
     "$c_compiler" -O2 -march="$MARCH" -c "$here/clock/clock_ticks.c" -o "$binary.clock.o"
-    "$@" $twin_flags -I"$repo/include" "$here/cpp/replay_twin.cpp" "$binary.clock.o" -o "$binary"
+    "$c_compiler" -O2 -march="$MARCH" -c "$here/clock/huge_pages.c" -o "$binary.huge_pages.o"
+    "$@" $twin_flags -I"$repo/include" "$here/cpp/replay_twin.cpp" "$binary.clock.o" "$binary.huge_pages.o" -o "$binary"
     printf '%s\n' "$identity" > "$binary.stamp"
   fi
 }
@@ -111,8 +119,10 @@ if [ -z "${RATTLE_BIN:-}" ]; then
 fi
 INSTRUMENTS=${INSTRUMENTS:-1}
 LAT=${LAT:-0}
+HUGE=${HUGE:-2}
 window="from=$FROM to=$TO blk=$BLK instruments=$INSTRUMENTS"
 [ "$LAT" = 0 ] || window="$window lat=$LAT"
+window="$window hugepages=$HUGE"
 log="$OUT/run-$(date +%Y%m%d-%H%M%S).log"
 echo "core $CORE, $PASSES passes, data $DATA, window $FROM..$TO, blk $BLK; log $log" >&2
 command_of() {
@@ -124,6 +134,25 @@ command_of() {
     *) echo "unknown variant $1" >&2; exit 2 ;;
   esac
 }
+# Runs one variant; its stdout is returned, its stderr (notes and errors) goes to the screen and the log.
+run_variant() {
+  local errors status=0
+  errors=$(mktemp)
+  # shellcheck disable=SC2046
+  taskset -c "$CORE" $(command_of "$1") 2>"$errors" || status=$?
+  tee -a "$log" <"$errors" >&2
+  rm -f "$errors"
+  return "$status"
+}
+small_kb_limit=1024
+# Whether a RESULT line shows memory on small pages that was to be on huge ones.
+partly_on_small_pages() {
+  [ "$HUGE" != 0 ] || return 1
+  local huge small
+  huge=$(grep -o 'hugetlb_kb=[0-9]*' <<<"$1" | cut -d= -f2)
+  small=$(grep -o 'small_kb=[0-9]*' <<<"$1" | cut -d= -f2)
+  [ "${huge:-0}" -eq 0 ] || [ -z "$small" ] || [ "$small" -gt "$small_kb_limit" ]
+}
 if [ "$LAT" != 0 ]; then
   echo "NOTE: lat=1 runs every request alone (a block of one), so no variant has look-ahead; the *_nolook variants would be the" >&2
   echo "      same run and are skipped. Rattle's clock is called through a foreign-call adapter (about 17 instructions a call), so" >&2
@@ -133,12 +162,12 @@ if [ "$LAT" != 0 ]; then
     for variant in $VARIANTS; do
       case "$variant" in *nolook*) continue ;; esac
       echo "=== pass $pass $variant" | tee -a "$log"
-      # shellcheck disable=SC2046
-      output=$(taskset -c "$CORE" $(command_of "$variant")) || { echo "$variant failed (pass $pass)" >&2; echo "$output" >&2; exit 1; }
+      output=$(run_variant "$variant") || { echo "$variant failed (pass $pass)" >&2; echo "$output" >&2; exit 1; }
       printf '%s\n' "$output" | tee -a "$log" | grep -E '^(LAT|RESULT)'
       result=$(grep '^RESULT' <<<"$output") || { echo "$variant printed no RESULT line (pass $pass)" >&2; exit 1; }
       [[ "$result" != *" MISMATCH "* ]] || { echo "$variant: its timed pass did not reproduce the untimed hashes (pass $pass)" >&2; exit 1; }
       grep -o 'window_hash=[0-9a-f]*' <<<"$result" >> "$hash_list"
+      if partly_on_small_pages "$result"; then echo "WARNING: $variant (pass $pass) NOT ALL ON HUGE PAGES" | tee -a "$log"; fi
     done
   done
   if [ "$(sort -u "$hash_list" | wc -l)" != 1 ]; then echo "HASHES DIFFER between variants or passes: $(sort -u "$hash_list" | tr '\n' ' ')" >&2; rm -f "$hash_list"; exit 1; fi
@@ -146,17 +175,18 @@ if [ "$LAT" != 0 ]; then
   rm -f "$hash_list"
   exit 0
 fi
+marked=
 for pass in $(seq 1 "$PASSES"); do
   for variant in $VARIANTS; do
-    # shellcheck disable=SC2046
-    line=$(taskset -c "$CORE" $(command_of "$variant") | tee -a "$log" | grep '^RESULT') || { echo "$variant failed" >&2; exit 1; }
-    echo "pass $pass $variant: $line" | cut -c1-200 >&2
+    line=$(run_variant "$variant" | tee -a "$log" | grep '^RESULT') || { echo "$variant failed" >&2; exit 1; }
+    echo "$(cut -c1-200 <<<"pass $pass $variant: $line") ... $(grep -o 'hugetlb_kb=[^ ]* small_kb=[^ ]*' <<<"$line")" >&2
+    if partly_on_small_pages "$line"; then marked="$marked $variant"; fi
     echo "$variant $line" >> "$log.results"
   done
 done
-python3 - "$log.results" $VARIANTS <<'PY'
+python3 - "$log.results" "$marked" $VARIANTS <<'PY'
 import re, statistics, sys
-path, order = sys.argv[1], sys.argv[2:]
+path, marked, order = sys.argv[1], set(sys.argv[2].split()), sys.argv[3:]
 times, hashes, bad = {}, set(), 0
 for line in open(path):
     name = line.split()[0]
@@ -168,7 +198,7 @@ print(f"{'variant':<30}{'passes':>7}{'min':>10}{'median':>10}{'max':>10}   (ns p
 for name in order:
     values = sorted(times.get(name, []))
     if values:
-        print(f"{name:<30}{len(values):>7}{values[0]:>10.2f}{statistics.median(values):>10.2f}{values[-1]:>10.2f}")
+        print(f"{name:<30}{len(values):>7}{values[0]:>10.2f}{statistics.median(values):>10.2f}{values[-1]:>10.2f}" + ("  ** NOT ALL ON HUGE PAGES" if name in marked else ""))
 print("comparable pairs: rattle with cpp_rt16 and clang_rt16 (look-ahead); rattle_nolook with cpp_rt16_blocks_nolook and clang_rt16_blocks_nolook (blocks, no look-ahead);")
 print("                   cpp_rt16 and cpp_classic keep their look-ahead; cpp_ and clang_ rows differ only in the compiler")
 print("hashes: all variants agree" if len(hashes) == 1 and not bad else f"HASHES DIFFER: {sorted(hashes)}, {bad} mismatching runs")

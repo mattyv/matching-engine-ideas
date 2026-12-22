@@ -1,7 +1,7 @@
 // replay_twin: the C++ twin of rattle/replay. It runs exactly the loop the Rattle benchmark runs, over the C++ engines,
 // so the two languages are timed the same way and their results can be compared by hash.
 //
-//   replay_twin PREFIX variant=rt16|rt16_nolook|rt16_blocks_nolook|classic|classic_blocks_nolook [from=HH:MM:SS] [to=HH:MM:SS] [blk=64] [repeat=1]
+//   replay_twin PREFIX variant=rt16|rt16_nolook|rt16_blocks_nolook|classic|classic_blocks_nolook [from=HH:MM:SS] [to=HH:MM:SS] [blk=64] [repeat=1] [hugepages=0|1|2]
 //
 // What it does (the same in rattle/replay/src/main.rs; keep them in step):
 //  1. Reads PREFIX.req (the converted ES day, see scripts/es_to_requests.py) and PREFIX.meta.json.
@@ -19,27 +19,34 @@
 //   rt16, classic: rt_engine / classic_engine in blocks of blk, with their look-ahead.
 //   rt16_nolook: the same rt16 fed blocks of ONE request, which switches the look-ahead off (it reaches ahead inside a block).
 //   rt16_blocks_nolook, classic_blocks_nolook: normal blocks of blk, look-ahead distances too long to ever run.
-// The engines are built with the caps of the Rattle engine: 4,096 levels, 2^20 nodes, 2^20 tickets, merge delay 8,
+// The engines are built with the caps of the Rattle engine: 4,100 levels (4,096 staggered), 2^20 nodes, 2^20 tickets, merge delay 8,
 // look-ahead 8 and 4, 32 generation bits, and no wide nodes (a resting order is at most 65,535 lots).
 // Memory: mlock=1 (default) locks all memory with mlockall once the first timed pass's engine is built; mlock=2 locks before
 // the file is loaded; mlock=0 does not lock. A failed lock stops the run. repeat above 1 needs mlock=0 or 2.
+// hugepages=1 (default): after each timed pass's engine is built, before the lock and the warm-up, the process's memory is
+// moved onto reserved 2 MiB pages (clock/huge_pages.c), carrying on with a note if that fails (the pool runs out);
+// hugepages=2 stops then; hugepages=0 does not move. repeat above 1 needs hugepages=0, as in the Rattle replay.
 //
 // The hash (both languages): per fill and per result a few multiplies, added into a running sum, so it is cheap and
 // does not make the loop wait on a long chain.
 //
 // Build: see rattle/replay/run.sh. Timing is not done on the machine this was written on.
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
 
 #include <time.h>
+
+#include "../clock/huge_pages.h"
 
 #include "lob/classic/engine.hpp"
 #include "lob/rt/engine.hpp"
@@ -48,8 +55,11 @@ using u8 = std::uint8_t;
 using u32 = std::uint32_t;
 using u64 = std::uint64_t;
 
+// The files use a ladder of 4,096 levels; 4,100 staggers the books' level tables, so that the same price in different
+// books does not fall in the same cache set (lob::staggered_levels). main.rs has the same number.
+constexpr std::uint32_t file_levels = 4096;
 struct rt_policy_twin : lob::rt16_default_policy {
-  static constexpr std::uint32_t levels_per_book = 4096;
+  static constexpr std::uint32_t levels_per_book = lob::staggered_levels(file_levels);
   static constexpr std::size_t node_capacity = std::size_t{1} << 20;
   static constexpr std::size_t max_live_orders = std::size_t{1} << 20;
   static constexpr bool allow_wide_orders = false;
@@ -68,10 +78,14 @@ struct rt_policy_blocks_nolook : rt_policy_twin {
 };
 constexpr size_t blocks_nolook_max_blk = 500;
 struct classic_policy_twin : lob::classic_default_policy {
-  static constexpr std::uint32_t levels_per_book = 4096;
+  static constexpr std::uint32_t levels_per_book = lob::staggered_levels(file_levels);
   static constexpr std::size_t node_capacity = std::size_t{1} << 20;
   static constexpr std::size_t max_live_orders = std::size_t{1} << 20;
 };
+static_assert(lob::staggered_levels(rt_policy_twin::levels_per_book) ==
+              rt_policy_twin::levels_per_book);
+static_assert(lob::staggered_levels(classic_policy_twin::levels_per_book) ==
+              classic_policy_twin::levels_per_book);
 struct classic_policy_blocks_nolook : classic_policy_twin {
   static constexpr std::uint32_t lookahead_table = 1000;
   static constexpr std::uint32_t lookahead_node = 500;
@@ -94,13 +108,41 @@ extern "C" u64 clock_ticks(void);
 extern "C" int lock_memory(void);
 extern "C" u64 page_faults_minor(void);
 extern "C" u64 page_faults_major(void);
+constexpr int huge_pages_off = 0, huge_pages_if_possible = 1, huge_pages_required = 2;
+int g_huge_mode = huge_pages_if_possible;  // hugepages=
+std::string small_page_kb() {
+  const u64 kb = huge_pages_small_kb();
+  return kb == HUGE_PAGES_UNKNOWN ? "unknown" : std::to_string(kb);
+}
+// Moves the memory built so far (the engine and the requests among it) onto reserved huge pages; false: stop the run.
+// If the pool is short the requests are what stays on small pages, so the engine is on huge ones.
+bool move_memory_to_huge_pages(const void* requests, size_t request_bytes) {
+  if (g_huge_mode == huge_pages_off) return true;
+  const int status = move_to_huge_pages(requests, request_bytes);
+  if (status == 0) return true;
+  const std::string cause = status == ENOMEM ? "the huge page pool ran out" : "errno " + std::to_string(status);
+  const bool required = g_huge_mode == huge_pages_required;
+  fprintf(stderr, "%scannot move all memory to huge pages (%s): small_kb=%s%s\n", required ? "" : "note: ", cause.c_str(),
+          small_page_kb().c_str(),
+          required ? "; give hugepages=1 to run with that on small pages, or 0 not to move (run.sh: HUGE=1 or 0)" : "");
+  return !required;
+}
+// The hugepages= value, or -1 if it is none of 0, 1 and 2.
+int huge_mode_of(const std::string& text) {
+  if (text == "0") return huge_pages_off;
+  if (text == "1") return huge_pages_if_possible;
+  if (text == "2") return huge_pages_required;
+  return -1;
+}
 int g_lock_mode = 1;  // 0 off, 1 after the first timed engine is built (default), 2 before the file is loaded
 int g_lock_status = -1;  // 0 locked, errno if it failed, -1 never tried
 std::string memory_report(u64 faults_minor, u64 faults_major) {
-  char text[96];
-  snprintf(text, sizeof text, "mlockall=%s minflt=%llu majflt=%llu",
+  char text[160];
+  const std::string small = g_huge_mode == huge_pages_off ? "off" : small_page_kb();
+  snprintf(text, sizeof text, "mlockall=%s minflt=%llu majflt=%llu hugetlb_kb=%llu small_kb=%s",
            g_lock_status == 0 ? "ok" : g_lock_status < 0 ? "off" : ("errno=" + std::to_string(g_lock_status)).c_str(),
-           (unsigned long long)faults_minor, (unsigned long long)faults_major);
+           (unsigned long long)faults_minor, (unsigned long long)faults_major, (unsigned long long)huge_pages_total_kb(),
+           small.c_str());
   return text;
 }
 double g_ns_per_tick = 0;
@@ -385,9 +427,13 @@ static int run(const std::string& prefix, const std::string& variant, size_t blk
     if (requests[position].type != (u8)lob::request_type::add) requests[position].handle = state.handle_of[requests[position].handle];
   }
   std::vector<record>().swap(records);
+  std::vector<u64>().swap(state.handle_of);  // as the Rattle replay drops it
   int status = 0;
   for (int pass = 0; pass < repeat; ++pass) {
     engine_type engine((u32)g_instruments);
+    std::optional<latency_table> table;  // made before the move so that it goes to huge pages too
+    if (g_lat != 0) table.emplace();
+    if (!move_memory_to_huge_pages(requests.data(), requests.size() * sizeof(lob::request))) return 1;
     if (g_lock_mode == 1 && pass == 0) {
       g_lock_status = lock_memory();
       if (g_lock_status != 0) {
@@ -412,7 +458,6 @@ static int run(const std::string& prefix, const std::string& variant, size_t blk
     timed = hashes{};
     if (g_lat != 0) {
       // Every request of the window alone: process() on a block of one, the clock read before and after.
-      latency_table table;
       const u64 faults_minor_before = page_faults_minor(), faults_major_before = page_faults_major();
       for (size_t position = window_begin; position < window_end; ++position) {
         position_base = position;
@@ -420,13 +465,13 @@ static int run(const std::string& prefix, const std::string& variant, size_t blk
         const u64 before = clock_ticks();
         engine.process(std::span<const lob::request>(requests.data() + position, 1), fill, done);
         const u64 after = clock_ticks();
-        table.add(requests[position].type, sweep_class_of((u32)(timed.fill_count - fills_before)), after - before);
+        table->add(requests[position].type, sweep_class_of((u32)(timed.fill_count - fills_before)), after - before);
       }
       const u64 faults_minor = page_faults_minor() - faults_minor_before, faults_major = page_faults_major() - faults_major_before;
       const bool same = timed.combined() == state.window.combined() && timed.fill_count == state.window.fill_count;
       if (!same) status = 1;
       print_empty_pair();
-      table.print_all();
+      table->print_all();
       printf("RESULT variant=%s pass=%d requests=%zu lat=%d window_hash=%016llx day_hash=%016llx %s %s\n", variant.c_str(), pass,
              window_end - window_begin, g_lat, (unsigned long long)timed.combined(), (unsigned long long)state.day.combined(),
              same ? "OK" : "MISMATCH", memory_report(faults_minor, faults_major).c_str());
@@ -474,6 +519,7 @@ int main(int argc, char** argv) {
     else if (const char* value = value_of("instruments")) g_instruments = (size_t)atoll(value);
     else if (const char* value = value_of("lat")) g_lat = atoi(value);
     else if (const char* value = value_of("mlock")) g_lock_mode = atoi(value);
+    else if (const char* value = value_of("hugepages")) g_huge_mode = huge_mode_of(value);
     else if (argument.find('=') == std::string::npos && prefix.empty()) prefix = argument;
     else {
       fprintf(stderr, "unknown argument '%s'\n", argument.c_str());
@@ -481,7 +527,15 @@ int main(int argc, char** argv) {
     }
   }
   if (prefix.empty()) {
-    fprintf(stderr, "usage: replay_twin PREFIX variant=rt16|rt16_nolook|rt16_blocks_nolook|classic|classic_blocks_nolook [from=..] [to=..] [blk=64] [repeat=1] [instruments=1] [lat=0|1] [mlock=0|1|2]\n");
+    fprintf(stderr, "usage: replay_twin PREFIX variant=rt16|rt16_nolook|rt16_blocks_nolook|classic|classic_blocks_nolook [from=..] [to=..] [blk=64] [repeat=1] [instruments=1] [lat=0|1] [mlock=0|1|2] [hugepages=0|1|2]\n");
+    return 2;
+  }
+  if (g_huge_mode < 0) {
+    fprintf(stderr, "bad hugepages (0, 1 or 2)\n");
+    return 2;
+  }
+  if (g_huge_mode != huge_pages_off && repeat > 1) {
+    fprintf(stderr, "repeat above 1 needs hugepages=0: huge pages a pass gives back partly stay mapped, so later passes would be on small pages\n");
     return 2;
   }
   if (variant.find("blocks_nolook") != std::string::npos && blk > blocks_nolook_max_blk) {
@@ -503,6 +557,7 @@ int main(int argc, char** argv) {
       return 1;
     }
   }
+  if (g_huge_mode != huge_pages_off) keep_file_blocks_clear();  // before the requests and the engines are allocated
   if (g_lat != 0) calibrate_clock();
   std::ifstream meta_stream(prefix + ".meta.json");
   const std::string meta((std::istreambuf_iterator<char>(meta_stream)), std::istreambuf_iterator<char>());

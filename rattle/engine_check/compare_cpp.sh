@@ -24,8 +24,9 @@ DAYS=${DAYS:-"es_2026-11-24 es_2026-11-05"}
 mkdir -p "$OUT"
 spare="taskset -c ${CORES:-4-11,16-23}"
 $spare "${GXX/g++/gcc}" -O2 -march=x86-64-v3 -c "$repo/rattle/replay/clock/clock_ticks.c" -o "$OUT/clock_ticks.o"
+$spare "${GXX/g++/gcc}" -O2 -march=x86-64-v3 -c "$repo/rattle/replay/clock/huge_pages.c" -o "$OUT/huge_pages.o"
 $spare "$GXX" -O2 -march=x86-64-v3 -std=c++26 -DNDEBUG -DLOB_RT16_NO_WIDE_ORDERS -DREPLAY_TWIN_STATS \
-  -I"$repo/include" "$repo/rattle/replay/cpp/replay_twin.cpp" "$OUT/clock_ticks.o" -o "$OUT/twin_stats"
+  -I"$repo/include" "$repo/rattle/replay/cpp/replay_twin.cpp" "$OUT/clock_ticks.o" "$OUT/huge_pages.o" -o "$OUT/twin_stats"
 if [ "${PREBUILT:-0}" != 1 ]; then
   (cd "$repo/rattle" && $spare bazel build --jobs=4 //replay:replay >&2)
 fi
@@ -33,7 +34,7 @@ rattle_bin=$repo/rattle/bazel-bin/replay/replay
 streams=()
 for day in $DAYS; do streams+=("$HOME/data/replay/$day"); done
 for seed in 1 2; do
-  [ -f "$OUT/stress$seed.req" ] || python3 "$here/gen_stress.py" "$OUT/stress$seed" "$seed" >/dev/null
+  [ "$OUT/stress$seed.req" -nt "$here/gen_stress.py" ] || python3 "$here/gen_stress.py" "$OUT/stress$seed" "$seed" >/dev/null
   streams+=("$OUT/stress$seed")
 done
 if [ "${BOOKS:-1}" = 1 ]; then

@@ -1,11 +1,15 @@
 load("@rattle//bazel:rules.bzl", "rattle_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
-# The C object of the replay programs, shared with the C++ twin: the clock of latency mode (lfence; rdtsc), mlockall and
-# the page-fault counts.
+# The C object of the replay programs, shared with the C++ twin: the clock of latency mode (lfence; rdtsc), mlockall,
+# the page-fault counts; and the move onto reserved huge pages (huge_pages.c).
 cc_library(
     name = "clock",
-    srcs = ["clock/clock_ticks.c"],
+    srcs = [
+        "clock/clock_ticks.c",
+        "clock/huge_pages.c",
+        "clock/huge_pages.h",
+    ],
     copts = ["-O2"],
 )
 

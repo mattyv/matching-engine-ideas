@@ -2,13 +2,15 @@
 //
 // lob/common/request.hpp -- what both engines (rt_engine, classic_engine) share:
 // the 32-byte request a client sends, a view over requests lying in memory
-// the caller owns, and the default memory resource, which uses huge pages.
+// the caller owns, the default memory resource, which uses huge pages, and the
+// one block of that memory that holds all of an engine's tables.
 // Needs C++26 (the project standard; std::start_lifetime_as alone needs C++23).
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <memory_resource>
 #include <new>
@@ -70,12 +72,14 @@ inline constexpr std::size_t huge_page_size = std::size_t{1} << 21;
 }
 #endif
 
-// Default allocator for the engines' big pools. On Linux it maps memory in
-// 2 MiB multiples on huge pages, so a big pool needs few address-translation
+// Default allocator for the engines' memory. On Linux it maps memory in
+// 2 MiB multiples on huge pages, so a big engine needs few address-translation
 // (TLB) entries. It takes them from the reserved pool (vm.nr_hugepages) when
-// that has room, so that with transparent_hugepage=never the pools are still
-// on huge pages; otherwise it asks for transparent huge pages. Elsewhere it
-// uses new and delete.
+// that has room, so that with transparent_hugepage=never the engine is still
+// on huge pages; otherwise it asks for transparent huge pages. An engine asks
+// for all its tables in one piece (table_block below), so the reserved pool
+// must have room for the whole engine: if it is too small, all of it falls
+// back to transparent huge pages. Elsewhere it uses new and delete.
 class huge_page_memory_resource final : public std::pmr::memory_resource {
   // mmap returns page-aligned memory and promises no more, so a request for a
   // larger alignment than the smallest page (say 8192) is refused with std::bad_alloc rather than
@@ -112,6 +116,86 @@ class huge_page_memory_resource final : public std::pmr::memory_resource {
       const std::pmr::memory_resource& other) const noexcept override {
     return this == &other;
   }
+};
+
+// Every table in a table_block starts on a multiple of this. Two cache lines:
+// no 16, 32 or 64-byte entry straddles a line, and a 128-byte id row keeps the
+// pair of lines it had when it had a mapping to itself.
+inline constexpr std::size_t table_alignment = 128;
+
+// The room one table takes in a table_block, padding included. A size so large
+// that the padding or the multiplication would wrap round is refused with
+// std::bad_alloc, rather than turned into a small block.
+[[nodiscard]] constexpr std::size_t table_span(std::size_t bytes) {
+  if (bytes > std::numeric_limits<std::size_t>::max() - (table_alignment - 1))
+      [[unlikely]] {
+    throw std::bad_alloc();
+  }
+  return (bytes + table_alignment - 1) & ~(table_alignment - 1);
+}
+template <class Entry>
+[[nodiscard]] constexpr std::size_t table_bytes_for(std::size_t count) {
+  if (count > std::numeric_limits<std::size_t>::max() / sizeof(Entry))
+      [[unlikely]] {
+    throw std::bad_alloc();
+  }
+  return table_span(count * sizeof(Entry));
+}
+
+// One allocation from `upstream` that holds all of an engine's tables, taken at
+// construction and given back at destruction. The tables are std::pmr::vectors
+// on this resource, which hands out the block from the front, in the order they
+// are built.
+//
+// Why one block. The huge-page resource rounds every allocation up to 2 MiB, so
+// small tables of their own would each waste a page and a TLB entry, and would
+// all start at the same cache-set offset.
+//
+// `bytes` must be the sum of table_bytes_for() over the tables, so that they
+// fill the block exactly (full()). A table that does not fit throws
+// std::bad_alloc: the block does not ask `upstream` for more. `upstream` must
+// outlive the block, and a block cannot be moved or copied.
+class table_block final : public std::pmr::memory_resource {
+ public:
+  table_block(std::size_t bytes, std::pmr::memory_resource& upstream)
+      : upstream_(upstream),
+        bytes_(bytes),
+        data_(static_cast<std::byte*>(
+            upstream.allocate(bytes, table_alignment))) {}
+  table_block(const table_block&) = delete;
+  table_block& operator=(const table_block&) = delete;
+  table_block(table_block&&) = delete;
+  table_block& operator=(table_block&&) = delete;
+  ~table_block() override {
+    upstream_.deallocate(data_, bytes_, table_alignment);
+  }
+
+  [[nodiscard]] std::size_t size() const noexcept { return bytes_; }
+  // Has every byte been handed out? Not so if a table was built elsewhere, or
+  // if `bytes` was more than the tables need.
+  [[nodiscard]] bool full() const noexcept { return used_ == bytes_; }
+
+ private:
+  void* do_allocate(std::size_t bytes, std::size_t align) override {
+    const std::size_t span = table_span(bytes);
+    if (align > table_alignment || span > bytes_ - used_) [[unlikely]] {
+      throw std::bad_alloc();
+    }
+    void* table = data_ + used_;
+    used_ += span;
+    return table;
+  }
+  // The block is given back whole, by the destructor.
+  void do_deallocate(void*, std::size_t, std::size_t) override {}
+  [[nodiscard]] bool do_is_equal(
+      const std::pmr::memory_resource& other) const noexcept override {
+    return this == &other;
+  }
+
+  std::pmr::memory_resource& upstream_;
+  std::size_t bytes_;
+  std::byte* data_;
+  std::size_t used_ = 0;
 };
 
 }  // namespace detail

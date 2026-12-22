@@ -30,7 +30,8 @@ namespace {
 template <std::uint32_t Levels>
 bool check_width(std::uint64_t seed) {
   constexpr std::uint32_t book_count = 3;
-  lob::detail::occupancy<Levels> occupancy(book_count);
+  lob::detail::occupancy<Levels> occupancy(book_count,
+                                           lob::huge_page_resource());
   std::vector<std::set<std::uint32_t>> expected(book_count);  // ladder positions
   std::mt19937_64 random(seed);
   const auto expected_best = [&](std::uint32_t book) {
@@ -100,6 +101,9 @@ int main() {
   ok &= check_width<128>(5);
   ok &= check_width<4096>(6);
   ok &= check_width<4097>(7);
+  // The staggered widths the engines' wide books use.
+  ok &= check_width<lob::staggered_levels(128)>(10);
+  ok &= check_width<lob::staggered_levels(4096)>(11);
   ok &= check_width<20000>(8);
   ok &= check_width<300000>(9);
   std::printf("price_ladder_check: %s\n", ok ? "ALL OK" : "MISMATCH");

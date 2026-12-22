@@ -28,6 +28,8 @@
 #   MACHINE_CPU           the processor, for the report
 #   BENCH_CORE            the core the timed code runs on (the matcher, in Aeron runs)
 #   AERON_DRIVER_CORE     the core of Aeron's media driver
+#   AERON_DIR_ROOT        the folder that holds Aeron's files (its log buffers) during a run
+#   AERON_DRIVER_SETTINGS media driver settings (NAME=value words) that this folder needs
 #   AERON_CORE_ARGS       words added to the aeron_e2e command line (empty where its defaults fit)
 #   AERON_PROCESS_MASK    the CPUs the aeron_e2e process may use; it pins its own threads inside it
 #   SPARE_CORES           cores for builds and for untimed runs (set D); never the timing cores
@@ -67,6 +69,8 @@ _machine_choose() {
       MACHINE_CPU="Ryzen AI 9 HX PRO 370"
       BENCH_CORE=2
       AERON_DRIVER_CORE=5
+      AERON_DIR_ROOT=/dev/shm
+      AERON_DRIVER_SETTINGS=""
       AERON_CORE_ARGS=""  # aeron_e2e's own defaults: matcher 2, producer 3, client threads 6 and 7
       AERON_PROCESS_MASK=0-23
       SPARE_CORES=4-11,16-23
@@ -78,6 +82,10 @@ _machine_choose() {
       MACHINE_CPU="Core i7-13700"
       BENCH_CORE=4
       AERON_DRIVER_CORE=8
+      # A hugetlbfs mount of the benchmark login, so the log buffers are on reserved 2 MiB
+      # pages. It always reports 0 bytes free, so the driver's own space check must be off.
+      AERON_DIR_ROOT=/mnt/bench-hugepages
+      AERON_DRIVER_SETTINGS="AERON_FILE_PAGE_SIZE=2097152 AERON_PERFORM_STORAGE_CHECKS=false"
       AERON_CORE_ARGS="mcore=4 pcore=5 ccore=9"  # matcher 4, producer 5, client threads 9 and 10
       AERON_PROCESS_MASK=0-15
       SPARE_CORES=8-15
