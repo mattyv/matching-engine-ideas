@@ -37,10 +37,13 @@
 // built, not at process start: with MCL_FUTURE in force, mmap populates a new
 // mapping at once, before the pool allocator's madvise(MADV_HUGEPAGE) runs,
 // and the pool ends up on 4 KB pages (measured: AnonHugePages 4096 kB without
-// it, 0 kB with it). If the call fails (the memlock limit, `ulimit -l`, is 8 MB
+// it, 0 kB with it). That concerns transparent huge pages only: a pool that
+// came from the reserved pool (vm.nr_hugepages) is on 2 MiB pages however it
+// is populated. If the call fails (the memlock limit, `ulimit -l`, is 8 MB
 // here), the process prints one warning and carries on unlocked. The outcome
-// is in each result line (mlockall m/p, and the matcher's AnonHugePages) and
-// in the last two CSV columns.
+// is in each result line (mlockall m/p, and the matcher's AnonHugePages and
+// HugetlbPages) and, for mlockall, in the mlockall_matcher and
+// mlockall_producer CSV columns.
 //
 // TSC: invariant and synchronised across cores on this CPU (assumed, not
 // measured here); the producer's tick and the matcher's tick are comparable.
@@ -83,6 +86,7 @@ struct Shared {
   // errno of mlockall in each process; 0 = locked. Set before ready/timing.
   int mlockMatcher, mlockProducer;
   u64 matcherHugeKb;  // AnonHugePages of the matcher after setup
+  u64 matcherHugetlbKb;  // HugetlbPages of the matcher after setup
   // Completion stamps that came out before their frame's arrival tick (the
   // CPU read the clock a few ticks ahead of the frame, or the two cores' TSCs
   // differ a little). Each is recorded as 0 ticks and counted here; the worst
@@ -159,16 +163,6 @@ static const char* lock_status(int err, char* buf, size_t size) {
                                                       : strerror(err));
   return buf;
 }
-// AnonHugePages of this process, in kB: how much of it is on huge pages.
-static u64 anon_huge_kb() {
-  std::ifstream smaps("/proc/self/smaps_rollup");
-  std::string line;
-  while (std::getline(smaps, line))
-    if (line.rfind("AnonHugePages:", 0) == 0)
-      return strtoull(line.c_str() + 14, nullptr, 10);
-  return 0;
-}
-
 static aeron_t* start_client(const Params& params, int ccore, int ownCore) {
   pin(ccore);  // the client's conductor thread inherits this
   aeron_context_t* ctx;
@@ -310,6 +304,7 @@ static void matcher_main(const Workload& workload, Variant& variant, Shared* sh,
   // log buffers and result arrays are mapped. Lock now (see the top comment).
   sh->mlockMatcher = lock_all_memory("matcher");
   sh->matcherHugeKb = anon_huge_kb();
+  sh->matcherHugetlbKb = reserved_huge_kb();
   MatchState<Adapter> st{&adapter, ticks, types, sh, 0, params.verify};
   sh->matcherReady.store(1, std::memory_order_release);
   const u64 f0 = minflt();
@@ -442,7 +437,7 @@ struct Res {
   PctFull all, add, cxl, mat, amd;
   double addP50 = 0, cxlP50 = 0, matP50 = 0;
   u64 maxBlock = 0, bp = 0, admin = 0, pads = 0, bad = 0, blocks = 0;
-  u64 mf = 0, pf = 0, matcherHugeKb = 0;
+  u64 mf = 0, pf = 0, matcherHugeKb = 0, matcherHugetlbKb = 0;
   int mlockMatcher = 0, mlockProducer = 0;
   u64 clamped = 0, worstNegative = 0;
   bool fail = false;
@@ -607,6 +602,9 @@ int main(int argc, char** argv) {
             fflush(stdout);
             fflush(csv);
             const int st = ++stream;
+            // No engine or Arena may be alive in this process here: a child
+            // that writes to a private page from the reserved pool gets SIGBUS
+            // if the pool has none left to copy it to.
             pid_t mp = fork();
             if (mp == 0) {
               engine.matcher(workload, engine.variant, sh, ticks, types, params, st);
@@ -681,6 +679,7 @@ int main(int argc, char** argv) {
             result.mf = sh->matcherFaults;
             result.pf = sh->producerFaults;
             result.matcherHugeKb = sh->matcherHugeKb;
+            result.matcherHugetlbKb = sh->matcherHugetlbKb;
             result.mlockMatcher = sh->mlockMatcher;
             result.mlockProducer = sh->mlockProducer;
             result.clamped = sh->clampedSamples;
@@ -693,7 +692,7 @@ int main(int argc, char** argv) {
                    "%10.1f | add p50 %6.1f p99 %8.1f p999 %9.1f | cxl p50 %6.1f "
                    "p99 %8.1f p999 %9.1f | match p50 %6.1f p99 %8.1f p999 %9.1f "
                    "| maxblk %llu backpressure %llu admin %llu pad %llu bad "
-                   "%llu minflt m %llu p %llu | mlockall m %s p %s | matcher AnonHugePages %llu kB | turn %zu clamped %llu (worst %llu ticks)\n",
+                   "%llu minflt m %llu p %llu | mlockall m %s p %s | matcher AnonHugePages %llu kB | turn %zu clamped %llu (worst %llu ticks) | matcher HugetlbPages %llu kB\n",
                    engine.variant.name, rate, burst, result.messageCount, result.ok ? "OK" : "MISMATCH",
                    result.all.mean, result.all.p50, result.all.p90, result.all.p99, result.all.p999,
                    result.all.p9999, result.all.max, result.add.p50, result.add.p99, result.add.p999,
@@ -703,7 +702,8 @@ int main(int argc, char** argv) {
                    (unsigned long long)result.pads, (unsigned long long)result.bad,
                    (unsigned long long)result.mf, (unsigned long long)result.pf, matcherLock,
                    producerLock, (unsigned long long)result.matcherHugeKb, turn,
-                   (unsigned long long)result.clamped, (unsigned long long)result.worstNegative);
+                   (unsigned long long)result.clamped, (unsigned long long)result.worstNegative,
+                   (unsigned long long)result.matcherHugetlbKb);
             if (!amdL.empty())
               printf("  %-13s   amend p50 %6.1f p99 %8.1f p999 %9.1f max %10.1f\n",
                      "", result.amd.p50, result.amd.p99, result.amd.p999, result.amd.max);

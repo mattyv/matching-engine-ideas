@@ -68,6 +68,8 @@ E2E_CXXFLAGS := $(OPT_LEVEL) $(LTO_FLAGS) -march=native -std=c++26 -DNDEBUG -DLO
 E2E_LIBS     := $(AERON_PREFIX)/lib/libaeron_static.a -lpthread -ldl -lm -lrt
 
 HDRS         := include/lob/rt/engine.hpp include/lob/rt/node.hpp include/lob/rt/stats.hpp include/lob/classic/engine.hpp include/lob/common/request.hpp include/lob/common/ticket_table.hpp include/lob/common/price_ladder.hpp include/lob/common/contract.hpp include/lob/common/book_contracts.hpp
+# What the harness, lob_bench.cpp, includes besides the engine headers.
+BENCH_HDRS   := bench/huge_page_report.hpp
 # Flags every build shares; GCC builds add link-time optimisation (LTO_FLAGS in
 # toolchain.mk) and the run path of GCC 16.2's libstdc++
 # (Clang gets the same through CLANG_GCC_FLAGS).
@@ -85,21 +87,21 @@ lob_bench: build/lob_bench
 
 replay_bench: build/replay_bench
 
-build/replay_bench: bench/replay_bench.cpp bench/lob_bench.cpp $(HDRS) $(STAMP_GCC)
+build/replay_bench: bench/replay_bench.cpp bench/lob_bench.cpp $(HDRS) $(BENCH_HDRS) $(STAMP_GCC)
 	@mkdir -p build
 	$(CXX_BENCH) $(BENCH_FLAGS) bench/replay_bench.cpp -o $@
 	@printf '%s\n%s\n' '$(CXX_ID)' '$(RELEASE_FLAGS_ID)' > $@.compiler
 
-build/lob_bench: bench/lob_bench.cpp $(HDRS) $(STAMP_GCC)
+build/lob_bench: bench/lob_bench.cpp $(HDRS) $(BENCH_HDRS) $(STAMP_GCC)
 	@mkdir -p build
 	$(CXX_BENCH) $(BENCH_FLAGS) bench/lob_bench.cpp -o $@
 	@printf '%s\n%s\n' '$(CXX_ID)' '$(RELEASE_FLAGS_ID)' > $@.compiler
 
-build/rt_engine_check: bench/rt_engine_check.cpp bench/lob_bench.cpp bench/rt_stats_check.hpp $(HDRS) $(STAMP_GCC)
+build/rt_engine_check: bench/rt_engine_check.cpp bench/lob_bench.cpp bench/rt_stats_check.hpp $(HDRS) $(BENCH_HDRS) $(STAMP_GCC)
 	@mkdir -p build
 	$(CXX_BENCH) $(BENCH_FLAGS) bench/rt_engine_check.cpp -o $@
 
-build/classic_engine_check: bench/classic_engine_check.cpp $(HDRS) $(STAMP_GCC)
+build/classic_engine_check: bench/classic_engine_check.cpp $(HDRS) $(BENCH_HDRS) $(STAMP_GCC)
 	@mkdir -p build
 	$(CXX_BENCH) $(BENCH_FLAGS) bench/classic_engine_check.cpp -o $@
 
@@ -138,13 +140,13 @@ check: build/rt_engine_check build/classic_engine_check build/node_ops_check bui
 # variant arguments: 1 name, 2 compiler command, 3 flags, 4 compiler stamp
 V3_FLAGS := $(OPT_LEVEL) $(LTO_FLAGS) -march=x86-64-v3 -mtune=znver5 -std=c++26 -DNDEBUG -Iinclude -Wl,-rpath,$(CXX_LIBDIR)
 define variant
-build/$(1)/rt_engine_check: bench/rt_engine_check.cpp bench/lob_bench.cpp bench/rt_stats_check.hpp $$(HDRS) $(4)
+build/$(1)/rt_engine_check: bench/rt_engine_check.cpp bench/lob_bench.cpp bench/rt_stats_check.hpp $$(HDRS) $$(BENCH_HDRS) $(4)
 	@mkdir -p build/$(1)
 	$(2) $(3) bench/rt_engine_check.cpp -o $$@
-build/$(1)/classic_engine_check: bench/classic_engine_check.cpp $$(HDRS) $(4)
+build/$(1)/classic_engine_check: bench/classic_engine_check.cpp $$(HDRS) $$(BENCH_HDRS) $(4)
 	@mkdir -p build/$(1)
 	$(2) $(3) bench/classic_engine_check.cpp -o $$@
-build/$(1)/lob_bench: bench/lob_bench.cpp $$(HDRS) $(4)
+build/$(1)/lob_bench: bench/lob_bench.cpp $$(HDRS) $$(BENCH_HDRS) $(4)
 	@mkdir -p build/$(1)
 	$(2) $(3) bench/lob_bench.cpp -o $$@
 build/$(1)/node_ops_check: bench/node_ops_check.cpp include/lob/rt/node.hpp $(4)
@@ -175,11 +177,11 @@ check-all: check check-avx2 check-v3 check-scan check-avx2-scan check-v3-scan ch
 # and build/replay_bench use the remembered best price and the layered bitmap;
 # the _scan binaries walk the bitmap from position 0 as before.
 ladder-both: build/lob_bench build/lob_bench_scan build/replay_bench build/replay_bench_scan
-build/lob_bench_scan: bench/lob_bench.cpp $(HDRS) $(STAMP_GCC)
+build/lob_bench_scan: bench/lob_bench.cpp $(HDRS) $(BENCH_HDRS) $(STAMP_GCC)
 	@mkdir -p build
 	$(CXX_BENCH) $(BENCH_FLAGS) -DLOB_LADDER_SEARCH_SCAN bench/lob_bench.cpp -o $@
 	@printf '%s\n%s\n' '$(CXX_ID)' '$(RELEASE_FLAGS_ID)' > $@.compiler
-build/replay_bench_scan: bench/replay_bench.cpp bench/lob_bench.cpp $(HDRS) $(STAMP_GCC)
+build/replay_bench_scan: bench/replay_bench.cpp bench/lob_bench.cpp $(HDRS) $(BENCH_HDRS) $(STAMP_GCC)
 	@mkdir -p build
 	$(CXX_BENCH) $(BENCH_FLAGS) -DLOB_LADDER_SEARCH_SCAN bench/replay_bench.cpp -o $@
 	@printf '%s\n%s\n' '$(CXX_ID)' '$(RELEASE_FLAGS_ID)' > $@.compiler
@@ -191,7 +193,7 @@ build/replay_bench_scan: bench/replay_bench.cpp bench/lob_bench.cpp $(HDRS) $(ST
 # switch of compiler builds new ones and rebuilds nothing; .built records the
 # compilers that made the library, and if they differ from the ones in use the
 # link is refused rather than attempted.
-$(E2E_BIN): bench/aeron_e2e.cpp bench/lob_bench.cpp $(HDRS) $(AERON_PREFIX)/.built Makefile
+$(E2E_BIN): bench/aeron_e2e.cpp bench/lob_bench.cpp $(HDRS) $(BENCH_HDRS) $(AERON_PREFIX)/.built Makefile
 	@test "$$(cat $(AERON_PREFIX)/.built)" = "$$(printf '%s\n%s\n' '$(E2E_CC_ID)' '$(E2E_ID)')" || { \
 	  echo "error: $(AERON_PREFIX) was built by a different compiler than the one now building aeron_e2e ($(E2E_ID))." >&2; \
 	  echo "  built by: $$(tr '\n' ' ' < $(AERON_PREFIX)/.built)" >&2; \

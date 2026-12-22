@@ -31,8 +31,11 @@
 // Build and run: make check (or make quick), which use GCC 16.2 (toolchain.mk); make
 // check-clang builds it with Clang 22. With contracts and sanitizers: scripts/test_header.sh
 // (step 1, Clang, ASan and UBSan, -D_GLIBCXX_ASSERTIONS).
+#include <sys/mman.h>
+
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <span>
@@ -46,6 +49,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "huge_page_report.hpp"
 #include "lob/classic/engine.hpp"
 #include "lob/rt/engine.hpp"
 
@@ -1605,6 +1609,122 @@ bool huge_page_resource_honours_alignment() {
   return ok;
 }
 
+// Fills the block with a pattern that differs between neighbouring bytes, then
+// reads it all back.
+bool holds_what_is_written(void* memory, std::size_t bytes) {
+  const std::span block(static_cast<unsigned char*>(memory), bytes);
+  const auto pattern = [](std::size_t at) {
+    return static_cast<unsigned char>(at * 31 + 7);
+  };
+  for (std::size_t at = 0; at < block.size(); ++at) block[at] = pattern(at);
+  bool ok = true;
+  for (std::size_t at = 0; at < block.size(); ++at) ok &= block[at] == pattern(at);
+  return ok;
+}
+
+// HugetlbPages of this process, in kB, before a block is allocated, while it is
+// held and written, and after it is freed.
+struct hugetlb_readings {
+  std::uint64_t before, held, after;
+};
+
+// The block came from the reserved pool, all of it, and went back.
+constexpr bool came_from_the_pool(hugetlb_readings kb,
+                                  std::uint64_t block_kb) {
+  return kb.held == kb.before + block_kb && kb.after == kb.before;
+}
+constexpr bool left_the_pool_alone(hugetlb_readings kb) {
+  return kb.held == kb.before && kb.after == kb.before;
+}
+// A machine with no pool cannot produce the good readings, so the two rules are
+// checked here on made-up ones.
+static_assert(came_from_the_pool({0, 2048, 0}, 2048));
+static_assert(!came_from_the_pool({0, 0, 0}, 2048));        // never taken
+static_assert(!came_from_the_pool({0, 2048, 2048}, 2048));  // never given back
+static_assert(!came_from_the_pool({0, 2048, 0}, 4096));     // only partly taken
+static_assert(left_the_pool_alone({2048, 2048, 2048}));
+static_assert(!left_the_pool_alone({0, 2048, 0}));
+
+// Whether the pool of 2 MiB pages, if that is the default size, has `bytes`
+// that are neither in use nor promised to a mapping.
+bool pool_has_room(std::size_t bytes) {
+  const auto meminfo = [](const char* key) {
+    return proc_field("/proc/meminfo", key);
+  };
+  return meminfo("Hugepagesize:") == lob::detail::huge_page_size / 1024 &&
+         meminfo("HugePages_Free:") - meminfo("HugePages_Rsvd:") >=
+             bytes / lob::detail::huge_page_size;
+}
+
+bool is_unmapped(const std::byte* page) {
+  return msync(const_cast<std::byte*>(page), 4096, MS_ASYNC) != 0 &&
+         errno == ENOMEM;
+}
+
+// Writes and frees one block. Its whole rounded mapping must be gone
+// afterwards, and if the pool had room for it, it must have come from there.
+bool block_is_usable_and_released(std::size_t bytes, bool pool_had_room) {
+  std::pmr::memory_resource& resource = lob::huge_page_resource();
+  const std::size_t mapped = lob::detail::rounded_to_huge_pages(bytes);
+  hugetlb_readings kb{};
+  kb.before = reserved_huge_kb();
+  void* memory = resource.allocate(bytes, 64);
+  bool ok = holds_what_is_written(memory, bytes);
+  kb.held = reserved_huge_kb();
+  resource.deallocate(memory, bytes, 64);
+  ok &= is_unmapped(static_cast<std::byte*>(memory) + mapped - 4096);
+  kb.after = reserved_huge_kb();
+  if (pool_had_room) ok &= came_from_the_pool(kb, mapped / 1024);
+  return ok;
+}
+
+// A block bigger than the pool can ever be must be served without it. The
+// kernel may refuse anything so big outright (std::bad_alloc); that passes too,
+// as the pool did not serve it either.
+bool larger_than_the_pool_leaves_it_alone() {
+  std::pmr::memory_resource& resource = lob::huge_page_resource();
+  const std::size_t most_pool_pages =
+      proc_field("/proc/meminfo", "HugePages_Total:") +
+      proc_field("/proc/sys/vm/nr_overcommit_hugepages", "");
+  const std::size_t too_big =
+      (most_pool_pages + 1) * lob::detail::huge_page_size;
+  hugetlb_readings kb{};
+  kb.before = reserved_huge_kb();
+  unsigned char* memory = nullptr;
+  try {
+    memory = static_cast<unsigned char*>(resource.allocate(too_big, 64));
+  } catch (const std::bad_alloc&) {
+    return true;
+  }
+  memory[0] = 1;  // only its ends are touched
+  memory[too_big - 1] = 2;
+  bool ok = memory[0] == 1 && memory[too_big - 1] == 2;
+  kb.held = reserved_huge_kb();
+  resource.deallocate(memory, too_big, 64);
+  kb.after = reserved_huge_kb();
+  return ok && left_the_pool_alone(kb);
+}
+
+// Every byte asked for must be usable, around one huge page. Passes with no
+// reserved pool, and says then that the reserved path was not tested.
+bool huge_page_resource_gives_usable_memory() {
+  constexpr std::size_t huge_page = lob::detail::huge_page_size;
+  bool ok = true;
+  int blocks = 0, blocks_from_pool = 0;
+  for (const std::size_t bytes : {huge_page - 1, huge_page, huge_page + 1}) {
+    const bool room = pool_has_room(lob::detail::rounded_to_huge_pages(bytes));
+    ok &= block_is_usable_and_released(bytes, room);
+    ++blocks;
+    blocks_from_pool += room;
+  }
+  ok &= larger_than_the_pool_leaves_it_alone();
+  std::printf("%-26s %s (reserved path %s: the pool had room for %d of %d blocks)\n",
+              "huge page memory", ok ? "OK" : "FAILED",
+              blocks_from_pool > 0 ? "exercised" : "NOT exercised",
+              blocks_from_pool, blocks);
+  return ok;
+}
+
 // Policy numbers the engine stores as 32 bits must fit 32 bits. A look-ahead
 // of 2^32 + 4 would be stored as 4 and pass the "table > node" test on the
 // original values. A value that fits stays accepted, whatever its type.
@@ -1788,6 +1908,7 @@ int main(int argc, char** argv) {
   ok &= high_water_bytes_exact();
   ok &= strided_view_reads_a_buffer_that_ends_after_the_last_record();
   ok &= huge_page_resource_honours_alignment();
+  ok &= huge_page_resource_gives_usable_memory();
   ok &= callbacks_get_the_same_arguments_in_every_build<lob::classic_engine<>>("classic callback args");
   ok &= callbacks_get_the_same_arguments_in_every_build<lob::rt_engine<>>("rt16 callback args");
   ok &= callbacks_get_the_same_arguments_in_every_build<lob::rt32_engine<>>("rt32 callback args");

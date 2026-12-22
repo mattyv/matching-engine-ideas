@@ -861,6 +861,8 @@ int main(int argc, char** argv) {
 
     // Untimed warm-up on a fresh engine, then the timed window.
     Engine engine(1);
+    printf("  huge pages with the engine built: AnonHugePages %llu kB, HugetlbPages %llu kB\n",
+           (unsigned long long)anon_huge_kb(), (unsigned long long)reserved_huge_kb());
     u64 fill_hash = 0;
     u64 fill_count = 0;
     const auto fill = [&](u32, u32 owner, u32 qty, u32, u32) {

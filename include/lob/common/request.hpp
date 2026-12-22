@@ -25,11 +25,58 @@ namespace lob {
 
 namespace detail {
 
+inline constexpr std::size_t huge_page_size = std::size_t{1} << 21;
+
+// Rounds a byte count up to a whole number of huge pages.
+[[nodiscard]] constexpr std::size_t rounded_to_huge_pages(
+    std::size_t bytes) noexcept {
+  return (bytes + huge_page_size - 1) & ~(huge_page_size - 1);
+}
+
+#ifdef __linux__
+// A private, zero-filled, read-write mapping, or MAP_FAILED.
+[[nodiscard]] inline void* map_anonymous(std::size_t bytes,
+                                         int extra_flags) noexcept {
+  return mmap(nullptr, bytes, PROT_READ | PROT_WRITE,
+              MAP_PRIVATE | MAP_ANONYMOUS | extra_flags, -1, 0);
+}
+
+// 2 MiB pages from the pool that vm.nr_hugepages reserves. The kernel sets
+// them aside during mmap, so a pool that is too small fails here (a hugetlb
+// cgroup limit or a forked child can still SIGBUS later). Never add
+// MAP_NORESERVE: the shortage would then be a SIGBUS at first touch.
+[[nodiscard]] inline void* map_reserved_huge_pages(std::size_t bytes) noexcept {
+  return map_anonymous(bytes, MAP_HUGETLB | MAP_HUGE_2MB);
+}
+
+// Ordinary pages that the kernel is asked to back with transparent huge pages.
+[[nodiscard]] inline void* map_transparent_huge_pages(
+    std::size_t bytes) noexcept {
+  void* memory = map_anonymous(bytes, 0);
+  if (memory != MAP_FAILED) [[likely]] {
+    madvise(memory, bytes, MADV_HUGEPAGE);
+  }
+  return memory;
+}
+
+// `bytes` must be a whole number of huge pages; MAP_FAILED if neither kind of
+// mapping can be made. Release either kind with munmap(memory, bytes).
+[[nodiscard]] inline void* map_huge_pages(std::size_t bytes) noexcept {
+  void* memory = map_reserved_huge_pages(bytes);
+  if (memory == MAP_FAILED) {
+    memory = map_transparent_huge_pages(bytes);
+  }
+  return memory;
+}
+#endif
+
 // Default allocator for the engines' big pools. On Linux it maps memory in
-// 2 MiB multiples and asks the OS for huge pages, so a big pool needs few
-// address-translation (TLB) entries. Elsewhere it uses new and delete.
+// 2 MiB multiples on huge pages, so a big pool needs few address-translation
+// (TLB) entries. It takes them from the reserved pool (vm.nr_hugepages) when
+// that has room, so that with transparent_hugepage=never the pools are still
+// on huge pages; otherwise it asks for transparent huge pages. Elsewhere it
+// uses new and delete.
 class huge_page_memory_resource final : public std::pmr::memory_resource {
-  static constexpr std::size_t huge_page_size = std::size_t{1} << 21;
   // mmap returns page-aligned memory and promises no more, so a request for a
   // larger alignment than the smallest page (say 8192) is refused with std::bad_alloc rather than
   // handed memory that may be misaligned.
@@ -38,25 +85,16 @@ class huge_page_memory_resource final : public std::pmr::memory_resource {
     throw std::bad_alloc();
   }
 
-  // Rounds a byte count up to a whole number of huge pages.
-  static constexpr std::size_t rounded_to_huge_pages(
-      std::size_t bytes) noexcept {
-    return (bytes + huge_page_size - 1) & ~(huge_page_size - 1);
-  }
-
   void* do_allocate(std::size_t bytes,
                     [[maybe_unused]] std::size_t align) override {
 #ifdef __linux__
     if (align > page_size) [[unlikely]] {
       refuse_allocation();
     }
-    std::size_t mapped_bytes = rounded_to_huge_pages(bytes);
-    void* memory = mmap(nullptr, mapped_bytes, PROT_READ | PROT_WRITE,
-                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    void* memory = map_huge_pages(rounded_to_huge_pages(bytes));
     if (memory == MAP_FAILED) [[unlikely]] {
       throw std::bad_alloc();
     }
-    madvise(memory, mapped_bytes, MADV_HUGEPAGE);
     return memory;
 #else
     return std::pmr::new_delete_resource()->allocate(bytes, align);

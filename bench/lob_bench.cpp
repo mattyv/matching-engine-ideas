@@ -93,6 +93,7 @@
 #include <string_view>
 #include <vector>
 
+#include "huge_page_report.hpp"
 #include "lob/classic/engine.hpp"
 #include "lob/rt/engine.hpp"
 
@@ -134,15 +135,13 @@ struct Arena {
   void* base = nullptr;
   size_t mappedBytes = 0;
   void init(size_t bytes, bool touch) {
-    mappedBytes = (bytes + (1u << 21) - 1) & ~(size_t)((1u << 21) - 1);
-    if (!mappedBytes) mappedBytes = 1u << 21;
-    base = mmap(nullptr, mappedBytes, PROT_READ | PROT_WRITE,
-             MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    mappedBytes = lob::detail::rounded_to_huge_pages(bytes);
+    if (!mappedBytes) mappedBytes = lob::detail::huge_page_size;
+    base = lob::detail::map_huge_pages(mappedBytes);
     if (base == MAP_FAILED) {
       perror("mmap");
       exit(1);
     }
-    madvise(base, mappedBytes, MADV_HUGEPAGE);
     if (touch) memset(base, 0, mappedBytes);
   }
   ~Arena() {
@@ -701,6 +700,8 @@ struct Variant {
   u32 highWater = 0;
   bool ok = false;
   double megabytes = 0;
+  // Reserved-pool huge pages taken by the last timed engine built, in kB.
+  u64 engineHugetlbKb = 0;
   // stats=1, rt16 variants only: the engine's counters and census at the end
   // of a pass over the whole workload on a fresh engine. rt16hdr: the
   // correctness pass, message by message. rt16blk: a second pass, warm-up
@@ -794,7 +795,9 @@ static void bind(Variant& variant) {
     }
   };
   variant.throughput = [&variant](const Workload& workload) {
+    const u64 hugetlbBefore = reserved_huge_kb();
     Adapter adapter(workload.bookCount, variant.highWater + 1, true);
+    variant.engineHugetlbKb = reserved_huge_kb() - hugetlbBefore;
     const Message* messages = workload.messages.data();
     const u64* handles = variant.messageHandles.data();
     size_t messageCount = workload.messages.size();
@@ -821,7 +824,9 @@ static void bind(Variant& variant) {
     return (endNs - startNs) / (double)(messageCount - workload.timedFrom);
   };
   variant.latency = [&variant](const Workload& workload, double nsPerTick) {
+    const u64 hugetlbBefore = reserved_huge_kb();
     Adapter adapter(workload.bookCount, variant.highWater + 1, true);
+    variant.engineHugetlbKb = reserved_huge_kb() - hugetlbBefore;
     const Message* messages = workload.messages.data();
     const u64* handles = variant.messageHandles.data();
     size_t messageCount = workload.messages.size();
@@ -882,7 +887,9 @@ static void bind(Variant& variant) {
   };
   variant.load = [&variant](const Workload& workload, double nsPerTick, double rateHz,
                             u32 burstSize) {
+    const u64 hugetlbBefore = reserved_huge_kb();
     Adapter adapter(workload.bookCount, variant.highWater + 1, true);
+    variant.engineHugetlbKb = reserved_huge_kb() - hugetlbBefore;
     const Message* messages = workload.messages.data();
     const u64* handles = variant.messageHandles.data();
     size_t messageCount = workload.messages.size();
@@ -1622,14 +1629,15 @@ int main(int argc, char** argv) {
                   "  %-13s rate %10.0f burst %5u n %8zu %s | mean %6.1f p50 "
                   "%6.1f p90 %7.1f p99 %8.1f p999 %9.1f p9999 %10.1f max "
                   "%10.1f | add p50 %6.1f p99 %8.1f | cxl p50 %6.1f p99 %8.1f "
-                  "| match p50 %6.1f p99 %8.1f | late %5.2f%% backlog %llu%s\n",
+                  "| match p50 %6.1f p99 %8.1f | late %5.2f%% backlog %llu%s | engine HugetlbPages %llu kB\n",
                   variants[variantIndex].name, rate, burst, summary.messageCount, summary.ok ? "OK" : "MISMATCH",
                   summary.all.mean, summary.all.p50, summary.all.p90, summary.all.p99,
                   summary.all.p999, summary.all.p9999, summary.all.max,
                   summary.add.p50, summary.add.p99, summary.cancel.p50, summary.cancel.p99,
                   summary.match.p50, summary.match.p99, summary.lateFrac * 100.0,
                   (unsigned long long)summary.maxBacklog,
-                  variants[variantIndex].hasStats ? "  [stats on: not a clean timing]" : "");
+                  variants[variantIndex].hasStats ? "  [stats on: not a clean timing]" : "",
+                  (unsigned long long)variants[variantIndex].engineHugetlbKb);
               if (hasAmends)
                 printf("  %-13s   amend p50 %6.1f p99 %8.1f p999 %9.1f max %10.1f\n",
                        "", summary.amend.p50, summary.amend.p99, summary.amend.p999,
@@ -1676,7 +1684,7 @@ int main(int argc, char** argv) {
               "  %-13s thr ns/msg min %6.1f med %6.1f max %6.1f | lat mean "
               "%6.1f  p50 add %5.0f cxl %5.0f match %5.0f | p99 add %5.0f cxl "
               "%5.0f match %5.0f | mean add %5.1f cxl %5.1f match %5.1f | %8u "
-              "slots %7.1f MB %s%s\n",
+              "slots %7.1f MB %s%s | engine HugetlbPages %llu kB\n",
               variants[variantIndex].name, throughputSamples[variantIndex][0],
               throughputSamples[variantIndex][throughputPasses / 2],
               throughputSamples[variantIndex][throughputPasses - 1], latencies[variantIndex].mean,
@@ -1686,7 +1694,8 @@ int main(int argc, char** argv) {
               latencies[variantIndex].meanByType[0], latencies[variantIndex].meanByType[1],
               latencies[variantIndex].meanByType[2], variants[variantIndex].highWater,
               variants[variantIndex].megabytes, variants[variantIndex].ok ? "OK" : "MISMATCH",
-              variants[variantIndex].hasStats ? "  [stats on: not a clean timing]" : "");
+              variants[variantIndex].hasStats ? "  [stats on: not a clean timing]" : "",
+              (unsigned long long)variants[variantIndex].engineHugetlbKb);
           if (hasAmends)
             printf("  %-13s amend p50 %5.0f p99 %5.0f mean %5.1f\n", "",
                    latencies[variantIndex].p50[3], latencies[variantIndex].p99[3],
