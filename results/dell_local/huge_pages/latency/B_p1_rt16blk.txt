@@ -1,0 +1,58 @@
+tsc 2.112 GHz, 10000 orders per book, 2000000 timed messages, amend=0.2
+
+books=500 live=5000000 mix=large  (timed adds 804374, cancels 714774, matches 80658, amends 400194; 26000000 warm-up msgs)
+  rt16blk       rate    1000000 burst     1 n  2000000 OK | mean   50.3 p50   26.5 p90    77.2 p99    281.2 p999    3489.1 p9999     4434.2 max     4820.1 | add p50   19.4 p99     48.3 | cxl p50   28.4 p99    277.9 | match p50   56.8 p99    258.5 | late  0.34% backlog 5 | engine HugetlbPages 1937408 kB
+                  amend p50   28.4 p99    349.4 p999    3510.4 max     4820.1
+  rt16blk       rate    1000000 burst   100 n  2000000 OK | mean 1769.8 p50 1688.0 p90  3085.7 p99   3657.7 p999    4071.5 p9999     4863.1 max     8642.0 | add p50 1683.2 p99   3658.6 | cxl p50 1685.1 p99   3651.0 | match p50 1716.9 p99   3682.8 | late 99.00% backlog 100 | engine HugetlbPages 1937408 kB
+                  amend p50 1698.9 p99   3661.4 p999    4069.6 max     8351.8
+  rt16blk       rate    2000000 burst     1 n  2000000 OK | mean   39.2 p50   23.2 p90    69.6 p99    263.7 p999     386.4 p9999      599.9 max     4720.6 | add p50   18.9 p99     42.6 | cxl p50   25.6 p99    262.3 | match p50   52.6 p99    234.4 | late  0.03% backlog 9 | engine HugetlbPages 1937408 kB
+                  amend p50   26.0 p99    319.6 p999     432.8 max     4720.6
+  rt16blk       rate    2000000 burst   100 n  2000000 OK | mean 1766.9 p50 1685.6 p90  3082.4 p99   3653.4 p999    4068.2 p9999     4827.2 max     8997.6 | add p50 1680.9 p99   3649.6 | cxl p50 1682.8 p99   3649.6 | match p50 1712.6 p99   3679.4 | late 99.00% backlog 100 | engine HugetlbPages 1937408 kB
+                  amend p50 1697.4 p99   3660.0 p999    4062.5 max     8432.3
+  rt16blk       rate    5000000 burst     1 n  2000000 OK | mean   51.8 p50   27.0 p90   127.8 p99    287.4 p999    1679.9 p9999     4315.3 max     4810.6 | add p50   19.9 p99    183.7 | cxl p50   28.9 p99    287.9 | match p50   60.1 p99    290.7 | late 14.95% backlog 23 | engine HugetlbPages 1937408 kB
+                  amend p50   31.2 p99    344.7 p999    1629.7 max     4810.6
+  rt16blk       rate    5000000 burst   100 n  2000000 OK | mean 1786.0 p50 1697.0 p90  3109.8 p99   3719.7 p999    5585.2 p9999     7693.6 max     8724.4 | add p50 1692.2 p99   3717.3 | cxl p50 1693.6 p99   3714.9 | match p50 1726.8 p99   3770.8 | late 99.00% backlog 100 | engine HugetlbPages 1937408 kB
+                  amend p50 1707.9 p99   3721.6 p999    5473.9 max     8724.4
+  rt16blk       rate   10000000 burst     1 n  2000000 OK | mean  109.6 p50   62.0 p90   260.9 p99    476.8 p999     707.9 p9999     3057.8 max     5018.0 | add p50   45.0 p99    445.5 | cxl p50   65.3 p99    479.6 | match p50   91.9 p99    484.8 | late 56.89% backlog 49 | engine HugetlbPages 1937408 kB
+                  amend p50  100.9 p99    514.2 p999     742.9 max     4951.7
+  rt16blk       rate   10000000 burst   100 n  2000000 OK | mean 1791.6 p50 1706.4 p90  3126.9 p99   3713.1 p999    4161.0 p9999     5218.3 max     8498.6 | add p50 1701.7 p99   3711.6 | cxl p50 1703.1 p99   3705.0 | match p50 1733.9 p99   3752.8 | late 99.00% backlog 100 | engine HugetlbPages 1937408 kB
+                  amend p50 1716.9 p99   3720.6 p999    4162.4 max     8062.5
+  rt16blk       rate   15000000 burst     1 n  2000000 OK | mean  280.5 p50  255.7 p90   532.2 p99    788.3 p999    1056.3 p9999     2726.8 max     5352.7 | add p50  241.0 p99    769.4 | cxl p50  255.7 p99    787.9 | match p50  276.5 p99    809.7 | late 92.53% backlog 78 | engine HugetlbPages 1937408 kB
+                  amend p50  279.8 p99    813.9 p999    1065.3 max     5122.6
+  rt16blk       rate   15000000 burst   100 n  2000000 OK | mean 1784.6 p50 1699.8 p90  3114.1 p99   3696.0 p999    4134.9 p9999     5534.5 max     9246.7 | add p50 1695.1 p99   3695.5 | cxl p50 1696.0 p99   3688.4 | match p50 1728.7 p99   3734.4 | late 99.00% backlog 100 | engine HugetlbPages 1937408 kB
+                  amend p50 1710.7 p99   3700.3 p999    4146.3 max     8254.2
+  rt16blk       rate   20000000 burst     1 n  2000000 OK | mean  559.8 p50  509.5 p90   816.8 p99   2674.2 p999    4897.2 p9999     5367.4 max     6474.4 | add p50  496.7 p99   2679.4 | cxl p50  510.4 p99   2660.5 | match p50  533.1 p99   2649.1 | late 99.73% backlog 124 | engine HugetlbPages 1937408 kB
+                  amend p50  527.9 p99   2687.5 p999    4938.9 max     6385.4
+  rt16blk       rate   20000000 burst   100 n  2000000 OK | mean 1787.3 p50 1700.8 p90  3114.1 p99   3719.7 p999    6211.2 p9999     9734.3 max    12255.2 | add p50 1696.0 p99   3718.3 | cxl p50 1697.4 p99   3714.0 | match p50 1728.7 p99   3757.6 | late 99.00% backlog 212 | engine HugetlbPages 1937408 kB
+                  amend p50 1711.6 p99   3725.4 p999    6068.6 max    11949.3
+
+books=500 live=5000000 mix=mixed  (timed adds 854979, cancels 665386, matches 79781, amends 399854; 26000000 warm-up msgs)
+  rt16blk       rate    1000000 burst     1 n  2000000 OK | mean   60.0 p50   27.9 p90   133.0 p99    295.0 p999    3447.0 p9999     4441.3 max     6063.4 | add p50   19.9 p99     54.0 | cxl p50   28.9 p99    278.9 | match p50   49.7 p99    979.2 | late  0.35% backlog 6 | engine HugetlbPages 1937408 kB
+                  amend p50   73.4 p99    352.3 p999    3514.7 max     4768.5
+  rt16blk       rate    1000000 burst   100 n  2000000 OK | mean 1932.7 p50 1836.2 p90  3380.7 p99   4221.6 p999    5220.6 p9999     6208.3 max     8541.6 | add p50 1831.4 p99   4229.2 | cxl p50 1830.5 p99   4193.6 | match p50 1881.6 p99   4350.8 | late 99.00% backlog 100 | engine HugetlbPages 1937408 kB
+                  amend p50 1848.0 p99   4223.5 p999    5188.0 max     8528.9
+  rt16blk       rate    2000000 burst     1 n  2000000 OK | mean   50.4 p50   25.1 p90   131.2 p99    289.8 p999     606.5 p9999     1609.4 max     4510.4 | add p50   18.9 p99     47.8 | cxl p50   26.0 p99    270.8 | match p50   46.9 p99    813.0 | late  0.15% backlog 9 | engine HugetlbPages 1937408 kB
+                  amend p50   72.0 p99    337.6 p999     453.6 max     3819.1
+  rt16blk       rate    2000000 burst   100 n  2000000 OK | mean 1917.9 p50 1822.0 p90  3356.5 p99   4187.5 p999    5207.4 p9999     6211.2 max     8387.3 | add p50 1816.8 p99   4194.6 | cxl p50 1815.8 p99   4157.7 | match p50 1869.8 p99   4314.9 | late 99.00% backlog 100 | engine HugetlbPages 1937408 kB
+                  amend p50 1834.3 p99   4194.6 p999    5160.0 max     8366.9
+  rt16blk       rate    5000000 burst     1 n  2000000 OK | mean   62.1 p50   26.0 p90   170.5 p99    335.2 p999    1696.5 p9999     4303.5 max     5306.8 | add p50   19.9 p99    204.1 | cxl p50   26.5 p99    308.2 | match p50   49.7 p99    878.8 | late 14.54% backlog 24 | engine HugetlbPages 1937408 kB
+                  amend p50  118.8 p99    383.5 p999    1676.6 max     4987.2
+  rt16blk       rate    5000000 burst   100 n  2000000 OK | mean 1987.2 p50 1885.9 p90  3478.2 p99   4373.1 p999    5416.6 p9999     6447.9 max     8593.2 | add p50 1881.1 p99   4383.5 | cxl p50 1877.8 p99   4335.7 | match p50 1936.1 p99   4502.8 | late 99.00% backlog 100 | engine HugetlbPages 1937408 kB
+                  amend p50 1900.6 p99   4383.0 p999    5398.7 max     8459.3
+  rt16blk       rate   10000000 burst     1 n  2000000 OK | mean  129.7 p50   80.5 p90   295.9 p99    625.9 p999    1392.0 p9999     2232.5 max     5908.6 | add p50   47.3 p99    580.0 | cxl p50   73.9 p99    602.7 | match p50  106.1 p99    968.3 | late 57.16% backlog 47 | engine HugetlbPages 1937408 kB
+                  amend p50  176.1 p99    665.2 p999    1397.2 max     5582.4
+  rt16blk       rate   10000000 burst   100 n  2000000 OK | mean 1934.6 p50 1834.7 p90  3386.4 p99   4247.6 p999    5331.9 p9999     6428.0 max     9015.1 | add p50 1830.0 p99   4254.7 | cxl p50 1828.1 p99   4216.4 | match p50 1884.5 p99   4384.9 | late 99.00% backlog 100 | engine HugetlbPages 1937408 kB
+                  amend p50 1847.1 p99   4259.5 p999    5280.8 max     9015.1
+  rt16blk       rate   15000000 burst     1 n  2000000 OK | mean  354.3 p50  319.6 p90   649.6 p99   1157.7 p999    2180.4 p9999     3856.5 max     5676.6 | add p50  294.0 p99   1142.5 | cxl p50  314.9 p99   1115.5 | match p50  347.5 p99   1460.7 | late 94.06% backlog 82 | engine HugetlbPages 1937408 kB
+                  amend p50  372.2 p99   1182.3 p999    2230.1 max     5676.6
+  rt16blk       rate   15000000 burst   100 n  2000000 OK | mean 1945.1 p50 1844.2 p90  3402.0 p99   4296.4 p999    5477.7 p9999     7756.6 max     9868.3 | add p50 1838.5 p99   4304.0 | cxl p50 1838.1 p99   4262.3 | match p50 1892.5 p99   4446.5 | late 99.00% backlog 136 | engine HugetlbPages 1937408 kB
+                  amend p50 1855.6 p99   4305.9 p999    5437.0 max     9838.5
+  rt16blk       rate   20000000 burst     1 n  2000000 OK | mean  655.8 p50  585.7 p90   971.6 p99   1747.6 p999   15752.3 p9999    20316.7 max    21003.7 | add p50  567.2 p99   1741.5 | cxl p50  585.7 p99   1705.5 | match p50  617.9 p99   1951.7 | late 99.70% backlog 414 | engine HugetlbPages 1937408 kB
+                  amend p50  618.4 p99   1769.4 p999   15827.6 max    21003.7
+  rt16blk       rate   20000000 burst   100 n  2000000 OK | mean 2032.2 p50 1879.3 p90  3468.7 p99   5935.1 p999   15204.0 p9999    19407.1 max    20978.6 | add p50 1874.0 p99   5927.5 | cxl p50 1873.1 p99   5893.0 | match p50 1924.7 p99   5994.8 | late 99.05% backlog 396 | engine HugetlbPages 1937408 kB
+                  amend p50 1890.6 p99   5993.8 p999   15403.4 max    20974.8
+
+noise cpu  n=10  min 1.179  med 1.180  max 1.180 ns/op  (max/min 1.00x)
+noise mem  n=10  min 27.350  med 27.476  max 38.160 ns/op  (max/min 1.40x)
+steal ticks during run: 0
+AnonHugePages:         0 kB (at exit)

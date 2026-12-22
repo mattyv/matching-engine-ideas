@@ -1,8 +1,10 @@
-# Perf box results (16 Dec 2026)
+# Perf box results (16-22 Dec 2026)
 
 Dell OptiPlex SFF Plus 7010, Core i7-13700 (AVX2, no hyperthreading), Rocky Linux 10.3, GCC 16.2.1.
 Matcher on CPU 4, producer on CPU 5, Aeron's media driver on CPU 8. Do not compare these numbers directly
 with the laptop's. The final code is the working tree built that evening on top of `3ec90f2`.
+
+The newest numbers are in "Everything on reserved huge pages" below; this first part is 16 Dec.
 
 **Read `latency/report/index.html` first.** It is the full report: the in-process, load, Aeron and real ES runs at
 -O3 with link-time optimisation, with the look-ahead fix; memory locked in the Aeron runs. 0 failed runs.
@@ -49,6 +51,68 @@ The kernel's collapse count rose during both of those passes, but also during pa
 collapse memory that asked for huge pages, and the engines' pools ask, so it is the suspect. 120 further runs, one variant at a time,
 had no pause (`instrument/collapse.csv`; 4 of them had collapses, spread over all three variants), so this was not reproduced.
 
+**Reserved huge pages (22 Dec 2026).** That morning the box went to `transparent_hugepage=never hugepages=512`, so `khugepaged` doesn't
+run, and the engines take their pools from the reserved pages. In this test the price levels were still ordinary vectors on small pages.
+rt16, ES 5 Nov, 15:50-16:00 at 10x, three replays per row, all correct (raw files on the box, `~/benchmarks/hugepool-20261222`):
+
+| Setup | p50 (ns) | p99 (ns) | Worst (us) |
+|---|---|---|---|
+| `madvise`, scanner hourly, traced | 31.72, 31.72, 31.25 | 70.07, 69.13, 69.60 | 4.40, 4.32, 4.40 |
+| `never`, reserved pages, traced | 32.67, 31.72, 32.67 | 70.55, 69.60, 70.55 | 4.31, 4.42, 4.47 |
+| `never`, reserved pages, after the reboot, not traced | 31.25, 31.25, 31.25 | 68.18, 68.18, 69.13 | 4.34, 4.39, 4.37 |
+
+The first two rows were alternated and show no speed gain. The third was a separate set.
+
+## Everything on reserved huge pages (22 Dec 2026)
+
+The box now boots with `transparent_hugepage=never hugepages=16384` (32 GiB of 2 MiB pages). Each engine takes all its tables in one
+allocation from that reserve, the benchmarks' inputs and results are there too, and so are Aeron's files
+(`/mnt/bench-hugepages`). The full run sets again, in `huge_pages/` (`run.sh` is the queue, `REVISION` the code;
+`latency/report/index.html` the report). 0 failed runs, no run on small pages, medians over passes.
+
+| | rt16 | classic | 16 Dec: rt16, classic |
+|---|---|---|---|
+| ES p50, p99 (busiest 15 min, 10x) | 31, 67 ns | 30, 62 ns | 31, 67; 29, 62 |
+| ES, sweeps of 32-63 orders, mean | 179 ns | 261 ns | 177, 252 |
+| Aeron 10M/s single, mixed sizes, p50 | 243 ns | 276 ns | 261, 276 |
+| same, p99 (lowest-highest pass) | 965 ns (949-985) | 5,327 (5,190-5,525) | 1,040 (995-1,050), 5,269 |
+| same, worst message | 4.6 us (4.1-5.7) | 19.6 (18.0-21.1) | 5.6 (5.1-6.5), 19.1 |
+| Aeron 10M/s single, large sizes, p99 | 731 ns (724-753) | 767 (760-777) | 786 (758-809), 785 |
+| ES replays with a message over 150 us | 0 of 18 | 0 of 18 | 7, 7 (no book: 0 of 18 now, 17 then) |
+
+- **Pauses:** worst message in the 54 ES replays 8.4 us (609 us on `always`, 18.2 us on `madvise`).
+- **Faster:** rt16's p50 and p99 through Aeron at 10M/s single, clear of every 16 Dec pass. Its worst message improved too, but the
+  passes overlap. Bursts of 100 and 1,000 are within about 3%, both ways.
+- **Slower:** flat-out ES p99.9 rose for both engines in the two busy windows, from 59-67 to 92-94 ns, and real-time ES p50 by 0.5-2.5 ns.
+  Not explained; the two sets were six days and several changes apart, so no single change can be blamed or credited.
+- The engine alone on 500 books is unchanged (rt16 27.9, classic 24.4 ns a message, large sizes): on 16 Dec its pools already had
+  transparent huge pages.
+
+**Huge pages exposed a cache-set conflict.** With 4,096 price levels a book's level table is exactly 64 KiB, so the same price in
+every book maps to the same few cache sets. The caches past L1 use physical addresses: 4 KiB pages can break the pattern up by luck, 2 MiB pages keep
+it. 500 books (`gen_books`, all books trading round one price, so close to a worst case), everything on reserved pages, three passes, ns per message:
+
+| Levels per book | Rattle | rt16 | classic |
+|---|---|---|---|
+| 4,096 | 43.5-43.7 | 44.6-44.8 | 36.7-36.9 |
+| 4,100 | 31.3-31.7 | 33.1-33.6 | 23.2-24.6 |
+
+L3 misses fell by about 30-40%. On one instrument there is nothing to conflict, and 4,100 costs 0.1-0.3 ns (a third bitmap layer, and
+no longer a power of two). `staggered_levels()` picks the size. At the default 128 levels, 128 against 132 made no difference in three passes.
+
+**Rattle** (`huge_pages/rattle/`), five interleaved passes, ns per message (lowest-highest), same hashes from all three:
+
+| | Rattle | rt16 | classic |
+|---|---|---|---|
+| ES 24 Nov, whole day | 15.07 (15.03-15.10) | 18.06 (17.95-18.18) | 15.25 (15.23-15.32) |
+| 500 books | 31.53 (31.40-32.19) | 33.26 (33.13-33.88) | 22.77 (22.47-23.59) |
+
+Rattle's language runtime can't take reserved pages itself, so its replay program moves its memory onto them after the engine is built.
+An earlier belief that Rattle got transparent huge pages under `madvise` was wrong: measured, it got none.
+
+**Size the reserve for the largest engine.** At 1,024 pages, rt16 at 500 books (946 pages in one piece) did not fit beside its
+inputs and fell back to 4 KiB pages: 29.7 ns a message against 27.6. The harnesses now print a WARNING when that happens.
+
 ## What timestamps and logging cost (17 Dec 2026)
 
 `bench/instrument_bench.cpp`, results in `instrument/`: rt16, one hour of ES (5.1M messages) flat out in blocks of 32, seven
@@ -78,6 +142,7 @@ agrees with the other four, so it was kept.
 | Folder | What |
 |---|---|
 | `latency/`, `replay/` | The final run sets and the report. |
+| `huge_pages/` | The run sets of 22 Dec: everything on reserved huge pages, with Rattle. |
 | `lookahead_fix/` | Why -O3 and LTO slowed rt16, and the fix: 7 passes, both engines, four build types. `docs/decisions.md` has the short version. |
 | `raw/`, `summary.txt`, `run.sh`, `summarise.py` | First comparison of rt16, rt32 and classic, at -O2. |
 | `o3_lto/` | The same at -O3 with LTO, **before** the look-ahead fix. |

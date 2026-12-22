@@ -40,7 +40,9 @@ look-ahead), about 8 ns of clock included.
   apply to the proved engine. [Five-pass results](engine_shape.txt)
 - Rattle's latency rows are a little high: its call to the shared clock costs about 17 instructions more than the C++ one.
 - The longest single message is about 4.4 us in nearly every variant, so it is the machine's, not an engine's.
-- Rattle has no huge pages; the C++ does. **Chunked pools were tried and rejected** (`rattle_chunked`): they get huge pages
+- **Newer numbers (22 Dec):** all memory on reserved huge pages and 4,100 price levels, 15.1 ns on ES and 31.5 on 500 books
+  (`results/dell_local/README.md`, "Everything on reserved huge pages"). The engine is unchanged; its replay program moves the memory.
+- On 20 Dec Rattle had no huge pages; the C++ did. **Chunked pools were tried and rejected** (`rattle_chunked`): they get huge pages
   but cost 46% on ES (20.7) and 26% on the 500 books (43.5), because every access goes through a chunk table.
 - A branch-free tail-cache update in cancel (`rattle_mask`) was tried and not adopted: 1% slower on ES, 3% faster on the
   500 books, cancel p99 unchanged on ES.

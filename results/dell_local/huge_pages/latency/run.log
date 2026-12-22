@@ -1,0 +1,144 @@
+commit  clean
+machine Dell OptiPlex SFF Plus 7010, Core i7-13700, core 4
+governor performance
+no_turbo 0
+nohz_full 4-6
+cpu 13th Gen Intel(R) Core(TM) i7-13700
+date 2026-12-22 18:29:15
+sets A,B,C,D
+books 500 amend 0.2 passes 5 extra ''
+lob_bench compiler /opt/rh/gcc-toolset-16/root/usr/bin/g++: g++ (GCC) 16.2.1 20260807 (Red Hat 16.2.1-1) -O3 -flto 
+aeron_e2e compilers /opt/rh/gcc-toolset-16/root/usr/bin/gcc: gcc (GCC) 16.2.1 20260807 (Red Hat 16.2.1-1) /opt/rh/gcc-toolset-16/root/usr/bin/g++: g++ (GCC) 16.2.1 20260807 (Red Hat 16.2.1-1) -O3 -flto 
+binary 90f79c728d90ca4c lob_bench
+binary 57587f625fd16fc9 aeron_e2e
+binary 608148117ab4cf7f aeronmd
+isolation none (box): CPUs 4-6 are tickless, nothing else is moved
+A seed 0 order rt16blk classicblk noop 18:29:15
+18:29:15 state before A_seed0_rt16blk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=0.92 swapfree_kb=32829436
+exit 0 results/dell_local/latency/A_seed0_rt16blk.txt
+18:29:42 state after A_seed0_rt16blk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=0.95 swapfree_kb=32829436
+18:29:42 state before A_seed0_classicblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=0.95 swapfree_kb=32829436
+exit 0 results/dell_local/latency/A_seed0_classicblk.txt
+18:30:05 state after A_seed0_classicblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=0.97 swapfree_kb=32829436
+18:30:05 state before A_seed0_noop governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=0.97 swapfree_kb=32829436
+exit 0 results/dell_local/latency/A_seed0_noop.txt
+18:30:15 state after A_seed0_noop governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=0.97 swapfree_kb=32829436
+A seed 1 order classicblk noop rt16blk 18:30:15
+18:30:15 state before A_seed1_classicblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=0.97 swapfree_kb=32829436
+exit 0 results/dell_local/latency/A_seed1_classicblk.txt
+18:30:38 state after A_seed1_classicblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=0.98 swapfree_kb=32829436
+18:30:38 state before A_seed1_noop governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=0.98 swapfree_kb=32829436
+exit 0 results/dell_local/latency/A_seed1_noop.txt
+18:30:49 state after A_seed1_noop governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=0.99 swapfree_kb=32829436
+18:30:49 state before A_seed1_rt16blk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=0.99 swapfree_kb=32829436
+exit 0 results/dell_local/latency/A_seed1_rt16blk.txt
+18:31:15 state after A_seed1_rt16blk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=0.99 swapfree_kb=32829436
+A seed 2 order noop rt16blk classicblk 18:31:15
+18:31:15 state before A_seed2_noop governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=0.99 swapfree_kb=32829436
+exit 0 results/dell_local/latency/A_seed2_noop.txt
+18:31:25 state after A_seed2_noop governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=0.99 swapfree_kb=32829436
+18:31:25 state before A_seed2_rt16blk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=0.99 swapfree_kb=32829436
+exit 0 results/dell_local/latency/A_seed2_rt16blk.txt
+18:31:52 state after A_seed2_rt16blk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+18:31:52 state before A_seed2_classicblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+exit 0 results/dell_local/latency/A_seed2_classicblk.txt
+18:32:15 state after A_seed2_classicblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+A seed 3 order classicblk rt16blk noop 18:32:15
+18:32:15 state before A_seed3_classicblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+exit 0 results/dell_local/latency/A_seed3_classicblk.txt
+18:32:39 state after A_seed3_classicblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+18:32:39 state before A_seed3_rt16blk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+exit 0 results/dell_local/latency/A_seed3_rt16blk.txt
+18:33:06 state after A_seed3_rt16blk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+18:33:06 state before A_seed3_noop governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+exit 0 results/dell_local/latency/A_seed3_noop.txt
+18:33:16 state after A_seed3_noop governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+A seed 4 order rt16blk noop classicblk 18:33:16
+18:33:16 state before A_seed4_rt16blk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+exit 0 results/dell_local/latency/A_seed4_rt16blk.txt
+18:33:43 state after A_seed4_rt16blk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+18:33:43 state before A_seed4_noop governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+exit 0 results/dell_local/latency/A_seed4_noop.txt
+18:33:53 state after A_seed4_noop governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+18:33:53 state before A_seed4_classicblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+exit 0 results/dell_local/latency/A_seed4_classicblk.txt
+18:34:17 state after A_seed4_classicblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+A done 18:34:17
+B pass 1 order rt16blk classicblk noopblk 18:34:17
+18:34:17 state before B_p1_rt16blk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+exit 0 results/dell_local/latency/B_p1_rt16blk.txt
+18:35:14 state after B_p1_rt16blk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+18:35:14 state before B_p1_classicblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+exit 0 results/dell_local/latency/B_p1_classicblk.txt
+18:36:05 state after B_p1_classicblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+18:36:05 state before B_p1_noopblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+exit 0 results/dell_local/latency/B_p1_noopblk.txt
+18:36:33 state after B_p1_noopblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+B pass 2 order classicblk noopblk rt16blk 18:36:33
+18:36:33 state before B_p2_classicblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+exit 0 results/dell_local/latency/B_p2_classicblk.txt
+18:37:25 state after B_p2_classicblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+18:37:25 state before B_p2_noopblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+exit 0 results/dell_local/latency/B_p2_noopblk.txt
+18:37:53 state after B_p2_noopblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+18:37:53 state before B_p2_rt16blk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+exit 0 results/dell_local/latency/B_p2_rt16blk.txt
+18:38:50 state after B_p2_rt16blk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.06 swapfree_kb=32829436
+B pass 3 order noopblk rt16blk classicblk 18:38:50
+18:38:50 state before B_p3_noopblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.06 swapfree_kb=32829436
+exit 0 results/dell_local/latency/B_p3_noopblk.txt
+18:39:19 state after B_p3_noopblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.04 swapfree_kb=32829436
+18:39:19 state before B_p3_rt16blk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.04 swapfree_kb=32829436
+exit 0 results/dell_local/latency/B_p3_rt16blk.txt
+18:40:16 state after B_p3_rt16blk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.10 swapfree_kb=32829436
+18:40:16 state before B_p3_classicblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.10 swapfree_kb=32829436
+exit 0 results/dell_local/latency/B_p3_classicblk.txt
+18:41:07 state after B_p3_classicblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.04 swapfree_kb=32829436
+B pass 4 order classicblk rt16blk noopblk 18:41:07
+18:41:07 state before B_p4_classicblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.04 swapfree_kb=32829436
+exit 0 results/dell_local/latency/B_p4_classicblk.txt
+18:41:59 state after B_p4_classicblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.01 swapfree_kb=32829436
+18:41:59 state before B_p4_rt16blk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.01 swapfree_kb=32829436
+exit 0 results/dell_local/latency/B_p4_rt16blk.txt
+18:42:56 state after B_p4_rt16blk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+18:42:56 state before B_p4_noopblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+exit 0 results/dell_local/latency/B_p4_noopblk.txt
+18:43:25 state after B_p4_noopblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+B pass 5 order rt16blk noopblk classicblk 18:43:25
+18:43:25 state before B_p5_rt16blk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+exit 0 results/dell_local/latency/B_p5_rt16blk.txt
+18:44:22 state after B_p5_rt16blk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+18:44:22 state before B_p5_noopblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+exit 0 results/dell_local/latency/B_p5_noopblk.txt
+18:44:50 state after B_p5_noopblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+18:44:50 state before B_p5_classicblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+exit 0 results/dell_local/latency/B_p5_classicblk.txt
+18:45:42 state after B_p5_classicblk governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+B done 18:45:42
+isolation none (box): CPUs 4-6 are tickless, nothing else is moved
+C pass 1 order rt16blk,classicblk,noop 18:45:42
+18:45:43 state before C_p1 governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.00 swapfree_kb=32829436
+exit 0 results/dell_local/latency/C_p1.txt
+18:47:39 state after C_p1 governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.72 swapfree_kb=32829436
+C pass 2 order classicblk,noop,rt16blk 18:47:39
+18:47:40 state before C_p2 governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.72 swapfree_kb=32829436
+exit 0 results/dell_local/latency/C_p2.txt
+18:49:37 state after C_p2 governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.97 swapfree_kb=32829436
+C pass 3 order noop,rt16blk,classicblk 18:49:37
+18:49:38 state before C_p3 governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.97 swapfree_kb=32829436
+exit 0 results/dell_local/latency/C_p3.txt
+18:51:34 state after C_p3 governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.96 swapfree_kb=32829436
+C pass 4 order classicblk,rt16blk,noop 18:51:34
+18:51:35 state before C_p4 governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.96 swapfree_kb=32829436
+exit 0 results/dell_local/latency/C_p4.txt
+18:53:32 state after C_p4 governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=2.00 swapfree_kb=32829436
+C pass 5 order rt16blk,noop,classicblk 18:53:32
+18:53:33 state before C_p5 governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=2.00 swapfree_kb=32829436
+exit 0 results/dell_local/latency/C_p5.txt
+18:55:29 state after C_p5 governor=performance epp=performance no_turbo=0 nohz_full=4-6 throttled=0/0 load=1.91 swapfree_kb=32829436
+C done 18:55:29
+D stats run (untimed, cores 8-15) 18:55:29
+exit 0 results/dell_local/latency/D_stats_seed0.txt
+D done 18:56:13
+done 18:56:13 failed runs: 0
+nothing to restore (box: no isolation, no profile change) 18:56:13

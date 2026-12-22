@@ -1,0 +1,24 @@
+building /home/mvarendorff/benchmarks/allhuge-20261222/final/rout/replay_twin-gcc-x86-64-v3: /opt/rh/gcc-toolset-16/root/usr/bin/g++  -O3 -flto=4 -march=x86-64-v3 -std=c++26 -DNDEBUG -DLOB_RT16_NO_WIDE_ORDERS
+core 4, 5 passes, data /home/mvarendorff/data/replay/es_2026-11-24, window 00:00:00..24:00:00, blk 64; log /home/mvarendorff/benchmarks/allhuge-20261222/final/rout/run-20261222-182740.log
+pass 1 rattle: RESULT variant=rattle_rt16 pass=0 requests=23181433 ns=349949762 ns_per_msg=15.096 fills=1343956 window_hash=2f68f3050c621aa1 day_hash=04dfd2d583ea85e9 OK mlockall=ok minflt=0 majflt=0  ... hugetlb_kb=944128 small_kb=72
+pass 1 cpp_rt16: RESULT variant=rt16 pass=0 requests=23181433 ns=417518214 ns_per_msg=18.011 fills=1343956 window_hash=2f68f3050c621aa1 day_hash=04dfd2d583ea85e9 OK mlockall=ok minflt=0 majflt=0 huget ... hugetlb_kb=935936 small_kb=64
+pass 1 cpp_classic: RESULT variant=classic pass=0 requests=23181433 ns=353530024 ns_per_msg=15.251 fills=1343956 window_hash=2f68f3050c621aa1 day_hash=04dfd2d583ea85e9 OK mlockall=ok minflt=0 majflt=0 ... hugetlb_kb=772096 small_kb=64
+pass 2 rattle: RESULT variant=rattle_rt16 pass=0 requests=23181433 ns=349457517 ns_per_msg=15.075 fills=1343956 window_hash=2f68f3050c621aa1 day_hash=04dfd2d583ea85e9 OK mlockall=ok minflt=0 majflt=0  ... hugetlb_kb=944128 small_kb=68
+pass 2 cpp_rt16: RESULT variant=rt16 pass=0 requests=23181433 ns=416026042 ns_per_msg=17.947 fills=1343956 window_hash=2f68f3050c621aa1 day_hash=04dfd2d583ea85e9 OK mlockall=ok minflt=0 majflt=0 huget ... hugetlb_kb=935936 small_kb=64
+pass 2 cpp_classic: RESULT variant=classic pass=0 requests=23181433 ns=355106825 ns_per_msg=15.319 fills=1343956 window_hash=2f68f3050c621aa1 day_hash=04dfd2d583ea85e9 OK mlockall=ok minflt=0 majflt=0 ... hugetlb_kb=772096 small_kb=64
+pass 3 rattle: RESULT variant=rattle_rt16 pass=0 requests=23181433 ns=349736036 ns_per_msg=15.087 fills=1343956 window_hash=2f68f3050c621aa1 day_hash=04dfd2d583ea85e9 OK mlockall=ok minflt=0 majflt=0  ... hugetlb_kb=944128 small_kb=72
+pass 3 cpp_rt16: RESULT variant=rt16 pass=0 requests=23181433 ns=421456174 ns_per_msg=18.181 fills=1343956 window_hash=2f68f3050c621aa1 day_hash=04dfd2d583ea85e9 OK mlockall=ok minflt=0 majflt=0 huget ... hugetlb_kb=935936 small_kb=64
+pass 3 cpp_classic: RESULT variant=classic pass=0 requests=23181433 ns=354926729 ns_per_msg=15.311 fills=1343956 window_hash=2f68f3050c621aa1 day_hash=04dfd2d583ea85e9 OK mlockall=ok minflt=0 majflt=0 ... hugetlb_kb=772096 small_kb=64
+pass 4 rattle: RESULT variant=rattle_rt16 pass=0 requests=23181433 ns=349401849 ns_per_msg=15.072 fills=1343956 window_hash=2f68f3050c621aa1 day_hash=04dfd2d583ea85e9 OK mlockall=ok minflt=0 majflt=0  ... hugetlb_kb=944128 small_kb=72
+pass 4 cpp_rt16: RESULT variant=rt16 pass=0 requests=23181433 ns=418599840 ns_per_msg=18.058 fills=1343956 window_hash=2f68f3050c621aa1 day_hash=04dfd2d583ea85e9 OK mlockall=ok minflt=0 majflt=0 huget ... hugetlb_kb=935936 small_kb=64
+pass 4 cpp_classic: RESULT variant=classic pass=0 requests=23181433 ns=353298947 ns_per_msg=15.241 fills=1343956 window_hash=2f68f3050c621aa1 day_hash=04dfd2d583ea85e9 OK mlockall=ok minflt=0 majflt=0 ... hugetlb_kb=772096 small_kb=64
+pass 5 rattle: RESULT variant=rattle_rt16 pass=0 requests=23181433 ns=348308155 ns_per_msg=15.025 fills=1343956 window_hash=2f68f3050c621aa1 day_hash=04dfd2d583ea85e9 OK mlockall=ok minflt=0 majflt=0  ... hugetlb_kb=944128 small_kb=68
+pass 5 cpp_rt16: RESULT variant=rt16 pass=0 requests=23181433 ns=419872637 ns_per_msg=18.112 fills=1343956 window_hash=2f68f3050c621aa1 day_hash=04dfd2d583ea85e9 OK mlockall=ok minflt=0 majflt=0 huget ... hugetlb_kb=935936 small_kb=64
+pass 5 cpp_classic: RESULT variant=classic pass=0 requests=23181433 ns=353099578 ns_per_msg=15.232 fills=1343956 window_hash=2f68f3050c621aa1 day_hash=04dfd2d583ea85e9 OK mlockall=ok minflt=0 majflt=0 ... hugetlb_kb=772096 small_kb=64
+variant                        passes       min    median       max   (ns per message)
+rattle                              5     15.03     15.07     15.10
+cpp_rt16                            5     17.95     18.06     18.18
+cpp_classic                         5     15.23     15.25     15.32
+comparable pairs: rattle with cpp_rt16 and clang_rt16 (look-ahead); rattle_nolook with cpp_rt16_blocks_nolook and clang_rt16_blocks_nolook (blocks, no look-ahead);
+                   cpp_rt16 and cpp_classic keep their look-ahead; cpp_ and clang_ rows differ only in the compiler
+hashes: all variants agree

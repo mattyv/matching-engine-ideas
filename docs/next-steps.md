@@ -23,9 +23,11 @@ line the add writes); prefetch the next free node in `rest_order`; the Aeron p99
 ## Perf box (running since 16 Dec 2026)
 
 - **The box's pauses of up to 0.6 ms: much rarer** since 17 Dec 2026, when huge pages were set to `madvise` (`results/dell_local/README.md`,
-  "Pauses"): 0 of 54 ES replay runs, but 2 of 182 `instrument_bench` runs still paused for 0.4 ms. Next idea, untested: fault the
-  engines' pools in as huge pages up front (`MADV_POPULATE_WRITE`) so the kernel has nothing left to collapse. p99.9 rose slightly with it. Try giving the price levels huge pages too (they are ordinary vectors, so `madvise` skips
-  them) and time it against today's, interleaved. Also still to do: rerun the box run sets so the report's maxima are clean, and record the setting in the box's config repo.
+  "Pauses"): 0 of 54 ES replay runs, but 2 of 182 `instrument_bench` runs still paused for 0.4 ms. Since
+  22 Dec 2026 `khugepaged` is off and everything is on reserved pages: 0 of 54 replays over 8.4 us. Still to do: rerun
+  `instrument_bench` to see whether its 0.4 ms pauses are gone too.
+- **Flat-out ES p99.9 rose from about 60 to 93 ns** in both engines between 16 and 22 Dec, unexplained. Time the builds between, interleaved.
+- **rt16 reserves 1.98 GB for 5M orders** (classic 0.21 GB), because it plans for one order per node. See if a lower guarantee is acceptable.
 - **Stalls at 10M/s through Aeron: none on the box** in 360 runs (`results/dell_local/stalls`). What caused the laptop's is still
   not proved; memory running out is the suspect. Filling memory on purpose would settle it.
 - **`rt16` against `classic` per message on ES: settled for now.** The build-to-build swing was mostly one mispredicted

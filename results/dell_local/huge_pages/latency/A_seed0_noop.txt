@@ -1,0 +1,14 @@
+tsc 2.112 GHz, 10000 orders per book, 2000000 timed messages, amend=0.2
+
+books=500 live=5000000 mix=large  (timed adds 804063, cancels 715696, matches 79985, amends 400256; 26000000 warm-up msgs)
+  noop          thr ns/msg min    3.7 med    3.8 max    3.8 | lat mean   13.9  p50 add    11 cxl    15 match    16 | p99 add    18 cxl    16 match    20 | mean add  11.8 cxl  14.5 match  16.4 |        0 slots     0.0 MB OK | engine HugetlbPages 0 kB
+                amend p50    17 p99    20 mean  16.4
+
+books=500 live=5000000 mix=mixed  (timed adds 854225, cancels 665423, matches 79960, amends 400392; 26000000 warm-up msgs)
+  noop          thr ns/msg min    3.6 med    3.7 max    3.7 | lat mean   15.3  p50 add    16 cxl    15 match    11 | p99 add    20 cxl    16 match    18 | mean add  15.2 cxl  14.9 match  12.4 |        0 slots     0.0 MB OK | engine HugetlbPages 0 kB
+                amend p50    17 p99    20 mean  16.5
+
+noise cpu  n=12  min 1.179  med 1.180  max 1.180 ns/op  (max/min 1.00x)
+noise mem  n=12  min 27.353  med 27.451  max 38.347 ns/op  (max/min 1.40x)
+steal ticks during run: 0
+AnonHugePages:         0 kB (at exit)
