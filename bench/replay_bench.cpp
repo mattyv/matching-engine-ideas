@@ -583,6 +583,9 @@ const char* kind_name(replay_kind kind) {
 
 }  // namespace
 
+// instrument_bench.cpp includes this file for the loaders and the untimed pass and
+// has its own main; it defines REPLAY_NO_MAIN first.
+#ifndef REPLAY_NO_MAIN
 int main(int argc, char** argv) {
   std::string prefix;
   std::string variants_text = "rt16blk,classicblk,noopblk";
@@ -1100,3 +1103,4 @@ int main(int argc, char** argv) {
   printf("%s\n", everything_ok ? "ALL OK" : "SOME MISMATCH");
   return everything_ok ? 0 : 1;
 }
+#endif  // REPLAY_NO_MAIN

@@ -26,8 +26,49 @@ with the laptop's. The final code is the working tree built that evening on top 
 | ES replay at real time and 10x | 7 of 18 | 7 of 18 | 17 of 18 |
 | In-process load test | 2 of 120 | 1 of 120 | 1 of 120 |
 
-They happen with no book at all, so they come from the machine or the harness, not the engines. The cause is not known. Runs
-differ in length, so do not read these counts as rates.
+They happen with no book at all, so they come from the machine, not the engines. Runs differ in length, so do not read these
+counts as rates.
+
+**Cause and fix (17 Dec 2026).** The kernel's `khugepaged` was collapsing small pages into huge ones in the background, because the
+box had huge pages on `always`. They are now on `madvise` (only for memory that asks, as the engines' pools do). The same replay
+binary, windows, speeds and number of passes as above, run again (`pauses_madvise/`):
+
+| Huge pages | Runs with a message over 150 us (rt16, classic, no book) | Worst message |
+|---|---|---|
+| `always` | 7, 7, 17 of 18 each | 609 us |
+| `madvise` | 0, 0, 0 of 18 each | 18.2 us |
+
+`sysjitter` on core 4, three runs of 60 s: worst gap 9.8 us, against 268-296 us. The kernel counted no collapses during the whole test.
+p50 and p99 moved by 2 ns at most in all 18 window, speed and engine combinations. **p99.9 rose a little**: higher in every pass in 6 of the 12 combinations with an engine,
+mostly by 4-17 ns and by about 40 ns for rt16 in the quiet hour. The two sets were run a day apart, so this is not proved to be the
+setting. A likely cause: the price levels are ordinary vectors, which got huge pages on `always` and no longer do. The in-process load test was not rerun. The report in
+`latency/` is from before the change, so its maxima can include these pauses.
+
+**Not proved gone.** Later the same day 2 of 182 runs of `instrument_bench` had one block of about 0.4 ms (one XTR run, one Quill run).
+The kernel's collapse count rose during both of those passes, but also during passes with no pause. `madvise` still lets `khugepaged`
+collapse memory that asked for huge pages, and the engines' pools ask, so it is the suspect. 120 further runs, one variant at a time,
+had no pause (`instrument/collapse.csv`; 4 of them had collapses, spread over all three variants), so this was not reproduced.
+
+## What timestamps and logging cost (17 Dec 2026)
+
+`bench/instrument_bench.cpp`, results in `instrument/`: rt16, one hour of ES (5.1M messages) flat out in blocks of 32, seven
+interleaved passes, median difference from the same loop with nothing added (17.9 ns per message). Two copies of "nothing added"
+differed by 0.2 ns (0.7 at most), so smaller gaps mean nothing. All 182 runs matched the reference.
+
+| Added | Every message | One message in 64 | Once per block |
+|---|---|---|---|
+| `rdtsc` pair, stored in an array | +10.0 ns | +1.0 | +0.8 |
+| `rdtscp` pair | +16.4 | +1.0 | +1.2 |
+| fenced pair | +20.6 | +1.3 | +1.2 |
+| `rdtsc` pair into HdrHistogram | +9.7 | | +0.5 |
+| the same, readable by another thread while running | +19.2 | | +0.6 |
+| Quill log record | +4.5 (no drops) | +0.6 | +0.9 |
+| XTR log record | +5.4 (no drops) | +1.2 | +0.8 |
+
+All in ns per message. One read on its own: `rdtsc` 5.1 ns, `rdtscp` 7.3 ns. The every-message logging figures are from a 64 MB queue
+and 500,000 messages; with a 256 KB queue the cost was the same but over 80% of records were dropped, because flat out the
+writer cannot keep up. Per-message timing here takes two reads; reusing one read as the next message's start was not timed.
+Not timed: paced load, classic, a real disk (files went to `/dev/shm`), or the laptop.
 
 The "flat out" ES rate includes one clock read per message, for both engines.
 

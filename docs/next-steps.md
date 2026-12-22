@@ -22,8 +22,10 @@ line the add writes); prefetch the next free node in `rest_order`; the Aeron p99
 
 ## Perf box (running since 16 Dec 2026)
 
-- **Find the box's pauses of up to 0.6 ms** (`results/dell_local/README.md`, "Pauses"). They show in the paced ES replay and
-  the in-process load test, with or without a book, and not in the Aeron runs. Cause unknown.
+- **The box's pauses of up to 0.6 ms: much rarer** since 17 Dec 2026, when huge pages were set to `madvise` (`results/dell_local/README.md`,
+  "Pauses"): 0 of 54 ES replay runs, but 2 of 182 `instrument_bench` runs still paused for 0.4 ms. Next idea, untested: fault the
+  engines' pools in as huge pages up front (`MADV_POPULATE_WRITE`) so the kernel has nothing left to collapse. p99.9 rose slightly with it. Try giving the price levels huge pages too (they are ordinary vectors, so `madvise` skips
+  them) and time it against today's, interleaved. Also still to do: rerun the box run sets so the report's maxima are clean, and record the setting in the box's config repo.
 - **Stalls at 10M/s through Aeron: none on the box** in 360 runs (`results/dell_local/stalls`). What caused the laptop's is still
   not proved; memory running out is the suspect. Filling memory on purpose would settle it.
 - **`rt16` against `classic` per message on ES: settled for now.** The build-to-build swing was mostly one mispredicted
@@ -75,3 +77,57 @@ message and memory.
 **Keep it if** it beats both on BTC-USD sweeps in every pass. Expect it to lose to `rt16` on ES, in
 which case it is a compile-time choice per market, not a replacement. The gateway has to
 keep each price level's total within 32 bits; a maximum order quantity alone does not.
+
+### Self-timing and off-thread logging (added 17 Dec 2026; not started)
+
+**Asked for (Matt):** the system times itself while it runs and keeps the results in its stats. Logging does no
+formatting on the matching thread: it hands raw values to another thread or process, which formats and writes the file.
+Use existing code where it is good enough, and it must be fast.
+
+**What it may cost.** `rt16` spends about 20 ns on an ES message (perf box). One log call or one pair of timestamps per
+message is a large share of that, so time blocks, or one message in N, and log rare events, not every request.
+
+| Piece | First choice | Why | Against |
+|---|---|---|---|
+| Logging | [Quill](https://github.com/odygrd/quill) (MIT, v14.1.0, 9 Dec 2026) | Copies raw arguments to a per-thread queue; its own thread formats and writes. `rdtsc` timestamps, bounded or dropping queues, huge pages, raw binary records. Published cost on Linux Intel, three numbers: 6.5 ns a call in bursts (p99 7-9), 46-48 ns with a cold cache. | Its thread is in our process, not another one. |
+| Latency histogram | [HdrHistogram_c](https://github.com/HdrHistogram/HdrHistogram_c) (BSD or public domain, v0.12.1, Oct 2026) | Recording a value is an index calculation and two additions. `hdr_interval_recorder` lets another thread take a snapshot while the matcher keeps recording. | Its counts array takes cache from the matcher; size it small. The recorder adds two atomic additions per value (measure them). |
+| Ticks to nanoseconds | Quill's own clock, or [tscns](https://github.com/MengRao/tscns) (MIT) | Store raw ticks, convert off the matching thread. | tscns: last change Feb 2025. |
+| The timer itself | Ours, a few lines | No C++ library found that joins an RDTSCP timer to a histogram. | |
+
+Also looked at:
+- [XTR](https://github.com/choll/xtr) (MIT, v3.1.0, Aug 2026): **the one to compare with Quill.** Quickest with a cold cache in
+  Quill's tables (30 ns), and we can run its formatting from a thread of our own instead of the one it starts.
+- [l3](https://github.com/undoio/l3) (BSD, last change May 2025): nothing formats while the program runs; a script decodes the
+  file afterwards. Its README claims 1-7 ns a call, with at most two arguments.
+- fmtlog (MIT, the same speed as Quill in Quill's tables, last change Feb 2025), NanoLog (last change Mar 2024), Morgan Stanley
+  binlog (archived).
+- Tracing tools whose own process reads the records from shared memory: LTTng-UST and Perfetto. Heavier; not examined.
+
+The Quill, XTR and fmtlog figures above are Quill's own benchmarks. **Timed here** on 17 Dec 2026 (`results/dell_local/README.md`, "What
+timestamps and logging cost"): per message, a `rdtsc` pair adds 10 ns, a Quill record 4.5 and an XTR record 5.4; once per block of 32
+each adds about 1 ns or less. So: plain `rdtsc` once per block into `hdr_interval_recorder`, and Quill.
+
+**Shape (a proposal):** `include/lob/common/timing.hpp`, switched by the policy like `collect_stats` and compiled away when off.
+A policy or member rather than a base class: no virtual calls, and the release code can be compared with today's.
+
+**To decide:**
+- Thread or separate process for the log. A thread is what Quill gives. For a process, the second Aeron stream already chosen for
+  market data (`docs/decisions.md`, 11 Dec) could carry raw records.
+- What a full queue does. Dropping and counting the drops keeps the matcher from ever waiting.
+
+**Closing down without losing logs (Matt, 17 Dec 2026; a proposal, not built).** Logs must empty when the process closes. This belongs to
+the server, not to the engine headers.
+- **SIGTERM and SIGINT (a normal stop).** The handler only sets a flag, because almost nothing else is safe inside a signal handler. The
+  matching loop reads the flag between blocks. Then, in this order: stop taking requests, finish the block in hand, send its
+  replies, log the final stats, stop logging, then `quill::Backend::stop()`, which writes out everything queued. The matching thread must have stopped
+  logging first: Quill warns that its stop may never finish while another thread still logs.
+- **A time limit** on the whole close, shorter than the service manager's, and a second signal exits at once. If the limit is hit, say so
+  and exit with an error. Records dropped while running are counted and that count is logged last.
+- **Crashes (SIGSEGV, SIGABRT and the like).** Quill's own handler writes out what it can and then lets the process die (20 s limit by default).
+  Best effort only. Install it for the crash signals alone: by default it also takes SIGTERM and SIGINT, which would skip the steps above.
+- **SIGKILL or power loss** cannot be caught, so nothing that must survive may live only in the log. That is the journal's job.
+- **Tests:** send SIGTERM under load and check logged plus dropped equals the calls made and the last record is in the file; send it
+  twice; stall the writer and check the time limit; crash on purpose and check the file is readable.
+
+**Keep it if** the release code is unchanged with it off, and with it on the ES replay and Aeron p50 and p99 stay within a
+limit Matt sets, in every pass. The logging thread must not run on cores 4-6 of the perf box.

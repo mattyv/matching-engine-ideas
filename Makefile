@@ -7,6 +7,8 @@
 #   make e2e          build the end-to-end Aeron inbound benchmark in build/e2e-<compiler>/aeron_e2e (build/aeron_e2e links to it)
 #   make lob_bench    build build/lob_bench (the benchmark harness)
 #   make replay_bench build build/replay_bench (market-data replay; see scripts/es_to_requests.py)
+#   make instrument_bench  build build/instrument_bench (what timestamps and off-thread logging add to the matching
+#                     loop; fetches Quill, XTR, fmt and HdrHistogram_c into build/third_party; not part of check or quick)
 #   make check        build and run the header checks and the node-ops equivalence check (release build)
 #   make quick        the fast loop while editing: normal build, one seed of the main checks (aim: well under a minute); GCC only
 #   make check-avx2   the same checks with the AVX2 node operations forced (-DLOB_RT_FORCE_AVX2)
@@ -36,7 +38,7 @@ AERON_SRC     := build/aeron-src
 # AERON_BUILD and AERON_PREFIX (named after the end-to-end compiler) come from toolchain.mk.
 JOBS          ?= 4
 
-.PHONY: quick aeron aeron-clean e2e lob_bench replay_bench check check-avx2 check-v3 check-scan check-avx2-scan check-v3-scan check-clang check-clang-avx2 check-all ladder-both fuzz mutate FORCE
+.PHONY: quick aeron aeron-clean e2e lob_bench replay_bench instrument_bench check check-avx2 check-v3 check-scan check-avx2-scan check-v3-scan check-clang check-clang-avx2 check-all ladder-both fuzz mutate FORCE
 
 FUZZ_SECONDS ?= 5
 fuzz:
@@ -185,6 +187,59 @@ build/replay_bench_scan: bench/replay_bench.cpp bench/lob_bench.cpp $(HDRS) $(BE
 	@mkdir -p build
 	$(CXX_BENCH) $(BENCH_FLAGS) -DLOB_LADDER_SEARCH_SCAN bench/replay_bench.cpp -o $@
 	@printf '%s\n%s\n' '$(CXX_ID)' '$(RELEASE_FLAGS_ID)' > $@.compiler
+
+# ------------------------------------------------------------ instrument_bench
+# Third-party code goes under build/ only, fetched at pinned tags like Aeron. Everything in
+# the binary is built by the one compiler: HdrHistogram_c (C) by the C compiler that goes with
+# CXX_BENCH, Quill (header only), XTR (its single-header form) and fmt (header only mode) by
+# CXX_BENCH inside the benchmark's own translation unit. No liburing: XTR then uses plain
+# write(2). The third-party headers are -isystem, so warnings are only about our code.
+#   make instrument_bench INSTRUMENT_DEFS=-DINSTRUMENT_RING_BYTES=4096 INSTRUMENT_BIN=build/instrument_bench_ring4k
+# builds a copy with another ring size (compile-time in both libraries).
+QUILL_VERSION := v14.1.0
+XTR_VERSION   := 3.1.0
+FMT_VERSION   := 12.1.0
+HDR_VERSION   := 0.12.1
+THIRD_SRC     := build/third_party
+INSTRUMENT_BIN  ?= build/instrument_bench
+INSTRUMENT_DEFS ?=
+CC_ID           := $(call identity_of,$(CC_BENCH))
+INSTRUMENT_TAG  := $(call version_of,$(CXX_BENCH))-$(shell printf '%s' '$(CXX_ID)|$(CC_ID)|$(RELEASE_FLAGS_ID)|-march=native' | sha1sum | cut -c1-8)
+INSTRUMENT_DIR  := build/instrument-$(INSTRUMENT_TAG)
+HDR_OBJECTS     := $(addprefix $(INSTRUMENT_DIR)/hdr/,hdr_histogram.o hdr_interval_recorder.o hdr_thread.o hdr_time.o hdr_writer_reader_phaser.o)
+THIRD_STAMPS    := $(THIRD_SRC)/quill/.fetched $(THIRD_SRC)/xtr/.fetched $(THIRD_SRC)/fmt/.fetched $(THIRD_SRC)/hdr/.fetched
+# -fno-ipa-icf: `none` and `none_again` are the same code instantiated twice; the compiler must not merge them.
+INSTRUMENT_FLAGS := $(BENCH_FLAGS) -Wall -Wextra -fno-ipa-icf -DFMT_HEADER_ONLY $(INSTRUMENT_DEFS) \
+                    -isystem $(THIRD_SRC)/quill/include -isystem $(THIRD_SRC)/xtr/single_include \
+                    -isystem $(THIRD_SRC)/fmt/include -isystem $(THIRD_SRC)/hdr/include
+
+instrument_bench: $(INSTRUMENT_BIN)
+
+$(INSTRUMENT_BIN): bench/instrument_bench.cpp bench/replay_bench.cpp bench/lob_bench.cpp $(HDRS) $(BENCH_HDRS) $(HDR_OBJECTS) $(THIRD_STAMPS) $(STAMP_GCC)
+	@mkdir -p $(dir $@)
+	$(CXX_BENCH) $(INSTRUMENT_FLAGS) bench/instrument_bench.cpp $(HDR_OBJECTS) -o $@ -lpthread -lrt
+	@printf '%s\n%s\n' '$(CXX_ID)' '$(RELEASE_FLAGS_ID)' > $@.compiler
+
+$(INSTRUMENT_DIR)/hdr/%.o: $(THIRD_SRC)/hdr/.fetched
+	@mkdir -p $(dir $@)
+	$(CC_BENCH) $(OPT_LEVEL) $(LTO_FLAGS) -march=native -std=gnu11 -DNDEBUG -I$(THIRD_SRC)/hdr/include -I$(THIRD_SRC)/hdr/src -c $(THIRD_SRC)/hdr/src/$*.c -o $@
+
+$(THIRD_SRC)/quill/.fetched:
+	rm -rf $(dir $@)
+	git clone --quiet --depth 1 --branch $(QUILL_VERSION) https://github.com/odygrd/quill.git $(THIRD_SRC)/quill
+	touch $@
+$(THIRD_SRC)/xtr/.fetched:
+	rm -rf $(dir $@)
+	git clone --quiet --depth 1 --branch $(XTR_VERSION) https://github.com/choll/xtr.git $(THIRD_SRC)/xtr
+	touch $@
+$(THIRD_SRC)/fmt/.fetched:
+	rm -rf $(dir $@)
+	git clone --quiet --depth 1 --branch $(FMT_VERSION) https://github.com/fmtlib/fmt.git $(THIRD_SRC)/fmt
+	touch $@
+$(THIRD_SRC)/hdr/.fetched:
+	rm -rf $(dir $@)
+	git clone --quiet --depth 1 --branch $(HDR_VERSION) https://github.com/HdrHistogram/HdrHistogram_c.git $(THIRD_SRC)/hdr
+	touch $@
 
 # ----------------------------------------------------------------------- Aeron
 # aeron_e2e links Aeron's C library, so both are built by E2E_CXX / E2E_CC (the

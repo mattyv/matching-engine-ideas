@@ -1,0 +1,34 @@
+instrument_bench: matcher core 4, consumer core 8, block 32, ring 262144 bytes, tsc 2.112 GHz
+reference pass over 11277633 requests (6163861 warm-up, 5113772 timed) ...
+mlockall(MCL_FUTURE): ok (RLIMIT_MEMLOCK soft 25769803776)
+window 14:30:00..15:30:00 UTC: 5113772 timed messages, 316001 fills, expected checksum 582fbfca76d94741
+quill_n64           18.51 ns/msg | block ns: p50    588.5 p99    753.3 p99.9     845.6 max     8896.2 | calls 79903 logged 79903 DROPPED 0 | file records 79903 | checksum 582fbfca76d94741 OK
+    Quill v14.1.0 BoundedDropping, rdtsc clock, FileSink, backend spins on ccore; file 11792443 bytes (2000 warm-up records)
+ts_rdtsc_blk        18.59 ns/msg | block ns: p50    591.3 p99    756.1 p99.9     828.5 max     9293.9 | recorded 159806 | checksum 582fbfca76d94741 OK
+ts_rdtscp_msg       34.35 ns/msg | block ns: p50   1094.6 p99   1249.9 p99.9    1336.6 max    16439.2 | recorded 5113772 | checksum 582fbfca76d94741 OK
+none                17.93 ns/msg | block ns: p50    570.0 p99    734.8 p99.9     807.2 max     8819.0 | checksum 582fbfca76d94741 OK
+ts_rdtscp_blk       18.74 ns/msg | block ns: p50    596.1 p99    755.2 p99.9     826.2 max     8983.7 | recorded 159806 | checksum 582fbfca76d94741 OK
+xtr_blk             18.48 ns/msg | block ns: p50    587.6 p99    745.2 p99.9     825.2 max     9191.1 | calls 159806 logged 159806 DROPPED 0 | file records 159806 | checksum 582fbfca76d94741 OK
+    XTR 3.1.0 XTR_TRY_LOG_TSC, posix file storage, our pump_io thread on ccore, sink capacity 262144; file 18803240 bytes (2000 warm-up records)
+ts_fenced_msg       38.32 ns/msg | block ns: p50   1221.0 p99   1379.2 p99.9    1474.3 max    11225.1 | recorded 5113772 | checksum 582fbfca76d94741 OK
+ts_fenced_n64       19.09 ns/msg | block ns: p50    607.4 p99    767.9 p99.9     843.7 max     9230.4 | recorded 79903 | checksum 582fbfca76d94741 OK
+xtr_msg             23.17 ns/msg | block ns: p50    738.1 p99    905.7 p99.9     989.5 max    10229.9 | calls 5113772 logged 876181 DROPPED 4237591 | file records 876181 | checksum 582fbfca76d94741 OK
+    XTR 3.1.0 XTR_TRY_LOG_TSC, posix file storage, our pump_io thread on ccore, sink capacity 262144; file 102220782 bytes (2000 warm-up records)
+hdr_interval_msg    36.91 ns/msg | block ns: p50   1177.5 p99   1335.6 p99.9    1416.6 max     5683.3 | recorded 5113772 | checksum 582fbfca76d94741 OK
+    hdr snapshots 3, recorded intervals p50 38 p99 94 max 9255 ticks
+ts_rdtsc_msg        27.75 ns/msg | block ns: p50    884.4 p99   1040.6 p99.9    1115.9 max     8639.1 | recorded 5113772 | checksum 582fbfca76d94741 OK
+hdr_record_blk      18.40 ns/msg | block ns: p50    585.2 p99    748.5 p99.9     822.9 max     9109.2 | recorded 159806 | checksum 582fbfca76d94741 OK
+ts_rdtscp_n64       18.87 ns/msg | block ns: p50    599.9 p99    758.9 p99.9     834.2 max     9061.9 | recorded 79903 | checksum 582fbfca76d94741 OK
+quill_blk           18.83 ns/msg | block ns: p50    598.9 p99    759.9 p99.9     841.8 max     8381.0 | calls 159806 logged 159806 DROPPED 0 | file records 159806 | checksum 582fbfca76d94741 OK
+    Quill v14.1.0 BoundedDropping, rdtsc clock, FileSink, backend spins on ccore; file 23333808 bytes (2000 warm-up records)
+ts_rdtsc_n64        18.73 ns/msg | block ns: p50    595.1 p99    755.2 p99.9     833.3 max    10068.4 | recorded 79903 | checksum 582fbfca76d94741 OK
+hdr_interval_blk    18.42 ns/msg | block ns: p50    585.2 p99    749.5 p99.9     832.3 max     9863.4 | recorded 159806 | checksum 582fbfca76d94741 OK
+    hdr snapshots 2, recorded intervals p50 1186 p99 1528 max 20495 ticks
+none_again          18.09 ns/msg | block ns: p50    574.8 p99    734.8 p99.9     807.2 max     9022.6 | checksum 582fbfca76d94741 OK
+xtr_n64             18.98 ns/msg | block ns: p50    603.7 p99    764.6 p99.9     846.5 max     9162.2 | calls 79903 logged 79903 DROPPED 0 | file records 79903 | checksum 582fbfca76d94741 OK
+    XTR 3.1.0 XTR_TRY_LOG_TSC, posix file storage, our pump_io thread on ccore, sink capacity 262144; file 9499159 bytes (2000 warm-up records)
+quill_msg           22.33 ns/msg | block ns: p50    709.7 p99    886.3 p99.9     978.2 max     9484.2 | calls 5113772 logged 667747 DROPPED 4446025 | file records 667747 | checksum 582fbfca76d94741 OK
+    Quill v14.1.0 BoundedDropping, rdtsc clock, FileSink, backend spins on ccore; file 96678690 bytes (2000 warm-up records)
+ts_fenced_blk       19.09 ns/msg | block ns: p50    606.5 p99    770.8 p99.9     847.0 max     9882.4 | recorded 159806 | checksum 582fbfca76d94741 OK
+hdr_record_msg      27.48 ns/msg | block ns: p50    875.4 p99   1033.1 p99.9    1108.8 max    10961.8 | recorded 5113772 | checksum 582fbfca76d94741 OK
+ALL OK
