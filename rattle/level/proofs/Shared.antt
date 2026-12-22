@@ -1,0 +1,1332 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Shared ⦃this_target : ThisTarget⦄ where
+
+-- Lemmas that rest, cancel and match share. Each is written as a statement first (a TYPE, `Name : Type 0`: checked for scope and
+-- types, not proved), and the proved ones follow as `name : Name`. A part that needs a statement that is not yet proved proves it
+-- in its own module (and says so in its report), so two agents never edit this file at once. Every statement in this file is now
+-- proved (no holes). The `trade_front` lemmas are not here: another agent has them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.crate.proofs.Chain use member_middle, member_append_cases, member_append_left, member_append_right
+from Rattle.level.crate.proofs.Levels use shape_other
+from Rattle.level.crate.proofs.Orders use orders_length, orders_split
+from Rattle.node.specs use iota, orders_of
+from Rattle.level.specs use chain_at, level_at, PoolFrame, AllShaped, LevelShape, ticket_location, released_all, order_at, FreeChainOf, NotPlaced, Located, Order, TicketsDistinct, entry_of, location_of, member, no_ticket, node_at,
+    orders_of_level, orders_of_node, remove_at, row_at, slot_ticket, ticket_at, tag_at
+from Rattle.level.types use FreeNodes, IdRow, LevelEntry
+from Rattle.node.types use Node
+from Rattle.ticket.specs use Tab, located
+from native.Bits use test_bit, bit_and-two-pow, bit_and_comm, bit_or-add-bit_and, test_bit_of_lt-two-pow
+from native.List use get_elem?, get_or, get_or-set-ne, get_or-set_same, length, length-set, set
+from RattleGenerated.Prelude use ◌≢◌, bit_and, bit_or, cond, Some
+from native.Bool use eqb, eqb-eq-true_iff, eqb-eq-false_iff, ltb
+from std.Logic use inl, inr
+from Rattle.ticket.types use TicketEntry
+from Rattle.ticket.specs use LiveTicket, entry_at, free_bit, or_blank, released
+from std.Bool use Bool, false, true
+from RattleGenerated.Prelude use ◌⊎◌
+from std.List use List, [], map, append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- What a part may change in a node ------------------------------------------------------------------------------------
+
+-- A node whose orders read the same: count, running totals and tags, and the id row. A node's `next`, `prev`, `free_tags` and
+-- `level` may differ (`rest_in_new_node` links the old tail to the new node, `drop_node` re-links the neighbours).
+abbrev pub SameOrders : List Node → List Node → List IdRow → List IdRow → ℕ → Type 0
+SameOrders nodes nodes' rows rows' m =
+    ((node_at nodes' m).count ≡ (node_at nodes m).count) × ((node_at nodes' m).totals ≡ (node_at nodes m).totals)
+      × ((node_at nodes' m).tags ≡ (node_at nodes m).tags) × (row_at rows' m ≡ row_at rows m)
+
+-- A node whose slots read the same: count and tags (all the location map looks at).
+abbrev pub SameSlots : List Node → List Node → ℕ → Type 0
+SameSlots nodes nodes' m = ((node_at nodes' m).count ≡ (node_at nodes m).count) × ((node_at nodes' m).tags ≡ (node_at nodes m).tags)
+
+-- A node that is the same in both pools, and the same row, read the same.
+pub same_orders_of_equal : (nodes nodes' : List Node) (rows rows' : List IdRow) (m : ℕ)
+    → node_at nodes' m ≡ node_at nodes m → row_at rows' m ≡ row_at rows m → SameOrders nodes nodes' rows rows' m
+same_orders_of_equal nodes nodes' rows rows' m same_node same_row =
+    ( ap (λ node. node.count) same_node, ap (λ node. node.totals) same_node, ap (λ node. node.tags) same_node, same_row )
+
+pub same_slots_of_orders : (nodes nodes' : List Node) (rows rows' : List IdRow) (m : ℕ)
+    → SameOrders nodes nodes' rows rows' m → SameSlots nodes nodes' m
+same_slots_of_orders nodes nodes' rows rows' m same = (same.0, same.2)
+
+pub same_slots_of_equal : (nodes nodes' : List Node) (m : ℕ) → node_at nodes' m ≡ node_at nodes m → SameSlots nodes nodes' m
+same_slots_of_equal nodes nodes' m same_node = (ap (λ node. node.count) same_node, ap (λ node. node.tags) same_node)
+
+-- A node that reads the same has the same orders.
+pub orders_of_node_same : (nodes nodes' : List Node) (rows rows' : List IdRow) (m : ℕ)
+    → SameOrders nodes nodes' rows rows' m
+    → orders_of_node (node_at nodes' m) (row_at rows' m) ≡ orders_of_node (node_at nodes m) (row_at rows m)
+orders_of_node_same nodes nodes' rows rows' m same =
+    let lanes : orders_of (node_at nodes' m).count (node_at nodes' m).totals (node_at nodes' m).tags
+                  ≡ orders_of (node_at nodes m).count (node_at nodes m).totals (node_at nodes m).tags =
+        rw (same.0, same.1, same.2) refl in
+    ap₂ (λ row list. map (order_at row) list) same.3 lanes
+
+-- ---- Orders of a level --------------------------------------------------------------------------------------------------
+
+-- Nodes and rows that read the same on a chain give the same orders. (`orders_same_on` in `Orders` is the same with one row list.)
+abbrev pub OrdersSameOnRows : Type 0
+OrdersSameOnRows =
+    (nodes nodes' : List Node) (rows rows' : List IdRow) (chain : List ℕ)
+    → ((m : ℕ) → member m chain ≡ true → SameOrders nodes nodes' rows rows' m)
+    → orders_of_level nodes' rows' chain ≡ orders_of_level nodes rows chain
+
+-- One more node at the back of a chain adds that node's orders at the back of the list.
+abbrev pub OrdersAppendNode : Type 0
+OrdersAppendNode =
+    (nodes : List Node) (rows : List IdRow) (chain : List ℕ) (node : ℕ)
+    → orders_of_level nodes rows (chain ++ node ∷ [])
+      ≡ orders_of_level nodes rows chain ++ orders_of_node (node_at nodes node) (row_at rows node)
+
+-- The last node of a chain gets one more order at its back (`rest_in_tail`); the nodes and rows before it are as they were.
+-- Example: chain [3, 7], node 7 holds orders A B and now holds A B C: the level's list gains C at the back.
+abbrev pub OrdersGrown : Type 0
+OrdersGrown =
+    (nodes nodes' : List Node) (rows rows' : List IdRow) (before : List ℕ) (node : ℕ) (order : Order)
+    → ((m : ℕ) → member m before ≡ true → SameOrders nodes nodes' rows rows' m)
+    → orders_of_node (node_at nodes' node) (row_at rows' node) ≡ orders_of_node (node_at nodes node) (row_at rows node) ++ order ∷ []
+    → orders_of_level nodes' rows' (before ++ node ∷ [])
+      ≡ orders_of_level nodes rows (before ++ node ∷ []) ++ order ∷ []
+
+-- One order leaves a node in the middle of a chain (`cancel_located_core`): the list loses the order at the position
+-- (orders in front of its node) + slot. The nodes and rows of the other nodes of the chain are as they were.
+abbrev pub OrdersRemoved : Type 0
+OrdersRemoved =
+    (nodes nodes' : List Node) (rows rows' : List IdRow) (before after : List ℕ) (node slot : ℕ)
+    → ((m : ℕ) → member m (before ++ after) ≡ true → SameOrders nodes nodes' rows rows' m)
+    → orders_of_node (node_at nodes' node) (row_at rows' node) ≡ remove_at slot (orders_of_node (node_at nodes node) (row_at rows node))
+    → slot < (node_at nodes node).count
+    → orders_of_level nodes' rows' (before ++ node ∷ after)
+      ≡ remove_at (length (orders_of_level nodes rows before) + slot) (orders_of_level nodes rows (before ++ node ∷ after))
+
+-- A node leaves a chain whole (`drop_node`): the orders of the chain without it are those before it and those after it.
+abbrev pub OrdersWithout : Type 0
+OrdersWithout =
+    (nodes nodes' : List Node) (rows rows' : List IdRow) (before after : List ℕ) (node : ℕ)
+    → ((m : ℕ) → member m (before ++ after) ≡ true → SameOrders nodes nodes' rows rows' m)
+    → orders_of_level nodes' rows' (before ++ after) ≡ orders_of_level nodes rows before ++ orders_of_level nodes rows after
+
+-- ---- The free chain -----------------------------------------------------------------------------------------------------
+
+-- A node put at the front of the free chain (`drop_node`): it is below `fresh`, not on the chain, has count 0 and `next` the old
+-- head; the nodes on the chain keep their count and `next`.
+abbrev pub FreeChainPush : Type 0
+FreeChainPush =
+    (nodes nodes' : List Node) (fresh head node : ℕ) (chain : List ℕ)
+    → FreeChainOf nodes fresh head chain
+    → node < fresh → member node chain ≡ false
+    → ((node_at nodes' node).count ≡ 0) → ((node_at nodes' node).next ≡ head)
+    → ((m : ℕ) → member m chain ≡ true → ((node_at nodes' m).count ≡ (node_at nodes m).count) × ((node_at nodes' m).next ≡ (node_at nodes m).next))
+    → FreeChainOf nodes' fresh node (node ∷ chain)
+
+-- The front node taken off the free chain (`alloc_node`): the rest is a free chain from the old front's `next`, in a pool where
+-- the rest keep their count and `next`.
+abbrev pub FreeChainPop : Type 0
+FreeChainPop =
+    (nodes nodes' : List Node) (fresh head node : ℕ) (rest : List ℕ)
+    → FreeChainOf nodes fresh head (node ∷ rest)
+    → ((m : ℕ) → member m rest ≡ true → ((node_at nodes' m).count ≡ (node_at nodes m).count) × ((node_at nodes' m).next ≡ (node_at nodes m).next))
+    → FreeChainOf nodes' fresh (node_at nodes node).next rest
+
+-- ---- The location map ---------------------------------------------------------------------------------------------------
+
+-- An order is put at the back of a node with the ticket `ticket` (which no order has yet, and which is the exempt one), at tag
+-- `tag`, and the ticket's location is set to (node, tag) (`rest_in_tail`; `rest_in_new_node` is the case count = 0). Every
+-- other order keeps its slot's tag and its row entry; the tag was free.
+-- What the ticket table must supply (the callers have it from `Sound`): `ticket < length tab.entries` (to read the entry back after
+-- the write; `Sound` gives `fresh ≤ max = length entries` and `Outside` gives `ticket < fresh`). `tag < 16` is the code's own bound
+-- (`free_tags.trailing_zeros()` of a 16-bit mask that is not 0), and `location_of node tag` below the free bit follows from
+-- `node < 2^27`.
+abbrev pub LocatedPlaced : Type 0
+LocatedPlaced =
+    (nodes nodes' : List Node) (rows rows' : List IdRow) (tab : Tab) (ticket node tag : ℕ)
+    → Located nodes rows tab ticket → NotPlaced nodes rows ticket
+    → ticket < length tab.entries → ticket < tab.fresh → tag < 16 → location_of node tag < 2147483648
+    → (node_at nodes' node).count ≡ (node_at nodes node).count + 1
+    → tag_at (node_at nodes' node).tags (node_at nodes node).count ≡ tag
+    → ((slot : ℕ) → slot < (node_at nodes node).count → tag_at (node_at nodes' node).tags slot ≡ tag_at (node_at nodes node).tags slot)
+    → ((slot : ℕ) → slot < (node_at nodes node).count → tag_at (node_at nodes node).tags slot ≢ tag)
+    → ((other : ℕ) → other ≢ node → SameSlots nodes nodes' other)
+    → ((other : ℕ) → other ≢ node → row_at rows' other ≡ row_at rows other)
+    → ((other : ℕ) → other ≢ tag → entry_of (row_at rows' node) other ≡ entry_of (row_at rows node) other)
+    → ticket_at rows' node tag ≡ ticket
+    → Located nodes' rows' (located tab ticket (location_of node tag)) no_ticket
+
+-- The same, for the tickets of the orders being all different.
+abbrev pub DistinctPlaced : Type 0
+DistinctPlaced =
+    (nodes nodes' : List Node) (rows rows' : List IdRow) (ticket node tag : ℕ)
+    → TicketsDistinct nodes rows → NotPlaced nodes rows ticket
+    → (node_at nodes' node).count ≡ (node_at nodes node).count + 1
+    → tag_at (node_at nodes' node).tags (node_at nodes node).count ≡ tag
+    → ((slot : ℕ) → slot < (node_at nodes node).count → tag_at (node_at nodes' node).tags slot ≡ tag_at (node_at nodes node).tags slot)
+    → ((slot : ℕ) → slot < (node_at nodes node).count → tag_at (node_at nodes node).tags slot ≢ tag)
+    → ((other : ℕ) → other ≢ node → SameSlots nodes nodes' other)
+    → ((other : ℕ) → other ≢ node → row_at rows' other ≡ row_at rows other)
+    → ((other : ℕ) → other ≢ tag → entry_of (row_at rows' node) other ≡ entry_of (row_at rows node) other)
+    → ticket_at rows' node tag ≡ ticket
+    → TicketsDistinct nodes' rows'
+
+-- The order in `slot` of `node` leaves (`cancel_located_core`; its tag `tag`): the node has one order fewer, the later orders move
+-- down a slot with their tags, the rows and the ticket table are as they were, and the removed order's ticket is now the exempt one.
+-- (`tab.fresh ≤ 2^31 - 1` is from the table's `Sound`: it keeps `no_ticket` from being a live ticket.)
+abbrev pub LocatedRemoved : Type 0
+LocatedRemoved =
+    (nodes nodes' : List Node) (rows : List IdRow) (tab : Tab) (node slot : ℕ)
+    → Located nodes rows tab no_ticket → TicketsDistinct nodes rows → tab.fresh ≤ 2147483647
+    → slot < (node_at nodes node).count
+    → (node_at nodes' node).count + 1 ≡ (node_at nodes node).count
+    → ((at : ℕ) → at < slot → tag_at (node_at nodes' node).tags at ≡ tag_at (node_at nodes node).tags at)
+    → ((at : ℕ) → slot ≤ at → at < (node_at nodes' node).count → tag_at (node_at nodes' node).tags at ≡ tag_at (node_at nodes node).tags (at + 1))
+    → ((other : ℕ) → other ≢ node → SameSlots nodes nodes' other)
+    → Located nodes' rows tab (slot_ticket nodes rows node slot)
+
+abbrev pub DistinctRemoved : Type 0
+DistinctRemoved =
+    (nodes nodes' : List Node) (rows : List IdRow) (node slot : ℕ)
+    → TicketsDistinct nodes rows
+    → slot < (node_at nodes node).count
+    → (node_at nodes' node).count + 1 ≡ (node_at nodes node).count
+    → ((at : ℕ) → at < slot → tag_at (node_at nodes' node).tags at ≡ tag_at (node_at nodes node).tags at)
+    → ((at : ℕ) → slot ≤ at → at < (node_at nodes' node).count → tag_at (node_at nodes' node).tags at ≡ tag_at (node_at nodes node).tags (at + 1))
+    → ((other : ℕ) → other ≢ node → SameSlots nodes nodes' other)
+    → TicketsDistinct nodes' rows × NotPlaced nodes' rows (slot_ticket nodes rows node slot)
+
+-- The first `k` orders of `node` leave and their tickets are released, in order (`match_part_node`; `match_whole_node` is k = count,
+-- where `count'` is 0): the node keeps the rest, moved down `k` slots with their tags; the rows are as they were; every other ticket's
+-- entry is as it was. The exempt ticket is `no_ticket` before and after. The ticket table must supply `fresh ≤ length entries`,
+-- `fresh ≤ 2^31 - 1` and `free_head < 2^31` (all from `Sound`), which keep the released locations above the free bit.
+abbrev pub LeadingTickets : List Node → List IdRow → ℕ → ℕ → List ℕ
+LeadingTickets nodes rows node k = map (slot_ticket nodes rows node) (iota 0 k)
+
+abbrev pub LocatedMatched : Type 0
+LocatedMatched =
+    (nodes nodes' : List Node) (rows : List IdRow) (tab : Tab) (node k exempt : ℕ)
+    → Located nodes rows tab exempt → TicketsDistinct nodes rows
+    → tab.fresh ≤ length tab.entries → tab.fresh ≤ 2147483647 → tab.free_head < 2147483648
+    → k ≤ (node_at nodes node).count
+    → (node_at nodes' node).count + k ≡ (node_at nodes node).count
+    → ((at : ℕ) → at < (node_at nodes' node).count → tag_at (node_at nodes' node).tags at ≡ tag_at (node_at nodes node).tags (at + k))
+    → ((other : ℕ) → other ≢ node → SameSlots nodes nodes' other)
+    → Located nodes' rows (released_all tab (LeadingTickets nodes rows node k)) exempt
+
+abbrev pub DistinctMatched : Type 0
+DistinctMatched =
+    (nodes nodes' : List Node) (rows : List IdRow) (node k : ℕ)
+    → TicketsDistinct nodes rows
+    → k ≤ (node_at nodes node).count
+    → (node_at nodes' node).count + k ≡ (node_at nodes node).count
+    → ((at : ℕ) → at < (node_at nodes' node).count → tag_at (node_at nodes' node).tags at ≡ tag_at (node_at nodes node).tags (at + k))
+    → ((other : ℕ) → other ≢ node → SameSlots nodes nodes' other)
+    → TicketsDistinct nodes' rows
+
+-- ---- Proofs ---------------------------------------------------------------------------------------------------------------
+
+pub orders_same_on_rows : OrdersSameOnRows
+unfolding orders_of_level member
+orders_same_on_rows nodes nodes' rows rows' [] same = refl
+orders_same_on_rows nodes nodes' rows rows' (head ∷ rest) same =
+    let here = same head grind_qf in
+    let later = orders_same_on_rows nodes nodes' rows rows' rest (λ other found. same other (grind_qf only (found))) in
+    ap₂ (λ first second. first ++ second) (orders_of_node_same nodes nodes' rows rows' head here) later
+
+pub orders_append_node : OrdersAppendNode
+unfolding orders_of_level
+orders_append_node nodes rows chain node =
+    orders_split nodes rows chain node []
+    ∙ ap (λ list. orders_of_level nodes rows chain ++ list) (append-nil (orders_of_node (node_at nodes node) (row_at rows node)))
+
+-- The orders of two chains joined are the orders of the first, then those of the second.
+pub orders_concat : (nodes : List Node) (rows : List IdRow) (first second : List ℕ)
+    → orders_of_level nodes rows (first ++ second) ≡ orders_of_level nodes rows first ++ orders_of_level nodes rows second
+unfolding orders_of_level
+orders_concat nodes rows [] second = refl
+orders_concat nodes rows (head ∷ rest) second =
+    ap (λ tail. orders_of_node (node_at nodes head) (row_at rows head) ++ tail) (orders_concat nodes rows rest second)
+    ∙ sym (append_assoc (orders_of_node (node_at nodes head) (row_at rows head)) (orders_of_level nodes rows rest) (orders_of_level nodes rows second))
+
+pub orders_without : OrdersWithout
+orders_without nodes nodes' rows rows' before after node same =
+    let front = orders_same_on_rows nodes nodes' rows rows' before (λ m found. same m (member_append_left m before after found)) in
+    let back = orders_same_on_rows nodes nodes' rows rows' after (λ m found. same m (member_append_right m before after found)) in
+    orders_concat nodes' rows' before after ∙ ap₂ (λ first second. first ++ second) front back
+
+pub orders_grown : OrdersGrown
+unfolding orders_of_level
+orders_grown nodes nodes' rows rows' before node order same grown =
+    let front = orders_same_on_rows nodes nodes' rows rows' before same in
+    let old_node = orders_of_node (node_at nodes node) (row_at rows node) in
+    let before_orders = orders_of_level nodes rows before in
+    orders_append_node nodes' rows' before node
+    ∙ ap₂ (λ first second. first ++ second) front grown
+    ∙ sym (append_assoc before_orders old_node (order ∷ []))
+    ∙ sym (ap (λ list. list ++ order ∷ []) (orders_append_node nodes rows before node))
+
+-- The list without an element at a position behind some front elements.
+pub remove_at_front : (front back : List Order) (slot : ℕ)
+    → remove_at (length front + slot) (front ++ back) ≡ front ++ remove_at slot back
+unfolding remove_at
+remove_at_front [] back slot = ap (λ at. remove_at at back) (omega)
+remove_at_front (head ∷ rest) back slot =
+    let moved : length (head ∷ rest) + slot ≡ suc (length rest + slot) = omega in
+    ap (λ at. remove_at at ((head ∷ rest) ++ back)) moved
+    ∙ ap (λ list. head ∷ list) (remove_at_front rest back slot)
+
+pub remove_at_inside : (front back : List Order) (slot : ℕ) → slot < length front
+    → remove_at slot (front ++ back) ≡ remove_at slot front ++ back
+unfolding remove_at
+remove_at_inside [] back slot inside = absurd (omega only (inside))
+remove_at_inside (head ∷ rest) back zero inside = refl
+remove_at_inside (head ∷ rest) back (suc slot) inside =
+    ap (λ list. head ∷ list) (remove_at_inside rest back slot (omega only (inside)))
+
+pub orders_removed : OrdersRemoved
+orders_removed nodes nodes' rows rows' before after node slot same removed inside =
+    let front = orders_same_on_rows nodes nodes' rows rows' before (λ m found. same m (member_append_left m before after found)) in
+    let back = orders_same_on_rows nodes nodes' rows rows' after (λ m found. same m (member_append_right m before after found)) in
+    let old_node = orders_of_node (node_at nodes node) (row_at rows node) in
+    let short : slot < length old_node = omega only (inside, orders_length (node_at nodes node) (row_at rows node)) in
+    orders_split nodes' rows' before node after
+    ∙ ap₂ (λ first rest. first ++ rest) front (ap₂ (λ middle last. middle ++ last) removed back)
+    ∙ sym (ap (λ list. orders_of_level nodes rows before ++ list) (remove_at_inside old_node (orders_of_level nodes rows after) slot short))
+    ∙ sym (remove_at_front (orders_of_level nodes rows before) (old_node ++ orders_of_level nodes rows after) slot)
+    ∙ sym (ap (λ list. remove_at (length (orders_of_level nodes rows before) + slot) list) (orders_split nodes rows before node after))
+
+-- ---- The ticket table ---------------------------------------------------------------------------------------------------
+
+-- Writing one position of a list, then reading that position.
+pub elem_set_here : {A : Type 0} (list : List A) (index : ℕ) (value : A) → index < length list → get_elem? (set list index value) index ≡ Some value
+elem_set_here [] index value inside = absurd (grind_qf only (inside))
+elem_set_here (head ∷ rest) zero value inside = refl
+elem_set_here (head ∷ rest) (suc index) value inside = elem_set_here rest index value (grind_qf only (inside))
+
+pub elem_set_apart : {A : Type 0} (list : List A) (written other : ℕ) (value : A) → written ≢ other
+    → get_elem? (set list written value) other ≡ get_elem? list other
+elem_set_apart [] written other value apart = refl
+elem_set_apart (head ∷ rest) zero zero value apart = absurd (apart refl)
+elem_set_apart (head ∷ rest) zero (suc other) value apart = refl
+elem_set_apart (head ∷ rest) (suc written) zero value apart = refl
+elem_set_apart (head ∷ rest) (suc written) (suc other) value apart = elem_set_apart rest written other value (λ same. apart (ap suc same))
+
+-- A ticket's entry after its location is set: the new one at that ticket, the old one elsewhere.
+pub located_entry_here : (tab : Tab) (ticket location : ℕ) → ticket < length tab.entries
+    → (entry_at (located tab ticket location).entries ticket).location ≡ location
+located_entry_here tab ticket location inside =
+    ap (λ option. (or_blank option).location) (elem_set_here tab.entries ticket (record { location = location; generation = (entry_at tab.entries ticket).generation }) inside)
+
+pub located_entry_apart : (tab : Tab) (ticket location other : ℕ) → ticket ≢ other
+    → entry_at (located tab ticket location).entries other ≡ entry_at tab.entries other
+located_entry_apart tab ticket location other apart =
+    ap or_blank (elem_set_apart tab.entries ticket other (record { location = location; generation = (entry_at tab.entries ticket).generation }) apart)
+
+-- A location with the free bit set (a released ticket's) is at least the free bit, when the link is below it.
+pub free_or : (head : ℕ) → head < 2147483648 → 2147483648 ≤ bit_or 2147483648 head
+free_or head below =
+    let no_bit : test_bit head 31 ≡ false = test_bit_of_lt-two-pow 31 head 31 below grind_qf in
+    let disjoint : bit_and 2147483648 head ≡ 0 = bit_and_comm 2147483648 head ∙ bit_and-two-pow 31 head ∙ ap (λ flag. cond flag (2 ^ 31) 0) no_bit in
+    omega only (bit_or-add-bit_and 2147483648 head, disjoint)
+
+-- A number is below another, or at least it.
+pub below_or_above : (first second : ℕ) → (first < second) ⊎ (second ≤ first)
+below_or_above first second = go (ltb first second) refl
+  where
+    go : (flag : Bool) → ltb first second ≡ flag → (first < second) ⊎ (second ≤ first)
+    go true is = inl (grind_qf only (is))
+    go false is = inr (grind_qf only (is))
+
+-- ---- Located and TicketsDistinct when slots are renumbered ---------------------------------------------------------------
+
+-- What `Located` promises of a live ticket whose location is `location`: a slot of that node, with that tag, whose row entry is the ticket.
+abbrev pub NamesSlot : List Node → List IdRow → ℕ → ℕ → Type 0
+NamesSlot nodes rows location ticket =
+    (slot : ℕ) × (slot < (node_at nodes (location / 16)).count)
+      × (tag_at (node_at nodes (location / 16)).tags slot ≡ location % 16)
+      × (ticket_at rows (location / 16) (location % 16) ≡ ticket)
+
+-- The orders of the new pool are some of the orders of the old one, moved to other slots (`shift m s` is the old slot of the new
+-- slot `s` of node `m`), with the same tags and tickets; the ticket table may change (`tab` to `tab'`) but keeps the
+-- location of every ticket that still has an order. This one lemma gives `Located` after a cancel and after a match.
+pub located_reindex : (nodes nodes' : List Node) (rows : List IdRow) (tab tab' : Tab) (exempt exempt' : ℕ) (shift : ℕ → ℕ → ℕ)
+    → Located nodes rows tab exempt
+    → ((m s : ℕ) → s < (node_at nodes' m).count
+        → (shift m s < (node_at nodes m).count) × (slot_ticket nodes' rows m s ≡ slot_ticket nodes rows m (shift m s))
+          × (tag_at (node_at nodes' m).tags s ≡ tag_at (node_at nodes m).tags (shift m s)))
+    → ((m old_slot : ℕ) → old_slot < (node_at nodes m).count → slot_ticket nodes rows m old_slot ≢ exempt'
+        → LiveTicket tab' (slot_ticket nodes rows m old_slot)
+        → (s : ℕ) × (s < (node_at nodes' m).count) × (shift m s ≡ old_slot))
+    → ((m s : ℕ) → s < (node_at nodes' m).count → LiveTicket tab (slot_ticket nodes' rows m s)
+        → LiveTicket tab' (slot_ticket nodes' rows m s)
+          × (ticket_location tab' (slot_ticket nodes' rows m s) ≡ ticket_location tab (slot_ticket nodes' rows m s)))
+    → ((ticket : ℕ) → ticket ≢ exempt' → LiveTicket tab' ticket
+        → LiveTicket tab ticket × (ticket_location tab' ticket ≡ ticket_location tab ticket) × (ticket ≢ exempt))
+    → Located nodes' rows tab' exempt'
+located_reindex nodes nodes' rows tab tab' exempt exempt' shift located facts surjective kept others =
+    ( (λ m s below.
+        let sh = facts m s below in
+        let old = located.0 m (shift m s) sh.0 in
+        let live_old : LiveTicket tab (slot_ticket nodes' rows m s) = rw sh.1 old.0 in
+        let keep = kept m s below live_old in
+        let old_location : ticket_location tab (slot_ticket nodes' rows m s) ≡ location_of m (tag_at (node_at nodes' m).tags s) =
+            rw (sh.1, sh.2) old.1 in
+        (keep.0, keep.1 ∙ old_location)),
+      (λ ticket different live.
+        let back = others ticket different live in
+        let old = located.1 ticket back.2 back.0 in
+        let original : slot_ticket nodes rows (ticket_location tab ticket / 16) old.0 ≡ ticket =
+            ap (λ tag. ticket_at rows (ticket_location tab ticket / 16) tag) old.2 ∙ old.3 in
+        let sur = surjective (ticket_location tab ticket / 16) old.0 old.1 (λ equal. different (sym original ∙ equal)) (rw original live) in
+        let sh = facts (ticket_location tab ticket / 16) sur.0 sur.1 in
+        let moved_tag : tag_at (node_at nodes' (ticket_location tab ticket / 16)).tags sur.0 ≡ ticket_location tab ticket % 16 =
+            sh.2 ∙ ap (λ slot. tag_at (node_at nodes (ticket_location tab ticket / 16)).tags slot) sur.2 ∙ old.2 in
+        let result : NamesSlot nodes' rows (ticket_location tab ticket) ticket = (sur.0, sur.1, moved_tag, old.3) in
+        rw back.1 result) )
+
+-- TicketsDistinct when the orders of the new pool are some of the old ones moved to other slots (see `located_reindex`).
+pub distinct_reindex : (nodes nodes' : List Node) (rows : List IdRow) (shift : ℕ → ℕ → ℕ)
+    → TicketsDistinct nodes rows
+    → ((m s : ℕ) → s < (node_at nodes' m).count
+        → (shift m s < (node_at nodes m).count) × (slot_ticket nodes' rows m s ≡ slot_ticket nodes rows m (shift m s)))
+    → ((m first second : ℕ) → first < (node_at nodes' m).count → second < (node_at nodes' m).count
+        → shift m first ≡ shift m second → first ≡ second)
+    → TicketsDistinct nodes' rows
+distinct_reindex nodes nodes' rows shift distinct facts injective =
+    λ first_node first_slot second_node second_slot first_in second_in equal.
+      let first = facts first_node first_slot first_in in
+      let second = facts second_node second_slot second_in in
+      let old_equal : slot_ticket nodes rows first_node (shift first_node first_slot) ≡ slot_ticket nodes rows second_node (shift second_node second_slot) =
+          sym first.1 ∙ equal ∙ second.1 in
+      let old = distinct first_node (shift first_node first_slot) second_node (shift second_node second_slot) first.0 second.0 old_equal in
+      let same_node : first_node ≡ second_node = old.0 in
+      let second_in_first : second_slot < (node_at nodes' first_node).count = rw same_node second_in in
+      let same_shift : shift first_node first_slot ≡ shift first_node second_slot =
+          old.1 ∙ sym (ap (λ node. shift node second_slot) same_node) in
+      (same_node, injective first_node first_slot second_slot first_in second_in_first same_shift)
+
+-- ---- Renumbering after one order is removed from a node ---------------------------------------------------------------------
+
+-- The old slot of the new slot `s` of node `m`: below the removed slot as it was, from it on one further.
+abbrev pub shift_removed : ℕ → ℕ → ℕ → ℕ → ℕ
+shift_removed node slot m s = cond (eqb m node) (cond (ltb s slot) s (s + 1)) s
+
+pub shift_removed_value : (node slot m s : ℕ)
+    → ((eqb m node ≡ false → shift_removed node slot m s ≡ s)
+       × (eqb m node ≡ true → s < slot → shift_removed node slot m s ≡ s)
+       × (eqb m node ≡ true → slot ≤ s → shift_removed node slot m s ≡ s + 1))
+shift_removed_value node slot m s =
+    ( (λ is. rw is refl),
+      (λ is lt. let below : ltb s slot ≡ true = grind_qf only (lt) in rw (is, below) refl),
+      (λ is ge. let above : ltb s slot ≡ false = grind_qf only (ge) in rw (is, above) refl) )
+
+pub removed_shift : (nodes nodes' : List Node) (rows : List IdRow) (node slot : ℕ)
+    → slot < (node_at nodes node).count
+    → (node_at nodes' node).count + 1 ≡ (node_at nodes node).count
+    → ((at : ℕ) → at < slot → tag_at (node_at nodes' node).tags at ≡ tag_at (node_at nodes node).tags at)
+    → ((at : ℕ) → slot ≤ at → at < (node_at nodes' node).count → tag_at (node_at nodes' node).tags at ≡ tag_at (node_at nodes node).tags (at + 1))
+    → ((other : ℕ) → other ≢ node → SameSlots nodes nodes' other)
+    → (m s : ℕ) → s < (node_at nodes' m).count
+    → (shift_removed node slot m s < (node_at nodes m).count)
+      × (slot_ticket nodes' rows m s ≡ slot_ticket nodes rows m (shift_removed node slot m s))
+      × (tag_at (node_at nodes' m).tags s ≡ tag_at (node_at nodes m).tags (shift_removed node slot m s))
+removed_shift nodes nodes' rows node slot inside count front back others m s below =
+    go (eqb m node) refl
+  where
+    go : (flag : Bool) → eqb m node ≡ flag
+        → (shift_removed node slot m s < (node_at nodes m).count)
+          × (slot_ticket nodes' rows m s ≡ slot_ticket nodes rows m (shift_removed node slot m s))
+          × (tag_at (node_at nodes' m).tags s ≡ tag_at (node_at nodes m).tags (shift_removed node slot m s))
+    go true is =
+        let same : m ≡ node = (eqb-eq-true_iff m node).0 is in
+        let value = shift_removed_value node slot m s in
+        let below_node : s < (node_at nodes' node).count = rw (sym same) below in
+        elim (below_or_above s slot) [
+          inl lt ↦
+            let sh : shift_removed node slot m s ≡ s = value.1 is lt in
+            let tags : tag_at (node_at nodes' m).tags s ≡ tag_at (node_at nodes m).tags s = rw same (front s lt) in
+            let in_node : s < (node_at nodes node).count = omega only (lt, inside) in
+            let in_old : s < (node_at nodes m).count = rw same in_node in
+            rw sh (in_old, ap (λ tag. ticket_at rows m tag) tags, tags)
+        | inr ge ↦
+            let sh : shift_removed node slot m s ≡ s + 1 = value.2 is ge in
+            let tags : tag_at (node_at nodes' m).tags s ≡ tag_at (node_at nodes m).tags (s + 1) = rw same (back s ge below_node) in
+            let in_node : s + 1 < (node_at nodes node).count = omega only (below_node, count) in
+            let in_old : s + 1 < (node_at nodes m).count = rw same in_node in
+            rw sh (in_old, ap (λ tag. ticket_at rows m tag) tags, tags) ]
+    go false is =
+        let different : m ≢ node = λ same. absurd (grind_qf only (same, is)) in
+        let value = shift_removed_value node slot m s in
+        let sh : shift_removed node slot m s ≡ s = value.0 is in
+        let slots = others m different in
+        let tags : tag_at (node_at nodes' m).tags s ≡ tag_at (node_at nodes m).tags s = ap (λ tags. tag_at tags s) slots.1 in
+        rw sh (omega only (below, slots.0), ap (λ tag. ticket_at rows m tag) tags, tags)
+
+pub removed_injective : (node slot m first second : ℕ)
+    → shift_removed node slot m first ≡ shift_removed node slot m second → first ≡ second
+removed_injective node slot m first second equal = go (eqb m node) refl
+  where
+    go : (flag : Bool) → eqb m node ≡ flag → first ≡ second
+    go false is =
+        let one = shift_removed_value node slot m first in
+        let two = shift_removed_value node slot m second in
+        sym (one.0 is) ∙ equal ∙ two.0 is
+    go true is =
+        let one = shift_removed_value node slot m first in
+        let two = shift_removed_value node slot m second in
+        elim (below_or_above first slot) [
+          inl first_low ↦
+            elim (below_or_above second slot) [
+              inl second_low ↦ omega only (one.1 is first_low, two.1 is second_low, equal)
+            | inr second_high ↦ absurd (omega only (one.1 is first_low, two.2 is second_high, equal, first_low, second_high)) ]
+        | inr first_high ↦
+            elim (below_or_above second slot) [
+              inl second_low ↦ absurd (omega only (one.2 is first_high, two.1 is second_low, equal, first_high, second_low))
+            | inr second_high ↦ omega only (one.2 is first_high, two.2 is second_high, equal) ] ]
+
+pub removed_apart : (node slot m s : ℕ) → eqb m node ≡ true → shift_removed node slot m s ≢ slot
+removed_apart node slot m s is =
+    let value = shift_removed_value node slot m s in
+    λ equal.
+      elim (below_or_above s slot) [
+        inl low ↦ omega only (value.1 is low, equal, low)
+      | inr high ↦ omega only (value.2 is high, equal, high) ]
+
+pub distinct_removed : DistinctRemoved
+distinct_removed nodes nodes' rows node slot distinct inside count front back others =
+    let facts = removed_shift nodes nodes' rows node slot inside count front back others in
+    ( distinct_reindex nodes nodes' rows (shift_removed node slot) distinct
+        (λ m s below. let f = facts m s below in (f.0, f.1))
+        (λ m first second first_in second_in equal. removed_injective node slot m first second equal),
+      (λ m s below equal.
+        let f = facts m s below in
+        let old_equal : slot_ticket nodes rows m (shift_removed node slot m s) ≡ slot_ticket nodes rows node slot = sym f.1 ∙ equal in
+        let r = distinct m (shift_removed node slot m s) node slot f.0 inside old_equal in
+        let hit : eqb m node ≡ true = (eqb-eq-true_iff m node).1 r.0 in
+        removed_apart node slot m s hit r.1) )
+
+pub removed_surjective : (nodes nodes' : List Node) (rows : List IdRow) (node slot : ℕ)
+    → slot < (node_at nodes node).count
+    → (node_at nodes' node).count + 1 ≡ (node_at nodes node).count
+    → ((other : ℕ) → other ≢ node → SameSlots nodes nodes' other)
+    → (m old_slot : ℕ) → old_slot < (node_at nodes m).count → slot_ticket nodes rows m old_slot ≢ slot_ticket nodes rows node slot
+    → (s : ℕ) × (s < (node_at nodes' m).count) × (shift_removed node slot m s ≡ old_slot)
+removed_surjective nodes nodes' rows node slot inside count others m old_slot below different =
+    go (eqb m node) refl
+  where
+    go : (flag : Bool) → eqb m node ≡ flag
+        → (s : ℕ) × (s < (node_at nodes' m).count) × (shift_removed node slot m s ≡ old_slot)
+    go false is =
+        let apart : m ≢ node = λ same. absurd (grind_qf only (same, is)) in
+        let slots = others m apart in
+        let value = shift_removed_value node slot m old_slot in
+        (old_slot, omega only (below, slots.0), value.0 is)
+    go true is =
+        let same : m ≡ node = (eqb-eq-true_iff m node).0 is in
+        let in_node : old_slot < (node_at nodes node).count = rw (sym same) below in
+        let value_here = shift_removed_value node slot m old_slot in
+        elim (below_or_above old_slot slot) [
+          inl low ↦
+            let value = shift_removed_value node slot m old_slot in
+            (old_slot, rw same (omega only (low, inside, count)), value.1 is low)
+        | inr high ↦
+            elim (below_or_above slot old_slot) [
+              inl above ↦
+                let value = shift_removed_value node slot m (old_slot - 1) in
+                let at_least : slot ≤ old_slot - 1 = omega only (above) in
+                (old_slot - 1, rw same (omega only (above, in_node, count)),
+                 omega only (value.2 is at_least, above))
+            | inr equal_or_below ↦
+                let level : old_slot ≡ slot = omega only (high, equal_or_below) in
+                absurd (different (ap₂ (λ a b. slot_ticket nodes rows a b) same level)) ] ]
+
+pub located_removed : LocatedRemoved
+located_removed nodes nodes' rows tab node slot located distinct fresh inside count front back others =
+    let facts = removed_shift nodes nodes' rows node slot inside count front back others in
+    located_reindex nodes nodes' rows tab tab no_ticket (slot_ticket nodes rows node slot) (shift_removed node slot) located facts
+      (λ m old_slot below different live. removed_surjective nodes nodes' rows node slot inside count others m old_slot below different)
+      (λ m s below live. (live, refl))
+      (λ ticket different live. (live, refl, λ equal. absurd (omega only (live.0, fresh, equal))))
+
+-- ---- Releasing a list of tickets ------------------------------------------------------------------------------------------
+
+pub released_all_fresh : (tab : Tab) (tickets : List ℕ) → (released_all tab tickets).fresh ≡ tab.fresh
+unfolding released_all
+released_all_fresh tab [] = refl
+released_all_fresh tab (ticket ∷ rest) = released_all_fresh (released tab ticket) rest
+
+pub released_all_length : (tab : Tab) (tickets : List ℕ) → length (released_all tab tickets).entries ≡ length tab.entries
+unfolding released_all
+released_all_length tab [] = refl
+released_all_length tab (ticket ∷ rest) =
+    released_all_length (released tab ticket) rest ∙ length-set tab.entries ticket (record { location = bit_or free_bit tab.free_head; generation = (entry_at tab.entries ticket).generation })
+
+-- A ticket that is not on the list keeps its entry.
+pub released_all_other : (tab : Tab) (tickets : List ℕ) (ticket : ℕ) → member ticket tickets ≡ false
+    → entry_at (released_all tab tickets).entries ticket ≡ entry_at tab.entries ticket
+unfolding released_all member
+released_all_other tab [] ticket absent = refl
+released_all_other tab (head ∷ rest) ticket absent =
+    let apart : head ≢ ticket = λ same. absurd (grind_qf only (absent, same)) in
+    let later : member ticket rest ≡ false = grind_qf only (absent) in
+    released_all_other (released tab head) rest ticket later
+    ∙ ap or_blank (elem_set_apart tab.entries head ticket (record { location = bit_or free_bit tab.free_head; generation = (entry_at tab.entries head).generation }) apart)
+
+-- A ticket on the list, below the length of the table, ends with the free bit set (given the links of the free list are below it).
+pub released_all_hit : (tab : Tab) (tickets : List ℕ) (ticket : ℕ) → member ticket tickets ≡ true
+    → ((other : ℕ) → member other tickets ≡ true → (other < length tab.entries) × (other < 2147483648))
+    → tab.free_head < 2147483648
+    → 2147483648 ≤ (entry_at (released_all tab tickets).entries ticket).location
+unfolding released_all member
+released_all_hit tab [] ticket present listed head = absurd (grind_qf only (present))
+released_all_hit tab (first ∷ rest) ticket present listed head =
+    let first_ok = listed first (grind_qf) in
+    let entry : TicketEntry = record { location = bit_or free_bit tab.free_head; generation = (entry_at tab.entries first).generation } in
+    let next_listed : (other : ℕ) → member other rest ≡ true → (other < length (released tab first).entries) × (other < 2147483648) =
+        λ other found.
+          let ok = listed other (grind_qf only (found)) in
+          let lengths : length (released tab first).entries ≡ length tab.entries = length-set tab.entries first entry in
+          (omega only (ok.0, lengths), ok.1) in
+    let rec : member ticket rest ≡ true → 2147483648 ≤ (entry_at (released_all tab (first ∷ rest)).entries ticket).location =
+        λ found. released_all_hit (released tab first) rest ticket found next_listed first_ok.1 in
+    go (member ticket rest) refl rec
+  where
+    go : (flag : Bool) → member ticket rest ≡ flag
+        → (member ticket rest ≡ true → 2147483648 ≤ (entry_at (released_all tab (first ∷ rest)).entries ticket).location)
+        → 2147483648 ≤ (entry_at (released_all tab (first ∷ rest)).entries ticket).location
+    go true is step = step is
+    go false is step =
+        let same : ticket ≡ first = (eqb-eq-true_iff ticket first).0 (grind_qf only (present, is)) in
+        let inside : first < length tab.entries = (listed first (grind_qf)).0 in
+        let entry : TicketEntry = record { location = bit_or free_bit tab.free_head; generation = (entry_at tab.entries first).generation } in
+        let kept : entry_at (released_all (released tab first) rest).entries ticket ≡ entry_at (released tab first).entries ticket =
+            released_all_other (released tab first) rest ticket is in
+        let here : (entry_at (released tab first).entries first).location ≡ bit_or free_bit tab.free_head =
+            ap (λ option. (or_blank option).location) (elem_set_here tab.entries first entry inside) in
+        let at_ticket : (entry_at (released_all (released tab first) rest).entries ticket).location ≡ bit_or free_bit tab.free_head =
+            ap (λ entry. entry.location) kept ∙ rw same here in
+        omega only (at_ticket, free_or tab.free_head head)
+
+-- ---- Membership in a mapped run of numbers -------------------------------------------------------------------------------
+
+pub member_map_iota_in : (f : ℕ → ℕ) (start count index : ℕ) → start ≤ index → index < start + count
+    → member (f index) (map f (iota start count)) ≡ true
+unfolding member iota
+member_map_iota_in f start zero index low high = absurd (omega only (low, high))
+member_map_iota_in f start (suc count) index low high =
+    go (eqb (f index) (f start)) refl (λ later. member_map_iota_in f (start + 1) count index later (omega only (high)))
+  where
+    go : (flag : Bool) → eqb (f index) (f start) ≡ flag
+        → (start + 1 ≤ index → member (f index) (map f (iota (start + 1) count)) ≡ true)
+        → member (f index) (map f (iota start (suc count))) ≡ true
+    go true is step = grind_qf only (is)
+    go false is step =
+        let apart : start ≢ index = λ same. absurd (grind_qf only (is, same)) in
+        let after : start + 1 ≤ index = omega only (low, apart) in
+        grind_qf only (is, step after)
+
+pub member_map_iota_out : (f : ℕ → ℕ) (start count x : ℕ) → member x (map f (iota start count)) ≡ true
+    → (index : ℕ) × (start ≤ index) × (index < start + count) × (f index ≡ x)
+unfolding member iota
+member_map_iota_out f start zero x found = absurd (grind_qf only (found))
+member_map_iota_out f start (suc count) x found =
+    go (eqb x (f start)) refl (λ later. member_map_iota_out f (start + 1) count x later)
+  where
+    go : (flag : Bool) → eqb x (f start) ≡ flag
+        → (member x (map f (iota (start + 1) count)) ≡ true → (index : ℕ) × (start + 1 ≤ index) × (index < start + 1 + count) × (f index ≡ x))
+        → (index : ℕ) × (start ≤ index) × (index < start + suc count) × (f index ≡ x)
+    go true is step = (start, grind, omega, sym ((eqb-eq-true_iff x (f start)).0 is))
+    go false is step =
+        let result = step (grind_qf only (found, is)) in
+        (result.0, omega only (result.1), omega only (result.2), result.3)
+
+-- A ticket not on the released list stays live, with the same location, and the other way round.
+pub live_after_release : (tab : Tab) (tickets : List ℕ) (ticket : ℕ) → member ticket tickets ≡ false → LiveTicket tab ticket
+    → LiveTicket (released_all tab tickets) ticket × (ticket_location (released_all tab tickets) ticket ≡ ticket_location tab ticket)
+live_after_release tab tickets ticket absent live =
+    let fresh = released_all_fresh tab tickets in
+    let location : ticket_location (released_all tab tickets) ticket ≡ ticket_location tab ticket =
+        ap (λ entry. entry.location) (released_all_other tab tickets ticket absent) in
+    ((omega only (live.0, fresh), omega only (live.1, location)), location)
+
+pub live_before_release : (tab : Tab) (tickets : List ℕ) (ticket : ℕ) → member ticket tickets ≡ false → LiveTicket (released_all tab tickets) ticket
+    → LiveTicket tab ticket × (ticket_location (released_all tab tickets) ticket ≡ ticket_location tab ticket)
+live_before_release tab tickets ticket absent live =
+    let fresh = released_all_fresh tab tickets in
+    let location : ticket_location (released_all tab tickets) ticket ≡ ticket_location tab ticket =
+        ap (λ entry. entry.location) (released_all_other tab tickets ticket absent) in
+    ((omega only (live.0, fresh), omega only (live.1, location)), location)
+
+-- ---- Renumbering after the first `k` orders of a node leave -------------------------------------------------------------------
+
+abbrev pub shift_matched : ℕ → ℕ → ℕ → ℕ → ℕ
+shift_matched node k m s = cond (eqb m node) (s + k) s
+
+pub shift_matched_value : (node k m s : ℕ)
+    → ((eqb m node ≡ false → shift_matched node k m s ≡ s) × (eqb m node ≡ true → shift_matched node k m s ≡ s + k))
+shift_matched_value node k m s = ((λ is. rw is refl), (λ is. rw is refl))
+
+pub matched_shift : (nodes nodes' : List Node) (rows : List IdRow) (node k : ℕ)
+    → (node_at nodes' node).count + k ≡ (node_at nodes node).count
+    → ((at : ℕ) → at < (node_at nodes' node).count → tag_at (node_at nodes' node).tags at ≡ tag_at (node_at nodes node).tags (at + k))
+    → ((other : ℕ) → other ≢ node → SameSlots nodes nodes' other)
+    → (m s : ℕ) → s < (node_at nodes' m).count
+    → (shift_matched node k m s < (node_at nodes m).count)
+      × (slot_ticket nodes' rows m s ≡ slot_ticket nodes rows m (shift_matched node k m s))
+      × (tag_at (node_at nodes' m).tags s ≡ tag_at (node_at nodes m).tags (shift_matched node k m s))
+matched_shift nodes nodes' rows node k count tags others m s below =
+    go (eqb m node) refl
+  where
+    go : (flag : Bool) → eqb m node ≡ flag
+        → (shift_matched node k m s < (node_at nodes m).count)
+          × (slot_ticket nodes' rows m s ≡ slot_ticket nodes rows m (shift_matched node k m s))
+          × (tag_at (node_at nodes' m).tags s ≡ tag_at (node_at nodes m).tags (shift_matched node k m s))
+    go true is =
+        let same : m ≡ node = (eqb-eq-true_iff m node).0 is in
+        let value = shift_matched_value node k m s in
+        let sh : shift_matched node k m s ≡ s + k = value.1 is in
+        let below_node : s < (node_at nodes' node).count = rw (sym same) below in
+        let in_node : s + k < (node_at nodes node).count = omega only (below_node, count) in
+        let in_old : s + k < (node_at nodes m).count = rw same in_node in
+        let moved : tag_at (node_at nodes' m).tags s ≡ tag_at (node_at nodes m).tags (s + k) = rw same (tags s below_node) in
+        rw sh (in_old, ap (λ tag. ticket_at rows m tag) moved, moved)
+    go false is =
+        let different : m ≢ node = λ same. absurd (grind_qf only (same, is)) in
+        let value = shift_matched_value node k m s in
+        let sh : shift_matched node k m s ≡ s = value.0 is in
+        let slots = others m different in
+        let same_tags : tag_at (node_at nodes' m).tags s ≡ tag_at (node_at nodes m).tags s = ap (λ tags. tag_at tags s) slots.1 in
+        rw sh (omega only (below, slots.0), ap (λ tag. ticket_at rows m tag) same_tags, same_tags)
+
+pub distinct_matched : DistinctMatched
+distinct_matched nodes nodes' rows node k distinct inside count tags others =
+    let facts = matched_shift nodes nodes' rows node k count tags others in
+    distinct_reindex nodes nodes' rows (shift_matched node k) distinct
+      (λ m s below. let f = facts m s below in (f.0, f.1))
+      (λ m first second first_in second_in equal.
+        go m first second (eqb m node) refl equal)
+  where
+    go : (m first second : ℕ) → (flag : Bool) → eqb m node ≡ flag → shift_matched node k m first ≡ shift_matched node k m second → first ≡ second
+    go m first second false is equal =
+        let value = shift_matched_value node k m in
+        sym ((value first).0 is) ∙ equal ∙ (value second).0 is
+    go m first second true is equal =
+        let value = shift_matched_value node k m in
+        omega only ((value first).1 is, (value second).1 is, equal)
+
+-- A ticket of an order that stays is not one of the first `k` tickets.
+pub matched_stays : (nodes nodes' : List Node) (rows : List IdRow) (node k : ℕ) → TicketsDistinct nodes rows
+    → k ≤ (node_at nodes node).count
+    → (node_at nodes' node).count + k ≡ (node_at nodes node).count
+    → ((at : ℕ) → at < (node_at nodes' node).count → tag_at (node_at nodes' node).tags at ≡ tag_at (node_at nodes node).tags (at + k))
+    → ((other : ℕ) → other ≢ node → SameSlots nodes nodes' other)
+    → (m s : ℕ) → s < (node_at nodes' m).count → member (slot_ticket nodes' rows m s) (LeadingTickets nodes rows node k) ≡ false
+matched_stays nodes nodes' rows node k distinct within count tags others m s below =
+    go (member (slot_ticket nodes' rows m s) (LeadingTickets nodes rows node k)) refl
+  where
+    go : (flag : Bool) → member (slot_ticket nodes' rows m s) (LeadingTickets nodes rows node k) ≡ flag
+        → member (slot_ticket nodes' rows m s) (LeadingTickets nodes rows node k) ≡ false
+    go false is = is
+    go true is =
+        let out = member_map_iota_out (slot_ticket nodes rows node) 0 k (slot_ticket nodes' rows m s) is in
+        let f = matched_shift nodes nodes' rows node k count tags others m s below in
+        let old_equal : slot_ticket nodes rows node out.0 ≡ slot_ticket nodes rows m (shift_matched node k m s) = out.3 ∙ f.1 in
+        let r = distinct node out.0 m (shift_matched node k m s) (omega only (out.2, within)) f.0 old_equal in
+        let hit : eqb m node ≡ true = (eqb-eq-true_iff m node).1 (sym r.0) in
+        let value = shift_matched_value node k m s in
+        absurd (omega only (r.1, value.1 hit, out.2))
+
+pub located_matched : LocatedMatched
+located_matched nodes nodes' rows tab node k exempt located distinct fresh_length fresh_small head_small within count tags others =
+    let facts = matched_shift nodes nodes' rows node k count tags others in
+    let released = LeadingTickets nodes rows node k in
+    let listed : (other : ℕ) → member other released ≡ true → (other < length tab.entries) × (other < 2147483648) =
+        λ other found.
+          let out = member_map_iota_out (slot_ticket nodes rows node) 0 k other found in
+          let live = (located.0 node out.0 (omega only (out.2, within))).0 in
+          let live_other : LiveTicket tab other = rw (sym out.3) live in
+          (omega only (live_other.0, fresh_length), omega only (live_other.0, fresh_small)) in
+    located_reindex nodes nodes' rows tab (released_all tab released) exempt exempt (shift_matched node k) located facts
+      (λ m old_slot below different live.
+        go listed m old_slot below live (eqb m node) refl)
+      (λ m s below live.
+        live_after_release tab released (slot_ticket nodes' rows m s)
+          (matched_stays nodes nodes' rows node k distinct within count tags others m s below) live)
+      (λ ticket different live.
+        let kept = gone listed ticket live (member ticket released) refl in
+        (kept.0, kept.1, different))
+  where
+    go : ((other : ℕ) → member other (LeadingTickets nodes rows node k) ≡ true → (other < length tab.entries) × (other < 2147483648))
+        → (m old_slot : ℕ) → old_slot < (node_at nodes m).count
+        → LiveTicket (released_all tab (LeadingTickets nodes rows node k)) (slot_ticket nodes rows m old_slot)
+        → (flag : Bool) → eqb m node ≡ flag
+        → (s : ℕ) × (s < (node_at nodes' m).count) × (shift_matched node k m s ≡ old_slot)
+    go listed m old_slot below live false is =
+        let apart : m ≢ node = λ same. absurd (grind_qf only (same, is)) in
+        let slots = others m apart in
+        let value = shift_matched_value node k m old_slot in
+        (old_slot, omega only (below, slots.0), value.0 is)
+    go listed m old_slot below live true is =
+        let same : m ≡ node = (eqb-eq-true_iff m node).0 is in
+        let in_node : old_slot < (node_at nodes node).count = rw (sym same) below in
+        elim (below_or_above old_slot k) [
+          inl low ↦
+            let present_node : member (slot_ticket nodes rows node old_slot) (LeadingTickets nodes rows node k) ≡ true =
+                member_map_iota_in (slot_ticket nodes rows node) 0 k old_slot (omega) (omega only (low)) in
+            let same_ticket : slot_ticket nodes rows m old_slot ≡ slot_ticket nodes rows node old_slot =
+                ap (λ at. slot_ticket nodes rows at old_slot) same in
+            let present : member (slot_ticket nodes rows m old_slot) (LeadingTickets nodes rows node k) ≡ true = rw same_ticket present_node in
+            let hit = released_all_hit tab (LeadingTickets nodes rows node k) (slot_ticket nodes rows m old_slot) present listed head_small in
+            let live_node = live in
+            absurd (omega only (hit, live_node.1))
+        | inr high ↦
+            let value = shift_matched_value node k m (old_slot - k) in
+            (old_slot - k, rw same (omega only (in_node, count, high)), omega only (value.1 is, high)) ]
+    gone : ((other : ℕ) → member other (LeadingTickets nodes rows node k) ≡ true → (other < length tab.entries) × (other < 2147483648))
+        → (ticket : ℕ) → LiveTicket (released_all tab (LeadingTickets nodes rows node k)) ticket → (flag : Bool)
+        → member ticket (LeadingTickets nodes rows node k) ≡ flag
+        → LiveTicket tab ticket × (ticket_location (released_all tab (LeadingTickets nodes rows node k)) ticket ≡ ticket_location tab ticket)
+          × (ticket ≢ no_ticket)
+    gone listed ticket live false is =
+        let before = live_before_release tab (LeadingTickets nodes rows node k) ticket is live in
+        (before.0, before.1, λ equal. absurd (omega only (before.0.0, fresh_small, equal)))
+    gone listed ticket live true is =
+        let hit = released_all_hit tab (LeadingTickets nodes rows node k) ticket is listed head_small in
+        absurd (omega only (hit, live.1))
+
+-- ---- The free chain ----------------------------------------------------------------------------------------------------
+
+pub member_head : (node : ℕ) (rest : List ℕ) → member node (node ∷ rest) ≡ true
+unfolding member
+member_head node rest = grind_qf only ((eqb-eq-true_iff node node).1 refl)
+
+pub member_tail : (other node : ℕ) (rest : List ℕ) → member other rest ≡ true → member other (node ∷ rest) ≡ true
+unfolding member
+member_tail other node rest found = grind_qf only (found)
+
+-- A free chain stays one when the nodes on it keep their count and `next` (others may change).
+pub free_chain_members : (nodes nodes' : List Node) (fresh head : ℕ) (chain : List ℕ)
+    → ((m : ℕ) → member m chain ≡ true → ((node_at nodes' m).count ≡ (node_at nodes m).count) × ((node_at nodes' m).next ≡ (node_at nodes m).next))
+    → FreeChainOf nodes fresh head chain → FreeChainOf nodes' fresh head chain
+unfolding FreeChainOf
+free_chain_members nodes nodes' fresh head [] same free = free
+free_chain_members nodes nodes' fresh head (node ∷ rest) same free =
+    let here = same node (member_head node rest) in
+    let later = free_chain_members nodes nodes' fresh (node_at nodes node).next rest
+        (λ m found. same m (member_tail m node rest found)) free.4 in
+    (free.0, free.1, here.0 ∙ free.2, free.3, rw here.1 later)
+
+pub free_chain_push : FreeChainPush
+unfolding FreeChainOf
+free_chain_push nodes nodes' fresh head node chain free below absent zero_count next same =
+    let kept = free_chain_members nodes nodes' fresh head chain same free in
+    (refl, below, zero_count, absent, rw next kept)
+
+pub free_chain_pop : FreeChainPop
+unfolding FreeChainOf
+free_chain_pop nodes nodes' fresh head node rest free same =
+    free_chain_members nodes nodes' fresh (node_at nodes node).next rest same free.4
+
+-- ---- An order is placed at the back of a node ----------------------------------------------------------------------------------
+
+-- Each slot of the new pool is an old slot (same tag, same ticket, a ticket other than the new one) or the new slot.
+pub placed_classify : (nodes nodes' : List Node) (node count : ℕ)
+    → (node_at nodes' node).count ≡ (node_at nodes node).count + 1
+    → ((other : ℕ) → other ≢ node → SameSlots nodes nodes' other)
+    → (m slot : ℕ) → slot < (node_at nodes' m).count
+    → (slot < (node_at nodes m).count) ⊎ ((m ≡ node) × (slot ≡ (node_at nodes node).count))
+placed_classify nodes nodes' node count grown others m slot below = go (eqb m node) refl
+  where
+    go : (flag : Bool) → eqb m node ≡ flag → (slot < (node_at nodes m).count) ⊎ ((m ≡ node) × (slot ≡ (node_at nodes node).count))
+    go true is =
+        let same : m ≡ node = (eqb-eq-true_iff m node).0 is in
+        let below_node : slot < (node_at nodes' node).count = rw (sym same) below in
+        elim (below_or_above slot (node_at nodes node).count) [
+          inl low ↦ inl (rw same low)
+        | inr high ↦ inr (same, omega only (high, below_node, grown)) ]
+    go false is =
+        let apart : m ≢ node = λ same. absurd (grind_qf only (same, is)) in
+        inl (omega only (below, (others m apart).0))
+
+pub placed_old : (nodes nodes' : List Node) (rows rows' : List IdRow) (ticket node tag : ℕ)
+    → ((slot : ℕ) → slot < (node_at nodes node).count → tag_at (node_at nodes' node).tags slot ≡ tag_at (node_at nodes node).tags slot)
+    → ((slot : ℕ) → slot < (node_at nodes node).count → tag_at (node_at nodes node).tags slot ≢ tag)
+    → ((other : ℕ) → other ≢ node → SameSlots nodes nodes' other)
+    → ((other : ℕ) → other ≢ node → row_at rows' other ≡ row_at rows other)
+    → ((other : ℕ) → other ≢ tag → entry_of (row_at rows' node) other ≡ entry_of (row_at rows node) other)
+    → (m slot : ℕ) → slot < (node_at nodes m).count
+    → (slot_ticket nodes' rows' m slot ≡ slot_ticket nodes rows m slot) × (tag_at (node_at nodes' m).tags slot ≡ tag_at (node_at nodes m).tags slot)
+placed_old nodes nodes' rows rows' ticket node tag old_tags apart_tags others other_rows other_entries m slot below = go (eqb m node) refl
+  where
+    go : (flag : Bool) → eqb m node ≡ flag
+        → (slot_ticket nodes' rows' m slot ≡ slot_ticket nodes rows m slot) × (tag_at (node_at nodes' m).tags slot ≡ tag_at (node_at nodes m).tags slot)
+    go true is =
+        let same : m ≡ node = (eqb-eq-true_iff m node).0 is in
+        let below_node : slot < (node_at nodes node).count = rw (sym same) below in
+        let tags : tag_at (node_at nodes' node).tags slot ≡ tag_at (node_at nodes node).tags slot = old_tags slot below_node in
+        let entry = other_entries (tag_at (node_at nodes node).tags slot) (apart_tags slot below_node) in
+        let result : (slot_ticket nodes' rows' node slot ≡ slot_ticket nodes rows node slot) × (tag_at (node_at nodes' node).tags slot ≡ tag_at (node_at nodes node).tags slot) =
+            (ap (λ tag_here. (entry_of (row_at rows' node) tag_here).ticket) tags ∙ ap (λ entry. entry.ticket) entry, tags) in
+        rw same result
+    go false is =
+        let apart : m ≢ node = λ same. absurd (grind_qf only (same, is)) in
+        let slots = others m apart in
+        let tags : tag_at (node_at nodes' m).tags slot ≡ tag_at (node_at nodes m).tags slot = ap (λ tags. tag_at tags slot) slots.1 in
+        (ap₂ (λ rows_here tag_here. (entry_of (row_at rows_here m) tag_here).ticket) refl tags ∙ ap (λ row. (entry_of row (tag_at (node_at nodes m).tags slot)).ticket) (other_rows m apart), tags)
+
+pub placed_new : (nodes nodes' : List Node) (rows' : List IdRow) (ticket node tag m slot : ℕ)
+    → tag_at (node_at nodes' node).tags (node_at nodes node).count ≡ tag
+    → ticket_at rows' node tag ≡ ticket
+    → m ≡ node → slot ≡ (node_at nodes node).count
+    → slot_ticket nodes' rows' m slot ≡ ticket
+placed_new nodes nodes' rows' ticket node tag m slot new_tag ticket_row same_node same_slot =
+    ap₂ (λ at_node at_slot. slot_ticket nodes' rows' at_node at_slot) same_node same_slot
+    ∙ ap (λ tag_here. ticket_at rows' node tag_here) new_tag ∙ ticket_row
+
+pub distinct_placed : DistinctPlaced
+distinct_placed nodes nodes' rows rows' ticket node tag distinct unplaced grown new_tag old_tags apart_tags others other_rows other_entries ticket_row =
+    λ first_node first_slot second_node second_slot first_in second_in equal.
+      elim (placed_classify nodes nodes' node (node_at nodes node).count grown others first_node first_slot first_in) [
+        inl first_old ↦
+          let first = placed_old nodes nodes' rows rows' ticket node tag old_tags apart_tags others other_rows other_entries first_node first_slot first_old in
+          elim (placed_classify nodes nodes' node (node_at nodes node).count grown others second_node second_slot second_in) [
+            inl second_old ↦
+              let second = placed_old nodes nodes' rows rows' ticket node tag old_tags apart_tags others other_rows other_entries second_node second_slot second_old in
+              distinct first_node first_slot second_node second_slot first_old second_old (sym first.0 ∙ equal ∙ second.0)
+          | inr second_new ↦
+              let value = placed_new nodes nodes' rows' ticket node tag second_node second_slot new_tag ticket_row second_new.0 second_new.1 in
+              absurd (unplaced first_node first_slot first_old (sym first.0 ∙ equal ∙ value)) ]
+      | inr first_new ↦
+          let first_value = placed_new nodes nodes' rows' ticket node tag first_node first_slot new_tag ticket_row first_new.0 first_new.1 in
+          elim (placed_classify nodes nodes' node (node_at nodes node).count grown others second_node second_slot second_in) [
+            inl second_old ↦
+              let second = placed_old nodes nodes' rows rows' ticket node tag old_tags apart_tags others other_rows other_entries second_node second_slot second_old in
+              absurd (unplaced second_node second_slot second_old (sym second.0 ∙ sym equal ∙ first_value))
+          | inr second_new ↦ (first_new.0 ∙ sym second_new.0, first_new.1 ∙ sym second_new.1) ] ]
+
+pub placed_count : (nodes nodes' : List Node) (node : ℕ)
+    → (node_at nodes' node).count ≡ (node_at nodes node).count + 1
+    → ((other : ℕ) → other ≢ node → SameSlots nodes nodes' other)
+    → (m : ℕ) → (node_at nodes m).count ≤ (node_at nodes' m).count
+placed_count nodes nodes' node grown others m = go (eqb m node) refl
+  where
+    go : (flag : Bool) → eqb m node ≡ flag → (node_at nodes m).count ≤ (node_at nodes' m).count
+    go true is =
+        let same : m ≡ node = (eqb-eq-true_iff m node).0 is in
+        rw same (omega only (grown))
+    go false is =
+        let apart : m ≢ node = λ same. absurd (grind_qf only (same, is)) in
+        omega only ((others m apart).0)
+
+pub located_placed : LocatedPlaced
+located_placed nodes nodes' rows rows' tab ticket node tag known unplaced inside fresh tag16 small grown new_tag old_tags apart_tags others other_rows other_entries ticket_row =
+    ( (λ m slot below.
+        elim (placed_classify nodes nodes' node (node_at nodes node).count grown others m slot below) [
+          inl old_slot ↦
+            let moved = placed_old nodes nodes' rows rows' ticket node tag old_tags apart_tags others other_rows other_entries m slot old_slot in
+            let old = known.0 m slot old_slot in
+            let entry : entry_at (located tab ticket (location_of node tag)).entries (slot_ticket nodes rows m slot) ≡ entry_at tab.entries (slot_ticket nodes rows m slot) =
+                located_entry_apart tab ticket (location_of node tag) (slot_ticket nodes rows m slot) (λ same. unplaced m slot old_slot (sym same)) in
+            let location : ticket_location (located tab ticket (location_of node tag)) (slot_ticket nodes rows m slot) ≡ ticket_location tab (slot_ticket nodes rows m slot) =
+                ap (λ held. held.location) entry in
+            let result : LiveTicket (located tab ticket (location_of node tag)) (slot_ticket nodes rows m slot)
+                  × (ticket_location (located tab ticket (location_of node tag)) (slot_ticket nodes rows m slot) ≡ location_of m (tag_at (node_at nodes m).tags slot)) =
+                ((omega only (old.0.0), omega only (old.0.1, location)), location ∙ old.1) in
+            rw (moved.0, moved.1) result
+        | inr new_slot ↦
+            let same_node : m ≡ node = new_slot.0 in
+            let same_slot : slot ≡ (node_at nodes node).count = new_slot.1 in
+            let here : ticket_location (located tab ticket (location_of node tag)) ticket ≡ location_of node tag = located_entry_here tab ticket (location_of node tag) inside in
+            let result : LiveTicket (located tab ticket (location_of node tag)) ticket
+                  × (ticket_location (located tab ticket (location_of node tag)) ticket ≡ location_of node tag) =
+                ((fresh, omega only (here, small)), here) in
+            let value = placed_new nodes nodes' rows' ticket node tag m slot new_tag ticket_row same_node same_slot in
+            let new_tags : tag_at (node_at nodes' m).tags slot ≡ tag =
+                ap₂ (λ at_node at_slot. tag_at (node_at nodes' at_node).tags at_slot) same_node same_slot ∙ new_tag in
+            rw (value, new_tags, same_node) result ] ),
+      (λ other different live.
+        go other (eqb other ticket) refl different live) )
+  where
+    go : (other : ℕ) → (flag : Bool) → eqb other ticket ≡ flag → other ≢ no_ticket
+        → LiveTicket (located tab ticket (location_of node tag)) other
+        → (slot : ℕ) × (slot < (node_at nodes' (ticket_location (located tab ticket (location_of node tag)) other / 16)).count)
+          × (tag_at (node_at nodes' (ticket_location (located tab ticket (location_of node tag)) other / 16)).tags slot
+              ≡ ticket_location (located tab ticket (location_of node tag)) other % 16)
+          × (ticket_at rows' (ticket_location (located tab ticket (location_of node tag)) other / 16)
+              (ticket_location (located tab ticket (location_of node tag)) other % 16) ≡ other)
+    go other true is different live =
+        let same : other ≡ ticket = (eqb-eq-true_iff other ticket).0 is in
+        let here : ticket_location (located tab ticket (location_of node tag)) ticket ≡ location_of node tag = located_entry_here tab ticket (location_of node tag) inside in
+        let high : location_of node tag / 16 ≡ node = omega only (tag16) in
+        let low : location_of node tag % 16 ≡ tag = omega only (tag16) in
+        let result : (slot : ℕ) × (slot < (node_at nodes' (location_of node tag / 16)).count)
+            × (tag_at (node_at nodes' (location_of node tag / 16)).tags slot ≡ location_of node tag % 16)
+            × (ticket_at rows' (location_of node tag / 16) (location_of node tag % 16) ≡ ticket) =
+            rw (high, low) ((node_at nodes node).count, omega only (grown), new_tag, ticket_row) in
+        rw (same, here) result
+    go other false is different live =
+        let apart : other ≢ ticket = λ same. absurd (grind_qf only (same, is)) in
+        let entry : entry_at (located tab ticket (location_of node tag)).entries other ≡ entry_at tab.entries other =
+            located_entry_apart tab ticket (location_of node tag) other (λ same. apart (sym same)) in
+        let location : ticket_location (located tab ticket (location_of node tag)) other ≡ ticket_location tab other = ap (λ held. held.location) entry in
+        let live_old : LiveTicket tab other = (omega only (live.0), omega only (live.1, location)) in
+        let old = known.1 other apart live_old in
+        let moved = placed_old nodes nodes' rows rows' ticket node tag old_tags apart_tags others other_rows other_entries (ticket_location tab other / 16) old.0 old.1 in
+        let new_tag_here : tag_at (node_at nodes' (ticket_location tab other / 16)).tags old.0 ≡ ticket_location tab other % 16 = moved.1 ∙ old.2 in
+        let row_new : ticket_at rows' (ticket_location tab other / 16) (ticket_location tab other % 16) ≡ other =
+            ap (λ tag_here. ticket_at rows' (ticket_location tab other / 16) tag_here) (sym new_tag_here)
+            ∙ moved.0 ∙ ap (λ tag_here. ticket_at rows (ticket_location tab other / 16) tag_here) old.2 ∙ old.3 in
+        let result : (slot : ℕ) × (slot < (node_at nodes' (ticket_location tab other / 16)).count)
+            × (tag_at (node_at nodes' (ticket_location tab other / 16)).tags slot ≡ ticket_location tab other % 16)
+            × (ticket_at rows' (ticket_location tab other / 16) (ticket_location tab other % 16) ≡ other) =
+            (old.0, omega only (old.1, placed_count nodes nodes' node grown others (ticket_location tab other / 16)), new_tag_here, row_new) in
+        rw location result
+
+-- ---- Moving a node between the free chain and a level's chain ----------------------------------------------------------------
+
+pub member_single : (other node : ℕ) → member other (node ∷ []) ≡ true → other ≡ node
+unfolding member
+member_single other node found = (eqb-eq-true_iff other node).0 (grind_qf only (found))
+
+pub member_cons_cases : (other node : ℕ) (rest : List ℕ) → member other (node ∷ rest) ≡ true → (other ≡ node) ⊎ (member other rest ≡ true)
+unfolding member
+member_cons_cases other node rest found = go (eqb other node) refl
+  where
+    go : (flag : Bool) → eqb other node ≡ flag → (other ≡ node) ⊎ (member other rest ≡ true)
+    go true is = inl ((eqb-eq-true_iff other node).0 is)
+    go false is = inr (grind_qf only (found, is))
+
+pub member_cons_false : (other node : ℕ) (rest : List ℕ) → member other (node ∷ rest) ≡ false → (other ≢ node) × (member other rest ≡ false)
+unfolding member
+member_cons_false other node rest absent =
+    go (eqb other node) refl
+  where
+    go : (flag : Bool) → eqb other node ≡ flag → (other ≢ node) × (member other rest ≡ false)
+    go true is = absurd (grind_qf only (absent, is))
+    go false is = ((λ same. absurd (grind_qf only (is, (eqb-eq-true_iff other node).1 same))), grind_qf only (absent, is))
+
+pub member_append_false : (other : ℕ) (first second : List ℕ) → member other first ≡ false → member other second ≡ false
+    → member other (first ++ second) ≡ false
+member_append_false other first second in_first in_second = go (member other (first ++ second)) refl
+  where
+    go : (flag : Bool) → member other (first ++ second) ≡ flag → member other (first ++ second) ≡ false
+    go false is = is
+    go true is =
+        elim (member_append_cases other first second is) [
+          inl found ↦ absurd (grind_qf only (found, in_first))
+        | inr found ↦ absurd (grind_qf only (found, in_second)) ]
+
+pub chain_set_here : (chains : List (List ℕ)) (level : ℕ) (new_chain : List ℕ) → level < length chains
+    → chain_at (set chains level new_chain) level ≡ new_chain
+chain_set_here chains level new_chain inside = get_or-set_same chains level new_chain [] inside
+
+pub chain_set_apart : (chains : List (List ℕ)) (level other : ℕ) (new_chain : List ℕ) → other ≢ level
+    → chain_at (set chains level new_chain) other ≡ chain_at chains other
+chain_set_apart chains level other new_chain different = get_or-set-ne chains level other new_chain [] (λ same. different (sym same))
+
+pub same_or_apart : (first second : ℕ) → (first ≡ second) ⊎ (first ≢ second)
+same_or_apart first second = go (eqb first second) refl
+  where
+    go : (flag : Bool) → eqb first second ≡ flag → (first ≡ second) ⊎ (first ≢ second)
+    go true is = inl ((eqb-eq-true_iff first second).0 is)
+    go false is = inr (λ same. absurd (grind_qf only (is, (eqb-eq-true_iff first second).1 same)))
+
+-- The first node of the free chain is taken off it and put at the back of the chain of `level` (`rest_in_new_node`, after
+-- `alloc_node`). The node's `level` field is written; every other node's is as it was, and every node above `fresh` keeps its count.
+abbrev pub PoolFrameAppended : Type 0
+PoolFrameAppended =
+    (nodes nodes' : List Node) (free free' : FreeNodes) (levels levels' : List LevelEntry) (chains : List (List ℕ)) (rest : List ℕ) (level node : ℕ)
+    → PoolFrame nodes free levels chains (node ∷ rest)
+    → level < length levels → length levels' ≡ length levels → length nodes' ≡ length nodes
+    → free'.fresh ≡ free.fresh → free'.count + 1 ≡ free.count → FreeChainOf nodes' free'.fresh free'.head rest
+    → ((m : ℕ) → free.fresh ≤ m → (node_at nodes' m).count ≡ (node_at nodes m).count)
+    → (node_at nodes' node).level ≡ level
+    → ((m : ℕ) → m ≢ node → (node_at nodes' m).level ≡ (node_at nodes m).level)
+    → PoolFrame nodes' free' levels' (set chains level (chain_at chains level ++ node ∷ [])) rest
+
+pub member_single_false : (other node : ℕ) → other ≢ node → member other (node ∷ []) ≡ false
+unfolding member
+member_single_false other node apart = go (eqb other node) refl
+  where
+    go : (flag : Bool) → eqb other node ≡ flag → member other (node ∷ []) ≡ false
+    go true is = absurd (apart ((eqb-eq-true_iff other node).0 is))
+    go false is = grind_qf only (is)
+
+-- A node that heads the free chain is in no level's chain.
+pub free_head_in_no_chain : (nodes : List Node) (free : FreeNodes) (levels : List LevelEntry) (chains : List (List ℕ)) (rest : List ℕ) (node level : ℕ)
+    → PoolFrame nodes free levels chains (node ∷ rest) → level < length levels → member node (chain_at chains level) ≡ false
+free_head_in_no_chain nodes free levels chains rest node level frame inside = go (member node (chain_at chains level)) refl
+  where
+    go : (flag : Bool) → member node (chain_at chains level) ≡ flag → flag ≡ false
+    go false is = refl
+    go true is = absurd (grind_qf only ((frame.5 level node inside is).1, member_head node rest))
+
+pub pool_frame_appended : PoolFrameAppended
+unfolding FreeChainOf
+pool_frame_appended nodes nodes' free free' levels levels' chains rest level node frame inside lengths nodes_length fresh_same count_one free_chain counts_above own_level other_level =
+    let level_old : level < length chains = omega only (inside, frame.4) in
+    let appended : chain_at (set chains level (chain_at chains level ++ node ∷ [])) level ≡ chain_at chains level ++ node ∷ [] =
+        chain_set_here chains level (chain_at chains level ++ node ∷ []) level_old in
+    ( omega only (frame.0, nodes_length, fresh_same),
+      omega only (frame.1, count_one),
+      free_chain,
+      (λ m above. counts_above m (rw (sym fresh_same) above) ∙ frame.3 m (rw (sym fresh_same) above)),
+      length-set chains level (chain_at chains level ++ node ∷ []) ∙ frame.4 ∙ sym lengths,
+      (λ lv m in_levels found.
+        let in_old : lv < length levels = omega only (in_levels, lengths) in
+        elim (same_or_apart lv level) [
+          inl same ↦
+            let chain_new : chain_at (set chains level (chain_at chains level ++ node ∷ [])) lv ≡ chain_at chains level ++ node ∷ [] =
+                ap (λ at. chain_at (set chains level (chain_at chains level ++ node ∷ [])) at) same ∙ appended in
+            let found_new : member m (chain_at chains level ++ node ∷ []) ≡ true = rw (sym chain_new) found in
+            elim (member_append_cases m (chain_at chains level) (node ∷ []) found_new) [
+              inl in_chain ↦
+                let old = frame.5 level m inside in_chain in
+                (omega only (old.0, fresh_same), (member_cons_false m node rest old.1).1)
+            | inr in_single ↦
+                let same_node : m ≡ node = member_single m node in_single in
+                rw same_node (omega only (frame.2.1, fresh_same), frame.2.3) ]
+        | inr apart ↦
+            let chain_new : chain_at (set chains level (chain_at chains level ++ node ∷ [])) lv ≡ chain_at chains lv =
+                chain_set_apart chains level lv (chain_at chains level ++ node ∷ []) apart in
+            let old = frame.5 lv m in_old (rw (sym chain_new) found) in
+            (omega only (old.0, fresh_same), (member_cons_false m node rest old.1).1) ]),
+      (λ first second m first_in second_in apart found.
+        let first_old : first < length levels = omega only (first_in, lengths) in
+        let second_old : second < length levels = omega only (second_in, lengths) in
+        elim (same_or_apart first level) [
+          inl first_level ↦
+            let second_apart : second ≢ level = λ same. apart (first_level ∙ sym same) in
+            let first_new : chain_at (set chains level (chain_at chains level ++ node ∷ [])) first ≡ chain_at chains level ++ node ∷ [] =
+                ap (λ at. chain_at (set chains level (chain_at chains level ++ node ∷ [])) at) first_level ∙ appended in
+            let second_new : chain_at (set chains level (chain_at chains level ++ node ∷ [])) second ≡ chain_at chains second =
+                chain_set_apart chains level second (chain_at chains level ++ node ∷ []) second_apart in
+            elim (member_append_cases m (chain_at chains level) (node ∷ []) (rw (sym first_new) found)) [
+              inl in_chain ↦
+                rw second_new (frame.6 level second m inside second_old (λ same. second_apart (sym same)) in_chain)
+            | inr in_single ↦
+                let same_node : m ≡ node = member_single m node in_single in
+                rw second_new (rw same_node (free_head_in_no_chain nodes free levels chains rest node second frame second_old)) ]
+        | inr first_apart ↦
+            let first_new : chain_at (set chains level (chain_at chains level ++ node ∷ [])) first ≡ chain_at chains first =
+                chain_set_apart chains level first (chain_at chains level ++ node ∷ []) first_apart in
+            let found_old : member m (chain_at chains first) ≡ true = rw (sym first_new) found in
+            elim (same_or_apart second level) [
+              inl second_level ↦
+                let second_new : chain_at (set chains level (chain_at chains level ++ node ∷ [])) second ≡ chain_at chains level ++ node ∷ [] =
+                    ap (λ at. chain_at (set chains level (chain_at chains level ++ node ∷ [])) at) second_level ∙ appended in
+                let in_pool = frame.5 first m first_old found_old in
+                let not_node : m ≢ node = (member_cons_false m node rest in_pool.1).0 in
+                let not_chain : member m (chain_at chains level) ≡ false = frame.6 first level m first_old inside (λ same. first_apart same) found_old in
+                rw second_new (member_append_false m (chain_at chains level) (node ∷ []) not_chain (member_single_false m node not_node))
+            | inr second_apart ↦
+                let second_new : chain_at (set chains level (chain_at chains level ++ node ∷ [])) second ≡ chain_at chains second =
+                    chain_set_apart chains level second (chain_at chains level ++ node ∷ []) second_apart in
+                rw second_new (frame.6 first second m first_old second_old apart found_old) ] ]),
+      (λ m below.
+        let below_old : m < free.fresh = omega only (below, fresh_same) in
+        go_orphan m below_old (same_or_apart m node)) )
+  where
+    go_orphan : (m : ℕ) → m < free.fresh → (m ≡ node) ⊎ (m ≢ node)
+        → (member m rest ≡ true) ⊎ (((node_at nodes' m).level < length levels')
+            × (member m (chain_at (set chains level (chain_at chains level ++ node ∷ [])) (node_at nodes' m).level) ≡ true))
+    go_orphan m below (inl same_node) =
+        let appended : chain_at (set chains level (chain_at chains level ++ node ∷ [])) level ≡ chain_at chains level ++ node ∷ [] =
+            chain_set_here chains level (chain_at chains level ++ node ∷ []) (omega only (inside, frame.4)) in
+        let ok : ((node_at nodes' node).level < length levels')
+            × (member node (chain_at (set chains level (chain_at chains level ++ node ∷ [])) (node_at nodes' node).level) ≡ true) =
+            rw own_level (omega only (inside, lengths),
+              rw appended (member_append_right node (chain_at chains level) (node ∷ []) (member_head node []))) in
+        rw same_node (inr ok)
+    go_orphan m below (inr apart) =
+        elim (frame.7 m below) [
+          inl listed ↦
+            elim (member_cons_cases m node rest listed) [
+              inl same ↦ absurd (apart same)
+            | inr in_rest ↦ inl in_rest ]
+        | inr placed ↦
+            let same_level : (node_at nodes' m).level ≡ (node_at nodes m).level = other_level m apart in
+            let found : member m (chain_at (set chains level (chain_at chains level ++ node ∷ [])) (node_at nodes m).level) ≡ true =
+                elim (same_or_apart (node_at nodes m).level level) [
+                  inl is_level ↦
+                    let appended : chain_at (set chains level (chain_at chains level ++ node ∷ [])) (node_at nodes m).level ≡ chain_at chains level ++ node ∷ [] =
+                        ap (λ at. chain_at (set chains level (chain_at chains level ++ node ∷ [])) at) is_level
+                        ∙ chain_set_here chains level (chain_at chains level ++ node ∷ []) (omega only (inside, frame.4)) in
+                    rw appended (member_append_left m (chain_at chains level) (node ∷ []) (rw (sym is_level) placed.1))
+                | inr is_apart ↦
+                    rw (chain_set_apart chains level (node_at nodes m).level (chain_at chains level ++ node ∷ []) is_apart) placed.1 ] in
+            inr (rw same_level (omega only (placed.0, lengths), found)) ]
+
+pub member_removed_sub : (other node : ℕ) (before after : List ℕ) → member other (before ++ after) ≡ true
+    → member other (before ++ node ∷ after) ≡ true
+member_removed_sub other node before after found =
+    elim (member_append_cases other before after found) [
+      inl in_before ↦ member_append_left other before (node ∷ after) in_before
+    | inr in_after ↦ member_append_right other before (node ∷ after) (member_tail other node after in_after) ]
+
+pub member_removed_of : (other node : ℕ) (before after : List ℕ) → member other (before ++ node ∷ after) ≡ true → other ≢ node
+    → member other (before ++ after) ≡ true
+member_removed_of other node before after found apart =
+    elim (member_append_cases other before (node ∷ after) found) [
+      inl in_before ↦ member_append_left other before after in_before
+    | inr in_rest ↦
+        elim (member_cons_cases other node after in_rest) [
+          inl same ↦ absurd (apart same)
+        | inr in_after ↦ member_append_right other before after in_after ] ]
+
+pub member_removed_absent : (other node : ℕ) (before after : List ℕ) → member other (before ++ node ∷ after) ≡ false
+    → member other (before ++ after) ≡ false
+member_removed_absent other node before after absent = go (member other (before ++ after)) refl
+  where
+    go : (flag : Bool) → member other (before ++ after) ≡ flag → member other (before ++ after) ≡ false
+    go false is = is
+    go true is = absurd (grind_qf only (absent, member_removed_sub other node before after is))
+
+pub member_cons_absent : (other node : ℕ) (rest : List ℕ) → other ≢ node → member other rest ≡ false → member other (node ∷ rest) ≡ false
+unfolding member
+member_cons_absent other node rest apart absent = go (eqb other node) refl
+  where
+    go : (flag : Bool) → eqb other node ≡ flag → member other (node ∷ rest) ≡ false
+    go true is = absurd (apart ((eqb-eq-true_iff other node).0 is))
+    go false is = grind_qf only (is, absent)
+
+-- A node leaves the chain of `level` (it was `before ++ node ∷ after`, and is not twice in it) and goes to the front of the free chain
+-- (`drop_node`). Another node's `level` field is as it was, and every node above `fresh` keeps its count.
+abbrev pub PoolFrameDropped : Type 0
+PoolFrameDropped =
+    (nodes nodes' : List Node) (free free' : FreeNodes) (levels levels' : List LevelEntry) (chains : List (List ℕ)) (free_chain before after : List ℕ) (level node : ℕ)
+    → PoolFrame nodes free levels chains free_chain
+    → level < length levels → chain_at chains level ≡ before ++ node ∷ after → member node (before ++ after) ≡ false
+    → length levels' ≡ length levels → length nodes' ≡ length nodes
+    → free'.fresh ≡ free.fresh → free'.count ≡ free.count + 1 → FreeChainOf nodes' free'.fresh free'.head (node ∷ free_chain)
+    → ((m : ℕ) → free.fresh ≤ m → (node_at nodes' m).count ≡ (node_at nodes m).count)
+    → ((m : ℕ) → m ≢ node → (node_at nodes' m).level ≡ (node_at nodes m).level)
+    → PoolFrame nodes' free' levels' (set chains level (before ++ after)) (node ∷ free_chain)
+
+pub pool_frame_dropped : PoolFrameDropped
+unfolding FreeChainOf
+pool_frame_dropped nodes nodes' free free' levels levels' chains free_chain before after level node frame inside split absent lengths nodes_length fresh_same count_one free_chain_new counts_above other_level =
+    let level_old : level < length chains = omega only (inside, frame.4) in
+    let removed : chain_at (set chains level (before ++ after)) level ≡ before ++ after = chain_set_here chains level (before ++ after) level_old in
+    ( omega only (frame.0, nodes_length, fresh_same),
+      omega only (frame.1, count_one),
+      free_chain_new,
+      (λ m above. counts_above m (rw (sym fresh_same) above) ∙ frame.3 m (rw (sym fresh_same) above)),
+      length-set chains level (before ++ after) ∙ frame.4 ∙ sym lengths,
+      (λ lv m in_levels found.
+        let in_old : lv < length levels = omega only (in_levels, lengths) in
+        elim (same_or_apart lv level) [
+          inl same ↦
+            let chain_new : chain_at (set chains level (before ++ after)) lv ≡ before ++ after =
+                ap (λ at. chain_at (set chains level (before ++ after)) at) same ∙ removed in
+            let found_new : member m (before ++ after) ≡ true = rw (sym chain_new) found in
+            let found_old : member m (chain_at chains level) ≡ true = rw split (member_removed_sub m node before after found_new) in
+            let old = frame.5 level m inside found_old in
+            let not_node : m ≢ node = λ same_node. absurd (grind_qf only (absent, found_new, same_node)) in
+            (omega only (old.0, fresh_same), member_cons_absent m node free_chain not_node old.1)
+        | inr apart ↦
+            let chain_new : chain_at (set chains level (before ++ after)) lv ≡ chain_at chains lv = chain_set_apart chains level lv (before ++ after) apart in
+            let old = frame.5 lv m in_old (rw (sym chain_new) found) in
+            let not_node : m ≢ node = λ same_node.
+                let node_in : member node (chain_at chains level) ≡ true = rw split (member_middle node before after) in
+                let old_absent : member m (chain_at chains level) ≡ false = frame.6 lv level m in_old inside apart (rw (sym chain_new) found) in
+                let node_in_m : member m (chain_at chains level) ≡ true = rw same_node node_in in
+                absurd (grind_qf only (old_absent, node_in_m)) in
+            (omega only (old.0, fresh_same), member_cons_absent m node free_chain not_node old.1) ]),
+      (λ first second m first_in second_in apart found.
+        let first_old : first < length levels = omega only (first_in, lengths) in
+        let second_old : second < length levels = omega only (second_in, lengths) in
+        elim (same_or_apart first level) [
+          inl first_level ↦
+            let second_apart : second ≢ level = λ same. apart (first_level ∙ sym same) in
+            let first_new : chain_at (set chains level (before ++ after)) first ≡ before ++ after =
+                ap (λ at. chain_at (set chains level (before ++ after)) at) first_level ∙ removed in
+            let second_new : chain_at (set chains level (before ++ after)) second ≡ chain_at chains second = chain_set_apart chains level second (before ++ after) second_apart in
+            let found_old : member m (chain_at chains level) ≡ true = rw split (member_removed_sub m node before after (rw (sym first_new) found)) in
+            rw second_new (frame.6 level second m inside second_old (λ same. second_apart (sym same)) found_old)
+        | inr first_apart ↦
+            let first_new : chain_at (set chains level (before ++ after)) first ≡ chain_at chains first = chain_set_apart chains level first (before ++ after) first_apart in
+            let found_old : member m (chain_at chains first) ≡ true = rw (sym first_new) found in
+            elim (same_or_apart second level) [
+              inl second_level ↦
+                let second_new : chain_at (set chains level (before ++ after)) second ≡ before ++ after =
+                    ap (λ at. chain_at (set chains level (before ++ after)) at) second_level ∙ removed in
+                let not_old : member m (chain_at chains level) ≡ false = frame.6 first level m first_old inside first_apart found_old in
+                let not_new : member m (before ++ after) ≡ false = member_removed_absent m node before after (rw (sym split) not_old) in
+                rw second_new not_new
+            | inr second_apart ↦
+                let second_new : chain_at (set chains level (before ++ after)) second ≡ chain_at chains second = chain_set_apart chains level second (before ++ after) second_apart in
+                rw second_new (frame.6 first second m first_old second_old apart found_old) ] ]),
+      (λ m below.
+        let below_old : m < free.fresh = omega only (below, fresh_same) in
+        go_orphan m below_old (same_or_apart m node)) )
+  where
+    go_orphan : (m : ℕ) → m < free.fresh → (m ≡ node) ⊎ (m ≢ node)
+        → (member m (node ∷ free_chain) ≡ true) ⊎ (((node_at nodes' m).level < length levels')
+            × (member m (chain_at (set chains level (before ++ after)) (node_at nodes' m).level) ≡ true))
+    go_orphan m below (inl same_node) = inl (rw same_node (member_head node free_chain))
+    go_orphan m below (inr apart) =
+        elim (frame.7 m below) [
+          inl listed ↦ inl (member_tail m node free_chain listed)
+        | inr placed ↦
+            let same_level : (node_at nodes' m).level ≡ (node_at nodes m).level = other_level m apart in
+            let found : member m (chain_at (set chains level (before ++ after)) (node_at nodes m).level) ≡ true =
+                elim (same_or_apart (node_at nodes m).level level) [
+                  inl is_level ↦
+                    let removed : chain_at (set chains level (before ++ after)) (node_at nodes m).level ≡ before ++ after =
+                        ap (λ at. chain_at (set chains level (before ++ after)) at) is_level
+                        ∙ chain_set_here chains level (before ++ after) (omega only (inside, frame.4)) in
+                    rw removed (member_removed_of m node before after (rw (sym split, sym is_level) placed.1) apart)
+                | inr is_apart ↦
+                    rw (chain_set_apart chains level (node_at nodes m).level (before ++ after) is_apart) placed.1 ] in
+            inr (rw same_level (omega only (placed.0, lengths), found)) ]
+
+-- ---- A level's chain is replaced ---------------------------------------------------------------------------------------------
+
+-- The chain of `level` becomes `new_chain` (several nodes of it may have changed: the `touched` ones) and every other level is as it was.
+-- `AllShaped` holds again if the changed level has the shape of its new chain, the other level entries are unchanged, and the touched
+-- nodes are in no other level's chain (so those chains are on nodes that did not change).
+abbrev pub AllShapedSet : Type 0
+AllShapedSet =
+    (nodes nodes' : List Node) (levels levels' : List LevelEntry) (chains : List (List ℕ)) (level : ℕ) (new_chain touched : List ℕ)
+    → length nodes' ≡ length nodes → AllShaped nodes levels chains → length chains ≡ length levels → level < length levels
+    → ((m : ℕ) → member m touched ≡ false → node_at nodes' m ≡ node_at nodes m)
+    → ((m other : ℕ) → member m touched ≡ true → other < length levels → other ≢ level → member m (chain_at chains other) ≡ false)
+    → LevelShape level nodes' (level_at levels' level).head (level_at levels' level).tail (level_at levels' level).total
+        (level_at levels' level).cache new_chain
+    → ((other : ℕ) → other < length levels → other ≢ level → level_at levels' other ≡ level_at levels other)
+    → length levels' ≡ length levels
+    → AllShaped nodes' levels' (set chains level new_chain)
+
+pub touched_same : (nodes nodes' : List Node) (touched chain : List ℕ)
+    → ((m : ℕ) → member m touched ≡ false → node_at nodes' m ≡ node_at nodes m)
+    → ((m : ℕ) → member m touched ≡ true → member m chain ≡ false)
+    → (m : ℕ) → member m chain ≡ true → node_at nodes' m ≡ node_at nodes m
+touched_same nodes nodes' touched chain same away m found = go (member m touched) refl
+  where
+    go : (flag : Bool) → member m touched ≡ flag → node_at nodes' m ≡ node_at nodes m
+    go false is = same m is
+    go true is = absurd (grind_qf only (away m is, found))
+
+pub all_shaped_set : AllShapedSet
+all_shaped_set nodes nodes' levels levels' chains level new_chain touched lengths shaped chains_length inside same apart own entries_same levels_length =
+    λ other below.
+      go other (eqb other level) refl below
+  where
+    go : (other : ℕ) → (flag : Bool) → eqb other level ≡ flag → other < length levels' →
+        LevelShape other nodes' (level_at levels' other).head (level_at levels' other).tail (level_at levels' other).total
+          (level_at levels' other).cache (chain_at (set chains level new_chain) other)
+    go other true is below =
+        let same_level : other ≡ level = (eqb-eq-true_iff other level).0 is in
+        let chain_new : chain_at (set chains level new_chain) other ≡ new_chain =
+            ap (λ at. chain_at (set chains level new_chain) at) same_level
+            ∙ chain_set_here chains level new_chain (omega only (inside, chains_length)) in
+        rw chain_new (rw same_level own)
+    go other false is below =
+        let different : other ≢ level = λ same. absurd (grind_qf only (same, is)) in
+        let below_old : other < length levels = rw (sym levels_length) below in
+        let old = shaped other below_old in
+        let nodes_same : (m : ℕ) → member m (chain_at chains other) ≡ true → node_at nodes' m ≡ node_at nodes m =
+            touched_same nodes nodes' touched (chain_at chains other) same (λ m is. apart m other is below_old different) in
+        rw (chain_set_apart chains level other new_chain different)
+          (rw (entries_same other below_old different) (shape_other nodes nodes' other _ _ _ _ (chain_at chains other) lengths nodes_same old))

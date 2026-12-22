@@ -1,0 +1,2084 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Dropped ⦃this_target : ThisTarget⦄ where
+
+-- The proofs of the goals of `drop_node` (see Surgery.antt for the lemmas about the chain).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.crate.proofs.Chain use member_middle, member_append_left, member_append_right, member_append_cases
+from Rattle.level.crate.proofs.Orders use orders_same_on
+from Rattle.level.crate.proofs.Shared use member_head, member_tail, member_cons_false, member_cons_absent, member_append_false, elem_set_here
+from Rattle.level.crate.proofs.Entries use only_at_set
+from Rattle.level.crate.proofs.Levels use level_at_of_elem
+from Rattle.level.crate.proofs.Pool use node_at_set_ne, node_at_set_same
+from Rattle.level.crate.proofs.Reduce use node_at_of_elem
+from Rattle.level.crate.proofs.Shared use below_or_above, same_or_apart
+from Rattle.level.crate.proofs.Links use Kept, kept_same
+from Rattle.level.crate.proofs.Levels use shape_other
+from Rattle.level.crate.proofs.Shared use pool_frame_dropped, free_chain_push, touched_same, chain_set_here, chain_set_apart, member_cons_cases
+from Rattle.level.crate.proofs.Sums use sum_congr
+from Rattle.level.crate.proofs.Cache use packed_parts
+from Rattle.level.crate.proofs.Surgery use KeptTo, KeptFrom, run_removed, ends_removed, distinct_join, links_of_run_free, cond_when, cond_unless, last_of_append, Run, distinct_parts, last_in, first_or, run_of_links, run_sound, run_split
+from Rattle.level.crate.needs use cancel-drop_node-returns-clause-totals_kept-goal, cancel-drop_node-returns-clause-dropped-goal, cancel-drop_node-returns-clause-listed-goal, cancel-drop_node-returns-clause-slots-goal, cancel-drop_node-known-13, cancel-drop_node-known-18, cancel-drop_node-known-19, cancel-drop_node-known-21, cancel-drop_node-known-24, cancel-drop_node-known-28, cancel-drop_node-known-30, cancel-drop_node-in_bounds-value-goal, cancel-drop_node-in_bounds-value-2-goal, cancel-drop_node-in_bounds-value-3-goal, cancel-drop_node-in_bounds-value-4-goal, cancel-drop_node-in_bounds-value-5-goal, cancel-drop_node-in_bounds-value-6-goal, cancel-drop_node-in_bounds-value-7-goal, cancel-drop_node-in_bounds-value-8-goal, cancel-drop_node-in_bounds-value-9-goal, cancel-drop_node-in_bounds-value-10-goal, cancel-drop_node-in_bounds-value-11-goal, cancel-drop_node-last_total-prev_last_total-requires-goal, cancel-drop_node-returns-clause-dropped-goal, cancel-drop_node-returns-clause-listed-goal, cancel-drop_node-returns-clause-frame-goal
+from Rattle.level.types use LevelEntry, IdRow
+from std.List use append_assoc, map
+from std.Path use ap₂
+from Rattle.level.specs use LevelsShaped, AllShaped, FreeChainOf, LevelShape, node_last, sum_last, CacheOk, blank_level, orders_of_level, orders_of_node, row_at, OnlyAt, SoundNode, last_of, BeforeDrop, DropShape, ChainLinksSkip, PoolFrame, Distinct, Ends, chain_at, level_at, member, nil, node_at, packed, total_at
+from Rattle.level.types use FreeNodes, LevelEntry
+from Rattle.node.types use Node
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use get_elem?-eq-get_or, get_or, get_elem?, get_or-eq_default, length, length-set, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from RattleGenerated.Prelude use ◌≢◌, Some
+
+-- What the pool and the level's chain say of a node about to be dropped: it is in the pool, its level exists, and the chain is a run.
+pub drop_facts : (nodes : List Node) (levels : List LevelEntry) (free : FreeNodes) (chains : List (List ℕ)) (free_chain before after : List ℕ) (node : ℕ)
+    → BeforeDrop nodes levels free (node_at nodes node).level node chains free_chain before after
+    → length nodes ≤ 134217728
+    → (node < length nodes) × ((node_at nodes node).level < length levels)
+      × Run nodes (node_at nodes node).level nil (before ++ node ∷ after) nil node
+      × Distinct (before ++ node ∷ after)
+      × ((m : ℕ) → member m (before ++ node ∷ after) ≡ true → m < nil)
+unfolding member
+drop_facts nodes levels free chains free_chain before after node ready small =
+    let frame = ready.0 in
+    let split : chain_at chains (node_at nodes node).level ≡ before ++ node ∷ after = ready.2 in
+    let shape = ready.3 in
+    let in_chain : member node (chain_at chains (node_at nodes node).level) ≡ true = rw split (member_middle node before after) in
+    let level_in : (node_at nodes node).level < length levels =
+        elim (below_or_above (node_at nodes node).level (length chains)) [
+          inl low ↦ omega only (low, frame.4)
+        | inr high ↦
+            let empty : chain_at chains (node_at nodes node).level ≡ [] = get_or-eq_default chains [] high in
+            let in_empty : member node [] ≡ true = sym (ap (λ list. member node list) empty) ∙ in_chain in
+            absurd (grind_qf only (in_empty)) ] in
+    let found = frame.5 (node_at nodes node).level node level_in in_chain in
+    let node_in : node < length nodes = omega only (found.0, frame.0) in
+    let run : Run nodes (node_at nodes node).level nil (before ++ node ∷ after) nil node =
+        run_of_links nodes (node_at nodes node).level nil node (before ++ node ∷ after) (rw (sym split) shape.1) in
+    let distinct : Distinct (before ++ node ∷ after) = rw (sym split) shape.2 in
+    ( node_in, level_in, run, distinct,
+      (λ m found_m.
+        go m (eqb m node) refl found_m run node_in) )
+  where
+    go : (m : ℕ) → (flag : Bool) → eqb m node ≡ flag → member m (before ++ node ∷ after) ≡ true
+        → Run nodes (node_at nodes node).level nil (before ++ node ∷ after) nil node → node < length nodes → m < nil
+    go m true is found run node_in =
+        let same : m ≡ node = (eqb-eq-true_iff m node).0 is in
+        omega only (same, node_in, small)
+    go m false is found run node_in =
+        let apart : m ≢ node = λ same. absurd (grind_qf only (same, is)) in
+        let sound = run_sound nodes (node_at nodes node).level nil nil node (before ++ node ∷ after) run m found apart in
+        omega only (sound.0, small)
+
+-- One write to a pool that the code makes only if the index is not nil.
+pub written_or_not : (pool pool' : List Node) (index : ℕ) (value : Node)
+    → (index ≢ nil → pool' ≡ set pool index value) → (index ≡ nil → pool' ≡ pool)
+    → (length pool' ≡ length pool) × ((other : ℕ) → (index ≢ nil → other ≢ index) → node_at pool' other ≡ node_at pool other)
+      × (index ≢ nil → index < length pool → node_at pool' index ≡ value)
+written_or_not pool pool' index value written skipped =
+    elim (same_or_apart index nil) [
+      inl is_nil ↦
+        let same = skipped is_nil in
+        (ap length same, (λ other apart. ap (λ list. node_at list other) same), (λ not_nil. absurd (not_nil is_nil)))
+    | inr not_nil ↦
+        let is = written not_nil in
+        (ap length is ∙ length-set pool index value,
+         (λ other apart. ap (λ list. node_at list other) is ∙ node_at_set_ne pool index other value (λ same. apart not_nil (sym same))),
+         (λ not_nil_again inside. ap (λ list. node_at list index) is ∙ node_at_set_same pool index value inside)) ]
+
+-- Two nodes with the same orders, tags and place in a level (their links may differ).
+abbrev pub BodySame : Node → Node → Type 0
+BodySame first second =
+    (first.count ≡ second.count) × (first.totals ≡ second.totals) × (first.tags ≡ second.tags)
+      × (first.free_tags ≡ second.free_tags) × (first.level ≡ second.level) × (first.wide ≡ second.wide)
+
+-- The dropped node keeps its body except the count, which the code sets to 0.
+abbrev pub KeptBody : Node → Node → Type 0
+KeptBody first second =
+    (first.totals ≡ second.totals) × (first.tags ≡ second.tags)
+      × (first.free_tags ≡ second.free_tags) × (first.level ≡ second.level) × (first.wide ≡ second.wide)
+
+pub apart_of_ends : (index other : ℕ) → other ≢ nil → (index ≢ nil → index ≢ other) → other ≢ index
+apart_of_ends index other other_not_nil step =
+    elim (same_or_apart index nil) [
+      inl is_nil ↦ λ same. other_not_nil (same ∙ is_nil)
+    | inr not_nil ↦ λ same. step not_nil (sym same) ]
+
+-- The pool after the code's three writes (the previous node's `next`, the next node's `prev`, then the dropped node).
+pub nodes_after : (nodes0 nodes1 nodes2 nodes3 : List Node) (node prev next head : ℕ) (np nn nd : Node)
+    → (prev ≢ nil → nodes1 ≡ set nodes0 prev np) → (prev ≡ nil → nodes1 ≡ nodes0)
+    → (next ≢ nil → nodes2 ≡ set nodes1 next nn) → (next ≡ nil → nodes2 ≡ nodes1)
+    → nodes3 ≡ set nodes2 node nd
+    → node ≢ nil → (prev ≢ nil → prev ≢ node) → (next ≢ nil → next ≢ node) → (prev ≢ nil → next ≢ nil → prev ≢ next)
+    → (prev ≢ nil → prev < length nodes0) → (next ≢ nil → next < length nodes0) → node < length nodes0
+    → (BodySame np (node_at nodes0 prev) × (np.prev ≡ (node_at nodes0 prev).prev) × (np.next ≡ next))
+    → (BodySame nn (node_at nodes1 next) × (nn.next ≡ (node_at nodes1 next).next) × (nn.prev ≡ prev))
+    → (KeptBody nd (node_at nodes2 node) × (nd.prev ≡ (node_at nodes2 node).prev) × (nd.next ≡ head) × (nd.count ≡ 0))
+    → (length nodes3 ≡ length nodes0)
+      × ((m : ℕ) → m ≢ node → (prev ≢ nil → m ≢ prev) → (next ≢ nil → m ≢ next) → node_at nodes3 m ≡ node_at nodes0 m)
+      × (prev ≢ nil → BodySame (node_at nodes3 prev) (node_at nodes0 prev)
+          × ((node_at nodes3 prev).prev ≡ (node_at nodes0 prev).prev) × ((node_at nodes3 prev).next ≡ next))
+      × (next ≢ nil → BodySame (node_at nodes3 next) (node_at nodes0 next)
+          × ((node_at nodes3 next).next ≡ (node_at nodes0 next).next) × ((node_at nodes3 next).prev ≡ prev))
+      × (KeptBody (node_at nodes3 node) (node_at nodes0 node) × ((node_at nodes3 node).prev ≡ (node_at nodes0 node).prev)
+          × ((node_at nodes3 node).next ≡ head) × ((node_at nodes3 node).count ≡ 0))
+nodes_after nodes0 nodes1 nodes2 nodes3 node prev next head np nn nd w1 s1 w2 s2 w3 node_ok prev_node next_node prev_next
+    prev_in next_in node_in np_facts nn_facts nd_facts =
+    let wp = written_or_not nodes0 nodes1 prev np w1 s1 in
+    let wn = written_or_not nodes1 nodes2 next nn w2 s2 in
+    let wd = written_or_not nodes2 nodes3 node nd (λ not_nil. w3) (λ is_nil. absurd (node_ok is_nil)) in
+    let len1 : length nodes1 ≡ length nodes0 = wp.0 in
+    let len2 : length nodes2 ≡ length nodes0 = wn.0 ∙ len1 in
+    let len3 : length nodes3 ≡ length nodes0 = wd.0 ∙ len2 in
+    -- the dropped node is not the previous or next one, nor are those two the same
+    let node_prev : node ≢ prev = apart_of_ends prev node node_ok prev_node in
+    let node_next : node ≢ next = apart_of_ends next node node_ok next_node in
+    let prev_ne_next : prev ≢ nil → prev ≢ next =
+        λ prev_not_nil.
+          elim (same_or_apart next nil) [
+            inl is_nil ↦ λ same. prev_not_nil (same ∙ is_nil)
+          | inr next_not_nil ↦ prev_next prev_not_nil next_not_nil ] in
+    let next_ne_prev : next ≢ nil → next ≢ prev =
+        λ next_not_nil.
+          elim (same_or_apart prev nil) [
+            inl is_nil ↦ λ same. next_not_nil (same ∙ is_nil)
+          | inr prev_not_nil ↦ λ same. prev_next prev_not_nil next_not_nil (sym same) ] in
+    ( len3,
+      (λ m not_node not_prev not_next. wd.1 m (λ again. not_node) ∙ wn.1 m not_next ∙ wp.1 m not_prev),
+      (λ prev_not_nil.
+        let total : node_at nodes3 prev ≡ np =
+            wd.1 prev (λ again. prev_node prev_not_nil) ∙ wn.1 prev (λ next_not_nil. prev_ne_next prev_not_nil) ∙ wp.2 prev_not_nil (prev_in prev_not_nil) in
+        rw total np_facts),
+      (λ next_not_nil.
+        let total : node_at nodes3 next ≡ nn =
+            wd.1 next (λ again. next_node next_not_nil) ∙ wn.2 next_not_nil (omega only (next_in next_not_nil, len1)) in
+        let to_old : node_at nodes1 next ≡ node_at nodes0 next = wp.1 next (λ prev_not_nil. next_ne_prev next_not_nil) in
+        rw total (rw (sym to_old) nn_facts)),
+      (let total : node_at nodes3 node ≡ nd = wd.2 node_ok (omega only (node_in, len2)) in
+       let to_old : node_at nodes2 node ≡ node_at nodes0 node = wn.1 node (λ again. node_next) ∙ wp.1 node (λ again. node_prev) in
+       rw total (rw (sym to_old) nd_facts)) )
+
+pub prev_member : (before : List ℕ) → last_of nil before ≢ nil → member (last_of nil before) before ≡ true
+unfolding last_of
+prev_member [] not_nil = absurd (not_nil refl)
+prev_member (first ∷ rest) not_nil = last_in first rest
+
+pub next_member : (after : List ℕ) → first_or nil after ≢ nil → member (first_or nil after) after ≡ true
+next_member [] not_nil = absurd (not_nil refl)
+next_member (first ∷ rest) not_nil = member_head first rest
+
+-- The links of the dropped node: where they point, that those nodes are sound and in the pool, and that they are different.
+abbrev pub Pointers : List Node → ℕ → List ℕ → List ℕ → Type 0
+Pointers nodes node before after =
+    ((node_at nodes node).prev ≡ last_of nil before) × ((node_at nodes node).next ≡ first_or nil after)
+      × ((node_at nodes node).prev ≢ nil → (member (node_at nodes node).prev before ≡ true)
+          × SoundNode nodes (node_at nodes node).prev × ((node_at nodes node).prev ≢ node))
+      × ((node_at nodes node).next ≢ nil → (member (node_at nodes node).next after ≡ true)
+          × SoundNode nodes (node_at nodes node).next × ((node_at nodes node).next ≢ node))
+      × ((node_at nodes node).prev ≢ nil → (node_at nodes node).next ≢ nil → (node_at nodes node).prev ≢ (node_at nodes node).next)
+
+pub pointers : (nodes : List Node) (level node : ℕ) (before after : List ℕ)
+    → Run nodes level nil (before ++ node ∷ after) nil node → Distinct (before ++ node ∷ after)
+    → Pointers nodes node before after
+unfolding member Run
+pointers nodes level node before after run distinct =
+    let cut = run_split nodes level nil nil node before (node ∷ after) run in
+    let parts = distinct_parts before after node distinct in
+    let is_prev : (node_at nodes node).prev ≡ last_of nil before = cut.1.1 in
+    let is_next : (node_at nodes node).next ≡ first_or nil after = cut.1.3 in
+    let prev_in : (node_at nodes node).prev ≢ nil → member (node_at nodes node).prev before ≡ true =
+        λ not_nil. rw is_prev (prev_member before (λ same. not_nil (is_prev ∙ same))) in
+    let next_in : (node_at nodes node).next ≢ nil → member (node_at nodes node).next after ≡ true =
+        λ not_nil. rw is_next (next_member after (λ same. not_nil (is_next ∙ same))) in
+    ( is_prev, is_next,
+      (λ not_nil.
+        let in_before = prev_in not_nil in
+        let not_node : (node_at nodes node).prev ≢ node =
+            λ same.
+              let at_node : member node before ≡ true = rw (sym same) in_before in
+              absurd (grind_qf only (parts.2, at_node)) in
+        (in_before,
+         run_sound nodes level nil nil node (before ++ node ∷ after) run (node_at nodes node).prev
+           (member_append_left (node_at nodes node).prev before (node ∷ after) in_before) not_node,
+         not_node)),
+      (λ not_nil.
+        let in_after = next_in not_nil in
+        let not_node : (node_at nodes node).next ≢ node =
+            λ same.
+              let at_node : member node after ≡ true = rw (sym same) in_after in
+              absurd (grind_qf only (parts.3, at_node)) in
+        (in_after,
+         run_sound nodes level nil nil node (before ++ node ∷ after) run (node_at nodes node).next
+           (member_append_right (node_at nodes node).next before (node ∷ after) (member_tail (node_at nodes node).next node after in_after)) not_node,
+         not_node)),
+      (λ prev_not_nil next_not_nil same.
+        let in_after_prev : member (node_at nodes node).prev after ≡ true = rw same (next_in next_not_nil) in
+        absurd (grind_qf only (parts.4 (node_at nodes node).prev (prev_in prev_not_nil), in_after_prev))) )
+
+-- ---- The goals of drop_node ---------------------------------------------------------------------------------------------------
+
+
+pub cancel-drop_node-in_bounds-value {𝓁} : cancel-drop_node-in_bounds-value-goal {𝓁}
+cancel-drop_node-in_bounds-value known =
+    let facts = drop_facts known.args.nodes.old known.args.levels.old known.args.free.old known.requires.ready.0 known.requires.ready.1
+        known.requires.ready.2 known.requires.ready.3 known.args.node_index known.requires.ready.4 known.requires.small in
+    rw known.deref-prev.ensures.value facts.0
+
+pub cancel-drop_node-in_bounds-value-2 {𝓁} : cancel-drop_node-in_bounds-value-2-goal {𝓁}
+cancel-drop_node-in_bounds-value-2 known =
+    let facts = drop_facts known.args.nodes.old known.args.levels.old known.args.free.old known.requires.ready.0 known.requires.ready.1
+        known.requires.ready.2 known.requires.ready.3 known.args.node_index known.requires.ready.4 known.requires.small in
+    rw known.deref-next.ensures.value facts.0
+
+pub cancel-drop_node-in_bounds-value-3 {𝓁} : cancel-drop_node-in_bounds-value-3-goal {𝓁}
+cancel-drop_node-in_bounds-value-3 known =
+    let facts = drop_facts known.args.nodes.old known.args.levels.old known.args.free.old known.requires.ready.0 known.requires.ready.1
+        known.requires.ready.2 known.requires.ready.3 known.args.node_index known.requires.ready.4 known.requires.small in
+    rw known.deref-level_index.ensures.value facts.0
+
+-- A node read out of a list that is the pool.
+pub read_is : (nodes mid : List Node) (node : ℕ) (value : Node) → mid ≡ nodes → get_elem? mid node ≡ Some value → node_at nodes node ≡ value
+read_is nodes mid node value same is = sym (ap (λ list. node_at list node) same) ∙ node_at_of_elem mid node value is
+
+
+pub ptrs : (nodes : List Node) (levels : List LevelEntry) (free : FreeNodes) (chains : List (List ℕ)) (free_chain before after : List ℕ) (node : ℕ)
+    → BeforeDrop nodes levels free (node_at nodes node).level node chains free_chain before after
+    → length nodes ≤ 134217728 → Pointers nodes node before after
+ptrs nodes levels free chains free_chain before after node ready small =
+    let facts = drop_facts nodes levels free chains free_chain before after node ready small in
+    pointers nodes (node_at nodes node).level node before after facts.2 facts.3
+
+pub cancel-drop_node-in_bounds-value-4 {𝓁} : cancel-drop_node-in_bounds-value-4-goal {𝓁}
+cancel-drop_node-in_bounds-value-4 known =
+    let ptr = ptrs known.args.nodes.old known.args.levels.old known.args.free.old known.requires.ready.0 known.requires.ready.1
+        known.requires.ready.2 known.requires.ready.3 known.args.node_index known.requires.ready.4 known.requires.small in
+    let value_is = read_is known.args.nodes.old known.deref-prev.result.now known.args.node_index known.element-value.value
+        known.deref-prev.ensures.value known.element-value.is in
+    let prev_is : known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev = sym (ap (λ item. item.prev) value_is) in
+    let not_nil : (node_at known.args.nodes.old known.args.node_index).prev ≢ nil = λ same. known.if-prev-ne4294967295.is (prev_is ∙ same) in
+    let inside : known.element-value.value.prev < length known.args.nodes.old = rw prev_is (ptr.2 not_nil).1.0 in
+    rw known.deref_mut.ensures.before inside
+
+pub cancel-drop_node-in_bounds-value-5 {𝓁} : cancel-drop_node-in_bounds-value-5-goal {𝓁}
+cancel-drop_node-in_bounds-value-5 known =
+    let facts = drop_facts known.args.nodes.old known.args.levels.old known.args.free.old known.requires.ready.0 known.requires.ready.1
+        known.requires.ready.2 known.requires.ready.3 known.args.node_index known.requires.ready.4 known.requires.small in
+    let value_is = read_is known.args.nodes.old known.deref-level_index.result.now known.args.node_index known.element-value-3.value
+        known.deref-level_index.ensures.value known.element-value-3.is in
+    let level_is : known.element-value-3.value.level ≡ (node_at known.args.nodes.old known.args.node_index).level = sym (ap (λ item. item.level) value_is) in
+    let inside : known.element-value-3.value.level < length known.args.levels.old = rw level_is facts.1 in
+    rw known.deref_mut-else-prev-ne4294967295.ensures.before inside
+
+-- A pool that is a write of another pool, seen through the names the code's borrows give it.
+pub assemble : {A : Type 0} (start old new borrow after : List A) (index : ℕ) (value : A)
+    → after ≡ borrow → new ≡ borrow → new ≡ set old index value → old ≡ start → after ≡ set start index value
+assemble start old new borrow after index value is_after is_new written before =
+    is_after ∙ sym is_new ∙ written ∙ ap (λ list. set list index value) before
+
+pub length_after_set : {A : Type 0} (start after : List A) (index : ℕ) (value : A) → after ≡ set start index value → length after ≡ length start
+length_after_set start after index value is = ap length is ∙ length-set start index value
+
+pub cancel-drop_node-in_bounds-value-6 {𝓁} : cancel-drop_node-in_bounds-value-6-goal {𝓁}
+cancel-drop_node-in_bounds-value-6 known =
+    let ptr = ptrs known.args.nodes.old known.args.levels.old known.args.free.old known.requires.ready.0 known.requires.ready.1
+        known.requires.ready.2 known.requires.ready.3 known.args.node_index known.requires.ready.4 known.requires.small in
+    let value_is = read_is known.args.nodes.old known.deref-next.result.now known.args.node_index known.element-value-2.value
+        known.deref-next.ensures.value known.element-value-2.is in
+    let next_is : known.element-value-2.value.next ≡ (node_at known.args.nodes.old known.args.node_index).next = sym (ap (λ item. item.next) value_is) in
+    let not_nil : (node_at known.args.nodes.old known.args.node_index).next ≢ nil = λ same. known.if-next-ne4294967295.is (next_is ∙ same) in
+    let inside : known.element-value-2.value.next < length known.args.nodes.old = rw next_is (ptr.3 not_nil).1.0 in
+    let len1 : length known.if-prev-ne4294967295.nodes ≡ length known.args.nodes.old =
+        elim known.if-prev-ne4294967295.branch [
+          inl way ↦ length_after_set known.args.nodes.old known.if-prev-ne4294967295.nodes known.element-value.value.prev (record way.element-value-4.value { next = known.element-value-2.value.next })
+            (assemble known.args.nodes.old way.deref_mut.result.old way.deref_mut.result.new way.borrow-deref_mut.new known.if-prev-ne4294967295.nodes
+              known.element-value.value.prev (record way.element-value-4.value { next = known.element-value-2.value.next }) way.nodes-is way.deref_mut.ensures.after way.end-value way.deref_mut.ensures.before)
+        | inr way ↦ ap length way.nodes-is ] in
+    let lt : known.element-value-2.value.next < length known.if-prev-ne4294967295.nodes = omega only (inside, len1) in
+    rw known.deref_mut-then-next-ne4294967295.ensures.before lt
+
+
+-- What the first step of the code did: the previous node's `next`, or (with no previous node) the level's head.
+abbrev pub PrevPhase : List Node → List Node → List LevelEntry → List LevelEntry → ℕ → ℕ → ℕ → Type 0
+PrevPhase nodes0 nodes1 levels0 levels1 prev next level =
+    (prev ≢ nil → (np : Node) × (nodes1 ≡ set nodes0 prev np)
+        × (BodySame np (node_at nodes0 prev) × (np.prev ≡ (node_at nodes0 prev).prev) × (np.next ≡ next)) × (levels1 ≡ levels0))
+    × (prev ≡ nil → (nodes1 ≡ nodes0) × ((entry : LevelEntry) × (levels1 ≡ set levels0 level entry) × (entry.head ≡ next)
+        × (entry.tail ≡ (level_at levels0 level).tail) × (entry.total ≡ (level_at levels0 level).total) × (entry.cache ≡ (level_at levels0 level).cache)))
+
+-- What the second step of the code did: the next node's `prev`, or (with no next node) the level's tail.
+abbrev pub NextPhase : List Node → List Node → List LevelEntry → List LevelEntry → ℕ → ℕ → ℕ → Type 0
+NextPhase nodes1 nodes2 levels1 levels2 prev next level =
+    (next ≢ nil → (nn : Node) × (nodes2 ≡ set nodes1 next nn)
+        × (BodySame nn (node_at nodes1 next) × (nn.next ≡ (node_at nodes1 next).next) × (nn.prev ≡ prev)) × (levels2 ≡ levels1))
+    × (next ≡ nil → (nodes2 ≡ nodes1) × ((entry : LevelEntry) × (levels2 ≡ set levels1 level entry) × (entry.head ≡ (level_at levels1 level).head)
+        × (entry.tail ≡ prev) × (entry.total ≡ (level_at levels1 level).total) × (entry.cache ≡ (level_at levels1 level).cache)))
+
+-- What the third step did: when the tail is dropped, the level's cache is rebuilt from the node before it.
+abbrev pub CachePhase : List Node → List LevelEntry → List LevelEntry → ℕ → ℕ → ℕ → Type 0
+CachePhase nodes2 levels2 levels3 prev next level =
+    (prev ≢ nil → next ≡ nil → (entry : LevelEntry) × (levels3 ≡ set levels2 level entry)
+        × (entry.head ≡ (level_at levels2 level).head) × (entry.tail ≡ (level_at levels2 level).tail)
+        × (entry.total ≡ (level_at levels2 level).total)
+        × (entry.cache ≡ packed (total_at (node_at nodes2 prev).totals ((node_at nodes2 prev).count - 1)) (node_at nodes2 prev).free_tags))
+    × ((prev ≡ nil → levels3 ≡ levels2) × (next ≢ nil → levels3 ≡ levels2))
+
+pub cache_phase {𝓁} : (known : cancel-drop_node-known-30 {𝓁}) → (level : ℕ)
+    → known.element-value-3.value.level ≡ level → level < length known.if-next-ne4294967295.levels
+    → known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev
+    → known.element-value-2.value.next ≡ (node_at known.args.nodes.old known.args.node_index).next
+    → CachePhase known.if-next-ne4294967295.nodes known.if-next-ne4294967295.levels known.args.levels.new
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next level
+cache_phase known level level_is level_in prev_is next_is =
+    ( (λ prev_not_nil next_nil.
+        elim known.after-if-next-eq4294967295.branch [
+          inl way ↦
+            let v4_is : node_at known.if-next-ne4294967295.nodes known.element-value.value.prev ≡ way.element-value-4.value =
+                read_is known.if-next-ne4294967295.nodes way.deref.result.now known.element-value.value.prev way.element-value-4.value
+                  way.deref.ensures.value way.element-value-4.is in
+            let v5_is : node_at known.if-next-ne4294967295.nodes known.element-value.value.prev ≡ way.element-value-5.value =
+                read_is known.if-next-ne4294967295.nodes way.deref-then-prev-ne4294967295.result.now known.element-value.value.prev way.element-value-5.value
+                  way.deref-then-prev-ne4294967295.ensures.value way.element-value-5.is in
+            let v6_is : level_at known.if-next-ne4294967295.levels known.element-value-3.value.level ≡ way.element-value-6.value =
+                level_at_of_elem known.if-next-ne4294967295.levels known.element-value-3.value.level way.element-value-6.value (rw level_is level_in)
+                  (rw (sym way.deref_mut-then-prev-ne4294967295.ensures.before) way.element-value-6.is) in
+            let pool3 : known.args.levels.new ≡ set known.if-next-ne4294967295.levels known.element-value-3.value.level
+                (record way.element-value-6.value { cache = way.pack_tail_cache-cache.result }) =
+                assemble known.if-next-ne4294967295.levels way.deref_mut-then-prev-ne4294967295.result.old way.deref_mut-then-prev-ne4294967295.result.new
+                  known.args.levels.new known.args.levels.new known.element-value-3.value.level
+                  (record way.element-value-6.value { cache = way.pack_tail_cache-cache.result })
+                  refl way.deref_mut-then-prev-ne4294967295.ensures.after way.end-value way.deref_mut-then-prev-ne4294967295.ensures.before in
+            let last_is : way.last_total-prev_last_total.result ≡ total_at (node_at known.if-next-ne4294967295.nodes known.element-value.value.prev).totals
+                  ((node_at known.if-next-ne4294967295.nodes known.element-value.value.prev).count - 1) =
+                rw v4_is way.last_total-prev_last_total.ensures.value in
+            let free_is : way.prev_free_tags.result ≡ (node_at known.if-next-ne4294967295.nodes known.element-value.value.prev).free_tags =
+                rw v5_is way.prev_free_tags.is in
+            let packed_is : way.pack_tail_cache-cache.result ≡ packed (total_at (node_at known.if-next-ne4294967295.nodes known.element-value.value.prev).totals
+                  ((node_at known.if-next-ne4294967295.nodes known.element-value.value.prev).count - 1))
+                (node_at known.if-next-ne4294967295.nodes known.element-value.value.prev).free_tags =
+                (rw (sym last_is) (rw (sym free_is) way.pack_tail_cache-cache.ensures.value)) in
+            let result : (entry : LevelEntry) × (known.args.levels.new ≡ set known.if-next-ne4294967295.levels known.element-value-3.value.level entry)
+                  × (entry.head ≡ (level_at known.if-next-ne4294967295.levels known.element-value-3.value.level).head)
+                  × (entry.tail ≡ (level_at known.if-next-ne4294967295.levels known.element-value-3.value.level).tail)
+                  × (entry.total ≡ (level_at known.if-next-ne4294967295.levels known.element-value-3.value.level).total)
+                  × (entry.cache ≡ packed (total_at (node_at known.if-next-ne4294967295.nodes known.element-value.value.prev).totals
+                      ((node_at known.if-next-ne4294967295.nodes known.element-value.value.prev).count - 1))
+                      (node_at known.if-next-ne4294967295.nodes known.element-value.value.prev).free_tags) =
+                (record way.element-value-6.value { cache = way.pack_tail_cache-cache.result }, pool3,
+                  rw (sym v6_is) refl, rw (sym v6_is) refl, rw (sym v6_is) refl, packed_is) in
+            rw (sym level_is) (rw (sym prev_is) result)
+        | inr way ↦
+            elim way.not-then-next-eq4294967295.branch [
+              inl inner ↦ absurd (inner.if-next-eq4294967295.is (next_is ∙ next_nil))
+            | inr inner ↦ absurd (prev_not_nil (sym prev_is ∙ inner.if-prev-ne4294967295-then-next-eq4294967295.is)) ] ]),
+      ( (λ prev_nil.
+          elim known.after-if-next-eq4294967295.branch [
+            inl way ↦ absurd (way.if-prev-ne4294967295-then-next-eq4294967295.is (prev_is ∙ prev_nil))
+          | inr way ↦ way.end-levels ]),
+        (λ next_not_nil.
+          elim known.after-if-next-eq4294967295.branch [
+            inl way ↦ absurd (next_not_nil (sym next_is ∙ way.if-next-eq4294967295.is))
+          | inr way ↦ way.end-levels ]) ) )
+
+pub prev_lengths : (nodes0 nodes1 : List Node) (levels0 levels1 : List LevelEntry) (prev next level : ℕ)
+    → PrevPhase nodes0 nodes1 levels0 levels1 prev next level → (length nodes1 ≡ length nodes0) × (length levels1 ≡ length levels0)
+prev_lengths nodes0 nodes1 levels0 levels1 prev next level phase =
+    elim (same_or_apart prev nil) [
+      inl is_nil ↦
+        let side = phase.1 is_nil in
+        (ap length side.0, ap length side.1.1 ∙ length-set levels0 level side.1.0)
+    | inr not_nil ↦
+        let side = phase.0 not_nil in
+        (ap length side.1 ∙ length-set nodes0 prev side.0, ap length side.3) ]
+
+pub next_lengths : (nodes1 nodes2 : List Node) (levels1 levels2 : List LevelEntry) (prev next level : ℕ)
+    → NextPhase nodes1 nodes2 levels1 levels2 prev next level → (length nodes2 ≡ length nodes1) × (length levels2 ≡ length levels1)
+next_lengths nodes1 nodes2 levels1 levels2 prev next level phase =
+    elim (same_or_apart next nil) [
+      inl is_nil ↦
+        let side = phase.1 is_nil in
+        (ap length side.0, ap length side.1.1 ∙ length-set levels1 level side.1.0)
+    | inr not_nil ↦
+        let side = phase.0 not_nil in
+        (ap length side.1 ∙ length-set nodes1 next side.0, ap length side.3) ]
+
+-- Everything the first two steps give, in one piece: the three values the code read, both phases, and that no length changed.
+abbrev pub Stage : List Node → List LevelEntry → ℕ → List Node → List LevelEntry → List Node → List LevelEntry → ℕ → ℕ → ℕ → Type 0
+Stage nodes0 levels0 node nodes1 levels1 nodes2 levels2 prev_read next_read level_read =
+    (prev_read ≡ (node_at nodes0 node).prev) × (next_read ≡ (node_at nodes0 node).next) × (level_read ≡ (node_at nodes0 node).level)
+      × PrevPhase nodes0 nodes1 levels0 levels1 (node_at nodes0 node).prev (node_at nodes0 node).next (node_at nodes0 node).level
+      × NextPhase nodes1 nodes2 levels1 levels2 (node_at nodes0 node).prev (node_at nodes0 node).next (node_at nodes0 node).level
+      × (length nodes1 ≡ length nodes0) × (length levels1 ≡ length levels0) × (length nodes2 ≡ length nodes0) × (length levels2 ≡ length levels0)
+
+pub prev_phase_13 {𝓁} : (known : cancel-drop_node-known-13 {𝓁}) → (level : ℕ)
+    → known.element-value-3.value.level ≡ level → level < length known.args.levels.old
+    → known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev
+    → known.element-value-2.value.next ≡ (node_at known.args.nodes.old known.args.node_index).next
+    → PrevPhase known.args.nodes.old known.if-prev-ne4294967295.nodes known.args.levels.old known.if-prev-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next level
+prev_phase_13 known level level_is level_in prev_is next_is =
+    ( (λ not_nil.
+        elim known.if-prev-ne4294967295.branch [
+          inl way ↦
+            let v4_is : node_at known.args.nodes.old known.element-value.value.prev ≡ way.element-value-4.value =
+                read_is known.args.nodes.old way.deref_mut.result.old known.element-value.value.prev way.element-value-4.value
+                  way.deref_mut.ensures.before way.element-value-4.is in
+            let pool1 : known.if-prev-ne4294967295.nodes ≡ set known.args.nodes.old known.element-value.value.prev
+                (record way.element-value-4.value { next = known.element-value-2.value.next }) =
+                assemble known.args.nodes.old way.deref_mut.result.old way.deref_mut.result.new way.borrow-deref_mut.new known.if-prev-ne4294967295.nodes
+                  known.element-value.value.prev (record way.element-value-4.value { next = known.element-value-2.value.next })
+                  way.nodes-is way.deref_mut.ensures.after way.end-value way.deref_mut.ensures.before in
+            let facts : (BodySame (record way.element-value-4.value { next = known.element-value-2.value.next }) (node_at known.args.nodes.old known.element-value.value.prev)
+                  × (((record way.element-value-4.value { next = known.element-value-2.value.next }).prev) ≡ (node_at known.args.nodes.old known.element-value.value.prev).prev)
+                  × ((record way.element-value-4.value { next = known.element-value-2.value.next }).next ≡ (node_at known.args.nodes.old known.args.node_index).next)) =
+                rw (sym v4_is) ((refl, refl, refl, refl, refl, refl), refl, next_is) in
+            let result : (np : Node) × (known.if-prev-ne4294967295.nodes ≡ set known.args.nodes.old known.element-value.value.prev np)
+                  × (BodySame np (node_at known.args.nodes.old known.element-value.value.prev) × (np.prev ≡ (node_at known.args.nodes.old known.element-value.value.prev).prev)
+                      × (np.next ≡ (node_at known.args.nodes.old known.args.node_index).next))
+                  × (known.if-prev-ne4294967295.levels ≡ known.args.levels.old) =
+                (record way.element-value-4.value { next = known.element-value-2.value.next }, pool1, facts, way.levels-is) in
+            rw (sym prev_is) result
+        | inr way ↦ absurd (not_nil (sym prev_is ∙ way.if-prev-ne4294967295.is)) ]),
+      (λ is_nil.
+        elim known.if-prev-ne4294967295.branch [
+          inl way ↦ absurd (way.if-prev-ne4294967295.is (prev_is ∙ is_nil))
+        | inr way ↦
+            let v4_is : level_at known.args.levels.old known.element-value-3.value.level ≡ way.element-value-4.value =
+                level_at_of_elem known.args.levels.old known.element-value-3.value.level way.element-value-4.value (rw level_is level_in)
+                  (rw (sym way.deref_mut-else-prev-ne4294967295.ensures.before) way.element-value-4.is) in
+            let pool1 : known.if-prev-ne4294967295.levels ≡ set known.args.levels.old known.element-value-3.value.level
+                (record way.element-value-4.value { head = known.element-value-2.value.next }) =
+                assemble known.args.levels.old way.deref_mut-else-prev-ne4294967295.result.old way.deref_mut-else-prev-ne4294967295.result.new
+                  way.borrow-deref_mut-else-prev-ne4294967295.new known.if-prev-ne4294967295.levels known.element-value-3.value.level
+                  (record way.element-value-4.value { head = known.element-value-2.value.next })
+                  way.levels-is way.deref_mut-else-prev-ne4294967295.ensures.after way.end-value way.deref_mut-else-prev-ne4294967295.ensures.before in
+            let facts : (known.if-prev-ne4294967295.nodes ≡ known.args.nodes.old)
+                  × ((entry : LevelEntry) × (known.if-prev-ne4294967295.levels ≡ set known.args.levels.old known.element-value-3.value.level entry)
+                      × (entry.head ≡ (node_at known.args.nodes.old known.args.node_index).next)
+                      × (entry.tail ≡ (level_at known.args.levels.old known.element-value-3.value.level).tail)
+                      × (entry.total ≡ (level_at known.args.levels.old known.element-value-3.value.level).total)
+                      × (entry.cache ≡ (level_at known.args.levels.old known.element-value-3.value.level).cache)) =
+                (way.nodes-is, (record way.element-value-4.value { head = known.element-value-2.value.next }, pool1, next_is,
+                  rw (sym v4_is) refl, rw (sym v4_is) refl, rw (sym v4_is) refl)) in
+            rw (sym level_is) facts ]) )
+
+
+pub prev_phase_18 {𝓁} : (known : cancel-drop_node-known-18 {𝓁}) → (level : ℕ)
+    → known.element-value-3.value.level ≡ level → level < length known.args.levels.old
+    → known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev
+    → known.element-value-2.value.next ≡ (node_at known.args.nodes.old known.args.node_index).next
+    → PrevPhase known.args.nodes.old known.if-prev-ne4294967295.nodes known.args.levels.old known.if-prev-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next level
+prev_phase_18 known level level_is level_in prev_is next_is =
+    ( (λ not_nil.
+        elim known.if-prev-ne4294967295.branch [
+          inl way ↦
+            let v4_is : node_at known.args.nodes.old known.element-value.value.prev ≡ way.element-value-4.value =
+                read_is known.args.nodes.old way.deref_mut.result.old known.element-value.value.prev way.element-value-4.value
+                  way.deref_mut.ensures.before way.element-value-4.is in
+            let pool1 : known.if-prev-ne4294967295.nodes ≡ set known.args.nodes.old known.element-value.value.prev
+                (record way.element-value-4.value { next = known.element-value-2.value.next }) =
+                assemble known.args.nodes.old way.deref_mut.result.old way.deref_mut.result.new way.borrow-deref_mut.new known.if-prev-ne4294967295.nodes
+                  known.element-value.value.prev (record way.element-value-4.value { next = known.element-value-2.value.next })
+                  way.nodes-is way.deref_mut.ensures.after way.end-value way.deref_mut.ensures.before in
+            let facts : (BodySame (record way.element-value-4.value { next = known.element-value-2.value.next }) (node_at known.args.nodes.old known.element-value.value.prev)
+                  × (((record way.element-value-4.value { next = known.element-value-2.value.next }).prev) ≡ (node_at known.args.nodes.old known.element-value.value.prev).prev)
+                  × ((record way.element-value-4.value { next = known.element-value-2.value.next }).next ≡ (node_at known.args.nodes.old known.args.node_index).next)) =
+                rw (sym v4_is) ((refl, refl, refl, refl, refl, refl), refl, next_is) in
+            let result : (np : Node) × (known.if-prev-ne4294967295.nodes ≡ set known.args.nodes.old known.element-value.value.prev np)
+                  × (BodySame np (node_at known.args.nodes.old known.element-value.value.prev) × (np.prev ≡ (node_at known.args.nodes.old known.element-value.value.prev).prev)
+                      × (np.next ≡ (node_at known.args.nodes.old known.args.node_index).next))
+                  × (known.if-prev-ne4294967295.levels ≡ known.args.levels.old) =
+                (record way.element-value-4.value { next = known.element-value-2.value.next }, pool1, facts, way.levels-is) in
+            rw (sym prev_is) result
+        | inr way ↦ absurd (not_nil (sym prev_is ∙ way.if-prev-ne4294967295.is)) ]),
+      (λ is_nil.
+        elim known.if-prev-ne4294967295.branch [
+          inl way ↦ absurd (way.if-prev-ne4294967295.is (prev_is ∙ is_nil))
+        | inr way ↦
+            let v4_is : level_at known.args.levels.old known.element-value-3.value.level ≡ way.element-value-4.value =
+                level_at_of_elem known.args.levels.old known.element-value-3.value.level way.element-value-4.value (rw level_is level_in)
+                  (rw (sym way.deref_mut-else-prev-ne4294967295.ensures.before) way.element-value-4.is) in
+            let pool1 : known.if-prev-ne4294967295.levels ≡ set known.args.levels.old known.element-value-3.value.level
+                (record way.element-value-4.value { head = known.element-value-2.value.next }) =
+                assemble known.args.levels.old way.deref_mut-else-prev-ne4294967295.result.old way.deref_mut-else-prev-ne4294967295.result.new
+                  way.borrow-deref_mut-else-prev-ne4294967295.new known.if-prev-ne4294967295.levels known.element-value-3.value.level
+                  (record way.element-value-4.value { head = known.element-value-2.value.next })
+                  way.levels-is way.deref_mut-else-prev-ne4294967295.ensures.after way.end-value way.deref_mut-else-prev-ne4294967295.ensures.before in
+            let facts : (known.if-prev-ne4294967295.nodes ≡ known.args.nodes.old)
+                  × ((entry : LevelEntry) × (known.if-prev-ne4294967295.levels ≡ set known.args.levels.old known.element-value-3.value.level entry)
+                      × (entry.head ≡ (node_at known.args.nodes.old known.args.node_index).next)
+                      × (entry.tail ≡ (level_at known.args.levels.old known.element-value-3.value.level).tail)
+                      × (entry.total ≡ (level_at known.args.levels.old known.element-value-3.value.level).total)
+                      × (entry.cache ≡ (level_at known.args.levels.old known.element-value-3.value.level).cache)) =
+                (way.nodes-is, (record way.element-value-4.value { head = known.element-value-2.value.next }, pool1, next_is,
+                  rw (sym v4_is) refl, rw (sym v4_is) refl, rw (sym v4_is) refl)) in
+            rw (sym level_is) facts ]) )
+
+
+pub next_phase_18 {𝓁} : (known : cancel-drop_node-known-18 {𝓁}) → (level : ℕ)
+    → known.element-value-3.value.level ≡ level → level < length known.if-prev-ne4294967295.levels
+    → known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev
+    → known.element-value-2.value.next ≡ (node_at known.args.nodes.old known.args.node_index).next
+    → NextPhase known.if-prev-ne4294967295.nodes known.if-next-ne4294967295.nodes known.if-prev-ne4294967295.levels known.if-next-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next level
+next_phase_18 known level level_is level_in prev_is next_is =
+    ( (λ not_nil.
+        elim known.if-next-ne4294967295.branch [
+          inl way ↦
+            let v4_is : node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next ≡ way.element-value-4.value =
+                read_is known.if-prev-ne4294967295.nodes way.deref_mut-then-next-ne4294967295.result.old known.element-value-2.value.next way.element-value-4.value
+                  way.deref_mut-then-next-ne4294967295.ensures.before way.element-value-4.is in
+            let pool2 : known.if-next-ne4294967295.nodes ≡ set known.if-prev-ne4294967295.nodes known.element-value-2.value.next
+                (record way.element-value-4.value { prev = known.element-value.value.prev }) =
+                assemble known.if-prev-ne4294967295.nodes way.deref_mut-then-next-ne4294967295.result.old way.deref_mut-then-next-ne4294967295.result.new
+                  way.borrow-deref_mut-then-next-ne4294967295.new known.if-next-ne4294967295.nodes known.element-value-2.value.next
+                  (record way.element-value-4.value { prev = known.element-value.value.prev })
+                  way.nodes-is way.deref_mut-then-next-ne4294967295.ensures.after way.end-value way.deref_mut-then-next-ne4294967295.ensures.before in
+            let facts : (BodySame (record way.element-value-4.value { prev = known.element-value.value.prev })
+                    (node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next)
+                  × (((record way.element-value-4.value { prev = known.element-value.value.prev }).next)
+                      ≡ (node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next).next)
+                  × ((record way.element-value-4.value { prev = known.element-value.value.prev }).prev ≡ known.element-value.value.prev)) =
+                rw (sym v4_is) ((refl, refl, refl, refl, refl, refl), refl, refl) in
+            let result : (nn : Node) × (known.if-next-ne4294967295.nodes ≡ set known.if-prev-ne4294967295.nodes known.element-value-2.value.next nn)
+                  × (BodySame nn (node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next)
+                      × (nn.next ≡ (node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next).next)
+                      × (nn.prev ≡ known.element-value.value.prev))
+                  × (known.if-next-ne4294967295.levels ≡ known.if-prev-ne4294967295.levels) =
+                (record way.element-value-4.value { prev = known.element-value.value.prev }, pool2, facts, way.levels-is) in
+            let prev_fix : known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev = prev_is in
+            rw (sym next_is) (rw (sym prev_fix) result)
+        | inr way ↦ absurd (not_nil (sym next_is ∙ way.if-next-ne4294967295.is)) ]),
+      (λ is_nil.
+        elim known.if-next-ne4294967295.branch [
+          inl way ↦ absurd (way.if-next-ne4294967295.is (next_is ∙ is_nil))
+        | inr way ↦
+            let v4_is : level_at known.if-prev-ne4294967295.levels known.element-value-3.value.level ≡ way.element-value-4.value =
+                level_at_of_elem known.if-prev-ne4294967295.levels known.element-value-3.value.level way.element-value-4.value (rw level_is level_in)
+                  (rw (sym way.deref_mut-else-next-ne4294967295.ensures.before) way.element-value-4.is) in
+            let pool2 : known.if-next-ne4294967295.levels ≡ set known.if-prev-ne4294967295.levels known.element-value-3.value.level
+                (record way.element-value-4.value { tail = known.element-value.value.prev }) =
+                assemble known.if-prev-ne4294967295.levels way.deref_mut-else-next-ne4294967295.result.old way.deref_mut-else-next-ne4294967295.result.new
+                  way.borrow-deref_mut-else-next-ne4294967295.new known.if-next-ne4294967295.levels known.element-value-3.value.level
+                  (record way.element-value-4.value { tail = known.element-value.value.prev })
+                  way.levels-is way.deref_mut-else-next-ne4294967295.ensures.after way.end-value way.deref_mut-else-next-ne4294967295.ensures.before in
+            let facts : (known.if-next-ne4294967295.nodes ≡ known.if-prev-ne4294967295.nodes)
+                  × ((entry : LevelEntry) × (known.if-next-ne4294967295.levels ≡ set known.if-prev-ne4294967295.levels known.element-value-3.value.level entry)
+                      × (entry.head ≡ (level_at known.if-prev-ne4294967295.levels known.element-value-3.value.level).head)
+                      × (entry.tail ≡ known.element-value.value.prev)
+                      × (entry.total ≡ (level_at known.if-prev-ne4294967295.levels known.element-value-3.value.level).total)
+                      × (entry.cache ≡ (level_at known.if-prev-ne4294967295.levels known.element-value-3.value.level).cache)) =
+                (way.nodes-is, (record way.element-value-4.value { tail = known.element-value.value.prev }, pool2,
+                  rw (sym v4_is) refl, refl, rw (sym v4_is) refl, rw (sym v4_is) refl)) in
+            let prev_fix : known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev = prev_is in
+            rw (sym level_is) (rw (sym prev_fix) facts) ]) )
+
+
+pub stage_18 {𝓁} : (known : cancel-drop_node-known-18 {𝓁})
+    → (chains : List (List ℕ)) → (free_chain before after : List ℕ)
+    → (ready : BeforeDrop known.args.nodes.old known.args.levels.old known.args.free.old (node_at known.args.nodes.old known.args.node_index).level known.args.node_index chains free_chain before after)
+    → Stage known.args.nodes.old known.args.levels.old known.args.node_index known.if-prev-ne4294967295.nodes known.if-prev-ne4294967295.levels
+        known.if-next-ne4294967295.nodes known.if-next-ne4294967295.levels known.element-value.value.prev known.element-value-2.value.next known.element-value-3.value.level
+stage_18 known chains free_chain before after ready =
+    let facts = drop_facts known.args.nodes.old known.args.levels.old known.args.free.old chains free_chain before after known.args.node_index ready known.requires.small in
+    let prev_is : known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev =
+        sym (ap (λ item. item.prev) (read_is known.args.nodes.old known.deref-prev.result.now known.args.node_index known.element-value.value
+          known.deref-prev.ensures.value known.element-value.is)) in
+    let next_is : known.element-value-2.value.next ≡ (node_at known.args.nodes.old known.args.node_index).next =
+        sym (ap (λ item. item.next) (read_is known.args.nodes.old known.deref-next.result.now known.args.node_index known.element-value-2.value
+          known.deref-next.ensures.value known.element-value-2.is)) in
+    let level_is : known.element-value-3.value.level ≡ (node_at known.args.nodes.old known.args.node_index).level =
+        sym (ap (λ item. item.level) (read_is known.args.nodes.old known.deref-level_index.result.now known.args.node_index known.element-value-3.value
+          known.deref-level_index.ensures.value known.element-value-3.is)) in
+    let phase1 = prev_phase_18 known (node_at known.args.nodes.old known.args.node_index).level level_is facts.1 prev_is next_is in
+    let lens1 = prev_lengths known.args.nodes.old known.if-prev-ne4294967295.nodes known.args.levels.old known.if-prev-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next
+        (node_at known.args.nodes.old known.args.node_index).level phase1 in
+    let level_in1 : (node_at known.args.nodes.old known.args.node_index).level < length known.if-prev-ne4294967295.levels = rw lens1.1 facts.1 in
+    let phase2 = next_phase_18 known (node_at known.args.nodes.old known.args.node_index).level level_is level_in1 prev_is next_is in
+    let lens2 = next_lengths known.if-prev-ne4294967295.nodes known.if-next-ne4294967295.nodes known.if-prev-ne4294967295.levels known.if-next-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next
+        (node_at known.args.nodes.old known.args.node_index).level phase2 in
+    (prev_is, next_is, level_is, phase1, phase2, lens1.0, lens1.1, lens2.0 ∙ lens1.0, lens2.1 ∙ lens1.1)
+
+pub prev_phase_19 {𝓁} : (known : cancel-drop_node-known-19 {𝓁}) → (level : ℕ)
+    → known.element-value-3.value.level ≡ level → level < length known.args.levels.old
+    → known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev
+    → known.element-value-2.value.next ≡ (node_at known.args.nodes.old known.args.node_index).next
+    → PrevPhase known.args.nodes.old known.if-prev-ne4294967295.nodes known.args.levels.old known.if-prev-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next level
+prev_phase_19 known level level_is level_in prev_is next_is =
+    ( (λ not_nil.
+        elim known.if-prev-ne4294967295.branch [
+          inl way ↦
+            let v4_is : node_at known.args.nodes.old known.element-value.value.prev ≡ way.element-value-4.value =
+                read_is known.args.nodes.old way.deref_mut.result.old known.element-value.value.prev way.element-value-4.value
+                  way.deref_mut.ensures.before way.element-value-4.is in
+            let pool1 : known.if-prev-ne4294967295.nodes ≡ set known.args.nodes.old known.element-value.value.prev
+                (record way.element-value-4.value { next = known.element-value-2.value.next }) =
+                assemble known.args.nodes.old way.deref_mut.result.old way.deref_mut.result.new way.borrow-deref_mut.new known.if-prev-ne4294967295.nodes
+                  known.element-value.value.prev (record way.element-value-4.value { next = known.element-value-2.value.next })
+                  way.nodes-is way.deref_mut.ensures.after way.end-value way.deref_mut.ensures.before in
+            let facts : (BodySame (record way.element-value-4.value { next = known.element-value-2.value.next }) (node_at known.args.nodes.old known.element-value.value.prev)
+                  × (((record way.element-value-4.value { next = known.element-value-2.value.next }).prev) ≡ (node_at known.args.nodes.old known.element-value.value.prev).prev)
+                  × ((record way.element-value-4.value { next = known.element-value-2.value.next }).next ≡ (node_at known.args.nodes.old known.args.node_index).next)) =
+                rw (sym v4_is) ((refl, refl, refl, refl, refl, refl), refl, next_is) in
+            let result : (np : Node) × (known.if-prev-ne4294967295.nodes ≡ set known.args.nodes.old known.element-value.value.prev np)
+                  × (BodySame np (node_at known.args.nodes.old known.element-value.value.prev) × (np.prev ≡ (node_at known.args.nodes.old known.element-value.value.prev).prev)
+                      × (np.next ≡ (node_at known.args.nodes.old known.args.node_index).next))
+                  × (known.if-prev-ne4294967295.levels ≡ known.args.levels.old) =
+                (record way.element-value-4.value { next = known.element-value-2.value.next }, pool1, facts, way.levels-is) in
+            rw (sym prev_is) result
+        | inr way ↦ absurd (not_nil (sym prev_is ∙ way.if-prev-ne4294967295.is)) ]),
+      (λ is_nil.
+        elim known.if-prev-ne4294967295.branch [
+          inl way ↦ absurd (way.if-prev-ne4294967295.is (prev_is ∙ is_nil))
+        | inr way ↦
+            let v4_is : level_at known.args.levels.old known.element-value-3.value.level ≡ way.element-value-4.value =
+                level_at_of_elem known.args.levels.old known.element-value-3.value.level way.element-value-4.value (rw level_is level_in)
+                  (rw (sym way.deref_mut-else-prev-ne4294967295.ensures.before) way.element-value-4.is) in
+            let pool1 : known.if-prev-ne4294967295.levels ≡ set known.args.levels.old known.element-value-3.value.level
+                (record way.element-value-4.value { head = known.element-value-2.value.next }) =
+                assemble known.args.levels.old way.deref_mut-else-prev-ne4294967295.result.old way.deref_mut-else-prev-ne4294967295.result.new
+                  way.borrow-deref_mut-else-prev-ne4294967295.new known.if-prev-ne4294967295.levels known.element-value-3.value.level
+                  (record way.element-value-4.value { head = known.element-value-2.value.next })
+                  way.levels-is way.deref_mut-else-prev-ne4294967295.ensures.after way.end-value way.deref_mut-else-prev-ne4294967295.ensures.before in
+            let facts : (known.if-prev-ne4294967295.nodes ≡ known.args.nodes.old)
+                  × ((entry : LevelEntry) × (known.if-prev-ne4294967295.levels ≡ set known.args.levels.old known.element-value-3.value.level entry)
+                      × (entry.head ≡ (node_at known.args.nodes.old known.args.node_index).next)
+                      × (entry.tail ≡ (level_at known.args.levels.old known.element-value-3.value.level).tail)
+                      × (entry.total ≡ (level_at known.args.levels.old known.element-value-3.value.level).total)
+                      × (entry.cache ≡ (level_at known.args.levels.old known.element-value-3.value.level).cache)) =
+                (way.nodes-is, (record way.element-value-4.value { head = known.element-value-2.value.next }, pool1, next_is,
+                  rw (sym v4_is) refl, rw (sym v4_is) refl, rw (sym v4_is) refl)) in
+            rw (sym level_is) facts ]) )
+
+
+pub next_phase_19 {𝓁} : (known : cancel-drop_node-known-19 {𝓁}) → (level : ℕ)
+    → known.element-value-3.value.level ≡ level → level < length known.if-prev-ne4294967295.levels
+    → known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev
+    → known.element-value-2.value.next ≡ (node_at known.args.nodes.old known.args.node_index).next
+    → NextPhase known.if-prev-ne4294967295.nodes known.if-next-ne4294967295.nodes known.if-prev-ne4294967295.levels known.if-next-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next level
+next_phase_19 known level level_is level_in prev_is next_is =
+    ( (λ not_nil.
+        elim known.if-next-ne4294967295.branch [
+          inl way ↦
+            let v4_is : node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next ≡ way.element-value-4.value =
+                read_is known.if-prev-ne4294967295.nodes way.deref_mut-then-next-ne4294967295.result.old known.element-value-2.value.next way.element-value-4.value
+                  way.deref_mut-then-next-ne4294967295.ensures.before way.element-value-4.is in
+            let pool2 : known.if-next-ne4294967295.nodes ≡ set known.if-prev-ne4294967295.nodes known.element-value-2.value.next
+                (record way.element-value-4.value { prev = known.element-value.value.prev }) =
+                assemble known.if-prev-ne4294967295.nodes way.deref_mut-then-next-ne4294967295.result.old way.deref_mut-then-next-ne4294967295.result.new
+                  way.borrow-deref_mut-then-next-ne4294967295.new known.if-next-ne4294967295.nodes known.element-value-2.value.next
+                  (record way.element-value-4.value { prev = known.element-value.value.prev })
+                  way.nodes-is way.deref_mut-then-next-ne4294967295.ensures.after way.end-value way.deref_mut-then-next-ne4294967295.ensures.before in
+            let facts : (BodySame (record way.element-value-4.value { prev = known.element-value.value.prev })
+                    (node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next)
+                  × (((record way.element-value-4.value { prev = known.element-value.value.prev }).next)
+                      ≡ (node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next).next)
+                  × ((record way.element-value-4.value { prev = known.element-value.value.prev }).prev ≡ known.element-value.value.prev)) =
+                rw (sym v4_is) ((refl, refl, refl, refl, refl, refl), refl, refl) in
+            let result : (nn : Node) × (known.if-next-ne4294967295.nodes ≡ set known.if-prev-ne4294967295.nodes known.element-value-2.value.next nn)
+                  × (BodySame nn (node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next)
+                      × (nn.next ≡ (node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next).next)
+                      × (nn.prev ≡ known.element-value.value.prev))
+                  × (known.if-next-ne4294967295.levels ≡ known.if-prev-ne4294967295.levels) =
+                (record way.element-value-4.value { prev = known.element-value.value.prev }, pool2, facts, way.levels-is) in
+            let prev_fix : known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev = prev_is in
+            rw (sym next_is) (rw (sym prev_fix) result)
+        | inr way ↦ absurd (not_nil (sym next_is ∙ way.if-next-ne4294967295.is)) ]),
+      (λ is_nil.
+        elim known.if-next-ne4294967295.branch [
+          inl way ↦ absurd (way.if-next-ne4294967295.is (next_is ∙ is_nil))
+        | inr way ↦
+            let v4_is : level_at known.if-prev-ne4294967295.levels known.element-value-3.value.level ≡ way.element-value-4.value =
+                level_at_of_elem known.if-prev-ne4294967295.levels known.element-value-3.value.level way.element-value-4.value (rw level_is level_in)
+                  (rw (sym way.deref_mut-else-next-ne4294967295.ensures.before) way.element-value-4.is) in
+            let pool2 : known.if-next-ne4294967295.levels ≡ set known.if-prev-ne4294967295.levels known.element-value-3.value.level
+                (record way.element-value-4.value { tail = known.element-value.value.prev }) =
+                assemble known.if-prev-ne4294967295.levels way.deref_mut-else-next-ne4294967295.result.old way.deref_mut-else-next-ne4294967295.result.new
+                  way.borrow-deref_mut-else-next-ne4294967295.new known.if-next-ne4294967295.levels known.element-value-3.value.level
+                  (record way.element-value-4.value { tail = known.element-value.value.prev })
+                  way.levels-is way.deref_mut-else-next-ne4294967295.ensures.after way.end-value way.deref_mut-else-next-ne4294967295.ensures.before in
+            let facts : (known.if-next-ne4294967295.nodes ≡ known.if-prev-ne4294967295.nodes)
+                  × ((entry : LevelEntry) × (known.if-next-ne4294967295.levels ≡ set known.if-prev-ne4294967295.levels known.element-value-3.value.level entry)
+                      × (entry.head ≡ (level_at known.if-prev-ne4294967295.levels known.element-value-3.value.level).head)
+                      × (entry.tail ≡ known.element-value.value.prev)
+                      × (entry.total ≡ (level_at known.if-prev-ne4294967295.levels known.element-value-3.value.level).total)
+                      × (entry.cache ≡ (level_at known.if-prev-ne4294967295.levels known.element-value-3.value.level).cache)) =
+                (way.nodes-is, (record way.element-value-4.value { tail = known.element-value.value.prev }, pool2,
+                  rw (sym v4_is) refl, refl, rw (sym v4_is) refl, rw (sym v4_is) refl)) in
+            let prev_fix : known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev = prev_is in
+            rw (sym level_is) (rw (sym prev_fix) facts) ]) )
+
+
+pub stage_19 {𝓁} : (known : cancel-drop_node-known-19 {𝓁})
+    → (chains : List (List ℕ)) → (free_chain before after : List ℕ)
+    → (ready : BeforeDrop known.args.nodes.old known.args.levels.old known.args.free.old (node_at known.args.nodes.old known.args.node_index).level known.args.node_index chains free_chain before after)
+    → Stage known.args.nodes.old known.args.levels.old known.args.node_index known.if-prev-ne4294967295.nodes known.if-prev-ne4294967295.levels
+        known.if-next-ne4294967295.nodes known.if-next-ne4294967295.levels known.element-value.value.prev known.element-value-2.value.next known.element-value-3.value.level
+stage_19 known chains free_chain before after ready =
+    let facts = drop_facts known.args.nodes.old known.args.levels.old known.args.free.old chains free_chain before after known.args.node_index ready known.requires.small in
+    let prev_is : known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev =
+        sym (ap (λ item. item.prev) (read_is known.args.nodes.old known.deref-prev.result.now known.args.node_index known.element-value.value
+          known.deref-prev.ensures.value known.element-value.is)) in
+    let next_is : known.element-value-2.value.next ≡ (node_at known.args.nodes.old known.args.node_index).next =
+        sym (ap (λ item. item.next) (read_is known.args.nodes.old known.deref-next.result.now known.args.node_index known.element-value-2.value
+          known.deref-next.ensures.value known.element-value-2.is)) in
+    let level_is : known.element-value-3.value.level ≡ (node_at known.args.nodes.old known.args.node_index).level =
+        sym (ap (λ item. item.level) (read_is known.args.nodes.old known.deref-level_index.result.now known.args.node_index known.element-value-3.value
+          known.deref-level_index.ensures.value known.element-value-3.is)) in
+    let phase1 = prev_phase_19 known (node_at known.args.nodes.old known.args.node_index).level level_is facts.1 prev_is next_is in
+    let lens1 = prev_lengths known.args.nodes.old known.if-prev-ne4294967295.nodes known.args.levels.old known.if-prev-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next
+        (node_at known.args.nodes.old known.args.node_index).level phase1 in
+    let level_in1 : (node_at known.args.nodes.old known.args.node_index).level < length known.if-prev-ne4294967295.levels = rw lens1.1 facts.1 in
+    let phase2 = next_phase_19 known (node_at known.args.nodes.old known.args.node_index).level level_is level_in1 prev_is next_is in
+    let lens2 = next_lengths known.if-prev-ne4294967295.nodes known.if-next-ne4294967295.nodes known.if-prev-ne4294967295.levels known.if-next-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next
+        (node_at known.args.nodes.old known.args.node_index).level phase2 in
+    (prev_is, next_is, level_is, phase1, phase2, lens1.0, lens1.1, lens2.0 ∙ lens1.0, lens2.1 ∙ lens1.1)
+
+pub prev_phase_21 {𝓁} : (known : cancel-drop_node-known-21 {𝓁}) → (level : ℕ)
+    → known.element-value-3.value.level ≡ level → level < length known.args.levels.old
+    → known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev
+    → known.element-value-2.value.next ≡ (node_at known.args.nodes.old known.args.node_index).next
+    → PrevPhase known.args.nodes.old known.if-prev-ne4294967295.nodes known.args.levels.old known.if-prev-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next level
+prev_phase_21 known level level_is level_in prev_is next_is =
+    ( (λ not_nil.
+        elim known.if-prev-ne4294967295.branch [
+          inl way ↦
+            let v4_is : node_at known.args.nodes.old known.element-value.value.prev ≡ way.element-value-4.value =
+                read_is known.args.nodes.old way.deref_mut.result.old known.element-value.value.prev way.element-value-4.value
+                  way.deref_mut.ensures.before way.element-value-4.is in
+            let pool1 : known.if-prev-ne4294967295.nodes ≡ set known.args.nodes.old known.element-value.value.prev
+                (record way.element-value-4.value { next = known.element-value-2.value.next }) =
+                assemble known.args.nodes.old way.deref_mut.result.old way.deref_mut.result.new way.borrow-deref_mut.new known.if-prev-ne4294967295.nodes
+                  known.element-value.value.prev (record way.element-value-4.value { next = known.element-value-2.value.next })
+                  way.nodes-is way.deref_mut.ensures.after way.end-value way.deref_mut.ensures.before in
+            let facts : (BodySame (record way.element-value-4.value { next = known.element-value-2.value.next }) (node_at known.args.nodes.old known.element-value.value.prev)
+                  × (((record way.element-value-4.value { next = known.element-value-2.value.next }).prev) ≡ (node_at known.args.nodes.old known.element-value.value.prev).prev)
+                  × ((record way.element-value-4.value { next = known.element-value-2.value.next }).next ≡ (node_at known.args.nodes.old known.args.node_index).next)) =
+                rw (sym v4_is) ((refl, refl, refl, refl, refl, refl), refl, next_is) in
+            let result : (np : Node) × (known.if-prev-ne4294967295.nodes ≡ set known.args.nodes.old known.element-value.value.prev np)
+                  × (BodySame np (node_at known.args.nodes.old known.element-value.value.prev) × (np.prev ≡ (node_at known.args.nodes.old known.element-value.value.prev).prev)
+                      × (np.next ≡ (node_at known.args.nodes.old known.args.node_index).next))
+                  × (known.if-prev-ne4294967295.levels ≡ known.args.levels.old) =
+                (record way.element-value-4.value { next = known.element-value-2.value.next }, pool1, facts, way.levels-is) in
+            rw (sym prev_is) result
+        | inr way ↦ absurd (not_nil (sym prev_is ∙ way.if-prev-ne4294967295.is)) ]),
+      (λ is_nil.
+        elim known.if-prev-ne4294967295.branch [
+          inl way ↦ absurd (way.if-prev-ne4294967295.is (prev_is ∙ is_nil))
+        | inr way ↦
+            let v4_is : level_at known.args.levels.old known.element-value-3.value.level ≡ way.element-value-4.value =
+                level_at_of_elem known.args.levels.old known.element-value-3.value.level way.element-value-4.value (rw level_is level_in)
+                  (rw (sym way.deref_mut-else-prev-ne4294967295.ensures.before) way.element-value-4.is) in
+            let pool1 : known.if-prev-ne4294967295.levels ≡ set known.args.levels.old known.element-value-3.value.level
+                (record way.element-value-4.value { head = known.element-value-2.value.next }) =
+                assemble known.args.levels.old way.deref_mut-else-prev-ne4294967295.result.old way.deref_mut-else-prev-ne4294967295.result.new
+                  way.borrow-deref_mut-else-prev-ne4294967295.new known.if-prev-ne4294967295.levels known.element-value-3.value.level
+                  (record way.element-value-4.value { head = known.element-value-2.value.next })
+                  way.levels-is way.deref_mut-else-prev-ne4294967295.ensures.after way.end-value way.deref_mut-else-prev-ne4294967295.ensures.before in
+            let facts : (known.if-prev-ne4294967295.nodes ≡ known.args.nodes.old)
+                  × ((entry : LevelEntry) × (known.if-prev-ne4294967295.levels ≡ set known.args.levels.old known.element-value-3.value.level entry)
+                      × (entry.head ≡ (node_at known.args.nodes.old known.args.node_index).next)
+                      × (entry.tail ≡ (level_at known.args.levels.old known.element-value-3.value.level).tail)
+                      × (entry.total ≡ (level_at known.args.levels.old known.element-value-3.value.level).total)
+                      × (entry.cache ≡ (level_at known.args.levels.old known.element-value-3.value.level).cache)) =
+                (way.nodes-is, (record way.element-value-4.value { head = known.element-value-2.value.next }, pool1, next_is,
+                  rw (sym v4_is) refl, rw (sym v4_is) refl, rw (sym v4_is) refl)) in
+            rw (sym level_is) facts ]) )
+
+
+pub next_phase_21 {𝓁} : (known : cancel-drop_node-known-21 {𝓁}) → (level : ℕ)
+    → known.element-value-3.value.level ≡ level → level < length known.if-prev-ne4294967295.levels
+    → known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev
+    → known.element-value-2.value.next ≡ (node_at known.args.nodes.old known.args.node_index).next
+    → NextPhase known.if-prev-ne4294967295.nodes known.if-next-ne4294967295.nodes known.if-prev-ne4294967295.levels known.if-next-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next level
+next_phase_21 known level level_is level_in prev_is next_is =
+    ( (λ not_nil.
+        elim known.if-next-ne4294967295.branch [
+          inl way ↦
+            let v4_is : node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next ≡ way.element-value-4.value =
+                read_is known.if-prev-ne4294967295.nodes way.deref_mut-then-next-ne4294967295.result.old known.element-value-2.value.next way.element-value-4.value
+                  way.deref_mut-then-next-ne4294967295.ensures.before way.element-value-4.is in
+            let pool2 : known.if-next-ne4294967295.nodes ≡ set known.if-prev-ne4294967295.nodes known.element-value-2.value.next
+                (record way.element-value-4.value { prev = known.element-value.value.prev }) =
+                assemble known.if-prev-ne4294967295.nodes way.deref_mut-then-next-ne4294967295.result.old way.deref_mut-then-next-ne4294967295.result.new
+                  way.borrow-deref_mut-then-next-ne4294967295.new known.if-next-ne4294967295.nodes known.element-value-2.value.next
+                  (record way.element-value-4.value { prev = known.element-value.value.prev })
+                  way.nodes-is way.deref_mut-then-next-ne4294967295.ensures.after way.end-value way.deref_mut-then-next-ne4294967295.ensures.before in
+            let facts : (BodySame (record way.element-value-4.value { prev = known.element-value.value.prev })
+                    (node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next)
+                  × (((record way.element-value-4.value { prev = known.element-value.value.prev }).next)
+                      ≡ (node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next).next)
+                  × ((record way.element-value-4.value { prev = known.element-value.value.prev }).prev ≡ known.element-value.value.prev)) =
+                rw (sym v4_is) ((refl, refl, refl, refl, refl, refl), refl, refl) in
+            let result : (nn : Node) × (known.if-next-ne4294967295.nodes ≡ set known.if-prev-ne4294967295.nodes known.element-value-2.value.next nn)
+                  × (BodySame nn (node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next)
+                      × (nn.next ≡ (node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next).next)
+                      × (nn.prev ≡ known.element-value.value.prev))
+                  × (known.if-next-ne4294967295.levels ≡ known.if-prev-ne4294967295.levels) =
+                (record way.element-value-4.value { prev = known.element-value.value.prev }, pool2, facts, way.levels-is) in
+            let prev_fix : known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev = prev_is in
+            rw (sym next_is) (rw (sym prev_fix) result)
+        | inr way ↦ absurd (not_nil (sym next_is ∙ way.if-next-ne4294967295.is)) ]),
+      (λ is_nil.
+        elim known.if-next-ne4294967295.branch [
+          inl way ↦ absurd (way.if-next-ne4294967295.is (next_is ∙ is_nil))
+        | inr way ↦
+            let v4_is : level_at known.if-prev-ne4294967295.levels known.element-value-3.value.level ≡ way.element-value-4.value =
+                level_at_of_elem known.if-prev-ne4294967295.levels known.element-value-3.value.level way.element-value-4.value (rw level_is level_in)
+                  (rw (sym way.deref_mut-else-next-ne4294967295.ensures.before) way.element-value-4.is) in
+            let pool2 : known.if-next-ne4294967295.levels ≡ set known.if-prev-ne4294967295.levels known.element-value-3.value.level
+                (record way.element-value-4.value { tail = known.element-value.value.prev }) =
+                assemble known.if-prev-ne4294967295.levels way.deref_mut-else-next-ne4294967295.result.old way.deref_mut-else-next-ne4294967295.result.new
+                  way.borrow-deref_mut-else-next-ne4294967295.new known.if-next-ne4294967295.levels known.element-value-3.value.level
+                  (record way.element-value-4.value { tail = known.element-value.value.prev })
+                  way.levels-is way.deref_mut-else-next-ne4294967295.ensures.after way.end-value way.deref_mut-else-next-ne4294967295.ensures.before in
+            let facts : (known.if-next-ne4294967295.nodes ≡ known.if-prev-ne4294967295.nodes)
+                  × ((entry : LevelEntry) × (known.if-next-ne4294967295.levels ≡ set known.if-prev-ne4294967295.levels known.element-value-3.value.level entry)
+                      × (entry.head ≡ (level_at known.if-prev-ne4294967295.levels known.element-value-3.value.level).head)
+                      × (entry.tail ≡ known.element-value.value.prev)
+                      × (entry.total ≡ (level_at known.if-prev-ne4294967295.levels known.element-value-3.value.level).total)
+                      × (entry.cache ≡ (level_at known.if-prev-ne4294967295.levels known.element-value-3.value.level).cache)) =
+                (way.nodes-is, (record way.element-value-4.value { tail = known.element-value.value.prev }, pool2,
+                  rw (sym v4_is) refl, refl, rw (sym v4_is) refl, rw (sym v4_is) refl)) in
+            let prev_fix : known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev = prev_is in
+            rw (sym level_is) (rw (sym prev_fix) facts) ]) )
+
+
+pub stage_21 {𝓁} : (known : cancel-drop_node-known-21 {𝓁})
+    → (chains : List (List ℕ)) → (free_chain before after : List ℕ)
+    → (ready : BeforeDrop known.args.nodes.old known.args.levels.old known.args.free.old (node_at known.args.nodes.old known.args.node_index).level known.args.node_index chains free_chain before after)
+    → Stage known.args.nodes.old known.args.levels.old known.args.node_index known.if-prev-ne4294967295.nodes known.if-prev-ne4294967295.levels
+        known.if-next-ne4294967295.nodes known.if-next-ne4294967295.levels known.element-value.value.prev known.element-value-2.value.next known.element-value-3.value.level
+stage_21 known chains free_chain before after ready =
+    let facts = drop_facts known.args.nodes.old known.args.levels.old known.args.free.old chains free_chain before after known.args.node_index ready known.requires.small in
+    let prev_is : known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev =
+        sym (ap (λ item. item.prev) (read_is known.args.nodes.old known.deref-prev.result.now known.args.node_index known.element-value.value
+          known.deref-prev.ensures.value known.element-value.is)) in
+    let next_is : known.element-value-2.value.next ≡ (node_at known.args.nodes.old known.args.node_index).next =
+        sym (ap (λ item. item.next) (read_is known.args.nodes.old known.deref-next.result.now known.args.node_index known.element-value-2.value
+          known.deref-next.ensures.value known.element-value-2.is)) in
+    let level_is : known.element-value-3.value.level ≡ (node_at known.args.nodes.old known.args.node_index).level =
+        sym (ap (λ item. item.level) (read_is known.args.nodes.old known.deref-level_index.result.now known.args.node_index known.element-value-3.value
+          known.deref-level_index.ensures.value known.element-value-3.is)) in
+    let phase1 = prev_phase_21 known (node_at known.args.nodes.old known.args.node_index).level level_is facts.1 prev_is next_is in
+    let lens1 = prev_lengths known.args.nodes.old known.if-prev-ne4294967295.nodes known.args.levels.old known.if-prev-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next
+        (node_at known.args.nodes.old known.args.node_index).level phase1 in
+    let level_in1 : (node_at known.args.nodes.old known.args.node_index).level < length known.if-prev-ne4294967295.levels = rw lens1.1 facts.1 in
+    let phase2 = next_phase_21 known (node_at known.args.nodes.old known.args.node_index).level level_is level_in1 prev_is next_is in
+    let lens2 = next_lengths known.if-prev-ne4294967295.nodes known.if-next-ne4294967295.nodes known.if-prev-ne4294967295.levels known.if-next-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next
+        (node_at known.args.nodes.old known.args.node_index).level phase2 in
+    (prev_is, next_is, level_is, phase1, phase2, lens1.0, lens1.1, lens2.0 ∙ lens1.0, lens2.1 ∙ lens1.1)
+
+pub prev_phase_24 {𝓁} : (known : cancel-drop_node-known-24 {𝓁}) → (level : ℕ)
+    → known.element-value-3.value.level ≡ level → level < length known.args.levels.old
+    → known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev
+    → known.element-value-2.value.next ≡ (node_at known.args.nodes.old known.args.node_index).next
+    → PrevPhase known.args.nodes.old known.if-prev-ne4294967295.nodes known.args.levels.old known.if-prev-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next level
+prev_phase_24 known level level_is level_in prev_is next_is =
+    ( (λ not_nil.
+        elim known.if-prev-ne4294967295.branch [
+          inl way ↦
+            let v4_is : node_at known.args.nodes.old known.element-value.value.prev ≡ way.element-value-4.value =
+                read_is known.args.nodes.old way.deref_mut.result.old known.element-value.value.prev way.element-value-4.value
+                  way.deref_mut.ensures.before way.element-value-4.is in
+            let pool1 : known.if-prev-ne4294967295.nodes ≡ set known.args.nodes.old known.element-value.value.prev
+                (record way.element-value-4.value { next = known.element-value-2.value.next }) =
+                assemble known.args.nodes.old way.deref_mut.result.old way.deref_mut.result.new way.borrow-deref_mut.new known.if-prev-ne4294967295.nodes
+                  known.element-value.value.prev (record way.element-value-4.value { next = known.element-value-2.value.next })
+                  way.nodes-is way.deref_mut.ensures.after way.end-value way.deref_mut.ensures.before in
+            let facts : (BodySame (record way.element-value-4.value { next = known.element-value-2.value.next }) (node_at known.args.nodes.old known.element-value.value.prev)
+                  × (((record way.element-value-4.value { next = known.element-value-2.value.next }).prev) ≡ (node_at known.args.nodes.old known.element-value.value.prev).prev)
+                  × ((record way.element-value-4.value { next = known.element-value-2.value.next }).next ≡ (node_at known.args.nodes.old known.args.node_index).next)) =
+                rw (sym v4_is) ((refl, refl, refl, refl, refl, refl), refl, next_is) in
+            let result : (np : Node) × (known.if-prev-ne4294967295.nodes ≡ set known.args.nodes.old known.element-value.value.prev np)
+                  × (BodySame np (node_at known.args.nodes.old known.element-value.value.prev) × (np.prev ≡ (node_at known.args.nodes.old known.element-value.value.prev).prev)
+                      × (np.next ≡ (node_at known.args.nodes.old known.args.node_index).next))
+                  × (known.if-prev-ne4294967295.levels ≡ known.args.levels.old) =
+                (record way.element-value-4.value { next = known.element-value-2.value.next }, pool1, facts, way.levels-is) in
+            rw (sym prev_is) result
+        | inr way ↦ absurd (not_nil (sym prev_is ∙ way.if-prev-ne4294967295.is)) ]),
+      (λ is_nil.
+        elim known.if-prev-ne4294967295.branch [
+          inl way ↦ absurd (way.if-prev-ne4294967295.is (prev_is ∙ is_nil))
+        | inr way ↦
+            let v4_is : level_at known.args.levels.old known.element-value-3.value.level ≡ way.element-value-4.value =
+                level_at_of_elem known.args.levels.old known.element-value-3.value.level way.element-value-4.value (rw level_is level_in)
+                  (rw (sym way.deref_mut-else-prev-ne4294967295.ensures.before) way.element-value-4.is) in
+            let pool1 : known.if-prev-ne4294967295.levels ≡ set known.args.levels.old known.element-value-3.value.level
+                (record way.element-value-4.value { head = known.element-value-2.value.next }) =
+                assemble known.args.levels.old way.deref_mut-else-prev-ne4294967295.result.old way.deref_mut-else-prev-ne4294967295.result.new
+                  way.borrow-deref_mut-else-prev-ne4294967295.new known.if-prev-ne4294967295.levels known.element-value-3.value.level
+                  (record way.element-value-4.value { head = known.element-value-2.value.next })
+                  way.levels-is way.deref_mut-else-prev-ne4294967295.ensures.after way.end-value way.deref_mut-else-prev-ne4294967295.ensures.before in
+            let facts : (known.if-prev-ne4294967295.nodes ≡ known.args.nodes.old)
+                  × ((entry : LevelEntry) × (known.if-prev-ne4294967295.levels ≡ set known.args.levels.old known.element-value-3.value.level entry)
+                      × (entry.head ≡ (node_at known.args.nodes.old known.args.node_index).next)
+                      × (entry.tail ≡ (level_at known.args.levels.old known.element-value-3.value.level).tail)
+                      × (entry.total ≡ (level_at known.args.levels.old known.element-value-3.value.level).total)
+                      × (entry.cache ≡ (level_at known.args.levels.old known.element-value-3.value.level).cache)) =
+                (way.nodes-is, (record way.element-value-4.value { head = known.element-value-2.value.next }, pool1, next_is,
+                  rw (sym v4_is) refl, rw (sym v4_is) refl, rw (sym v4_is) refl)) in
+            rw (sym level_is) facts ]) )
+
+
+pub next_phase_24 {𝓁} : (known : cancel-drop_node-known-24 {𝓁}) → (level : ℕ)
+    → known.element-value-3.value.level ≡ level → level < length known.if-prev-ne4294967295.levels
+    → known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev
+    → known.element-value-2.value.next ≡ (node_at known.args.nodes.old known.args.node_index).next
+    → NextPhase known.if-prev-ne4294967295.nodes known.if-next-ne4294967295.nodes known.if-prev-ne4294967295.levels known.if-next-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next level
+next_phase_24 known level level_is level_in prev_is next_is =
+    ( (λ not_nil.
+        elim known.if-next-ne4294967295.branch [
+          inl way ↦
+            let v4_is : node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next ≡ way.element-value-4.value =
+                read_is known.if-prev-ne4294967295.nodes way.deref_mut-then-next-ne4294967295.result.old known.element-value-2.value.next way.element-value-4.value
+                  way.deref_mut-then-next-ne4294967295.ensures.before way.element-value-4.is in
+            let pool2 : known.if-next-ne4294967295.nodes ≡ set known.if-prev-ne4294967295.nodes known.element-value-2.value.next
+                (record way.element-value-4.value { prev = known.element-value.value.prev }) =
+                assemble known.if-prev-ne4294967295.nodes way.deref_mut-then-next-ne4294967295.result.old way.deref_mut-then-next-ne4294967295.result.new
+                  way.borrow-deref_mut-then-next-ne4294967295.new known.if-next-ne4294967295.nodes known.element-value-2.value.next
+                  (record way.element-value-4.value { prev = known.element-value.value.prev })
+                  way.nodes-is way.deref_mut-then-next-ne4294967295.ensures.after way.end-value way.deref_mut-then-next-ne4294967295.ensures.before in
+            let facts : (BodySame (record way.element-value-4.value { prev = known.element-value.value.prev })
+                    (node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next)
+                  × (((record way.element-value-4.value { prev = known.element-value.value.prev }).next)
+                      ≡ (node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next).next)
+                  × ((record way.element-value-4.value { prev = known.element-value.value.prev }).prev ≡ known.element-value.value.prev)) =
+                rw (sym v4_is) ((refl, refl, refl, refl, refl, refl), refl, refl) in
+            let result : (nn : Node) × (known.if-next-ne4294967295.nodes ≡ set known.if-prev-ne4294967295.nodes known.element-value-2.value.next nn)
+                  × (BodySame nn (node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next)
+                      × (nn.next ≡ (node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next).next)
+                      × (nn.prev ≡ known.element-value.value.prev))
+                  × (known.if-next-ne4294967295.levels ≡ known.if-prev-ne4294967295.levels) =
+                (record way.element-value-4.value { prev = known.element-value.value.prev }, pool2, facts, way.levels-is) in
+            let prev_fix : known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev = prev_is in
+            rw (sym next_is) (rw (sym prev_fix) result)
+        | inr way ↦ absurd (not_nil (sym next_is ∙ way.if-next-ne4294967295.is)) ]),
+      (λ is_nil.
+        elim known.if-next-ne4294967295.branch [
+          inl way ↦ absurd (way.if-next-ne4294967295.is (next_is ∙ is_nil))
+        | inr way ↦
+            let v4_is : level_at known.if-prev-ne4294967295.levels known.element-value-3.value.level ≡ way.element-value-4.value =
+                level_at_of_elem known.if-prev-ne4294967295.levels known.element-value-3.value.level way.element-value-4.value (rw level_is level_in)
+                  (rw (sym way.deref_mut-else-next-ne4294967295.ensures.before) way.element-value-4.is) in
+            let pool2 : known.if-next-ne4294967295.levels ≡ set known.if-prev-ne4294967295.levels known.element-value-3.value.level
+                (record way.element-value-4.value { tail = known.element-value.value.prev }) =
+                assemble known.if-prev-ne4294967295.levels way.deref_mut-else-next-ne4294967295.result.old way.deref_mut-else-next-ne4294967295.result.new
+                  way.borrow-deref_mut-else-next-ne4294967295.new known.if-next-ne4294967295.levels known.element-value-3.value.level
+                  (record way.element-value-4.value { tail = known.element-value.value.prev })
+                  way.levels-is way.deref_mut-else-next-ne4294967295.ensures.after way.end-value way.deref_mut-else-next-ne4294967295.ensures.before in
+            let facts : (known.if-next-ne4294967295.nodes ≡ known.if-prev-ne4294967295.nodes)
+                  × ((entry : LevelEntry) × (known.if-next-ne4294967295.levels ≡ set known.if-prev-ne4294967295.levels known.element-value-3.value.level entry)
+                      × (entry.head ≡ (level_at known.if-prev-ne4294967295.levels known.element-value-3.value.level).head)
+                      × (entry.tail ≡ known.element-value.value.prev)
+                      × (entry.total ≡ (level_at known.if-prev-ne4294967295.levels known.element-value-3.value.level).total)
+                      × (entry.cache ≡ (level_at known.if-prev-ne4294967295.levels known.element-value-3.value.level).cache)) =
+                (way.nodes-is, (record way.element-value-4.value { tail = known.element-value.value.prev }, pool2,
+                  rw (sym v4_is) refl, refl, rw (sym v4_is) refl, rw (sym v4_is) refl)) in
+            let prev_fix : known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev = prev_is in
+            rw (sym level_is) (rw (sym prev_fix) facts) ]) )
+
+
+pub stage_24 {𝓁} : (known : cancel-drop_node-known-24 {𝓁})
+    → (chains : List (List ℕ)) → (free_chain before after : List ℕ)
+    → (ready : BeforeDrop known.args.nodes.old known.args.levels.old known.args.free.old (node_at known.args.nodes.old known.args.node_index).level known.args.node_index chains free_chain before after)
+    → Stage known.args.nodes.old known.args.levels.old known.args.node_index known.if-prev-ne4294967295.nodes known.if-prev-ne4294967295.levels
+        known.if-next-ne4294967295.nodes known.if-next-ne4294967295.levels known.element-value.value.prev known.element-value-2.value.next known.element-value-3.value.level
+stage_24 known chains free_chain before after ready =
+    let facts = drop_facts known.args.nodes.old known.args.levels.old known.args.free.old chains free_chain before after known.args.node_index ready known.requires.small in
+    let prev_is : known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev =
+        sym (ap (λ item. item.prev) (read_is known.args.nodes.old known.deref-prev.result.now known.args.node_index known.element-value.value
+          known.deref-prev.ensures.value known.element-value.is)) in
+    let next_is : known.element-value-2.value.next ≡ (node_at known.args.nodes.old known.args.node_index).next =
+        sym (ap (λ item. item.next) (read_is known.args.nodes.old known.deref-next.result.now known.args.node_index known.element-value-2.value
+          known.deref-next.ensures.value known.element-value-2.is)) in
+    let level_is : known.element-value-3.value.level ≡ (node_at known.args.nodes.old known.args.node_index).level =
+        sym (ap (λ item. item.level) (read_is known.args.nodes.old known.deref-level_index.result.now known.args.node_index known.element-value-3.value
+          known.deref-level_index.ensures.value known.element-value-3.is)) in
+    let phase1 = prev_phase_24 known (node_at known.args.nodes.old known.args.node_index).level level_is facts.1 prev_is next_is in
+    let lens1 = prev_lengths known.args.nodes.old known.if-prev-ne4294967295.nodes known.args.levels.old known.if-prev-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next
+        (node_at known.args.nodes.old known.args.node_index).level phase1 in
+    let level_in1 : (node_at known.args.nodes.old known.args.node_index).level < length known.if-prev-ne4294967295.levels = rw lens1.1 facts.1 in
+    let phase2 = next_phase_24 known (node_at known.args.nodes.old known.args.node_index).level level_is level_in1 prev_is next_is in
+    let lens2 = next_lengths known.if-prev-ne4294967295.nodes known.if-next-ne4294967295.nodes known.if-prev-ne4294967295.levels known.if-next-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next
+        (node_at known.args.nodes.old known.args.node_index).level phase2 in
+    (prev_is, next_is, level_is, phase1, phase2, lens1.0, lens1.1, lens2.0 ∙ lens1.0, lens2.1 ∙ lens1.1)
+
+pub prev_phase_28 {𝓁} : (known : cancel-drop_node-known-28 {𝓁}) → (level : ℕ)
+    → known.element-value-3.value.level ≡ level → level < length known.args.levels.old
+    → known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev
+    → known.element-value-2.value.next ≡ (node_at known.args.nodes.old known.args.node_index).next
+    → PrevPhase known.args.nodes.old known.if-prev-ne4294967295.nodes known.args.levels.old known.if-prev-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next level
+prev_phase_28 known level level_is level_in prev_is next_is =
+    ( (λ not_nil.
+        elim known.if-prev-ne4294967295.branch [
+          inl way ↦
+            let v4_is : node_at known.args.nodes.old known.element-value.value.prev ≡ way.element-value-4.value =
+                read_is known.args.nodes.old way.deref_mut.result.old known.element-value.value.prev way.element-value-4.value
+                  way.deref_mut.ensures.before way.element-value-4.is in
+            let pool1 : known.if-prev-ne4294967295.nodes ≡ set known.args.nodes.old known.element-value.value.prev
+                (record way.element-value-4.value { next = known.element-value-2.value.next }) =
+                assemble known.args.nodes.old way.deref_mut.result.old way.deref_mut.result.new way.borrow-deref_mut.new known.if-prev-ne4294967295.nodes
+                  known.element-value.value.prev (record way.element-value-4.value { next = known.element-value-2.value.next })
+                  way.nodes-is way.deref_mut.ensures.after way.end-value way.deref_mut.ensures.before in
+            let facts : (BodySame (record way.element-value-4.value { next = known.element-value-2.value.next }) (node_at known.args.nodes.old known.element-value.value.prev)
+                  × (((record way.element-value-4.value { next = known.element-value-2.value.next }).prev) ≡ (node_at known.args.nodes.old known.element-value.value.prev).prev)
+                  × ((record way.element-value-4.value { next = known.element-value-2.value.next }).next ≡ (node_at known.args.nodes.old known.args.node_index).next)) =
+                rw (sym v4_is) ((refl, refl, refl, refl, refl, refl), refl, next_is) in
+            let result : (np : Node) × (known.if-prev-ne4294967295.nodes ≡ set known.args.nodes.old known.element-value.value.prev np)
+                  × (BodySame np (node_at known.args.nodes.old known.element-value.value.prev) × (np.prev ≡ (node_at known.args.nodes.old known.element-value.value.prev).prev)
+                      × (np.next ≡ (node_at known.args.nodes.old known.args.node_index).next))
+                  × (known.if-prev-ne4294967295.levels ≡ known.args.levels.old) =
+                (record way.element-value-4.value { next = known.element-value-2.value.next }, pool1, facts, way.levels-is) in
+            rw (sym prev_is) result
+        | inr way ↦ absurd (not_nil (sym prev_is ∙ way.if-prev-ne4294967295.is)) ]),
+      (λ is_nil.
+        elim known.if-prev-ne4294967295.branch [
+          inl way ↦ absurd (way.if-prev-ne4294967295.is (prev_is ∙ is_nil))
+        | inr way ↦
+            let v4_is : level_at known.args.levels.old known.element-value-3.value.level ≡ way.element-value-4.value =
+                level_at_of_elem known.args.levels.old known.element-value-3.value.level way.element-value-4.value (rw level_is level_in)
+                  (rw (sym way.deref_mut-else-prev-ne4294967295.ensures.before) way.element-value-4.is) in
+            let pool1 : known.if-prev-ne4294967295.levels ≡ set known.args.levels.old known.element-value-3.value.level
+                (record way.element-value-4.value { head = known.element-value-2.value.next }) =
+                assemble known.args.levels.old way.deref_mut-else-prev-ne4294967295.result.old way.deref_mut-else-prev-ne4294967295.result.new
+                  way.borrow-deref_mut-else-prev-ne4294967295.new known.if-prev-ne4294967295.levels known.element-value-3.value.level
+                  (record way.element-value-4.value { head = known.element-value-2.value.next })
+                  way.levels-is way.deref_mut-else-prev-ne4294967295.ensures.after way.end-value way.deref_mut-else-prev-ne4294967295.ensures.before in
+            let facts : (known.if-prev-ne4294967295.nodes ≡ known.args.nodes.old)
+                  × ((entry : LevelEntry) × (known.if-prev-ne4294967295.levels ≡ set known.args.levels.old known.element-value-3.value.level entry)
+                      × (entry.head ≡ (node_at known.args.nodes.old known.args.node_index).next)
+                      × (entry.tail ≡ (level_at known.args.levels.old known.element-value-3.value.level).tail)
+                      × (entry.total ≡ (level_at known.args.levels.old known.element-value-3.value.level).total)
+                      × (entry.cache ≡ (level_at known.args.levels.old known.element-value-3.value.level).cache)) =
+                (way.nodes-is, (record way.element-value-4.value { head = known.element-value-2.value.next }, pool1, next_is,
+                  rw (sym v4_is) refl, rw (sym v4_is) refl, rw (sym v4_is) refl)) in
+            rw (sym level_is) facts ]) )
+
+
+pub next_phase_28 {𝓁} : (known : cancel-drop_node-known-28 {𝓁}) → (level : ℕ)
+    → known.element-value-3.value.level ≡ level → level < length known.if-prev-ne4294967295.levels
+    → known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev
+    → known.element-value-2.value.next ≡ (node_at known.args.nodes.old known.args.node_index).next
+    → NextPhase known.if-prev-ne4294967295.nodes known.if-next-ne4294967295.nodes known.if-prev-ne4294967295.levels known.if-next-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next level
+next_phase_28 known level level_is level_in prev_is next_is =
+    ( (λ not_nil.
+        elim known.if-next-ne4294967295.branch [
+          inl way ↦
+            let v4_is : node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next ≡ way.element-value-4.value =
+                read_is known.if-prev-ne4294967295.nodes way.deref_mut-then-next-ne4294967295.result.old known.element-value-2.value.next way.element-value-4.value
+                  way.deref_mut-then-next-ne4294967295.ensures.before way.element-value-4.is in
+            let pool2 : known.if-next-ne4294967295.nodes ≡ set known.if-prev-ne4294967295.nodes known.element-value-2.value.next
+                (record way.element-value-4.value { prev = known.element-value.value.prev }) =
+                assemble known.if-prev-ne4294967295.nodes way.deref_mut-then-next-ne4294967295.result.old way.deref_mut-then-next-ne4294967295.result.new
+                  way.borrow-deref_mut-then-next-ne4294967295.new known.if-next-ne4294967295.nodes known.element-value-2.value.next
+                  (record way.element-value-4.value { prev = known.element-value.value.prev })
+                  way.nodes-is way.deref_mut-then-next-ne4294967295.ensures.after way.end-value way.deref_mut-then-next-ne4294967295.ensures.before in
+            let facts : (BodySame (record way.element-value-4.value { prev = known.element-value.value.prev })
+                    (node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next)
+                  × (((record way.element-value-4.value { prev = known.element-value.value.prev }).next)
+                      ≡ (node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next).next)
+                  × ((record way.element-value-4.value { prev = known.element-value.value.prev }).prev ≡ known.element-value.value.prev)) =
+                rw (sym v4_is) ((refl, refl, refl, refl, refl, refl), refl, refl) in
+            let result : (nn : Node) × (known.if-next-ne4294967295.nodes ≡ set known.if-prev-ne4294967295.nodes known.element-value-2.value.next nn)
+                  × (BodySame nn (node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next)
+                      × (nn.next ≡ (node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next).next)
+                      × (nn.prev ≡ known.element-value.value.prev))
+                  × (known.if-next-ne4294967295.levels ≡ known.if-prev-ne4294967295.levels) =
+                (record way.element-value-4.value { prev = known.element-value.value.prev }, pool2, facts, way.levels-is) in
+            let prev_fix : known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev = prev_is in
+            rw (sym next_is) (rw (sym prev_fix) result)
+        | inr way ↦ absurd (not_nil (sym next_is ∙ way.if-next-ne4294967295.is)) ]),
+      (λ is_nil.
+        elim known.if-next-ne4294967295.branch [
+          inl way ↦ absurd (way.if-next-ne4294967295.is (next_is ∙ is_nil))
+        | inr way ↦
+            let v4_is : level_at known.if-prev-ne4294967295.levels known.element-value-3.value.level ≡ way.element-value-4.value =
+                level_at_of_elem known.if-prev-ne4294967295.levels known.element-value-3.value.level way.element-value-4.value (rw level_is level_in)
+                  (rw (sym way.deref_mut-else-next-ne4294967295.ensures.before) way.element-value-4.is) in
+            let pool2 : known.if-next-ne4294967295.levels ≡ set known.if-prev-ne4294967295.levels known.element-value-3.value.level
+                (record way.element-value-4.value { tail = known.element-value.value.prev }) =
+                assemble known.if-prev-ne4294967295.levels way.deref_mut-else-next-ne4294967295.result.old way.deref_mut-else-next-ne4294967295.result.new
+                  way.borrow-deref_mut-else-next-ne4294967295.new known.if-next-ne4294967295.levels known.element-value-3.value.level
+                  (record way.element-value-4.value { tail = known.element-value.value.prev })
+                  way.levels-is way.deref_mut-else-next-ne4294967295.ensures.after way.end-value way.deref_mut-else-next-ne4294967295.ensures.before in
+            let facts : (known.if-next-ne4294967295.nodes ≡ known.if-prev-ne4294967295.nodes)
+                  × ((entry : LevelEntry) × (known.if-next-ne4294967295.levels ≡ set known.if-prev-ne4294967295.levels known.element-value-3.value.level entry)
+                      × (entry.head ≡ (level_at known.if-prev-ne4294967295.levels known.element-value-3.value.level).head)
+                      × (entry.tail ≡ known.element-value.value.prev)
+                      × (entry.total ≡ (level_at known.if-prev-ne4294967295.levels known.element-value-3.value.level).total)
+                      × (entry.cache ≡ (level_at known.if-prev-ne4294967295.levels known.element-value-3.value.level).cache)) =
+                (way.nodes-is, (record way.element-value-4.value { tail = known.element-value.value.prev }, pool2,
+                  rw (sym v4_is) refl, refl, rw (sym v4_is) refl, rw (sym v4_is) refl)) in
+            let prev_fix : known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev = prev_is in
+            rw (sym level_is) (rw (sym prev_fix) facts) ]) )
+
+
+pub stage_28 {𝓁} : (known : cancel-drop_node-known-28 {𝓁})
+    → (chains : List (List ℕ)) → (free_chain before after : List ℕ)
+    → (ready : BeforeDrop known.args.nodes.old known.args.levels.old known.args.free.old (node_at known.args.nodes.old known.args.node_index).level known.args.node_index chains free_chain before after)
+    → Stage known.args.nodes.old known.args.levels.old known.args.node_index known.if-prev-ne4294967295.nodes known.if-prev-ne4294967295.levels
+        known.if-next-ne4294967295.nodes known.if-next-ne4294967295.levels known.element-value.value.prev known.element-value-2.value.next known.element-value-3.value.level
+stage_28 known chains free_chain before after ready =
+    let facts = drop_facts known.args.nodes.old known.args.levels.old known.args.free.old chains free_chain before after known.args.node_index ready known.requires.small in
+    let prev_is : known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev =
+        sym (ap (λ item. item.prev) (read_is known.args.nodes.old known.deref-prev.result.now known.args.node_index known.element-value.value
+          known.deref-prev.ensures.value known.element-value.is)) in
+    let next_is : known.element-value-2.value.next ≡ (node_at known.args.nodes.old known.args.node_index).next =
+        sym (ap (λ item. item.next) (read_is known.args.nodes.old known.deref-next.result.now known.args.node_index known.element-value-2.value
+          known.deref-next.ensures.value known.element-value-2.is)) in
+    let level_is : known.element-value-3.value.level ≡ (node_at known.args.nodes.old known.args.node_index).level =
+        sym (ap (λ item. item.level) (read_is known.args.nodes.old known.deref-level_index.result.now known.args.node_index known.element-value-3.value
+          known.deref-level_index.ensures.value known.element-value-3.is)) in
+    let phase1 = prev_phase_28 known (node_at known.args.nodes.old known.args.node_index).level level_is facts.1 prev_is next_is in
+    let lens1 = prev_lengths known.args.nodes.old known.if-prev-ne4294967295.nodes known.args.levels.old known.if-prev-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next
+        (node_at known.args.nodes.old known.args.node_index).level phase1 in
+    let level_in1 : (node_at known.args.nodes.old known.args.node_index).level < length known.if-prev-ne4294967295.levels = rw lens1.1 facts.1 in
+    let phase2 = next_phase_28 known (node_at known.args.nodes.old known.args.node_index).level level_is level_in1 prev_is next_is in
+    let lens2 = next_lengths known.if-prev-ne4294967295.nodes known.if-next-ne4294967295.nodes known.if-prev-ne4294967295.levels known.if-next-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next
+        (node_at known.args.nodes.old known.args.node_index).level phase2 in
+    (prev_is, next_is, level_is, phase1, phase2, lens1.0, lens1.1, lens2.0 ∙ lens1.0, lens2.1 ∙ lens1.1)
+
+pub prev_phase_30 {𝓁} : (known : cancel-drop_node-known-30 {𝓁}) → (level : ℕ)
+    → known.element-value-3.value.level ≡ level → level < length known.args.levels.old
+    → known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev
+    → known.element-value-2.value.next ≡ (node_at known.args.nodes.old known.args.node_index).next
+    → PrevPhase known.args.nodes.old known.if-prev-ne4294967295.nodes known.args.levels.old known.if-prev-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next level
+prev_phase_30 known level level_is level_in prev_is next_is =
+    ( (λ not_nil.
+        elim known.if-prev-ne4294967295.branch [
+          inl way ↦
+            let v4_is : node_at known.args.nodes.old known.element-value.value.prev ≡ way.element-value-4.value =
+                read_is known.args.nodes.old way.deref_mut.result.old known.element-value.value.prev way.element-value-4.value
+                  way.deref_mut.ensures.before way.element-value-4.is in
+            let pool1 : known.if-prev-ne4294967295.nodes ≡ set known.args.nodes.old known.element-value.value.prev
+                (record way.element-value-4.value { next = known.element-value-2.value.next }) =
+                assemble known.args.nodes.old way.deref_mut.result.old way.deref_mut.result.new way.borrow-deref_mut.new known.if-prev-ne4294967295.nodes
+                  known.element-value.value.prev (record way.element-value-4.value { next = known.element-value-2.value.next })
+                  way.nodes-is way.deref_mut.ensures.after way.end-value way.deref_mut.ensures.before in
+            let facts : (BodySame (record way.element-value-4.value { next = known.element-value-2.value.next }) (node_at known.args.nodes.old known.element-value.value.prev)
+                  × (((record way.element-value-4.value { next = known.element-value-2.value.next }).prev) ≡ (node_at known.args.nodes.old known.element-value.value.prev).prev)
+                  × ((record way.element-value-4.value { next = known.element-value-2.value.next }).next ≡ (node_at known.args.nodes.old known.args.node_index).next)) =
+                rw (sym v4_is) ((refl, refl, refl, refl, refl, refl), refl, next_is) in
+            let result : (np : Node) × (known.if-prev-ne4294967295.nodes ≡ set known.args.nodes.old known.element-value.value.prev np)
+                  × (BodySame np (node_at known.args.nodes.old known.element-value.value.prev) × (np.prev ≡ (node_at known.args.nodes.old known.element-value.value.prev).prev)
+                      × (np.next ≡ (node_at known.args.nodes.old known.args.node_index).next))
+                  × (known.if-prev-ne4294967295.levels ≡ known.args.levels.old) =
+                (record way.element-value-4.value { next = known.element-value-2.value.next }, pool1, facts, way.levels-is) in
+            rw (sym prev_is) result
+        | inr way ↦ absurd (not_nil (sym prev_is ∙ way.if-prev-ne4294967295.is)) ]),
+      (λ is_nil.
+        elim known.if-prev-ne4294967295.branch [
+          inl way ↦ absurd (way.if-prev-ne4294967295.is (prev_is ∙ is_nil))
+        | inr way ↦
+            let v4_is : level_at known.args.levels.old known.element-value-3.value.level ≡ way.element-value-4.value =
+                level_at_of_elem known.args.levels.old known.element-value-3.value.level way.element-value-4.value (rw level_is level_in)
+                  (rw (sym way.deref_mut-else-prev-ne4294967295.ensures.before) way.element-value-4.is) in
+            let pool1 : known.if-prev-ne4294967295.levels ≡ set known.args.levels.old known.element-value-3.value.level
+                (record way.element-value-4.value { head = known.element-value-2.value.next }) =
+                assemble known.args.levels.old way.deref_mut-else-prev-ne4294967295.result.old way.deref_mut-else-prev-ne4294967295.result.new
+                  way.borrow-deref_mut-else-prev-ne4294967295.new known.if-prev-ne4294967295.levels known.element-value-3.value.level
+                  (record way.element-value-4.value { head = known.element-value-2.value.next })
+                  way.levels-is way.deref_mut-else-prev-ne4294967295.ensures.after way.end-value way.deref_mut-else-prev-ne4294967295.ensures.before in
+            let facts : (known.if-prev-ne4294967295.nodes ≡ known.args.nodes.old)
+                  × ((entry : LevelEntry) × (known.if-prev-ne4294967295.levels ≡ set known.args.levels.old known.element-value-3.value.level entry)
+                      × (entry.head ≡ (node_at known.args.nodes.old known.args.node_index).next)
+                      × (entry.tail ≡ (level_at known.args.levels.old known.element-value-3.value.level).tail)
+                      × (entry.total ≡ (level_at known.args.levels.old known.element-value-3.value.level).total)
+                      × (entry.cache ≡ (level_at known.args.levels.old known.element-value-3.value.level).cache)) =
+                (way.nodes-is, (record way.element-value-4.value { head = known.element-value-2.value.next }, pool1, next_is,
+                  rw (sym v4_is) refl, rw (sym v4_is) refl, rw (sym v4_is) refl)) in
+            rw (sym level_is) facts ]) )
+
+
+pub next_phase_30 {𝓁} : (known : cancel-drop_node-known-30 {𝓁}) → (level : ℕ)
+    → known.element-value-3.value.level ≡ level → level < length known.if-prev-ne4294967295.levels
+    → known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev
+    → known.element-value-2.value.next ≡ (node_at known.args.nodes.old known.args.node_index).next
+    → NextPhase known.if-prev-ne4294967295.nodes known.if-next-ne4294967295.nodes known.if-prev-ne4294967295.levels known.if-next-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next level
+next_phase_30 known level level_is level_in prev_is next_is =
+    ( (λ not_nil.
+        elim known.if-next-ne4294967295.branch [
+          inl way ↦
+            let v4_is : node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next ≡ way.element-value-4.value =
+                read_is known.if-prev-ne4294967295.nodes way.deref_mut-then-next-ne4294967295.result.old known.element-value-2.value.next way.element-value-4.value
+                  way.deref_mut-then-next-ne4294967295.ensures.before way.element-value-4.is in
+            let pool2 : known.if-next-ne4294967295.nodes ≡ set known.if-prev-ne4294967295.nodes known.element-value-2.value.next
+                (record way.element-value-4.value { prev = known.element-value.value.prev }) =
+                assemble known.if-prev-ne4294967295.nodes way.deref_mut-then-next-ne4294967295.result.old way.deref_mut-then-next-ne4294967295.result.new
+                  way.borrow-deref_mut-then-next-ne4294967295.new known.if-next-ne4294967295.nodes known.element-value-2.value.next
+                  (record way.element-value-4.value { prev = known.element-value.value.prev })
+                  way.nodes-is way.deref_mut-then-next-ne4294967295.ensures.after way.end-value way.deref_mut-then-next-ne4294967295.ensures.before in
+            let facts : (BodySame (record way.element-value-4.value { prev = known.element-value.value.prev })
+                    (node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next)
+                  × (((record way.element-value-4.value { prev = known.element-value.value.prev }).next)
+                      ≡ (node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next).next)
+                  × ((record way.element-value-4.value { prev = known.element-value.value.prev }).prev ≡ known.element-value.value.prev)) =
+                rw (sym v4_is) ((refl, refl, refl, refl, refl, refl), refl, refl) in
+            let result : (nn : Node) × (known.if-next-ne4294967295.nodes ≡ set known.if-prev-ne4294967295.nodes known.element-value-2.value.next nn)
+                  × (BodySame nn (node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next)
+                      × (nn.next ≡ (node_at known.if-prev-ne4294967295.nodes known.element-value-2.value.next).next)
+                      × (nn.prev ≡ known.element-value.value.prev))
+                  × (known.if-next-ne4294967295.levels ≡ known.if-prev-ne4294967295.levels) =
+                (record way.element-value-4.value { prev = known.element-value.value.prev }, pool2, facts, way.levels-is) in
+            let prev_fix : known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev = prev_is in
+            rw (sym next_is) (rw (sym prev_fix) result)
+        | inr way ↦ absurd (not_nil (sym next_is ∙ way.if-next-ne4294967295.is)) ]),
+      (λ is_nil.
+        elim known.if-next-ne4294967295.branch [
+          inl way ↦ absurd (way.if-next-ne4294967295.is (next_is ∙ is_nil))
+        | inr way ↦
+            let v4_is : level_at known.if-prev-ne4294967295.levels known.element-value-3.value.level ≡ way.element-value-4.value =
+                level_at_of_elem known.if-prev-ne4294967295.levels known.element-value-3.value.level way.element-value-4.value (rw level_is level_in)
+                  (rw (sym way.deref_mut-else-next-ne4294967295.ensures.before) way.element-value-4.is) in
+            let pool2 : known.if-next-ne4294967295.levels ≡ set known.if-prev-ne4294967295.levels known.element-value-3.value.level
+                (record way.element-value-4.value { tail = known.element-value.value.prev }) =
+                assemble known.if-prev-ne4294967295.levels way.deref_mut-else-next-ne4294967295.result.old way.deref_mut-else-next-ne4294967295.result.new
+                  way.borrow-deref_mut-else-next-ne4294967295.new known.if-next-ne4294967295.levels known.element-value-3.value.level
+                  (record way.element-value-4.value { tail = known.element-value.value.prev })
+                  way.levels-is way.deref_mut-else-next-ne4294967295.ensures.after way.end-value way.deref_mut-else-next-ne4294967295.ensures.before in
+            let facts : (known.if-next-ne4294967295.nodes ≡ known.if-prev-ne4294967295.nodes)
+                  × ((entry : LevelEntry) × (known.if-next-ne4294967295.levels ≡ set known.if-prev-ne4294967295.levels known.element-value-3.value.level entry)
+                      × (entry.head ≡ (level_at known.if-prev-ne4294967295.levels known.element-value-3.value.level).head)
+                      × (entry.tail ≡ known.element-value.value.prev)
+                      × (entry.total ≡ (level_at known.if-prev-ne4294967295.levels known.element-value-3.value.level).total)
+                      × (entry.cache ≡ (level_at known.if-prev-ne4294967295.levels known.element-value-3.value.level).cache)) =
+                (way.nodes-is, (record way.element-value-4.value { tail = known.element-value.value.prev }, pool2,
+                  rw (sym v4_is) refl, refl, rw (sym v4_is) refl, rw (sym v4_is) refl)) in
+            let prev_fix : known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev = prev_is in
+            rw (sym level_is) (rw (sym prev_fix) facts) ]) )
+
+
+pub stage_30 {𝓁} : (known : cancel-drop_node-known-30 {𝓁})
+    → (chains : List (List ℕ)) → (free_chain before after : List ℕ)
+    → (ready : BeforeDrop known.args.nodes.old known.args.levels.old known.args.free.old (node_at known.args.nodes.old known.args.node_index).level known.args.node_index chains free_chain before after)
+    → Stage known.args.nodes.old known.args.levels.old known.args.node_index known.if-prev-ne4294967295.nodes known.if-prev-ne4294967295.levels
+        known.if-next-ne4294967295.nodes known.if-next-ne4294967295.levels known.element-value.value.prev known.element-value-2.value.next known.element-value-3.value.level
+stage_30 known chains free_chain before after ready =
+    let facts = drop_facts known.args.nodes.old known.args.levels.old known.args.free.old chains free_chain before after known.args.node_index ready known.requires.small in
+    let prev_is : known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev =
+        sym (ap (λ item. item.prev) (read_is known.args.nodes.old known.deref-prev.result.now known.args.node_index known.element-value.value
+          known.deref-prev.ensures.value known.element-value.is)) in
+    let next_is : known.element-value-2.value.next ≡ (node_at known.args.nodes.old known.args.node_index).next =
+        sym (ap (λ item. item.next) (read_is known.args.nodes.old known.deref-next.result.now known.args.node_index known.element-value-2.value
+          known.deref-next.ensures.value known.element-value-2.is)) in
+    let level_is : known.element-value-3.value.level ≡ (node_at known.args.nodes.old known.args.node_index).level =
+        sym (ap (λ item. item.level) (read_is known.args.nodes.old known.deref-level_index.result.now known.args.node_index known.element-value-3.value
+          known.deref-level_index.ensures.value known.element-value-3.is)) in
+    let phase1 = prev_phase_30 known (node_at known.args.nodes.old known.args.node_index).level level_is facts.1 prev_is next_is in
+    let lens1 = prev_lengths known.args.nodes.old known.if-prev-ne4294967295.nodes known.args.levels.old known.if-prev-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next
+        (node_at known.args.nodes.old known.args.node_index).level phase1 in
+    let level_in1 : (node_at known.args.nodes.old known.args.node_index).level < length known.if-prev-ne4294967295.levels = rw lens1.1 facts.1 in
+    let phase2 = next_phase_30 known (node_at known.args.nodes.old known.args.node_index).level level_is level_in1 prev_is next_is in
+    let lens2 = next_lengths known.if-prev-ne4294967295.nodes known.if-next-ne4294967295.nodes known.if-prev-ne4294967295.levels known.if-next-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next
+        (node_at known.args.nodes.old known.args.node_index).level phase2 in
+    (prev_is, next_is, level_is, phase1, phase2, lens1.0, lens1.1, lens2.0 ∙ lens1.0, lens2.1 ∙ lens1.1)
+
+pub cancel-drop_node-in_bounds-value-7 {𝓁} : cancel-drop_node-in_bounds-value-7-goal {𝓁}
+cancel-drop_node-in_bounds-value-7 known =
+    let facts = drop_facts known.args.nodes.old known.args.levels.old known.args.free.old known.requires.ready.0 known.requires.ready.1
+        known.requires.ready.2 known.requires.ready.3 known.args.node_index known.requires.ready.4 known.requires.small in
+    let prev_is : known.element-value.value.prev ≡ (node_at known.args.nodes.old known.args.node_index).prev =
+        sym (ap (λ item. item.prev) (read_is known.args.nodes.old known.deref-prev.result.now known.args.node_index known.element-value.value
+          known.deref-prev.ensures.value known.element-value.is)) in
+    let next_is : known.element-value-2.value.next ≡ (node_at known.args.nodes.old known.args.node_index).next =
+        sym (ap (λ item. item.next) (read_is known.args.nodes.old known.deref-next.result.now known.args.node_index known.element-value-2.value
+          known.deref-next.ensures.value known.element-value-2.is)) in
+    let level_is : known.element-value-3.value.level ≡ (node_at known.args.nodes.old known.args.node_index).level =
+        sym (ap (λ item. item.level) (read_is known.args.nodes.old known.deref-level_index.result.now known.args.node_index known.element-value-3.value
+          known.deref-level_index.ensures.value known.element-value-3.is)) in
+    let phase1 = prev_phase_13 known (node_at known.args.nodes.old known.args.node_index).level level_is facts.1 prev_is next_is in
+    let lens1 = prev_lengths known.args.nodes.old known.if-prev-ne4294967295.nodes known.args.levels.old known.if-prev-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next
+        (node_at known.args.nodes.old known.args.node_index).level phase1 in
+    let inside : known.element-value-3.value.level < length known.if-prev-ne4294967295.levels =
+        rw level_is (rw lens1.1 facts.1) in
+    rw known.deref_mut-else-next-ne4294967295.ensures.before inside
+
+-- The previous node's body (count, totals, tags, free tags) survives the first two steps of the code.
+pub prev_body : (nodes0 nodes1 nodes2 : List Node) (levels0 levels1 levels2 : List LevelEntry) (prev next level : ℕ)
+    → PrevPhase nodes0 nodes1 levels0 levels1 prev next level → NextPhase nodes1 nodes2 levels1 levels2 prev next level
+    → prev ≢ nil → (next ≢ nil → prev ≢ next) → prev < length nodes0
+    → BodySame (node_at nodes2 prev) (node_at nodes0 prev)
+prev_body nodes0 nodes1 nodes2 levels0 levels1 levels2 prev next level phase1 phase2 prev_not_nil prev_next prev_in =
+    let side1 = phase1.0 prev_not_nil in
+    let write1 = written_or_not nodes0 nodes1 prev side1.0 (λ not_nil. side1.1) (λ is_nil. absurd (prev_not_nil is_nil)) in
+    let at1 : node_at nodes1 prev ≡ side1.0 = write1.2 prev_not_nil prev_in in
+    let at2 : node_at nodes2 prev ≡ node_at nodes1 prev =
+        elim (same_or_apart next nil) [
+          inl is_nil ↦ ap (λ list. node_at list prev) (phase2.1 is_nil).0
+        | inr not_nil ↦
+            let side2 = phase2.0 not_nil in
+            (written_or_not nodes1 nodes2 next side2.0 (λ again. side2.1) (λ is_nil. absurd (not_nil is_nil))).1 prev prev_next ] in
+    let total : node_at nodes2 prev ≡ side1.0 = at2 ∙ at1 in
+    rw total side1.2.0
+
+pub cancel-drop_node-in_bounds-value-8 {𝓁} : cancel-drop_node-in_bounds-value-8-goal {𝓁}
+cancel-drop_node-in_bounds-value-8 known =
+    let facts = drop_facts known.args.nodes.old known.args.levels.old known.args.free.old known.requires.ready.0 known.requires.ready.1
+        known.requires.ready.2 known.requires.ready.3 known.args.node_index known.requires.ready.4 known.requires.small in
+    let ptr = ptrs known.args.nodes.old known.args.levels.old known.args.free.old known.requires.ready.0 known.requires.ready.1
+        known.requires.ready.2 known.requires.ready.3 known.args.node_index known.requires.ready.4 known.requires.small in
+    let st = stage_18 known known.requires.ready.0 known.requires.ready.1 known.requires.ready.2 known.requires.ready.3 known.requires.ready.4 in
+    let not_nil : (node_at known.args.nodes.old known.args.node_index).prev ≢ nil =
+        λ same. known.if-prev-ne4294967295-then-next-eq4294967295.is (st.0 ∙ same) in
+    let inside0 : known.element-value.value.prev < length known.args.nodes.old = rw st.0 (ptr.2 not_nil).1.0 in
+    let inside2 : known.element-value.value.prev < length known.if-next-ne4294967295.nodes = rw st.7 inside0 in
+    rw known.deref.ensures.value inside2
+
+pub cancel-drop_node-last_total-prev_last_total-requires {𝓁} : cancel-drop_node-last_total-prev_last_total-requires-goal {𝓁}
+cancel-drop_node-last_total-prev_last_total-requires known =
+    let facts = drop_facts known.args.nodes.old known.args.levels.old known.args.free.old known.requires.ready.0 known.requires.ready.1
+        known.requires.ready.2 known.requires.ready.3 known.args.node_index known.requires.ready.4 known.requires.small in
+    let ptr = ptrs known.args.nodes.old known.args.levels.old known.args.free.old known.requires.ready.0 known.requires.ready.1
+        known.requires.ready.2 known.requires.ready.3 known.args.node_index known.requires.ready.4 known.requires.small in
+    let st = stage_19 known known.requires.ready.0 known.requires.ready.1 known.requires.ready.2 known.requires.ready.3 known.requires.ready.4 in
+    let not_nil : (node_at known.args.nodes.old known.args.node_index).prev ≢ nil =
+        λ same. known.if-prev-ne4294967295-then-next-eq4294967295.is (st.0 ∙ same) in
+    let body = prev_body known.args.nodes.old known.if-prev-ne4294967295.nodes known.if-next-ne4294967295.nodes
+        known.args.levels.old known.if-prev-ne4294967295.levels known.if-next-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next
+        (node_at known.args.nodes.old known.args.node_index).level st.3 st.4 not_nil
+        (λ next_not_nil. ptr.4 not_nil next_not_nil) (ptr.2 not_nil).1.0 in
+    let v4_is : node_at known.if-next-ne4294967295.nodes known.element-value.value.prev ≡ known.element-value-4.value =
+        read_is known.if-next-ne4294967295.nodes known.deref.result.now known.element-value.value.prev known.element-value-4.value
+          known.deref.ensures.value known.element-value-4.is in
+    let at_prev : node_at known.if-next-ne4294967295.nodes (node_at known.args.nodes.old known.args.node_index).prev ≡ known.element-value-4.value =
+        rw (sym st.0) v4_is in
+    let count_is : known.element-value-4.value.count ≡ (node_at known.args.nodes.old (node_at known.args.nodes.old known.args.node_index).prev).count =
+        sym (ap (λ item. item.count) at_prev) ∙ body.0 in
+    record { unnamed-1 = rw count_is (ptr.2 not_nil).1.1.0; unnamed-2 = rw count_is (ptr.2 not_nil).1.1.1 }
+
+pub cancel-drop_node-in_bounds-value-9 {𝓁} : cancel-drop_node-in_bounds-value-9-goal {𝓁}
+cancel-drop_node-in_bounds-value-9 known =
+    let facts = drop_facts known.args.nodes.old known.args.levels.old known.args.free.old known.requires.ready.0 known.requires.ready.1
+        known.requires.ready.2 known.requires.ready.3 known.args.node_index known.requires.ready.4 known.requires.small in
+    let ptr = ptrs known.args.nodes.old known.args.levels.old known.args.free.old known.requires.ready.0 known.requires.ready.1
+        known.requires.ready.2 known.requires.ready.3 known.args.node_index known.requires.ready.4 known.requires.small in
+    let st = stage_21 known known.requires.ready.0 known.requires.ready.1 known.requires.ready.2 known.requires.ready.3 known.requires.ready.4 in
+    let not_nil : (node_at known.args.nodes.old known.args.node_index).prev ≢ nil =
+        λ same. known.if-prev-ne4294967295-then-next-eq4294967295.is (st.0 ∙ same) in
+    let inside0 : known.element-value.value.prev < length known.args.nodes.old = rw st.0 (ptr.2 not_nil).1.0 in
+    let inside2 : known.element-value.value.prev < length known.if-next-ne4294967295.nodes = rw st.7 inside0 in
+    rw known.deref-then-prev-ne4294967295.ensures.value inside2
+
+pub cancel-drop_node-in_bounds-value-10 {𝓁} : cancel-drop_node-in_bounds-value-10-goal {𝓁}
+cancel-drop_node-in_bounds-value-10 known =
+    let facts = drop_facts known.args.nodes.old known.args.levels.old known.args.free.old known.requires.ready.0 known.requires.ready.1
+        known.requires.ready.2 known.requires.ready.3 known.args.node_index known.requires.ready.4 known.requires.small in
+    let ptr = ptrs known.args.nodes.old known.args.levels.old known.args.free.old known.requires.ready.0 known.requires.ready.1
+        known.requires.ready.2 known.requires.ready.3 known.args.node_index known.requires.ready.4 known.requires.small in
+    let st = stage_24 known known.requires.ready.0 known.requires.ready.1 known.requires.ready.2 known.requires.ready.3 known.requires.ready.4 in
+    let inside1 : (node_at known.args.nodes.old known.args.node_index).level < length known.if-next-ne4294967295.levels = rw st.8 facts.1 in
+    let inside2 : known.element-value-3.value.level < length known.if-next-ne4294967295.levels = rw st.2 inside1 in
+    rw known.deref_mut-then-prev-ne4294967295.ensures.before inside2
+
+pub cancel-drop_node-in_bounds-value-11 {𝓁} : cancel-drop_node-in_bounds-value-11-goal {𝓁}
+cancel-drop_node-in_bounds-value-11 known =
+    let facts = drop_facts known.args.nodes.old known.args.levels.old known.args.free.old known.requires.ready.0 known.requires.ready.1
+        known.requires.ready.2 known.requires.ready.3 known.args.node_index known.requires.ready.4 known.requires.small in
+    let ptr = ptrs known.args.nodes.old known.args.levels.old known.args.free.old known.requires.ready.0 known.requires.ready.1
+        known.requires.ready.2 known.requires.ready.3 known.args.node_index known.requires.ready.4 known.requires.small in
+    let st = stage_28 known known.requires.ready.0 known.requires.ready.1 known.requires.ready.2 known.requires.ready.3 known.requires.ready.4 in
+    let inside2 : known.args.node_index < length known.if-next-ne4294967295.nodes = rw st.7 facts.0 in
+    rw known.deref_mut-node.ensures.before inside2
+
+-- The pool after the whole function, as a description of each node, in the words of `nodes_after`.
+abbrev pub NodesAfter : List Node → List Node → ℕ → ℕ → ℕ → ℕ → Type 0
+NodesAfter nodes0 nodes3 node prev next head =
+    (length nodes3 ≡ length nodes0)
+      × ((m : ℕ) → m ≢ node → (prev ≢ nil → m ≢ prev) → (next ≢ nil → m ≢ next) → node_at nodes3 m ≡ node_at nodes0 m)
+      × (prev ≢ nil → BodySame (node_at nodes3 prev) (node_at nodes0 prev)
+          × ((node_at nodes3 prev).prev ≡ (node_at nodes0 prev).prev) × ((node_at nodes3 prev).next ≡ next))
+      × (next ≢ nil → BodySame (node_at nodes3 next) (node_at nodes0 next)
+          × ((node_at nodes3 next).next ≡ (node_at nodes0 next).next) × ((node_at nodes3 next).prev ≡ prev))
+      × (KeptBody (node_at nodes3 node) (node_at nodes0 node) × ((node_at nodes3 node).prev ≡ (node_at nodes0 node).prev)
+          × ((node_at nodes3 node).next ≡ head) × ((node_at nodes3 node).count ≡ 0))
+
+pub prev_witness : (nodes0 nodes1 : List Node) (levels0 levels1 : List LevelEntry) (prev next level : ℕ)
+    → PrevPhase nodes0 nodes1 levels0 levels1 prev next level
+    → (np : Node) × (prev ≢ nil → nodes1 ≡ set nodes0 prev np) × (prev ≡ nil → nodes1 ≡ nodes0)
+        × (BodySame np (node_at nodes0 prev) × (np.prev ≡ (node_at nodes0 prev).prev) × (np.next ≡ next))
+prev_witness nodes0 nodes1 levels0 levels1 prev next level phase =
+    elim (same_or_apart prev nil) [
+      inl is_nil ↦
+        ( record (node_at nodes0 prev) { next = next }, (λ not_nil. absurd (not_nil is_nil)), (λ again. (phase.1 is_nil).0),
+          ((refl, refl, refl, refl, refl, refl), refl, refl) )
+    | inr not_nil ↦
+        let side = phase.0 not_nil in
+        (side.0, (λ again. side.1), (λ is_nil. absurd (not_nil is_nil)), side.2) ]
+
+pub next_witness : (nodes1 nodes2 : List Node) (levels1 levels2 : List LevelEntry) (prev next level : ℕ)
+    → NextPhase nodes1 nodes2 levels1 levels2 prev next level
+    → (nn : Node) × (next ≢ nil → nodes2 ≡ set nodes1 next nn) × (next ≡ nil → nodes2 ≡ nodes1)
+        × (BodySame nn (node_at nodes1 next) × (nn.next ≡ (node_at nodes1 next).next) × (nn.prev ≡ prev))
+next_witness nodes1 nodes2 levels1 levels2 prev next level phase =
+    elim (same_or_apart next nil) [
+      inl is_nil ↦
+        ( record (node_at nodes1 next) { prev = prev }, (λ not_nil. absurd (not_nil is_nil)), (λ again. (phase.1 is_nil).0),
+          ((refl, refl, refl, refl, refl, refl), refl, refl) )
+    | inr not_nil ↦
+        let side = phase.0 not_nil in
+        (side.0, (λ again. side.1), (λ is_nil. absurd (not_nil is_nil)), side.2) ]
+
+pub final_nodes {𝓁} : (known : cancel-drop_node-known-30 {𝓁})
+    → (chains : List (List ℕ)) → (free_chain before after : List ℕ)
+    → (ready : BeforeDrop known.args.nodes.old known.args.levels.old known.args.free.old (node_at known.args.nodes.old known.args.node_index).level known.args.node_index chains free_chain before after)
+    → NodesAfter known.args.nodes.old known.args.nodes.new known.args.node_index
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next known.args.free.old.head
+final_nodes known chains free_chain before after ready =
+    let facts = drop_facts known.args.nodes.old known.args.levels.old known.args.free.old chains free_chain before after known.args.node_index ready known.requires.small in
+    let ptr = ptrs known.args.nodes.old known.args.levels.old known.args.free.old chains free_chain before after known.args.node_index ready known.requires.small in
+    let st = stage_30 known chains free_chain before after ready in
+    let wp = prev_witness known.args.nodes.old known.if-prev-ne4294967295.nodes known.args.levels.old known.if-prev-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next
+        (node_at known.args.nodes.old known.args.node_index).level st.3 in
+    let wn = next_witness known.if-prev-ne4294967295.nodes known.if-next-ne4294967295.nodes known.if-prev-ne4294967295.levels known.if-next-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next
+        (node_at known.args.nodes.old known.args.node_index).level st.4 in
+    let node_ok : known.args.node_index ≢ nil = λ same. omega only (known.requires.named, same) in
+    let v4_is : node_at known.if-next-ne4294967295.nodes known.args.node_index ≡ known.element-value-4.value =
+        read_is known.if-next-ne4294967295.nodes known.deref_mut-node.result.old known.args.node_index known.element-value-4.value
+          known.deref_mut-node.ensures.before known.element-value-4.is in
+    let pool3 : known.args.nodes.new ≡ set known.if-next-ne4294967295.nodes known.args.node_index known.borrow-node.new =
+        assemble known.if-next-ne4294967295.nodes known.deref_mut-node.result.old known.deref_mut-node.result.new known.args.nodes.new known.args.nodes.new
+          known.args.node_index known.borrow-node.new refl known.deref_mut-node.ensures.after known.end-value known.deref_mut-node.ensures.before in
+    let nd_facts : (KeptBody known.borrow-node.new (node_at known.if-next-ne4294967295.nodes known.args.node_index)
+          × (known.borrow-node.new.prev ≡ (node_at known.if-next-ne4294967295.nodes known.args.node_index).prev)
+          × (known.borrow-node.new.next ≡ known.args.free.old.head) × (known.borrow-node.new.count ≡ 0)) =
+        rw known.end-node (rw (sym v4_is) ((refl, refl, refl, refl, refl), refl, refl, refl)) in
+    nodes_after known.args.nodes.old known.if-prev-ne4294967295.nodes known.if-next-ne4294967295.nodes known.args.nodes.new known.args.node_index
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next known.args.free.old.head
+        wp.0 wn.0 known.borrow-node.new wp.1 wp.2 wn.1 wn.2 pool3 node_ok
+        (λ not_nil. (ptr.2 not_nil).2) (λ not_nil. (ptr.3 not_nil).2) ptr.4
+        (λ not_nil. (ptr.2 not_nil).1.0) (λ not_nil. (ptr.3 not_nil).1.0) facts.0 wp.3 wn.3 nd_facts
+
+-- A node that is none of the three the code touched is the same node afterwards.
+pub kept_other : (nodes0 nodes3 : List Node) (node prev next head : ℕ) → NodesAfter nodes0 nodes3 node prev next head
+    → (other : ℕ) → other ≢ node → BodySame (node_at nodes3 other) (node_at nodes0 other)
+kept_other nodes0 nodes3 node prev next head fin other not_node =
+    let general : (prev ≢ nil → other ≢ prev) → (next ≢ nil → other ≢ next) → BodySame (node_at nodes3 other) (node_at nodes0 other) =
+        λ not_prev not_next. rw (fin.1 other not_node not_prev not_next) ((refl, refl, refl, refl, refl, refl)) in
+    elim (same_or_apart other nil) [
+      inl other_nil ↦
+        general (λ prev_not_nil same. prev_not_nil (sym same ∙ other_nil)) (λ next_not_nil same. next_not_nil (sym same ∙ other_nil))
+    | inr other_not_nil ↦
+        elim (same_or_apart other prev) [
+          inl is_prev ↦
+            let prev_not_nil : prev ≢ nil = λ same. other_not_nil (is_prev ∙ same) in
+            rw is_prev (fin.2 prev_not_nil).0
+        | inr not_prev ↦
+            elim (same_or_apart other next) [
+              inl is_next ↦
+                let next_not_nil : next ≢ nil = λ same. other_not_nil (is_next ∙ same) in
+                rw is_next (fin.3 next_not_nil).0
+            | inr not_next ↦ general (λ again. not_prev) (λ again. not_next) ] ] ]
+
+pub cancel-drop_node-returns-clause-slots {𝓁} : cancel-drop_node-returns-clause-slots-goal {𝓁}
+cancel-drop_node-returns-clause-slots known =
+    let fin = final_nodes known known.requires.ready.0 known.requires.ready.1 known.requires.ready.2 known.requires.ready.3 known.requires.ready.4 in
+    ( (λ other apart. let body = kept_other known.args.nodes.old known.args.nodes.new known.args.node_index
+          (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next known.args.free.old.head
+          fin other apart in (body.0, body.2)),
+      fin.4.3,
+      fin.4.0.1 )
+
+pub cancel-drop_node-returns-clause-totals_kept {𝓁} : cancel-drop_node-returns-clause-totals_kept-goal {𝓁}
+cancel-drop_node-returns-clause-totals_kept known other apart =
+    let fin = final_nodes known known.requires.ready.0 known.requires.ready.1 known.requires.ready.2 known.requires.ready.3 known.requires.ready.4 in
+    (kept_other known.args.nodes.old known.args.nodes.new known.args.node_index
+      (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next known.args.free.old.head
+      fin other apart).1
+
+pub only_at_same : {A : Type 0} (before after : List A) (touched : List ℕ) → after ≡ before → OnlyAt before after touched
+only_at_same before after touched is = (ap length is, (λ index outside. ap (λ list. get_elem? list index) is))
+
+pub only_at_trans : {A : Type 0} (first second third : List A) (touched : List ℕ) → OnlyAt first second touched → OnlyAt second third touched
+    → OnlyAt first third touched
+only_at_trans first second third touched one two =
+    (two.0 ∙ one.0, (λ index outside. two.1 index outside ∙ one.1 index outside))
+
+-- A write that may be skipped (when its index is nil) still leaves everything but that index as it was.
+pub only_at_cond : {A : Type 0} (before after : List A) (index : ℕ) (value : A)
+    → (index ≢ nil → after ≡ set before index value) → (index ≡ nil → after ≡ before) → OnlyAt before after (index ∷ [])
+only_at_cond before after index value written skipped =
+    elim (same_or_apart index nil) [
+      inl is_nil ↦ only_at_same before after (index ∷ []) (skipped is_nil)
+    | inr not_nil ↦ only_at_set before after index value (written not_nil) ]
+
+-- The three writes to the pool, as one statement about which nodes may differ.
+pub only_at_three : {A : Type 0} (origin one two three : List A) (node prev next : ℕ)
+    → OnlyAt origin one (prev ∷ []) → OnlyAt one two (next ∷ []) → OnlyAt two three (node ∷ [])
+    → OnlyAt origin three (node ∷ prev ∷ next ∷ [])
+unfolding member
+only_at_three origin one two three node prev next first second third =
+    ( third.0 ∙ second.0 ∙ first.0,
+      (λ index outside.
+        let apart = member_cons_false index node (prev ∷ next ∷ []) outside in
+        let apart_rest = member_cons_false index prev (next ∷ []) apart.1 in
+        let in_first : member index (prev ∷ []) ≡ false = member_cons_absent index prev [] apart_rest.0 refl in
+        let in_second : member index (next ∷ []) ≡ false = member_cons_absent index next [] (member_cons_false index next [] apart_rest.1).0 refl in
+        let in_third : member index (node ∷ []) ≡ false = member_cons_absent index node [] apart.0 refl in
+        third.1 index in_third ∙ second.1 index in_second ∙ first.1 index in_first) )
+
+pub entry_written : (before after : List LevelEntry) (level : ℕ) (entry : LevelEntry) → level < length before → after ≡ set before level entry
+    → level_at after level ≡ entry
+entry_written before after level entry inside is =
+    let same_length : length after ≡ length before = ap length is ∙ length-set before level entry in
+    let inside_after : level < length after = rw same_length inside in
+    let found : get_elem? after level ≡ Some entry = ap (λ list. get_elem? list level) is ∙ elem_set_here before level entry inside in
+    level_at_of_elem after level entry inside_after found
+
+-- What the first step did to the level entry (as a whole entry, field by field).
+abbrev pub PrevEntry : List LevelEntry → List LevelEntry → ℕ → ℕ → ℕ → Type 0
+PrevEntry levels0 levels1 prev next level =
+    OnlyAt levels0 levels1 (level ∷ [])
+      × ((prev ≢ nil → (level_at levels1 level).head ≡ (level_at levels0 level).head) × (prev ≡ nil → (level_at levels1 level).head ≡ next))
+      × ((level_at levels1 level).tail ≡ (level_at levels0 level).tail)
+      × ((level_at levels1 level).total ≡ (level_at levels0 level).total)
+      × ((level_at levels1 level).cache ≡ (level_at levels0 level).cache)
+
+pub prev_entry : (nodes0 nodes1 : List Node) (levels0 levels1 : List LevelEntry) (prev next level : ℕ)
+    → PrevPhase nodes0 nodes1 levels0 levels1 prev next level → level < length levels0 → PrevEntry levels0 levels1 prev next level
+prev_entry nodes0 nodes1 levels0 levels1 prev next level phase inside =
+    elim (same_or_apart prev nil) [
+      inl is_nil ↦
+        let side = phase.1 is_nil in
+        let at1 : level_at levels1 level ≡ side.1.0 = entry_written levels0 levels1 level side.1.0 inside side.1.1 in
+        ( only_at_set levels0 levels1 level side.1.0 side.1.1,
+          ((λ not_nil. absurd (not_nil is_nil)), (λ again. rw at1 side.1.2)),
+          rw at1 side.1.3, rw at1 side.1.4, rw at1 side.1.5 )
+    | inr not_nil ↦
+        let side = phase.0 not_nil in
+        let same1 : level_at levels1 level ≡ level_at levels0 level = ap (λ list. level_at list level) side.3 in
+        ( only_at_same levels0 levels1 (level ∷ []) side.3,
+          ((λ again. ap (λ item. item.head) same1), (λ is_nil. absurd (not_nil is_nil))),
+          ap (λ item. item.tail) same1, ap (λ item. item.total) same1, ap (λ item. item.cache) same1 ) ]
+
+abbrev pub NextEntry : List LevelEntry → List LevelEntry → ℕ → ℕ → ℕ → Type 0
+NextEntry levels1 levels2 prev next level =
+    OnlyAt levels1 levels2 (level ∷ [])
+      × ((level_at levels2 level).head ≡ (level_at levels1 level).head)
+      × ((next ≢ nil → (level_at levels2 level).tail ≡ (level_at levels1 level).tail) × (next ≡ nil → (level_at levels2 level).tail ≡ prev))
+      × ((level_at levels2 level).total ≡ (level_at levels1 level).total)
+      × ((level_at levels2 level).cache ≡ (level_at levels1 level).cache)
+
+pub next_entry : (nodes1 nodes2 : List Node) (levels1 levels2 : List LevelEntry) (prev next level : ℕ)
+    → NextPhase nodes1 nodes2 levels1 levels2 prev next level → level < length levels1 → NextEntry levels1 levels2 prev next level
+next_entry nodes1 nodes2 levels1 levels2 prev next level phase inside =
+    elim (same_or_apart next nil) [
+      inl is_nil ↦
+        let side = phase.1 is_nil in
+        let at2 : level_at levels2 level ≡ side.1.0 = entry_written levels1 levels2 level side.1.0 inside side.1.1 in
+        ( only_at_set levels1 levels2 level side.1.0 side.1.1,
+          rw at2 side.1.2,
+          ((λ not_nil. absurd (not_nil is_nil)), (λ again. rw at2 side.1.3)),
+          rw at2 side.1.4, rw at2 side.1.5 )
+    | inr not_nil ↦
+        let side = phase.0 not_nil in
+        let same2 : level_at levels2 level ≡ level_at levels1 level = ap (λ list. level_at list level) side.3 in
+        ( only_at_same levels1 levels2 (level ∷ []) side.3,
+          ap (λ item. item.head) same2,
+          ((λ again. ap (λ item. item.tail) same2), (λ is_nil. absurd (not_nil is_nil))),
+          ap (λ item. item.total) same2, ap (λ item. item.cache) same2 ) ]
+
+abbrev pub CacheEntry : List Node → List LevelEntry → List LevelEntry → ℕ → ℕ → ℕ → Type 0
+CacheEntry nodes2 levels2 levels3 prev next level =
+    OnlyAt levels2 levels3 (level ∷ [])
+      × ((level_at levels3 level).head ≡ (level_at levels2 level).head)
+      × ((level_at levels3 level).tail ≡ (level_at levels2 level).tail)
+      × ((level_at levels3 level).total ≡ (level_at levels2 level).total)
+      × ((prev ≡ nil → (level_at levels3 level).cache ≡ (level_at levels2 level).cache)
+          × (next ≢ nil → (level_at levels3 level).cache ≡ (level_at levels2 level).cache)
+          × (prev ≢ nil → next ≡ nil → (level_at levels3 level).cache
+              ≡ packed (total_at (node_at nodes2 prev).totals ((node_at nodes2 prev).count - 1)) (node_at nodes2 prev).free_tags))
+
+pub cache_entry : (nodes2 : List Node) (levels2 levels3 : List LevelEntry) (prev next level : ℕ)
+    → CachePhase nodes2 levels2 levels3 prev next level → level < length levels2 → CacheEntry nodes2 levels2 levels3 prev next level
+cache_entry nodes2 levels2 levels3 prev next level phase inside =
+    elim (same_or_apart prev nil) [
+      inl prev_nil ↦
+        let same3 : level_at levels3 level ≡ level_at levels2 level = ap (λ list. level_at list level) (phase.1.0 prev_nil) in
+        ( only_at_same levels2 levels3 (level ∷ []) (phase.1.0 prev_nil),
+          ap (λ item. item.head) same3, ap (λ item. item.tail) same3, ap (λ item. item.total) same3,
+          ((λ again. ap (λ item. item.cache) same3), (λ next_not_nil. ap (λ item. item.cache) same3),
+           (λ prev_not_nil again. absurd (prev_not_nil prev_nil))) )
+    | inr prev_not_nil ↦
+        elim (same_or_apart next nil) [
+          inl next_nil ↦
+            let side = phase.0 prev_not_nil next_nil in
+            let at3 : level_at levels3 level ≡ side.0 = entry_written levels2 levels3 level side.0 inside side.1 in
+            ( only_at_set levels2 levels3 level side.0 side.1,
+              rw at3 side.2, rw at3 side.3, rw at3 side.4,
+              ((λ is_nil. absurd (prev_not_nil is_nil)), (λ next_not_nil. absurd (next_not_nil next_nil)),
+               (λ again again_too. rw at3 side.5)) )
+        | inr next_not_nil ↦
+            let same3 : level_at levels3 level ≡ level_at levels2 level = ap (λ list. level_at list level) (phase.1.1 next_not_nil) in
+            ( only_at_same levels2 levels3 (level ∷ []) (phase.1.1 next_not_nil),
+              ap (λ item. item.head) same3, ap (λ item. item.tail) same3, ap (λ item. item.total) same3,
+              ((λ is_nil. absurd (prev_not_nil is_nil)), (λ again. ap (λ item. item.cache) same3),
+               (λ again next_nil. absurd (next_not_nil next_nil))) ) ] ]
+
+abbrev pub LevelsAfter : List Node → List LevelEntry → List LevelEntry → ℕ → ℕ → ℕ → Type 0
+LevelsAfter nodes0 levels0 levels3 prev next level =
+    OnlyAt levels0 levels3 (level ∷ [])
+      × ((level_at levels3 level).total ≡ (level_at levels0 level).total)
+      × (((prev ≢ nil → (level_at levels3 level).head ≡ (level_at levels0 level).head) × (prev ≡ nil → (level_at levels3 level).head ≡ next)))
+      × (((next ≢ nil → (level_at levels3 level).tail ≡ (level_at levels0 level).tail) × (next ≡ nil → (level_at levels3 level).tail ≡ prev)))
+      × ((prev ≡ nil → (level_at levels3 level).cache ≡ (level_at levels0 level).cache)
+          × (next ≢ nil → (level_at levels3 level).cache ≡ (level_at levels0 level).cache)
+          × (prev ≢ nil → next ≡ nil → (level_at levels3 level).cache
+              ≡ packed (total_at (node_at nodes0 prev).totals ((node_at nodes0 prev).count - 1)) (node_at nodes0 prev).free_tags))
+
+pub final_levels {𝓁} : (known : cancel-drop_node-known-30 {𝓁})
+    → (chains : List (List ℕ)) → (free_chain before after : List ℕ)
+    → (ready : BeforeDrop known.args.nodes.old known.args.levels.old known.args.free.old (node_at known.args.nodes.old known.args.node_index).level known.args.node_index chains free_chain before after)
+    → LevelsAfter known.args.nodes.old known.args.levels.old known.args.levels.new
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next
+        (node_at known.args.nodes.old known.args.node_index).level
+final_levels known chains free_chain before after ready =
+    let facts = drop_facts known.args.nodes.old known.args.levels.old known.args.free.old chains free_chain before after known.args.node_index ready known.requires.small in
+    let ptr = ptrs known.args.nodes.old known.args.levels.old known.args.free.old chains free_chain before after known.args.node_index ready known.requires.small in
+    let st = stage_30 known chains free_chain before after ready in
+    let level = (node_at known.args.nodes.old known.args.node_index).level in
+    let prev = (node_at known.args.nodes.old known.args.node_index).prev in
+    let next = (node_at known.args.nodes.old known.args.node_index).next in
+    let inside1 : level < length known.if-prev-ne4294967295.levels = rw st.6 facts.1 in
+    let inside2 : level < length known.if-next-ne4294967295.levels = rw st.8 facts.1 in
+    let pe = prev_entry known.args.nodes.old known.if-prev-ne4294967295.nodes known.args.levels.old known.if-prev-ne4294967295.levels prev next level st.3 facts.1 in
+    let ne = next_entry known.if-prev-ne4294967295.nodes known.if-next-ne4294967295.nodes known.if-prev-ne4294967295.levels known.if-next-ne4294967295.levels
+        prev next level st.4 inside1 in
+    let ce = cache_entry known.if-next-ne4294967295.nodes known.if-next-ne4294967295.levels known.args.levels.new prev next level
+        (cache_phase known level st.2 inside2 st.0 st.1) inside2 in
+    ( only_at_trans known.args.levels.old known.if-prev-ne4294967295.levels known.args.levels.new (level ∷ []) pe.0
+        (only_at_trans known.if-prev-ne4294967295.levels known.if-next-ne4294967295.levels known.args.levels.new (level ∷ []) ne.0 ce.0),
+      ce.3 ∙ ne.3 ∙ pe.3,
+      ((λ prev_not_nil. ce.1 ∙ ne.1 ∙ pe.1.0 prev_not_nil), (λ prev_nil. ce.1 ∙ ne.1 ∙ pe.1.1 prev_nil)),
+      ((λ next_not_nil. ce.2 ∙ ne.2.0 next_not_nil ∙ pe.2), (λ next_nil. ce.2 ∙ ne.2.1 next_nil)),
+      ((λ prev_nil. ce.4.0 prev_nil ∙ ne.4 ∙ pe.4), (λ next_not_nil. ce.4.1 next_not_nil ∙ ne.4 ∙ pe.4),
+       (λ prev_not_nil next_nil.
+          let body = prev_body known.args.nodes.old known.if-prev-ne4294967295.nodes known.if-next-ne4294967295.nodes
+              known.args.levels.old known.if-prev-ne4294967295.levels known.if-next-ne4294967295.levels prev next level st.3 st.4 prev_not_nil
+              (λ next_not_nil. ptr.4 prev_not_nil next_not_nil) (ptr.2 prev_not_nil).1.0 in
+          let converted : (level_at known.args.levels.new level).cache
+              ≡ packed (total_at (node_at known.args.nodes.old prev).totals ((node_at known.args.nodes.old prev).count - 1)) (node_at known.args.nodes.old prev).free_tags =
+              rw (sym body.0) (rw (sym body.1) (rw (sym body.3) (ce.4.2 prev_not_nil next_nil))) in
+          converted)) )
+
+-- Which nodes the code may have changed: the dropped node and its two neighbours.
+pub nodes_only {𝓁} : (known : cancel-drop_node-known-30 {𝓁})
+    → (chains : List (List ℕ)) → (free_chain before after : List ℕ)
+    → (ready : BeforeDrop known.args.nodes.old known.args.levels.old known.args.free.old (node_at known.args.nodes.old known.args.node_index).level known.args.node_index chains free_chain before after)
+    → OnlyAt known.args.nodes.old known.args.nodes.new
+        (known.args.node_index ∷ (node_at known.args.nodes.old known.args.node_index).prev ∷ (node_at known.args.nodes.old known.args.node_index).next ∷ [])
+nodes_only known chains free_chain before after ready =
+    let st = stage_30 known chains free_chain before after ready in
+    let wp = prev_witness known.args.nodes.old known.if-prev-ne4294967295.nodes known.args.levels.old known.if-prev-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next
+        (node_at known.args.nodes.old known.args.node_index).level st.3 in
+    let wn = next_witness known.if-prev-ne4294967295.nodes known.if-next-ne4294967295.nodes known.if-prev-ne4294967295.levels known.if-next-ne4294967295.levels
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next
+        (node_at known.args.nodes.old known.args.node_index).level st.4 in
+    let pool3 : known.args.nodes.new ≡ set known.if-next-ne4294967295.nodes known.args.node_index known.borrow-node.new =
+        assemble known.if-next-ne4294967295.nodes known.deref_mut-node.result.old known.deref_mut-node.result.new known.args.nodes.new known.args.nodes.new
+          known.args.node_index known.borrow-node.new refl known.deref_mut-node.ensures.after known.end-value known.deref_mut-node.ensures.before in
+    only_at_three known.args.nodes.old known.if-prev-ne4294967295.nodes known.if-next-ne4294967295.nodes known.args.nodes.new
+        known.args.node_index (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next
+        (only_at_cond known.args.nodes.old known.if-prev-ne4294967295.nodes (node_at known.args.nodes.old known.args.node_index).prev wp.0 wp.1 wp.2)
+        (only_at_cond known.if-prev-ne4294967295.nodes known.if-next-ne4294967295.nodes (node_at known.args.nodes.old known.args.node_index).next wn.0 wn.1 wn.2)
+        (only_at_set known.if-next-ne4294967295.nodes known.args.nodes.new known.args.node_index known.borrow-node.new pool3)
+
+pub cancel-drop_node-returns-clause-frame {𝓁} : cancel-drop_node-returns-clause-frame-goal {𝓁}
+cancel-drop_node-returns-clause-frame known =
+    let fin = final_levels known known.requires.ready.0 known.requires.ready.1 known.requires.ready.2 known.requires.ready.3 known.requires.ready.4 in
+    (nodes_only known known.requires.ready.0 known.requires.ready.1 known.requires.ready.2 known.requires.ready.3 known.requires.ready.4, fin.0, fin.1)
+
+pub orders_of_node_body : (first second : Node) (row : IdRow) → first.count ≡ second.count → first.totals ≡ second.totals → first.tags ≡ second.tags
+    → orders_of_node first row ≡ orders_of_node second row
+orders_of_node_body first second row same_count same_totals same_tags =
+    let same : orders_of_node second row ≡ orders_of_node second row = refl in
+    rw same_count (rw same_totals (rw same_tags same))
+
+-- Nodes that read the same in count, totals and tags give the same orders.
+pub orders_same_body : (nodes nodes' : List Node) (rows : List IdRow) (chain : List ℕ)
+    → ((m : ℕ) → member m chain ≡ true → BodySame (node_at nodes' m) (node_at nodes m))
+    → orders_of_level nodes' rows chain ≡ orders_of_level nodes rows chain
+unfolding orders_of_level member
+orders_same_body nodes nodes' rows [] same = refl
+orders_same_body nodes nodes' rows (head ∷ rest) same =
+    let here = same head grind_qf in
+    let later = orders_same_body nodes nodes' rows rest (λ other found. same other (grind_qf only (found))) in
+    ap₂ (λ first second. first ++ second) (orders_of_node_body (node_at nodes' head) (node_at nodes head) (row_at rows head) here.0 here.1 here.2) later
+
+pub orders_of_level_append : (nodes : List Node) (rows : List IdRow) (front back : List ℕ)
+    → orders_of_level nodes rows (front ++ back) ≡ orders_of_level nodes rows front ++ orders_of_level nodes rows back
+unfolding orders_of_level
+orders_of_level_append nodes rows [] back = refl
+orders_of_level_append nodes rows (head ∷ rest) back =
+    ap (λ tail. orders_of_node (node_at nodes head) (row_at rows head) ++ tail) (orders_of_level_append nodes rows rest back)
+    ∙ sym (append_assoc (orders_of_node (node_at nodes head) (row_at rows head)) (orders_of_level nodes rows rest) (orders_of_level nodes rows back))
+
+pub apart_chain : (inside other : ℕ) (chain : List ℕ) → member inside chain ≡ false → member other chain ≡ true → other ≢ inside
+apart_chain inside other chain absent found = λ same. absurd (grind_qf only (absent, found, same))
+
+pub cancel-drop_node-returns-clause-listed {𝓁} : cancel-drop_node-returns-clause-listed-goal {𝓁}
+cancel-drop_node-returns-clause-listed known chains free_chain before after ready =
+    let facts = drop_facts known.args.nodes.old known.args.levels.old known.args.free.old chains free_chain before after known.args.node_index ready known.requires.small in
+    let ptr = ptrs known.args.nodes.old known.args.levels.old known.args.free.old chains free_chain before after known.args.node_index ready known.requires.small in
+    let fin = final_nodes known chains free_chain before after ready in
+    let parts = distinct_parts before after known.args.node_index facts.3 in
+    let not_node_in : (m : ℕ) → member m (before ++ after) ≡ true → m ≢ known.args.node_index =
+        λ m found same.
+          elim (member_append_cases m before after found) [
+            inl in_before ↦ apart_chain known.args.node_index m before parts.2 in_before same
+          | inr in_after ↦ apart_chain known.args.node_index m after parts.3 in_after same ] in
+    let kept : (m : ℕ) → member m (before ++ after) ≡ true → BodySame (node_at known.args.nodes.new m) (node_at known.args.nodes.old m) =
+        λ m found. kept_other known.args.nodes.old known.args.nodes.new known.args.node_index
+          (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next known.args.free.old.head
+          fin m (not_node_in m found) in
+    let chain_split : chain_at chains (node_at known.args.nodes.old known.args.node_index).level ≡ before ++ known.args.node_index ∷ after = ready.2 in
+    let node_listed : member known.args.node_index (chain_at chains (node_at known.args.nodes.old known.args.node_index).level) ≡ true =
+        rw chain_split (member_middle known.args.node_index before after) in
+    let prev_listed : (node_at known.args.nodes.old known.args.node_index).prev ≢ nil
+        → member (node_at known.args.nodes.old known.args.node_index).prev (chain_at chains (node_at known.args.nodes.old known.args.node_index).level) ≡ true =
+        λ not_nil. rw chain_split (member_append_left (node_at known.args.nodes.old known.args.node_index).prev before (known.args.node_index ∷ after)
+          (ptr.2 not_nil).0) in
+    let next_listed : (node_at known.args.nodes.old known.args.node_index).next ≢ nil
+        → member (node_at known.args.nodes.old known.args.node_index).next (chain_at chains (node_at known.args.nodes.old known.args.node_index).level) ≡ true =
+        λ not_nil. rw chain_split (member_append_right (node_at known.args.nodes.old known.args.node_index).next before (known.args.node_index ∷ after)
+          (member_tail (node_at known.args.nodes.old known.args.node_index).next known.args.node_index after (ptr.3 not_nil).0)) in
+    ( orders_same_body known.args.nodes.old known.args.nodes.new known.args.rows.now (before ++ after) kept
+        ∙ orders_of_level_append known.args.nodes.old known.args.rows.now before after,
+      (λ other other_in other_not_level.
+        let level_apart : (node_at known.args.nodes.old known.args.node_index).level ≢ other = λ same. other_not_level (sym same) in
+        orders_same_on known.args.nodes.old known.args.nodes.new known.args.rows.now (chain_at chains other)
+          (λ m found.
+            fin.1 m
+              (apart_chain known.args.node_index m (chain_at chains other)
+                (ready.0.6 (node_at known.args.nodes.old known.args.node_index).level other known.args.node_index facts.1 other_in level_apart node_listed) found)
+              (λ not_nil. apart_chain (node_at known.args.nodes.old known.args.node_index).prev m (chain_at chains other)
+                (ready.0.6 (node_at known.args.nodes.old known.args.node_index).level other (node_at known.args.nodes.old known.args.node_index).prev
+                  facts.1 other_in level_apart (prev_listed not_nil)) found)
+              (λ not_nil. apart_chain (node_at known.args.nodes.old known.args.node_index).next m (chain_at chains other)
+                (ready.0.6 (node_at known.args.nodes.old known.args.node_index).level other (node_at known.args.nodes.old known.args.node_index).next
+                  facts.1 other_in level_apart (next_listed not_nil)) found))) )
+
+pub sound_body : (nodes nodes' : List Node) (index : ℕ) → length nodes' ≡ length nodes → BodySame (node_at nodes' index) (node_at nodes index)
+    → SoundNode nodes index → SoundNode nodes' index
+sound_body nodes nodes' index lengths same sound =
+    (omega only (sound.0, lengths), rw same.0 (rw same.1 (rw same.2 (rw same.3 sound.1))))
+
+pub last_below : (before : List ℕ) → ((m : ℕ) → member m before ≡ true → m < nil) → before ≢ [] → last_of nil before < nil
+unfolding last_of
+last_below [] below not_empty = absurd (not_empty refl)
+last_below (first ∷ rest) below not_empty = below (last_of first rest) (last_in first rest)
+
+pub tail_in_after : (before : List ℕ) (node first : ℕ) (rest : List ℕ) (head tail : ℕ) → Ends head tail (before ++ node ∷ first ∷ rest)
+    → tail ≡ last_of first rest
+unfolding last_of
+tail_in_after [] node first rest head tail ends = ends.1
+tail_in_after (front ∷ others) node first rest head tail ends =
+    ends.1 ∙ last_of_append front others (node ∷ first ∷ rest)
+
+pub level_at_only : (levels levels' : List LevelEntry) (touched : List ℕ) (index : ℕ) → OnlyAt levels levels' touched
+    → member index touched ≡ false → index < length levels → level_at levels' index ≡ level_at levels index
+level_at_only levels levels' touched index only absent inside =
+    let inside' : index < length levels' = rw only.0 inside in
+    let found : get_elem? levels' index ≡ Some (level_at levels index) =
+        only.1 index absent ∙ get_elem?-eq-get_or levels blank_level inside in
+    level_at_of_elem levels' index (level_at levels index) inside' found
+
+pub last_small_30 {𝓁} : (known : cancel-drop_node-known-30 {𝓁})
+    → (chains : List (List ℕ)) → (free_chain before after : List ℕ)
+    → (ready : BeforeDrop known.args.nodes.old known.args.levels.old known.args.free.old (node_at known.args.nodes.old known.args.node_index).level known.args.node_index chains free_chain before after)
+    → (node_at known.args.nodes.old known.args.node_index).prev ≢ nil → (node_at known.args.nodes.old known.args.node_index).next ≡ nil
+    → total_at (node_at known.args.nodes.old (node_at known.args.nodes.old known.args.node_index).prev).totals
+        ((node_at known.args.nodes.old (node_at known.args.nodes.old known.args.node_index).prev).count - 1) < 65536
+last_small_30 known chains free_chain before after ready prev_not_nil next_nil =
+    let ptr = ptrs known.args.nodes.old known.args.levels.old known.args.free.old chains free_chain before after known.args.node_index ready known.requires.small in
+    let st = stage_30 known chains free_chain before after ready in
+    elim known.after-if-next-eq4294967295.branch [
+      inl way ↦
+        let body = prev_body known.args.nodes.old known.if-prev-ne4294967295.nodes known.if-next-ne4294967295.nodes
+            known.args.levels.old known.if-prev-ne4294967295.levels known.if-next-ne4294967295.levels
+            (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next
+            (node_at known.args.nodes.old known.args.node_index).level st.3 st.4 prev_not_nil
+            (λ next_not_nil. absurd (next_not_nil next_nil)) (ptr.2 prev_not_nil).1.0 in
+        let v4_is : node_at known.if-next-ne4294967295.nodes known.element-value.value.prev ≡ way.element-value-4.value =
+            read_is known.if-next-ne4294967295.nodes way.deref.result.now known.element-value.value.prev way.element-value-4.value
+              way.deref.ensures.value way.element-value-4.is in
+        let at_prev : node_at known.if-next-ne4294967295.nodes (node_at known.args.nodes.old known.args.node_index).prev ≡ way.element-value-4.value =
+            rw (sym st.0) v4_is in
+        let count_is : way.element-value-4.value.count ≡ (node_at known.args.nodes.old (node_at known.args.nodes.old known.args.node_index).prev).count =
+            sym (ap (λ item. item.count) at_prev) ∙ body.0 in
+        let totals_is : way.element-value-4.value.totals ≡ (node_at known.args.nodes.old (node_at known.args.nodes.old known.args.node_index).prev).totals =
+            sym (ap (λ item. item.totals) at_prev) ∙ body.1 in
+        let count_small : way.element-value-4.value.count ≤ 16 = rw count_is (ptr.2 prev_not_nil).1.1.1 in
+        let lengthv = way.ranges-value.value-totals-length in
+        let small : get_or way.element-value-4.value.totals (way.element-value-4.value.count - 1) 0 < 65536 =
+            way.ranges-value.value-totals-items (way.element-value-4.value.count - 1)
+              (get_or way.element-value-4.value.totals (way.element-value-4.value.count - 1) 0)
+              (get_elem?-eq-get_or way.element-value-4.value.totals 0 (omega only (lengthv, count_small))) in
+        rw (sym totals_is) (rw (sym count_is) small)
+    | inr way ↦
+        elim way.not-then-next-eq4294967295.branch [
+          inl inner ↦ absurd (inner.if-next-eq4294967295.is (st.1 ∙ next_nil))
+        | inr inner ↦ absurd (prev_not_nil (sym st.0 ∙ inner.if-prev-ne4294967295-then-next-eq4294967295.is)) ] ]
+
+pub first_below : (after : List ℕ) → ((m : ℕ) → member m after ≡ true → m < nil) → after ≢ [] → first_or nil after < nil
+first_below [] below not_empty = absurd (not_empty refl)
+first_below (first ∷ rest) below not_empty = below first (member_head first rest)
+
+pub node_last_same : (nodes nodes' : List Node) (index : ℕ) → BodySame (node_at nodes' index) (node_at nodes index) → node_last nodes' index ≡ node_last nodes index
+node_last_same nodes nodes' index same =
+    let again : node_last nodes index ≡ node_last nodes index = refl in
+    rw same.1 (rw same.0 again)
+
+pub tail_apart : (before : List ℕ) (node next head tail : ℕ) (after : List ℕ) → Ends head tail (before ++ node ∷ after)
+    → next ≡ first_or nil after → next ≢ nil → member tail after ≡ true
+tail_apart before node next head tail [] ends is_next not_nil = absurd (not_nil is_next)
+tail_apart before node next head tail (first ∷ rest) ends is_next not_nil =
+    rw (tail_in_after before node first rest head tail ends) (last_in first rest)
+
+pub new_shape {𝓁} : (known : cancel-drop_node-known-30 {𝓁})
+    → (chains : List (List ℕ)) → (free_chain before after : List ℕ)
+    → (ready : BeforeDrop known.args.nodes.old known.args.levels.old known.args.free.old (node_at known.args.nodes.old known.args.node_index).level known.args.node_index chains free_chain before after)
+    → LevelShape (node_at known.args.nodes.old known.args.node_index).level known.args.nodes.new
+        (level_at known.args.levels.new (node_at known.args.nodes.old known.args.node_index).level).head
+        (level_at known.args.levels.new (node_at known.args.nodes.old known.args.node_index).level).tail
+        (level_at known.args.levels.new (node_at known.args.nodes.old known.args.node_index).level).total
+        (level_at known.args.levels.new (node_at known.args.nodes.old known.args.node_index).level).cache (before ++ after)
+new_shape known chains free_chain before after ready =
+    let facts = drop_facts known.args.nodes.old known.args.levels.old known.args.free.old chains free_chain before after known.args.node_index ready known.requires.small in
+    let ptr = ptrs known.args.nodes.old known.args.levels.old known.args.free.old chains free_chain before after known.args.node_index ready known.requires.small in
+    let fin = final_nodes known chains free_chain before after ready in
+    let fl = final_levels known chains free_chain before after ready in
+    let parts = distinct_parts before after known.args.node_index facts.3 in
+    let drop = ready.3 in
+    let node = known.args.node_index in
+    let level = (node_at known.args.nodes.old node).level in
+    let prev = (node_at known.args.nodes.old node).prev in
+    let next = (node_at known.args.nodes.old node).next in
+    let below_before : (m : ℕ) → member m before ≡ true → m < nil =
+        λ m found. facts.4 m (member_append_left m before (node ∷ after) found) in
+    let below_after : (m : ℕ) → member m after ≡ true → m < nil =
+        λ m found. facts.4 m (member_append_right m before (node ∷ after) (member_tail m node after found)) in
+    let prev_below : before ≢ [] → prev < nil = λ not_empty. rw ptr.0 (last_below before below_before not_empty) in
+    let next_below : after ≢ [] → next < nil = λ not_empty. rw ptr.1 (first_below after below_after not_empty) in
+    let set_head : (level_at known.args.levels.new level).head ≡ cond (eqb prev nil) next (level_at known.args.levels.old level).head =
+        elim (same_or_apart prev nil) [
+          inl is_nil ↦ fl.2.1 is_nil ∙ sym (cond_when (eqb prev nil) next (level_at known.args.levels.old level).head ((eqb-eq-true_iff prev nil).1 is_nil))
+        | inr not_nil ↦ fl.2.0 not_nil ∙ sym (cond_unless (eqb prev nil) next (level_at known.args.levels.old level).head ((eqb-eq-false_iff prev nil).1 not_nil)) ] in
+    let set_tail : (level_at known.args.levels.new level).tail ≡ cond (eqb next nil) prev (level_at known.args.levels.old level).tail =
+        elim (same_or_apart next nil) [
+          inl is_nil ↦ fl.3.1 is_nil ∙ sym (cond_when (eqb next nil) prev (level_at known.args.levels.old level).tail ((eqb-eq-true_iff next nil).1 is_nil))
+        | inr not_nil ↦ fl.3.0 not_nil ∙ sym (cond_unless (eqb next nil) prev (level_at known.args.levels.old level).tail ((eqb-eq-false_iff next nil).1 not_nil)) ] in
+    let ends = ends_removed (level_at known.args.levels.old level).head (level_at known.args.levels.old level).tail prev next
+        (level_at known.args.levels.new level).head (level_at known.args.levels.new level).tail node before after (rw (sym ready.2) drop.0) ptr.0 ptr.1 prev_below next_below set_head set_tail in
+    let not_node_in : (m : ℕ) → member m (before ++ after) ≡ true → m ≢ node =
+        λ m found same.
+          elim (member_append_cases m before after found) [
+            inl in_before ↦ apart_chain node m before parts.2 in_before same
+          | inr in_after ↦ apart_chain node m after parts.3 in_after same ] in
+    let kept : (m : ℕ) → member m (before ++ after) ≡ true → m ≢ last_of nil before → m ≢ first_or nil after → Kept known.args.nodes.old known.args.nodes.new m =
+        λ m found not_prev not_next.
+          kept_same known.args.nodes.old known.args.nodes.new m fin.0
+            (fin.1 m (not_node_in m found) (λ not_nil same. not_prev (same ∙ ptr.0)) (λ not_nil same. not_next (same ∙ ptr.1))) in
+    let front_last : before ≢ [] → KeptTo known.args.nodes.old known.args.nodes.new (last_of nil before) (first_or nil after) =
+        λ not_empty.
+          let not_nil : prev ≢ nil = λ same. absurd (omega only (prev_below not_empty, same)) in
+          let body = fin.2 not_nil in
+          rw (sym ptr.0) (rw (sym ptr.1)
+            (sound_body known.args.nodes.old known.args.nodes.new prev fin.0 body.0, body.1, body.0.4, body.2)) in
+    let back_first : after ≢ [] → KeptFrom known.args.nodes.old known.args.nodes.new (first_or nil after) (last_of nil before) =
+        λ not_empty.
+          let not_nil : next ≢ nil = λ same. absurd (omega only (next_below not_empty, same)) in
+          let body = fin.3 not_nil in
+          rw (sym ptr.1) (rw (sym ptr.0)
+            (sound_body known.args.nodes.old known.args.nodes.new next fin.0 body.0, body.2, body.0.4, body.1)) in
+    let absent : member node (before ++ after) ≡ false = member_append_false node before after parts.2 parts.3 in
+    let run = run_removed known.args.nodes.old known.args.nodes.new level node before after facts.2 facts.3 facts.4 kept front_last back_first in
+    let links = links_of_run_free known.args.nodes.new level nil node (before ++ after) absent run in
+    let distinct = distinct_join before after parts.0 parts.1 parts.4 in
+    let sums : sum_last known.args.nodes.new (before ++ after) ≡ sum_last known.args.nodes.old (before ++ after) =
+        sum_congr known.args.nodes.old known.args.nodes.new (before ++ after)
+          (λ m found. node_last_same known.args.nodes.old known.args.nodes.new m
+            (kept_other known.args.nodes.old known.args.nodes.new node prev next known.args.free.old.head fin m (not_node_in m found))) in
+    let total_is : (level_at known.args.levels.new level).total ≡ sum_last known.args.nodes.new (before ++ after) =
+        fl.1 ∙ drop.3 ∙ sym sums in
+    let total_small : (level_at known.args.levels.new level).total < 4294967296 = rw fl.1 drop.4 in
+    let ends_old : Ends (level_at known.args.levels.old level).head (level_at known.args.levels.old level).tail (before ++ node ∷ after) = rw (sym ready.2) drop.0 in
+    let cache_ok : (level_at known.args.levels.new level).tail ≢ nil
+        → ((level_at known.args.levels.new level).cache / 65536 ≡ node_last known.args.nodes.new (level_at known.args.levels.new level).tail)
+          × ((level_at known.args.levels.new level).cache % 65536 ≡ (node_at known.args.nodes.new (level_at known.args.levels.new level).tail).free_tags) =
+        λ tail_not_nil.
+          elim (same_or_apart next nil) [
+            inl next_nil ↦
+              let tail_is : (level_at known.args.levels.new level).tail ≡ prev = fl.3.1 next_nil in
+              elim (same_or_apart prev nil) [
+                inl prev_nil ↦ absurd (tail_not_nil (tail_is ∙ prev_nil))
+              | inr prev_not_nil ↦
+                  let cache_is = fl.4.2 prev_not_nil next_nil in
+                  let small = last_small_30 known chains free_chain before after ready prev_not_nil next_nil in
+                  let sound = (ptr.2 prev_not_nil).1.1 in
+                  let parts2 = packed_parts (total_at (node_at known.args.nodes.old prev).totals ((node_at known.args.nodes.old prev).count - 1))
+                      (node_at known.args.nodes.old prev).free_tags small sound.7 in
+                  let body = fin.2 prev_not_nil in
+                  let first_half : (level_at known.args.levels.new level).cache / 65536 ≡ node_last known.args.nodes.new prev =
+                      rw cache_is parts2.0 ∙ sym (node_last_same known.args.nodes.old known.args.nodes.new prev body.0) in
+                  let second_half : (level_at known.args.levels.new level).cache % 65536 ≡ (node_at known.args.nodes.new prev).free_tags =
+                      rw cache_is parts2.1 ∙ sym body.0.3 in
+                  rw tail_is (first_half, second_half) ]
+          | inr next_not_nil ↦
+              let tail_is : (level_at known.args.levels.new level).tail ≡ (level_at known.args.levels.old level).tail = fl.3.0 next_not_nil in
+              let cache_is : (level_at known.args.levels.new level).cache ≡ (level_at known.args.levels.old level).cache = fl.4.1 next_not_nil in
+              let in_after = tail_apart before node next (level_at known.args.levels.old level).head (level_at known.args.levels.old level).tail after ends_old ptr.1 next_not_nil in
+              let tail_apart_node : (level_at known.args.levels.old level).tail ≢ node = apart_chain node (level_at known.args.levels.old level).tail after parts.3 in_after in
+              let old_not_nil : (level_at known.args.levels.old level).tail ≢ nil = λ same. tail_not_nil (tail_is ∙ same) in
+              let old = drop.5 (λ same. tail_apart_node (sym same)) old_not_nil in
+              let body = kept_other known.args.nodes.old known.args.nodes.new node prev next known.args.free.old.head fin
+                  (level_at known.args.levels.old level).tail tail_apart_node in
+              let first_half : (level_at known.args.levels.old level).cache / 65536 ≡ node_last known.args.nodes.new (level_at known.args.levels.old level).tail =
+                  old.0 ∙ sym (node_last_same known.args.nodes.old known.args.nodes.new (level_at known.args.levels.old level).tail body) in
+              let second_half : (level_at known.args.levels.old level).cache % 65536 ≡ (node_at known.args.nodes.new (level_at known.args.levels.old level).tail).free_tags =
+                  old.1 ∙ sym body.3 in
+              rw tail_is (rw cache_is (first_half, second_half)) ] in
+    ( ends, links, distinct, total_is, total_small, cache_ok )
+
+pub not_true_false : (flag : Bool) → (flag ≡ true → ⊥) → flag ≡ false
+not_true_false true step = absurd (step refl)
+not_true_false false step = refl
+
+pub all_shaped_dropped : (nodes nodes' : List Node) (levels levels' : List LevelEntry) (chains : List (List ℕ)) (level : ℕ) (new_chain touched : List ℕ)
+    → length nodes' ≡ length nodes → LevelsShaped nodes levels chains level → length chains ≡ length levels → level < length levels
+    → ((m : ℕ) → member m touched ≡ false → node_at nodes' m ≡ node_at nodes m)
+    → ((m other : ℕ) → member m touched ≡ true → other < length levels → other ≢ level → member m (chain_at chains other) ≡ false)
+    → LevelShape level nodes' (level_at levels' level).head (level_at levels' level).tail (level_at levels' level).total
+        (level_at levels' level).cache new_chain
+    → ((other : ℕ) → other < length levels → other ≢ level → level_at levels' other ≡ level_at levels other)
+    → length levels' ≡ length levels
+    → AllShaped nodes' levels' (set chains level new_chain)
+all_shaped_dropped nodes nodes' levels levels' chains level new_chain touched lengths shaped chains_length inside same apart own entries_same levels_length =
+    λ other below.
+      go other (eqb other level) refl below
+  where
+    go : (other : ℕ) → (flag : Bool) → eqb other level ≡ flag → other < length levels' →
+        LevelShape other nodes' (level_at levels' other).head (level_at levels' other).tail (level_at levels' other).total
+          (level_at levels' other).cache (chain_at (set chains level new_chain) other)
+    go other true is below =
+        let same_level : other ≡ level = (eqb-eq-true_iff other level).0 is in
+        let chain_new : chain_at (set chains level new_chain) other ≡ new_chain =
+            ap (λ at. chain_at (set chains level new_chain) at) same_level
+            ∙ chain_set_here chains level new_chain (omega only (inside, chains_length)) in
+        rw chain_new (rw same_level own)
+    go other false is below =
+        let different : other ≢ level = λ same. absurd (grind_qf only (same, is)) in
+        let below_old : other < length levels = rw (sym levels_length) below in
+        let old = shaped other below_old different in
+        let nodes_same : (m : ℕ) → member m (chain_at chains other) ≡ true → node_at nodes' m ≡ node_at nodes m =
+            touched_same nodes nodes' touched (chain_at chains other) same (λ m is. apart m other is below_old different) in
+        rw (chain_set_apart chains level other new_chain different)
+          (rw (entries_same other below_old different) (shape_other nodes nodes' other _ _ _ _ (chain_at chains other) lengths nodes_same old))
+
+pub cancel-drop_node-returns-clause-dropped {𝓁} : cancel-drop_node-returns-clause-dropped-goal {𝓁}
+unfolding member
+cancel-drop_node-returns-clause-dropped known chains free_chain before after ready =
+    let facts = drop_facts known.args.nodes.old known.args.levels.old known.args.free.old chains free_chain before after known.args.node_index ready known.requires.small in
+    let ptr = ptrs known.args.nodes.old known.args.levels.old known.args.free.old chains free_chain before after known.args.node_index ready known.requires.small in
+    let fin = final_nodes known chains free_chain before after ready in
+    let fl = final_levels known chains free_chain before after ready in
+    let parts = distinct_parts before after known.args.node_index facts.3 in
+    let shape = new_shape known chains free_chain before after ready in
+    let node = known.args.node_index in
+    let level = (node_at known.args.nodes.old node).level in
+    let prev = (node_at known.args.nodes.old node).prev in
+    let next = (node_at known.args.nodes.old node).next in
+    let frame = ready.0 in
+    let chain_split : chain_at chains level ≡ before ++ node ∷ after = ready.2 in
+    let node_listed : member node (chain_at chains level) ≡ true = rw chain_split (member_middle node before after) in
+    let prev_listed : prev ≢ nil → member prev (chain_at chains level) ≡ true =
+        λ not_nil. rw chain_split (member_append_left prev before (node ∷ after) (ptr.2 not_nil).0) in
+    let next_listed : next ≢ nil → member next (chain_at chains level) ≡ true =
+        λ not_nil. rw chain_split (member_append_right next before (node ∷ after) (member_tail next node after (ptr.3 not_nil).0)) in
+    let fresh_same : known.args.free.new.fresh ≡ known.args.free.old.fresh = ap (λ item. item.fresh) known.end-free in
+    let count_one : known.args.free.new.count ≡ known.args.free.old.count + 1 = ap (λ item. item.count) known.end-free in
+    let head_is : known.args.free.new.head ≡ node = ap (λ item. item.head) known.end-free in
+    let below = frame.5 level node facts.1 node_listed in
+    let free_same : (m : ℕ) → member m free_chain ≡ true
+        → ((node_at known.args.nodes.new m).count ≡ (node_at known.args.nodes.old m).count) × ((node_at known.args.nodes.new m).next ≡ (node_at known.args.nodes.old m).next) =
+        λ m found.
+          let equal = fin.1 m (apart_chain node m free_chain below.1 found)
+              (λ not_nil. apart_chain prev m free_chain (frame.5 level prev facts.1 (prev_listed not_nil)).1 found)
+              (λ not_nil. apart_chain next m free_chain (frame.5 level next facts.1 (next_listed not_nil)).1 found) in
+          (ap (λ item. item.count) equal, ap (λ item. item.next) equal) in
+    let pushed = free_chain_push known.args.nodes.old known.args.nodes.new known.args.free.old.fresh known.args.free.old.head node free_chain
+        frame.2 below.0 below.1 fin.4.3 fin.4.2 free_same in
+    let free_chain_new : FreeChainOf known.args.nodes.new known.args.free.new.fresh known.args.free.new.head (node ∷ free_chain) =
+        rw fresh_same (rw head_is pushed) in
+    let absent : member node (before ++ after) ≡ false = member_append_false node before after parts.2 parts.3 in
+    let not_node_above : (m : ℕ) → known.args.free.old.fresh ≤ m → m ≢ node = λ m above same. absurd (omega only (below.0, above, same)) in
+    let pool = pool_frame_dropped known.args.nodes.old known.args.nodes.new known.args.free.old known.args.free.new known.args.levels.old known.args.levels.new
+        chains free_chain before after level node frame facts.1 chain_split absent fl.0.0 fin.0 fresh_same count_one free_chain_new
+        (λ m above. (kept_other known.args.nodes.old known.args.nodes.new node prev next known.args.free.old.head fin m (not_node_above m above)).0)
+        (λ m apart. (kept_other known.args.nodes.old known.args.nodes.new node prev next known.args.free.old.head fin m apart).4) in
+    let same : (m : ℕ) → member m (node ∷ prev ∷ next ∷ []) ≡ false → node_at known.args.nodes.new m ≡ node_at known.args.nodes.old m =
+        λ m outside.
+          let first = member_cons_false m node (prev ∷ next ∷ []) outside in
+          let second = member_cons_false m prev (next ∷ []) first.1 in
+          let third = member_cons_false m next [] second.1 in
+          fin.1 m first.0 (λ again. second.0) (λ again. third.0) in
+    let away : (m other : ℕ) → member m (node ∷ prev ∷ next ∷ []) ≡ true → other < length known.args.levels.old → other ≢ level
+        → member m (chain_at chains other) ≡ false =
+        λ m other found other_in other_apart.
+          let level_apart : level ≢ other = λ equal. other_apart (sym equal) in
+          let nil_away : (nil_is : ℕ) → nil_is ≡ nil → member nil_is (chain_at chains other) ≡ false =
+              λ value is_nil. not_true_false (member value (chain_at chains other))
+                (λ listed. absurd (omega only ((frame.5 other value other_in listed).0, frame.0, known.requires.small, is_nil))) in
+          elim (member_cons_cases m node (prev ∷ next ∷ []) found) [
+            inl is_node ↦ rw is_node (frame.6 level other node facts.1 other_in level_apart node_listed)
+          | inr rest ↦
+              elim (member_cons_cases m prev (next ∷ []) rest) [
+                inl is_prev ↦
+                  elim (same_or_apart prev nil) [
+                    inl prev_nil ↦ rw is_prev (nil_away prev prev_nil)
+                  | inr prev_not_nil ↦ rw is_prev (frame.6 level other prev facts.1 other_in level_apart (prev_listed prev_not_nil)) ]
+              | inr last ↦
+                  elim (member_cons_cases m next [] last) [
+                    inl is_next ↦
+                      elim (same_or_apart next nil) [
+                        inl next_nil ↦ rw is_next (nil_away next next_nil)
+                      | inr next_not_nil ↦ rw is_next (frame.6 level other next facts.1 other_in level_apart (next_listed next_not_nil)) ]
+                  | inr none ↦ absurd (grind_qf only (none)) ] ] ] in
+    let entries : (other : ℕ) → other < length known.args.levels.old → other ≢ level
+        → level_at known.args.levels.new other ≡ level_at known.args.levels.old other =
+        λ other inside apart.
+          level_at_only known.args.levels.old known.args.levels.new (level ∷ []) other fl.0 (member_cons_absent other level [] apart refl) inside in
+    ( pool,
+      all_shaped_dropped known.args.nodes.old known.args.nodes.new known.args.levels.old known.args.levels.new chains level (before ++ after)
+        (node ∷ prev ∷ next ∷ []) fin.0 ready.1 frame.4 facts.1 same away shape entries fl.0.0 )

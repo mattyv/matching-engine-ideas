@@ -7,7 +7,8 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, �
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 from Rattle.core.specs.Numbers.Simd use select_lanes
 from Rattle.node.crate.proofs.Lanes use get_or_select_lanes, get_or_slide_one, get_or_zip_with, length_iota, length_slide_one
-from Rattle.node.crate.proofs.Lists use map_iota_ext, total_before
+from Rattle.node.specs.Totals use total_before
+from Rattle.node.crate.proofs.Lists use map_iota_ext
 from Rattle.node.crate.proofs.Remove use leb_of_pos, numbers_lane
 from Rattle.node.specs use slide_one, iota, Runs, shrunk, orders_of, size_at, tag_at, total_at, before_total
 from RattleIntegers.Integer use leb_ℤ, pos, ℤ

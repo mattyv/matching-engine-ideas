@@ -1,0 +1,985 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Shared_engine ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use zero, suc
+from RattleGenerated.Prelude use
+    ℕ, List, Bool, Some, [], ◌∷◌, ◌≡◌, ◌≢◌, ◌<◌, ◌≤◌, ◌⊎◌, ◌+◌, ◌-◌, ◌*◌, ◌++◌, ◌^◌, ◌||◌, bit_and, ◌/◌, ◌%◌,
+    length, eqb, true, false, bit_or, cond, ltb, leb, not, ◌&&◌, inl, inr, refl
+from Rattle.level.specs use
+    nil, no_ticket, node_at, level_at, chain_at, member, FreeChainOf, ChainLinks, SoundNode, node_last, sum_last
+from Rattle.node.types use Node
+from Rattle.level.types use LevelEntry
+from Rattle.engine.specs.Invariant use sum_lots, count_orders, FieldsInRange, HeldAside, Generation, TicketRanges
+from Rattle.engine.specs use Fields, Constants, Witness, InvAs, fields_of, ring_slot, with_ring, with_book, ReuseWindow, MergeEffect, RestEffect, AddEffect, own_level, ladder, MatchEffect
+from native.List use get_or, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, length-set, length-map, length-append
+from std.Path use ap, ap₂, subst, sym, ◌∙◌
+from Rattle.ticket.specs use HandleLive, ticket_of_handle, Tab, LiveTicket, Bounded, released, entry_at, or_blank, make_handle, generation_of_handle, free_bit, FreeLocation
+from Rattle.engine.specs.Effects use entry_location, with_tickets, KeepsGenerations, resize_ticket, FinishAdd, fully_filled, GenerationsExcept
+from Rattle.node.specs use tag_at, size_at, iota, NodeSound, is_free
+from Rattle.node.specs.Totals use total_before
+from Rattle.level.specs use Order, Fill, order_at, ticket_at, can_fold_prev, can_fold_next, Located, NotPlaced, slot_ticket, tickets_of, orders_of_level, orders_of_node, row_at, Distinct, TicketsDistinct
+
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_same
+from Rattle.ticket.specs.Lemmas.Held use entry_at_set_other, or_free, released_chain_front
+
+from std.Bool use false≢true
+from std.List use map, append_assoc
+from native.Bits use test_bit, zero-test_bit, test_bit-bit_or, test_bit-two-pow, bit_and-two-pow,
+    eq_of_test_bit-eq, test_bit_def, test_bit_of_lt-two-pow, test_bit-bit_and, bit_not, bit_not_of_lt,
+    test_bit-bit_not, test_bit-two-pow-sub-one
+
+from native.Nat use div-add-mod'
+
+from Rattle.level.specs.Lemmas.Placed use ticket_member_head, ticket_member_tail,
+    ticket_member_append_split, tickets_of_append, tickets_of_node, level_tickets_distinct,
+    ticket_distinct_append, placed_of_order, map_map
+
+from Rattle.level.specs.Effects use released_all
+from Rattle.engine.types use engine-EngineResult as EngineResult
+
+-- Cancel gets its mutable ring from explicit parameters. Its ghost frame
+-- supplies the two merge counters that the pending merge can update.
+abbrev pub frame_after_pending_merge : Constants → Fields → Fields
+frame_after_pending_merge constants fields =
+    let due = get_or fields.pending (ring_slot constants fields.pending_cursor) nil in
+    let moving = node_at fields.nodes due in
+    let eligible = not (eqb due nil) && ltb 0 moving.count && leb moving.count 8 in
+    let previous = eligible && can_fold_prev fields.nodes due in
+    let next = eligible && not previous && can_fold_next fields.nodes due in
+    fields_of fields.nodes fields.rows fields.tickets fields.levels fields.occ
+        fields.instrument_count fields.pending fields.pending_cursor fields.free fields.total_lots
+        ((fields.merged_before + cond previous 1 0) % 4294967296)
+        ((fields.merged_after + cond next 1 0) % 4294967296)
+
+pub free_node_is_empty : (nodes : List Node) (fresh head : ℕ) (free : List ℕ) (node : ℕ) →
+    FreeChainOf nodes fresh head free → member node free ≡ true → (node_at nodes node).count ≡ 0
+unfolding FreeChainOf member
+free_node_is_empty nodes fresh head [] node linked found = absurd (grind_qf only (found))
+free_node_is_empty nodes fresh head (first ∷ rest) node linked found =
+    let cases : (node ≡ first) ⊎ (node ≢ first) = omega in
+    elim cases [
+        inl same ↦ subst (λ index. (node_at nodes index).count ≡ 0) (grind_qf only (same)) linked.2
+      | inr other ↦ free_node_is_empty nodes fresh (node_at nodes first).next rest node linked.4
+            (grind_qf only (found, other))
+    ]
+
+pub split_at_member : (chain : List ℕ) (node : ℕ) → member node chain ≡ true →
+    (prefix suffix : List ℕ) × (chain ≡ prefix ++ node ∷ suffix)
+unfolding member
+split_at_member [] node found = absurd (grind_qf only (found))
+split_at_member (first ∷ rest) node found =
+    let cases : (first ≡ node) ⊎ (first ≢ node) = omega in
+    elim cases [
+        inl same ↦ ([], rest, ap (λ index. index ∷ rest) same)
+      | inr other ↦
+          let tail = split_at_member rest node (grind_qf only (found, other)) in
+          (first ∷ tail.0, tail.1, ap (λ suffix. first ∷ suffix) tail.2)
+    ]
+
+pub member_node_sound : (nodes : List Node) (level previous : ℕ) (chain : List ℕ) (node : ℕ) →
+    ChainLinks nodes level previous chain → member node chain ≡ true → SoundNode nodes node
+unfolding ChainLinks member
+member_node_sound nodes level previous [] node linked found = absurd (grind_qf only (found))
+member_node_sound nodes level previous (first ∷ rest) node linked found =
+    let cases : (first ≡ node) ⊎ (first ≢ node) = omega in
+    elim cases [
+        inl same ↦ subst (SoundNode nodes) same linked.0
+      | inr other ↦ member_node_sound nodes level first rest node linked.4 (grind_qf only (found, other))
+    ]
+
+pub live_node_on_level : (constants : Constants) (fields : Fields) (exempt : ℕ) (witness : Witness) →
+    InvAs constants fields exempt witness → (node : ℕ) → 0 < (node_at fields.nodes node).count →
+    let level = (node_at fields.nodes node).level in
+    (level < length fields.levels) × (member node (chain_at witness.chains level) ≡ true)
+live_node_on_level constants fields exempt witness shape node nonempty =
+    let frame = shape.pool.0 in
+    let fresh_cases : (node < fields.free.fresh) ⊎ (fields.free.fresh ≤ node) = omega in
+    let below : node < fields.free.fresh = elim fresh_cases [
+        inl used ↦ used
+      | inr unused ↦ absurd (omega only (nonempty, frame.3 node unused))
+      ] in
+    elim (frame.7 node below) [
+        inl free ↦ absurd (omega only (nonempty,
+            free_node_is_empty fields.nodes fields.free.fresh fields.free.head witness.free_chain node frame.2 free))
+      | inr placed ↦ placed
+    ]
+
+pub live_node_sound : (constants : Constants) (fields : Fields) (exempt : ℕ) (witness : Witness) →
+    InvAs constants fields exempt witness → (node : ℕ) → 0 < (node_at fields.nodes node).count →
+    SoundNode fields.nodes node
+live_node_sound constants fields exempt witness shape node nonempty =
+    let level = (node_at fields.nodes node).level in
+    let placed = live_node_on_level constants fields exempt witness shape node nonempty in
+    member_node_sound fields.nodes level nil (chain_at witness.chains level) node
+        (shape.pool.1 level placed.0).1 placed.1
+
+pub node_lots_within_level : (nodes : List Node) (chain : List ℕ) (node : ℕ) →
+    member node chain ≡ true → node_last nodes node ≤ sum_last nodes chain
+unfolding member sum_last
+node_lots_within_level nodes [] node found = absurd (grind_qf only (found))
+node_lots_within_level nodes (first ∷ rest) node found =
+    let cases : (first ≡ node) ⊎ (first ≢ node) = omega in
+    elim cases [
+        inl same ↦ omega only (ap (node_last nodes) same)
+      | inr other ↦ omega only
+          (node_lots_within_level nodes rest node (grind_qf only (found, other)))
+    ]
+
+pub read_at : {A : Type 0} → (items : List A) (index : ℕ) (default found : A) →
+    get_elem? items index ≡ Some found → found ≡ get_or items index default
+read_at items index default found read =
+    let cases : (index < length items) ⊎ (length items ≤ index) = omega in
+    let inside : index < length items = elim cases [
+        inl inside ↦ inside
+      | inr outside ↦ absurd (grind_qf only (read, get_elem?-eq-none items outside))
+      ] in
+    let same : Some found ≡ Some (get_or items index default) =
+        sym read ∙ get_elem?-eq-get_or items default {n = index} inside in
+    grind_qf only (same)
+
+pub located_handle_slot : (constants : Constants) (fields : Fields) (witness : Witness) (handle : ℕ) →
+    InvAs constants fields no_ticket witness → HandleLive fields.tickets handle →
+    let ticket = ticket_of_handle handle in
+    let packed = entry_location fields.tickets ticket in
+    let node = node_at fields.nodes (packed / 16) in
+    (slot : ℕ) × (slot < node.count) × (tag_at node.tags slot ≡ packed % 16)
+        × (ticket_at fields.rows (packed / 16) (packed % 16) ≡ ticket)
+located_handle_slot constants fields witness handle shape live =
+    shape.pool.2.1 (ticket_of_handle handle) (λ same.
+        omega only (same, live.0.0, shape.fresh_bound, shape.params.9)) live.0
+
+pub level_lots_within_engine : (levels : List LevelEntry) (index : ℕ) →
+    (level_at levels index).total ≤ sum_lots levels
+unfolding sum_lots
+level_lots_within_engine [] index = omega
+level_lots_within_engine (level ∷ rest) zero = omega
+level_lots_within_engine (level ∷ rest) (suc index) =
+    omega only (level_lots_within_engine rest index)
+
+pub slot_lots_within_engine : (constants : Constants) (fields : Fields) (witness : Witness) (node slot : ℕ) →
+    InvAs constants fields no_ticket witness → slot < (node_at fields.nodes node).count →
+    size_at (node_at fields.nodes node).totals slot ≤ fields.total_lots
+slot_lots_within_engine constants fields witness node slot shape in_node =
+    let item = node_at fields.nodes node in
+    let placed = live_node_on_level constants fields no_ticket witness shape node (omega only (in_node)) in
+    let chain = chain_at witness.chains item.level in
+    let level = shape.pool.1 item.level placed.0 in
+    let sound = member_node_sound fields.nodes item.level nil chain node level.1 placed.1 in
+    let within_node = total_before item.count item.totals sound.1.4 slot (item.count - 1)
+        (omega only (in_node)) (omega only (in_node)) in
+    omega only (within_node, node_lots_within_level fields.nodes chain node placed.1,
+        level.3, level_lots_within_engine fields.levels item.level, shape.lots)
+
+abbrev pub ReleasedWitness : Witness → ℕ → Witness
+ReleasedWitness before ticket =
+    record { chains = before.chains; free_chain = before.free_chain; tchain = ticket ∷ before.tchain }
+
+release_entry : (tab : Tab) (ticket : ℕ) → Bounded tab → LiveTicket tab ticket →
+    entry_at (released tab ticket).entries ticket ≡
+        record { location = bit_or free_bit tab.free_head; generation = (entry_at tab.entries ticket).generation }
+release_entry tab ticket bounded live =
+    ap or_blank (at_set_same tab.entries ticket _ (omega only (bounded.0, live.0)))
+
+release_entry_kept : (tab : Tab) (ticket other : ℕ) → other ≢ ticket →
+    entry_at (released tab ticket).entries other ≡ entry_at tab.entries other
+release_entry_kept tab ticket other apart = entry_at_set_other tab.entries ticket other _ apart
+
+pub release_generations : (tab : Tab) (ticket : ℕ) → Bounded tab → LiveTicket tab ticket →
+    KeepsGenerations tab (released tab ticket)
+release_generations tab ticket bounded live other =
+    let cases : (other ≡ ticket) ⊎ (other ≢ ticket) = omega in
+    elim cases [
+        inl same ↦ subst (λ index. Generation (released tab ticket) index ≡ Generation tab index)
+            (sym same) (ap (λ entry. entry.generation) (release_entry tab ticket bounded live))
+      | inr apart ↦ ap (λ entry. entry.generation) (release_entry_kept tab ticket other apart)
+    ]
+
+pub release_is_free : (tab : Tab) (ticket : ℕ) → Bounded tab → LiveTicket tab ticket →
+    FreeLocation (entry_at (released tab ticket).entries ticket).location
+release_is_free tab ticket bounded live =
+    omega only (ap (λ entry. entry.location) (release_entry tab ticket bounded live),
+        or_free tab.free_head (omega only (bounded.2)))
+
+release_ticket_ranges : (tab : Tab) (ticket : ℕ) → Bounded tab → LiveTicket tab ticket →
+    TicketRanges tab → TicketRanges (released tab ticket)
+release_ticket_ranges tab ticket bounded live old =
+    (omega only (live.0, old.1), old.1,
+      λ other inside.
+        let old_inside : other < length tab.entries =
+            omega only (inside, length-set tab.entries ticket
+                (record { location = bit_or free_bit tab.free_head; generation = Generation tab ticket })) in
+        let cases : (other ≡ ticket) ⊎ (other ≢ ticket) = omega in
+        elim cases [
+            inl same ↦
+                let here = release_entry tab ticket bounded live in
+                rw (same, here)
+                    (omega only (or_free tab.free_head (omega only (bounded.2)), bounded.2),
+                        (old.2 ticket (omega only (live.0, bounded.0))).1)
+          | inr apart ↦ rw (release_entry_kept tab ticket other apart) (old.2 other old_inside)
+        ])
+
+release_located : (fields : Fields) (ticket : ℕ) →
+    Bounded fields.tickets → LiveTicket fields.tickets ticket → NotPlaced fields.nodes fields.rows ticket →
+    Located fields.nodes fields.rows fields.tickets ticket →
+    Located fields.nodes fields.rows (released fields.tickets ticket) no_ticket
+release_located fields ticket bounded live unplaced located =
+    let tab = fields.tickets in
+    (λ node slot within.
+        let same = release_entry_kept tab ticket (slot_ticket fields.nodes fields.rows node slot) (unplaced node slot within) in
+        rw same (located.0 node slot within),
+     λ other not_exempt incoming.
+        let cases : (other ≡ ticket) ⊎ (other ≢ ticket) = omega in
+        elim cases [
+            inl same ↦ absurd (omega only (incoming.1,
+                subst (λ index. FreeLocation (entry_at (released tab ticket).entries index).location)
+                    (sym same) (release_is_free tab ticket bounded live)))
+          | inr apart ↦
+              let entry = release_entry_kept tab ticket other apart in
+              rw entry (located.1 other apart
+                (incoming.0, subst (λ item. item.location < free_bit) entry incoming.1))
+        ])
+
+pub release_held_ticket : (constants : Constants) (fields : Fields) (witness : Witness) (ticket : ℕ) →
+    InvAs constants fields ticket witness → LiveTicket fields.tickets ticket →
+    Bounded (released fields.tickets ticket) →
+    InvAs constants (with_tickets fields (released fields.tickets ticket)) no_ticket (ReleasedWitness witness ticket)
+unfolding member Rattle.ticket.specs.member
+release_held_ticket constants fields witness ticket before live bounded_after =
+    let tab = fields.tickets in
+    let next = released tab ticket in
+    let apart : ticket ≢ no_ticket = λ same. omega only (same, live.0, before.fresh_bound, before.params.9) in
+    let generations = release_generations tab ticket before.ticket_bounds live in
+    let ranges = before.ranges in
+    let pool = before.pool in
+    record {
+        params = before.params;
+        node_capacity = before.node_capacity;
+        level_count = before.level_count;
+        book_count = before.book_count;
+        ring_size = before.ring_size;
+        ranges = record {
+            nodes = ranges.nodes; rows = ranges.rows; levels = ranges.levels;
+            tickets = release_ticket_ranges tab ticket before.ticket_bounds live ranges.tickets;
+            pending = ranges.pending; scalars = ranges.scalars;
+        };
+        pool = (pool.0, pool.1, release_located fields ticket before.ticket_bounds live (before.held apart).1 pool.2,
+            pool.3, pool.4);
+        held = λ different. absurd (different refl);
+        ticket_capacity = omega only (before.ticket_capacity,
+            length-set tab.entries ticket
+                (record { location = bit_or free_bit tab.free_head; generation = Generation tab ticket }));
+        ticket_bounds = bounded_after;
+        generations = λ other handed. rw (generations other) (before.generations other handed);
+        generation_bounds = λ other. rw (generations other) (before.generation_bounds other);
+        ticket_chain = released_chain_front tab ticket witness.tchain before.ticket_bounds live before.ticket_chain;
+        occupied = before.occupied;
+        lots = before.lots;
+        ticket_count = grind_qf only (before.ticket_count, apart);
+        fresh_bound = before.fresh_bound;
+        ticket_coverage = λ other handed free.
+            let cases : (other ≡ ticket) ⊎ (other ≢ ticket) = omega in
+            elim cases [
+                inl same ↦ inl (grind_qf only (same))
+              | inr different ↦
+                  let kept = release_entry_kept tab ticket other different in
+                  let covered = before.ticket_coverage other handed (subst (λ entry. FreeLocation entry.location) kept free) in
+                  elim covered [
+                      inl listed ↦ inl (grind_qf only (listed, different))
+                    | inr rest ↦ elim rest [
+                        inl retired ↦ inr (inl (rw (generations other) retired))
+                      | inr exempt ↦ absurd (different exempt)
+                    ]
+                  ]
+            ];
+        ring = before.ring;
+        node_count = before.node_count;
+        node_orders = before.node_orders;
+    }
+
+-- A tag bit is set precisely when the scan has seen a slot with that tag.
+abbrev pub TagsSeen : List ℕ → ℕ → ℕ → Type 0
+TagsSeen tags slots mask =
+    ((slot : ℕ) → slot < slots → test_bit mask (tag_at tags slot) ≡ true)
+    × ((tag : ℕ) → test_bit mask tag ≡ true → (slot : ℕ) × (slot < slots) × (tag_at tags slot ≡ tag))
+
+pub tag_mask_empty : (tags : List ℕ) → TagsSeen tags 0 0
+tag_mask_empty tags =
+    ((λ slot inside. absurd (omega only (inside))),
+     λ tag set. absurd (false≢true (sym (zero-test_bit tag) ∙ set)))
+
+pub tag_mask_add : (tags : List ℕ) (slots mask : ℕ) → TagsSeen tags slots mask →
+    TagsSeen tags (slots + 1) (bit_or mask (2 ^ tag_at tags slots))
+tag_mask_add tags slots mask seen =
+    let next = tag_at tags slots in
+    ( λ slot inside.
+        let cases : (slot < slots) ⊎ (slot ≡ slots) = omega only (inside) in
+        let bit = tag_at tags slot in
+        test_bit-bit_or mask (2 ^ next) bit ∙ elim cases [
+            inl previous ↦ grind_qf only (seen.0 slot previous)
+          | inr last ↦ grind_qf only (test_bit-two-pow next bit, ap (tag_at tags) last)
+        ],
+      λ tag set.
+        let bit = test_bit-bit_or mask (2 ^ next) tag ∙
+            ap (λ present. test_bit mask tag || present) (test_bit-two-pow next tag) in
+        let cases : (tag ≡ next) ⊎ (tag ≢ next) = omega in
+        elim cases [
+            inl new ↦ (slots, omega, sym new)
+          | inr prior ↦
+              let old = seen.1 tag (grind_qf only (set, bit, prior)) in
+              (old.0, omega only (old.1), old.2)
+        ])
+
+pub tag_is_new : (node : Node) (slot mask : ℕ) →
+    NodeSound node.count node.totals node.tags node.free_tags → slot < node.count →
+    TagsSeen node.tags slot mask → bit_and mask (2 ^ tag_at node.tags slot) ≡ 0
+tag_is_new node slot mask sound inside seen =
+    let tag = tag_at node.tags slot in
+    let selected : test_bit mask tag ≡ false =
+        let cases : (test_bit mask tag ≡ true) ⊎ (test_bit mask tag ≡ false) = grind_qf in
+        elim cases [
+            inl duplicate ↦
+                let earlier = seen.1 tag duplicate in
+                let same = sound.6 earlier.0 slot (omega only (earlier.1, inside)) inside earlier.2 in
+                absurd (omega only (same, earlier.1))
+          | inr absent ↦ absent
+        ] in
+    bit_and-two-pow tag mask ∙ (grind_qf only (selected))
+
+pub free_tags_from_scan : (node : Node) (mask : ℕ) →
+    NodeSound node.count node.totals node.tags node.free_tags → TagsSeen node.tags node.count mask →
+    mask < 2 ^ 32 → node.free_tags ≡ bit_and 65535 (2 ^ 32 - 1 - mask)
+free_tags_from_scan node mask sound seen small =
+    eq_of_test_bit-eq node.free_tags (bit_and 65535 (2 ^ 32 - 1 - mask)) (λ tag.
+        let right = ap (λ inverted. test_bit (bit_and 65535 inverted) tag) (sym (bit_not_of_lt 32 mask small))
+            ∙ test_bit-bit_and 65535 (bit_not 32 mask) tag
+            ∙ ap₂ (λ low unset. low && unset) (test_bit-two-pow-sub-one 16 tag) (test_bit-bit_not 32 mask tag) in
+        let cases : (tag < 16) ⊎ (16 ≤ tag) = omega in
+        elim cases [
+            inl inside ↦
+                let equivalent : test_bit node.free_tags tag ≡ not (test_bit mask tag) =
+                    let cases : (test_bit mask tag ≡ true) ⊎ (test_bit mask tag ≡ false) = grind_qf in
+                    let free_bit_is_free = test_bit_def node.free_tags tag in
+                    elim cases [
+                        inl used ↦
+                            let placed = seen.1 tag used in
+                            let free = sound.8 placed.0 placed.1 in
+                            grind_qf only (free_bit_is_free, used, ap (is_free node.free_tags) (sym placed.2) ∙ free)
+                      | inr unused ↦
+                          let cases : (is_free node.free_tags tag ≡ true) ⊎ (is_free node.free_tags tag ≡ false) = grind_qf in
+                          elim cases [
+                              inl free ↦ grind_qf only (free_bit_is_free, unused, free)
+                            | inr marked ↦
+                                let placed = sound.9 tag inside marked in
+                                absurd (false≢true (sym unused ∙
+                                    subst (λ value. test_bit mask value ≡ true) placed.2 (seen.0 placed.0 placed.1)))
+                          ]
+                    ] in
+                grind_qf only (equivalent, right, inside)
+          | inr outside ↦
+                grind_qf only (right, outside, test_bit_of_lt-two-pow 16 node.free_tags tag sound.7 outside)
+        ])
+
+abbrev pub cancel_frame : Constants → Fields → Fields → Fields
+cancel_frame constants old merged =
+    with_ring (with_book (frame_after_pending_merge constants old) merged.nodes merged.rows merged.tickets
+        merged.levels merged.occ merged.free merged.total_lots) merged.pending merged.pending_cursor
+
+pub cancel_frame_matches : (constants : Constants) (old merged : Fields) (before middle : Witness) →
+    MergeEffect constants old before merged middle → cancel_frame constants old merged ≡ merged
+cancel_frame_matches constants old merged before middle effect =
+    ap (λ instruments. fields_of merged.nodes merged.rows merged.tickets merged.levels merged.occ instruments
+            merged.pending merged.pending_cursor merged.free merged.total_lots
+            (frame_after_pending_merge constants old).merged_before (frame_after_pending_merge constants old).merged_after)
+        (sym effect.2)
+    ∙ ap₂ (λ before_count after_count. fields_of merged.nodes merged.rows merged.tickets merged.levels merged.occ
+            merged.instrument_count merged.pending merged.pending_cursor merged.free merged.total_lots before_count after_count)
+        (sym effect.9) (sym effect.10)
+
+pub held_handle_window : (constants : Constants) (fields : Fields) (witness : Witness) (handle : ℕ) →
+    InvAs constants fields (ticket_of_handle handle) witness → HandleLive fields.tickets handle →
+    ReuseWindow fields (ticket_of_handle handle) handle
+held_handle_window constants fields witness handle shape live =
+    let ticket = ticket_of_handle handle in
+    let positive = shape.generations ticket live.0.0 in
+    let apart : ticket ≢ no_ticket = λ equal. omega only (equal, live.0.0, shape.fresh_bound, shape.params.9) in
+    let named : handle ≡ make_handle ticket (Generation fields.tickets ticket) =
+        sym (div-add-mod' handle 4294967296) ∙
+            ap (λ generation. make_handle ticket generation) (sym live.1) in
+    ( ( (λ zero_handle. absurd (omega only (zero_handle, positive, live.1))),
+        (λ none. absurd (apart none)) ),
+      λ nonzero. (refl, live.0, (shape.held apart).1, named, positive))
+
+abbrev pub FirstPrefix : (ℕ → Bool) → (base length first : ℕ) → Type 0
+FirstPrefix occupied base length first =
+    ((first ≡ nil) × ((position : ℕ) → position < length → occupied (base + position) ≡ false))
+    ⊎ ((position : ℕ) × (position < length) × (first ≡ base + position)
+        × (occupied (base + position) ≡ true)
+        × ((earlier : ℕ) → earlier < position → occupied (base + earlier) ≡ false))
+
+pub first_prefix_empty : (occupied : ℕ → Bool) (base length first : ℕ) →
+    FirstPrefix occupied base length first → occupied (base + length) ≡ false →
+    FirstPrefix occupied base (length + 1) first
+first_prefix_empty occupied base length first prior empty =
+    elim prior [
+        inl none ↦ inl (none.0, λ position inside.
+            let cases : (position < length) ⊎ (position ≡ length) = omega only (inside) in
+            elim cases [
+                inl earlier ↦ none.1 position earlier
+              | inr last ↦ subst (λ index. occupied (base + index) ≡ false) (sym last) empty
+            ])
+      | inr kept ↦ inr (kept.0, omega only (kept.1), kept.2, kept.3, kept.4)
+    ]
+
+pub first_prefix_here : (occupied : ℕ → Bool) (base length first : ℕ) →
+    FirstPrefix occupied base length first → first ≡ nil → base + length ≤ nil →
+    occupied (base + length) ≡ true → FirstPrefix occupied base (length + 1) (base + length)
+first_prefix_here occupied base length first prior unset range marked =
+    elim prior [
+        inl none ↦ inr (length, omega, refl, marked, none.1)
+      | inr earlier ↦ absurd (omega only (earlier.1, earlier.2, unset, range))
+    ]
+
+pub first_prefix_keep : (occupied : ℕ → Bool) (base length first : ℕ) →
+    FirstPrefix occupied base length first → first ≢ nil → FirstPrefix occupied base (length + 1) first
+first_prefix_keep occupied base length first prior set =
+    elim prior [
+        inl none ↦ absurd (set none.0)
+      | inr kept ↦ inr (kept.0, omega only (kept.1), kept.2, kept.3, kept.4)
+    ]
+
+abbrev pub carry_schedule_from : Fields → Fields → Fields
+carry_schedule_from book schedule =
+    fields_of book.nodes book.rows book.tickets book.levels book.occ book.instrument_count
+        schedule.pending schedule.pending_cursor book.free book.total_lots schedule.merged_before schedule.merged_after
+
+carry_schedule_ranges : (book schedule : Fields) → FieldsInRange book → FieldsInRange schedule →
+    FieldsInRange (carry_schedule_from book schedule)
+carry_schedule_ranges book schedule original timing =
+    record {
+        nodes = original.nodes; rows = original.rows; levels = original.levels;
+        tickets = original.tickets; pending = timing.pending;
+        scalars = (original.scalars.0, timing.scalars.1, original.scalars.2, original.scalars.3,
+            original.scalars.4, timing.scalars.5, timing.scalars.6, original.scalars.7);
+    }
+
+pub carry_schedule_shape : (constants : Constants) (book schedule : Fields) (held schedule_held : ℕ) (current initial : Witness) →
+    InvAs constants book held current → InvAs constants schedule schedule_held initial →
+    InvAs constants (carry_schedule_from book schedule) held current
+carry_schedule_shape constants book schedule held schedule_held current initial shape schedule_shape =
+    record {
+        params = shape.params;
+        node_capacity = shape.node_capacity;
+        level_count = shape.level_count;
+        book_count = shape.book_count;
+        ring_size = schedule_shape.ring_size;
+        ranges = carry_schedule_ranges book schedule shape.ranges schedule_shape.ranges;
+        pool = shape.pool;
+        held = shape.held;
+        ticket_capacity = shape.ticket_capacity;
+        ticket_bounds = shape.ticket_bounds;
+        generations = shape.generations;
+        generation_bounds = shape.generation_bounds;
+        ticket_chain = shape.ticket_chain;
+        occupied = shape.occupied;
+        lots = shape.lots;
+        ticket_count = shape.ticket_count;
+        fresh_bound = shape.fresh_bound;
+        ticket_coverage = shape.ticket_coverage;
+        ring = schedule_shape.ring;
+        node_count = shape.node_count;
+        node_orders = shape.node_orders;
+    }
+
+unfoldable pub count_marked : (ℕ → Bool) → ℕ → ℕ
+count_marked marked zero = 0
+count_marked marked (suc index) =
+    count_marked marked index + cond (marked index) 1 0
+
+pub count_marked_step : (marked : ℕ → Bool) (index : ℕ) →
+    count_marked marked (index + 1) ≡ count_marked marked index + cond (marked index) 1 0
+unfolding count_marked
+count_marked_step marked index =
+    ap (count_marked marked) {x = index + 1} {y = suc index} (omega)
+
+pub count_marked_zero : (marked : ℕ → Bool) → count_marked marked 0 ≡ 0
+unfolding count_marked
+count_marked_zero marked = refl
+
+abbrev pub live_mark : Tab → ℕ → Bool
+live_mark tab ticket = ltb (entry_at tab.entries ticket).location free_bit
+
+unfoldable pub flatten_tickets : Fields → List (List ℕ) → List ℕ
+flatten_tickets fields [] = []
+flatten_tickets fields (chain ∷ rest) =
+    tickets_of (orders_of_level fields.nodes fields.rows chain) ++ flatten_tickets fields rest
+
+abbrev level_orders_tickets : Fields → List ℕ → List ℕ
+level_orders_tickets fields chain = tickets_of (orders_of_level fields.nodes fields.rows chain)
+
+flatten_member_out : (fields : Fields) (chains : List (List ℕ)) (ticket : ℕ) →
+    member ticket (flatten_tickets fields chains) ≡ true →
+    (level : ℕ) × (level < length chains) × (member ticket (level_orders_tickets fields (chain_at chains level)) ≡ true)
+unfolding flatten_tickets member
+flatten_member_out fields [] ticket found = absurd (grind_qf only (found))
+flatten_member_out fields (chain ∷ rest) ticket found =
+    elim (ticket_member_append_split ticket (level_orders_tickets fields chain) (flatten_tickets fields rest) found) [
+        inl here ↦ (0, omega, here)
+      | inr later ↦
+          let located = flatten_member_out fields rest ticket later in
+          (suc located.0, omega only (located.1), located.2)
+    ]
+
+ticket_in_append_left : (ticket : ℕ) (first second : List ℕ) →
+    member ticket first ≡ true → member ticket (first ++ second) ≡ true
+unfolding member
+ticket_in_append_left ticket [] second found = absurd (grind_qf only (found))
+ticket_in_append_left ticket (head ∷ rest) second found =
+    let cases : (ticket ≡ head) ⊎ (ticket ≢ head) = omega in
+    elim cases [
+        inl at_head ↦ grind_qf only (at_head)
+      | inr later ↦
+          let there = ticket_in_append_left ticket rest second (grind_qf only (found, later)) in
+          grind_qf only (there)
+    ]
+
+ticket_in_append_right : (ticket : ℕ) (first second : List ℕ) →
+    member ticket second ≡ true → member ticket (first ++ second) ≡ true
+unfolding member
+ticket_in_append_right ticket [] second found = found
+ticket_in_append_right ticket (head ∷ rest) second found =
+    ticket_member_tail ticket head (rest ++ second) (ticket_in_append_right ticket rest second found)
+
+flatten_member_in : (fields : Fields) (chains : List (List ℕ)) (level ticket : ℕ) →
+    level < length chains → member ticket (level_orders_tickets fields (chain_at chains level)) ≡ true →
+    member ticket (flatten_tickets fields chains) ≡ true
+unfolding flatten_tickets
+flatten_member_in fields [] level ticket inside found = absurd (omega only (inside))
+flatten_member_in fields (chain ∷ rest) zero ticket inside found =
+    ticket_in_append_left ticket (level_orders_tickets fields chain) (flatten_tickets fields rest) found
+flatten_member_in fields (chain ∷ rest) (suc level) ticket inside found =
+    ticket_in_append_right ticket (level_orders_tickets fields chain) (flatten_tickets fields rest)
+        (flatten_member_in fields rest level ticket (omega only (inside)) found)
+
+iota_member_in : (function : ℕ → ℕ) (start count at : ℕ) →
+    start ≤ at → at < start + count → member (function at) (map function (iota start count)) ≡ true
+unfolding iota member
+iota_member_in function start zero at lower upper = absurd (omega only (lower, upper))
+iota_member_in function start (suc count) at lower upper =
+    let cases : (at ≡ start) ⊎ (start < at) = omega only (lower) in
+    elim cases [
+        inl here ↦ grind_qf only (ap function here)
+      | inr after ↦ ticket_member_tail (function at) (function start) _
+          (iota_member_in function (start + 1) count at (omega only (after)) (omega only (upper)))
+    ]
+
+slot_in_level_tickets : (fields : Fields) (chain : List ℕ) (node slot : ℕ) →
+    member node chain ≡ true → slot < (node_at fields.nodes node).count →
+    member (slot_ticket fields.nodes fields.rows node slot) (level_orders_tickets fields chain) ≡ true
+unfolding member orders_of_level
+slot_in_level_tickets fields [] node slot found inside = absurd (grind_qf only (found))
+slot_in_level_tickets fields (first ∷ rest) node slot found inside =
+    let first_node = node_at fields.nodes first in
+    let first_row = row_at fields.rows first in
+    let first_orders = orders_of_node first_node first_row in
+    let later_orders = orders_of_level fields.nodes fields.rows rest in
+    let ticket = slot_ticket fields.nodes fields.rows node slot in
+    let cases : (first ≡ node) ⊎ (first ≢ node) = omega in
+    rw (tickets_of_append first_orders later_orders) (elim cases [
+        inl here ↦ ticket_in_append_left ticket (tickets_of first_orders) (tickets_of later_orders)
+            (rw (here, tickets_of_node (node_at fields.nodes node) (row_at fields.rows node))
+                (iota_member_in (slot_ticket fields.nodes fields.rows node) 0
+                    (node_at fields.nodes node).count slot omega (omega only (inside))))
+      | inr later ↦ ticket_in_append_right ticket (tickets_of first_orders) (tickets_of later_orders)
+            (slot_in_level_tickets fields rest node slot (grind_qf only (found, later)) inside)
+    ])
+
+flatten_distinct : (fields : Fields) (chains : List (List ℕ)) →
+    TicketsDistinct fields.nodes fields.rows →
+    ((level : ℕ) → level < length chains → Distinct (chain_at chains level)) →
+    ((first second node : ℕ) → first < length chains → second < length chains → first ≢ second →
+        member node (chain_at chains first) ≡ true → member node (chain_at chains second) ≡ false) →
+    Distinct (flatten_tickets fields chains)
+unfolding Distinct flatten_tickets
+flatten_distinct fields [] placed shapes apart = record {}
+flatten_distinct fields (chain ∷ rest) placed shapes apart =
+    let mine = level_orders_tickets fields chain in
+    let others = flatten_tickets fields rest in
+    ticket_distinct_append mine others
+        (level_tickets_distinct fields.nodes fields.rows chain (shapes 0 omega) placed)
+        (flatten_distinct fields rest placed
+            (λ level inside. shapes (suc level) (omega only (inside)))
+            (λ first second node first_in second_in separate here.
+                apart (suc first) (suc second) node (omega only (first_in)) (omega only (second_in))
+                    (λ same. separate (omega only (same))) here))
+        (λ ticket in_first.
+            let cases : (member ticket others ≡ true) ⊎ (member ticket others ≡ false) = grind_qf in
+            elim cases [
+                inl duplicate ↦
+                    let other = flatten_member_out fields rest ticket duplicate in
+                    let left = placed_of_order fields.nodes fields.rows chain ticket in_first in
+                    let right = placed_of_order fields.nodes fields.rows (chain_at rest other.0) ticket other.2 in
+                    let same = placed left.0 left.2 right.0 right.2 left.3 right.3 (left.4 ∙ sym right.4) in
+                    let disjoint = apart 0 (suc other.0) left.0 omega (omega only (other.1)) (λ equal. omega only (equal)) left.1 in
+                    absurd (grind_qf only (disjoint, same.0, right.1))
+              | inr unique ↦ unique
+            ])
+
+count_marked_agree : (left right : ℕ → Bool) (bound : ℕ) →
+    ((ticket : ℕ) → ticket < bound → left ticket ≡ right ticket) → count_marked left bound ≡ count_marked right bound
+unfolding count_marked
+count_marked_agree left right zero agrees = refl
+count_marked_agree left right (suc index) agrees =
+    ap₂ (λ previous current. previous + cond current 1 0)
+        (count_marked_agree left right index (λ ticket inside. agrees ticket (omega only (inside))))
+        (agrees index omega)
+
+count_list_insert : (rest : List ℕ) (head bound : ℕ) → member head rest ≡ false →
+    count_marked (λ ticket. member ticket (head ∷ rest)) bound ≡
+       count_marked (λ ticket. member ticket rest) bound + cond (ltb head bound) 1 0
+unfolding count_marked member
+count_list_insert rest head zero fresh = grind_qf
+count_list_insert rest head (suc index) fresh =
+    let previous = count_list_insert rest head index fresh in
+    let cases : (head < index) ⊎ ((head ≡ index) ⊎ (index < head)) = omega in
+    elim cases [
+        inl earlier ↦ grind_qf only (earlier, previous)
+      | inr remaining ↦ elim remaining [
+            inl now ↦ grind_qf only (now, previous, fresh)
+          | inr later ↦ grind_qf only (later, previous)
+        ]
+    ]
+
+count_empty_list : (bound : ℕ) → count_marked (λ ticket. member ticket []) bound ≡ 0
+unfolding count_marked member
+count_empty_list zero = refl
+count_empty_list (suc bound) = omega only (count_empty_list bound)
+
+count_distinct_list : (tickets : List ℕ) (bound : ℕ) → Distinct tickets →
+    ((ticket : ℕ) → member ticket tickets ≡ true → ticket < bound) →
+    count_marked (λ ticket. member ticket tickets) bound ≡ length tickets
+unfolding Distinct
+count_distinct_list [] bound distinct bounded = count_empty_list bound
+count_distinct_list (ticket ∷ rest) bound distinct bounded =
+    let first_in = bounded ticket (ticket_member_head ticket rest) in
+    let rest_count = count_distinct_list rest bound distinct.1
+        (λ other found. bounded other (ticket_member_tail other ticket rest found)) in
+    grind_qf only (count_list_insert rest ticket bound distinct.0, rest_count, first_in)
+
+flatten_length : (fields : Fields) (chains : List (List ℕ)) →
+    length (flatten_tickets fields chains) ≡ count_orders fields.nodes fields.rows chains
+unfolding flatten_tickets count_orders
+flatten_length fields [] = refl
+flatten_length fields (chain ∷ rest) =
+    length-append (level_orders_tickets fields chain) (flatten_tickets fields rest) ∙
+    ap₂ (λ earlier later. earlier + later)
+        (length-map (orders_of_level fields.nodes fields.rows chain) (λ order. order.ticket))
+        (flatten_length fields rest)
+
+pub live_ticket_count : (constants : Constants) (fields : Fields) (witness : Witness) →
+    InvAs constants fields no_ticket witness →
+    count_marked (live_mark fields.tickets) fields.tickets.fresh ≡ count_orders fields.nodes fields.rows witness.chains
+live_ticket_count constants fields witness shape =
+    let chains = witness.chains in
+    let tickets = flatten_tickets fields chains in
+    let found_live : (ticket : ℕ) → member ticket tickets ≡ true → LiveTicket fields.tickets ticket =
+        λ ticket found.
+            let level = flatten_member_out fields chains ticket found in
+            let order = placed_of_order fields.nodes fields.rows (chain_at chains level.0) ticket level.2 in
+            subst (LiveTicket fields.tickets) order.4 (shape.pool.2.0 order.0 order.2 order.3).0 in
+    let listed : (ticket : ℕ) → LiveTicket fields.tickets ticket → member ticket tickets ≡ true =
+        λ ticket live.
+            let found = shape.pool.2.1 ticket (λ same. omega only (same, live.0, shape.fresh_bound, shape.params.9)) live in
+            let packed = entry_location fields.tickets ticket in
+            let node = packed / 16 in
+            let level = (node_at fields.nodes node).level in
+            let placed = live_node_on_level constants fields no_ticket witness shape node (omega only (found.1)) in
+            let named = ap (ticket_at fields.rows node) found.2 ∙ found.3 in
+            flatten_member_in fields chains level ticket (omega only (placed.0, shape.pool.0.4))
+                (subst (λ other. member other (level_orders_tickets fields (chain_at chains level)) ≡ true) named
+                    (slot_in_level_tickets fields (chain_at chains level) node found.0 placed.1 found.1)) in
+    let agreement : (ticket : ℕ) → ticket < fields.tickets.fresh → live_mark fields.tickets ticket ≡ member ticket tickets =
+        λ ticket inside.
+            let cases : (live_mark fields.tickets ticket ≡ true) ⊎ (live_mark fields.tickets ticket ≡ false) = grind_qf in
+            elim cases [
+                inl live ↦ live ∙ sym (listed ticket (inside, grind_qf only (live)))
+              | inr free ↦
+                  let cases : (member ticket tickets ≡ true) ⊎ (member ticket tickets ≡ false) = grind_qf in
+                  elim cases [
+                      inl found ↦ absurd (grind_qf only ((found_live ticket found).1, free))
+                    | inr absent ↦ free ∙ sym absent
+                  ]
+            ] in
+    let distinct = flatten_distinct fields chains shape.pool.3
+        (λ level inside. (shape.pool.1 level (omega only (inside, shape.pool.0.4))).2)
+        (λ first second node first_in second_in apart found. shape.pool.0.6 first second node
+            (omega only (first_in, shape.pool.0.4)) (omega only (second_in, shape.pool.0.4)) apart found) in
+    count_marked_agree (live_mark fields.tickets) (λ ticket. member ticket tickets) fields.tickets.fresh agreement ∙
+    count_distinct_list tickets fields.tickets.fresh distinct (λ ticket found. (found_live ticket found).0) ∙
+    flatten_length fields chains
+
+split_mapped_slots : (function : ℕ → Order) (start count slot : ℕ) →
+    start ≤ slot → slot < start + count →
+    (prefix suffix : List Order) × (map function (iota start count) ≡ prefix ++ function slot ∷ suffix) × (length prefix ≡ slot - start)
+unfolding iota
+split_mapped_slots function start zero slot lower upper = absurd (omega only (lower, upper))
+split_mapped_slots function start (suc count) slot lower upper =
+    let cases : (start ≡ slot) ⊎ (start < slot) = omega only (lower) in
+    elim cases [
+        inl same ↦ ([], map function (iota (start + 1) count), ap (λ at. function at ∷ map function (iota (start + 1) count)) same, omega only (same))
+      | inr later ↦
+          let found = split_mapped_slots function (start + 1) count slot (omega only (later)) (omega only (upper)) in
+          (function start ∷ found.0, found.1, ap (λ orders. function start ∷ orders) found.2, omega only (found.3, later))
+    ]
+
+abbrev pub order_in_slot : Fields → ℕ → ℕ → Order
+order_in_slot fields node slot =
+    let entry = node_at fields.nodes node in
+    order_at (row_at fields.rows node) (tag_at entry.tags slot, size_at entry.totals slot)
+
+orders_across_split : (fields : Fields) (prefix suffix : List ℕ) (node : ℕ) →
+    orders_of_level fields.nodes fields.rows (prefix ++ node ∷ suffix)
+        ≡ orders_of_level fields.nodes fields.rows prefix ++
+            (orders_of_node (node_at fields.nodes node) (row_at fields.rows node) ++ orders_of_level fields.nodes fields.rows suffix)
+unfolding orders_of_level
+orders_across_split fields [] suffix node = refl
+orders_across_split fields (first ∷ rest) suffix node =
+    let head = orders_of_node (node_at fields.nodes first) (row_at fields.rows first) in
+    ap (λ tail. head ++ tail) (orders_across_split fields rest suffix node)
+    ∙ sym (append_assoc head (orders_of_level fields.nodes fields.rows rest)
+        (orders_of_node (node_at fields.nodes node) (row_at fields.rows node) ++ orders_of_level fields.nodes fields.rows suffix))
+
+pub order_prefix_at_split : (fields : Fields) (prefix suffix : List ℕ) (node slot : ℕ) →
+    slot < (node_at fields.nodes node).count →
+    (earlier later : List Order)
+    × (orders_of_level fields.nodes fields.rows (prefix ++ node ∷ suffix) ≡ earlier ++ order_in_slot fields node slot ∷ later)
+    × (length earlier ≡ length (orders_of_level fields.nodes fields.rows prefix) + slot)
+order_prefix_at_split fields prefix suffix node slot inside =
+    let entry = node_at fields.nodes node in
+    let row = row_at fields.rows node in
+    let ordered = map_map (λ slot. (tag_at entry.tags slot, size_at entry.totals slot))
+        (order_at row) (iota 0 entry.count) in
+    let own = split_mapped_slots (order_in_slot fields node) 0 entry.count slot omega (omega only (inside)) in
+    let earlier = orders_of_level fields.nodes fields.rows prefix in
+    let later = orders_of_level fields.nodes fields.rows suffix in
+    (earlier ++ own.0, own.1 ++ later,
+     orders_across_split fields prefix suffix node
+        ∙ ap (λ front. earlier ++ (front ++ later)) (ordered ∙ own.2)
+        ∙ ap (λ tail. earlier ++ tail) (append_assoc own.0 (order_in_slot fields node slot ∷ own.1) later)
+        ∙ sym (append_assoc earlier own.0 (order_in_slot fields node slot ∷ (own.1 ++ later))),
+     length-append earlier own.0 ∙ (omega only (own.3)))
+
+pub order_prefix_of_slot : (fields : Fields) (chain : List ℕ) (node slot : ℕ) →
+    member node chain ≡ true → slot < (node_at fields.nodes node).count →
+    (prefix suffix : List Order) ×
+        (orders_of_level fields.nodes fields.rows chain ≡ prefix ++ order_in_slot fields node slot ∷ suffix)
+unfolding member orders_of_level
+order_prefix_of_slot fields [] node slot found inside = absurd (grind_qf only (found))
+order_prefix_of_slot fields (first ∷ rest) node slot found inside =
+    let first_orders = orders_of_node (node_at fields.nodes first) (row_at fields.rows first) in
+    let later_orders = orders_of_level fields.nodes fields.rows rest in
+    let cases : (first ≡ node) ⊎ (first ≢ node) = omega in
+    elim cases [
+        inl same ↦
+            let entry = node_at fields.nodes node in
+            let row = row_at fields.rows node in
+            let ordered = map_map (λ slot. (tag_at entry.tags slot, size_at entry.totals slot))
+                (order_at row) (iota 0 entry.count) in
+            let split = split_mapped_slots (order_in_slot fields node) 0 entry.count slot omega (omega only (inside)) in
+            (split.0, split.1 ++ later_orders,
+              ap (λ index. orders_of_node (node_at fields.nodes index) (row_at fields.rows index) ++ later_orders) same
+              ∙ ap (λ front. front ++ later_orders) (ordered ∙ split.2)
+              ∙ append_assoc split.0 (order_in_slot fields node slot ∷ split.1) later_orders)
+      | inr elsewhere ↦
+          let split = order_prefix_of_slot fields rest node slot (grind_qf only (found, elsewhere)) inside in
+          (first_orders ++ split.0, split.1,
+            ap (λ back. first_orders ++ back) split.2
+            ∙ sym (append_assoc first_orders split.0 (order_in_slot fields node slot ∷ split.1)))
+    ]
+
+pub resize_without_change : (prefix suffix : List Order) (order : Order) →
+    Distinct (tickets_of (prefix ++ order ∷ suffix)) →
+    resize_ticket order.ticket order.size (prefix ++ order ∷ suffix) ≡ prefix ++ order ∷ suffix
+unfolding Distinct member resize_ticket
+resize_without_change [] suffix order distinct = grind_qf
+resize_without_change (first ∷ rest) suffix order distinct =
+    let needed : order.ticket ≢ first.ticket = λ equal.
+        let seen = ticket_in_append_right order.ticket (tickets_of rest) (tickets_of (order ∷ suffix))
+            (ticket_member_head order.ticket (tickets_of suffix)) in
+        let hit = subst (λ list. member order.ticket list ≡ true)
+            (sym (tickets_of_append rest (order ∷ suffix))) seen in
+        absurd (grind_qf only (hit, distinct.0, equal)) in
+    let untouched : eqb first.ticket order.ticket ≡ false = grind_qf only (needed) in
+    rw untouched (ap (λ later. first ∷ later) (resize_without_change rest suffix order distinct.1))
+
+released_all_fresh : (tab : Tab) (tickets : List ℕ) → (released_all tab tickets).fresh ≡ tab.fresh
+unfolding released_all
+released_all_fresh tab [] = refl
+released_all_fresh tab (ticket ∷ rest) = released_all_fresh (released tab ticket) rest
+
+abbrev ReusedResult : Tab → Tab → ℕ → ℕ → Type 0
+ReusedResult old new reuse resting =
+    (new.fresh ≡ old.fresh) × (resting ≢ 0 → (resting ≡ reuse) × HandleLive new resting)
+
+rest_reuse_result : (constants : Constants) (old new : Fields) (before after : Witness) (level qty owner reuse placed : ℕ) →
+    reuse ≢ 0 → RestEffect constants old before new after level qty owner reuse placed →
+    ReusedResult old.tickets new.tickets reuse placed
+rest_reuse_result constants old new before after level qty owner reuse placed nonzero effect =
+    elim effect.1 [
+        inl full ↦ (ap (λ fields. fields.tickets.fresh) full.3, λ named. absurd (named full.1))
+      | inr offered ↦ elim offered.3 [
+            inl fresh ↦ absurd (nonzero fresh.0)
+          | inr reused ↦ elim offered.4 [
+                inl failed ↦ (ap (λ fields. fields.tickets.fresh) failed.2 ∙ ap (λ tab. tab.fresh) reused.2,
+                    λ named. absurd (named failed.0))
+              | inr rested ↦
+                  let placed_fresh : new.tickets.fresh ≡ offered.1.fresh = elim rested.7 [
+                      inl tail ↦ ap (λ tab. tab.fresh) tail.5.1
+                    | inr node ↦ ap (λ tab. tab.fresh) node.8
+                  ] in
+                  (placed_fresh ∙ ap (λ tab. tab.fresh) reused.2, λ named. (reused.1, rested.3))
+            ]
+        ]
+    ]
+
+finish_reuse_result : (constants : Constants) (matched new : Fields) (middle after : Witness)
+    (level remaining owner tif reuse filled : ℕ) (result : EngineResult) →
+    reuse ≢ 0 → FinishAdd constants matched middle new after level remaining owner tif reuse filled result →
+    ReusedResult matched.tickets new.tickets reuse result.resting
+finish_reuse_result constants matched new middle after level remaining owner tif reuse filled result nonzero effect =
+    elim effect [
+        inl dropped ↦
+            (ap (λ tab. tab.fresh) dropped.3 ∙ (grind_qf only (nonzero)),
+                λ resting. absurd (resting (ap (λ outcome. outcome.resting) dropped.1)))
+      | inr rested ↦
+          let placed = rested.2 in
+          let handle_is = ap (λ outcome. outcome.resting) rested.5 in
+          let shape = rest_reuse_result constants matched rested.1 middle after level remaining owner reuse placed nonzero rested.3 in
+          let ticket_table = ap (λ fields. fields.tickets) rested.4 in
+          let cases : (placed ≡ 0) ⊎ (placed ≢ 0) = omega in
+          elim cases [
+              inl failed ↦
+                  (ap (λ tab. tab.fresh) ticket_table ∙ (grind_qf only (failed, nonzero, shape.0)),
+                      λ resting. absurd (resting (handle_is ∙ failed)))
+            | inr success ↦
+                let same : new.tickets ≡ rested.1.tickets = ticket_table ∙ (grind_qf only (success)) in
+                (ap (λ tab. tab.fresh) same ∙ shape.0,
+                    λ resting. (handle_is ∙ (shape.1 success).0,
+                      subst (λ handle. HandleLive new.tickets handle) (sym handle_is)
+                        (subst (λ table. HandleLive table placed) (sym same) (shape.1 success).1)))
+          ]
+    ]
+
+pub add_reuse_result : (constants : Constants) (old new : Fields) (before after : Witness)
+    (instrument side price qty owner tif reuse : ℕ) (fills : List Fill) (result : EngineResult) →
+    reuse ≢ 0 → AddEffect constants old before new after instrument side price qty owner tif reuse fills result →
+    ReusedResult old.tickets new.tickets reuse result.resting
+add_reuse_result constants old new before after instrument side price qty owner tif reuse fills result nonzero effect =
+    elim effect.2 [
+        inl bad ↦ (ap (λ fields. fields.tickets.fresh) bad.1,
+                    λ resting. absurd (resting (ap (λ outcome. outcome.resting) bad.5)))
+      | inr valid ↦ elim valid.4 [
+            inl ready ↦ elim valid.5 [
+                inl refused ↦ absurd (false≢true (sym ready.2 ∙ refused.0))
+              | inr added ↦
+                  let finish = finish_reuse_result constants added.1 new added.2 after
+                      (own_level constants.levels instrument side price) (qty - added.3) owner tif reuse added.3 result nonzero added.6 in
+                  let fresh = ap (λ tab. tab.fresh) added.5.8
+                      ∙ released_all_fresh valid.1 (fully_filled fills) ∙ ap (λ tab. tab.fresh) ready.1 in
+                  (finish.0 ∙ fresh, finish.1)
+            ]
+          | inr needed ↦ absurd (grind_qf only (needed.0, nonzero))
+        ]
+    ]
+
+pub reuse_keeps_generations : (old new : Tab) (reuse resting : ℕ) →
+    HandleLive old reuse → ReusedResult old new reuse resting → GenerationsExcept old new resting →
+    KeepsGenerations old new
+reuse_keeps_generations old new reuse resting live result generations ticket =
+    let cases : (resting ≡ 0) ⊎ (resting ≢ 0) = omega in
+    elim cases [
+        inl absent ↦ generations ticket (λ present. absurd (present absent))
+      | inr present ↦
+          let cases : (ticket ≡ ticket_of_handle resting) ⊎ (ticket ≢ ticket_of_handle resting) = omega in
+          elim cases [
+              inl same ↦
+                  let returned = result.1 present in
+                  let unchanged : Generation new (ticket_of_handle resting) ≡ Generation old (ticket_of_handle reuse) =
+                      returned.1.1 ∙ ap generation_of_handle returned.0 ∙ sym live.1 in
+                  rw same (unchanged ∙ ap (λ handle. Generation old (ticket_of_handle handle)) (sym returned.0))
+            | inr other ↦ generations ticket (λ nonzero. other)
+          ]
+    ]
+
+carry_rest_effect : (constants : Constants) (old new schedule : Fields) (before after : Witness)
+    (level qty owner reuse placed : ℕ) → FieldsInRange schedule →
+    RestEffect constants old before new after level qty owner reuse placed →
+    RestEffect constants (carry_schedule_from old schedule) before (carry_schedule_from new schedule) after level qty owner reuse placed
+carry_rest_effect constants old new schedule before after level qty owner reuse placed ranges effect =
+    let carry : Fields → Fields = λ fields. carry_schedule_from fields schedule in
+    (carry_schedule_ranges new schedule effect.0 ranges,
+        elim effect.1 [
+            inl full ↦ inl (full.0, full.1, full.2, ap carry full.3, full.4)
+          | inr offered ↦ inr (offered.0, offered.1, offered.2, offered.3,
+                elim offered.4 [
+                    inl failed ↦ inl (failed.0, failed.1, ap carry failed.2, failed.3)
+                  | inr resting ↦ inr (resting.0, resting.1, resting.2, resting.3, resting.4,
+                      (refl, refl, (refl, refl)), resting.6, resting.7)
+                ])
+        ])
+
+carry_match_effect : (constants : Constants) (old new schedule : Fields) (before after : Witness)
+    (book limit qty : ℕ) (fills : List Fill) (filled : ℕ) →
+    MatchEffect constants old before new after book limit qty fills filled →
+    MatchEffect constants (carry_schedule_from old schedule) before (carry_schedule_from new schedule)
+        after book limit qty fills filled
+carry_match_effect constants old new schedule before after book limit qty fills filled effect =
+    (effect.0, effect.1, effect.2, effect.3,
+      (effect.4.0, effect.4.1, λ none. ap (λ fields. carry_schedule_from fields schedule) (effect.4.2 none)),
+      effect.5, effect.6, (refl, refl, (refl, refl)), effect.8, effect.9, effect.10)
+
+carry_finish_effect : (constants : Constants) (matched new schedule : Fields) (middle after : Witness)
+    (level remaining owner tif reuse filled : ℕ) (result : EngineResult) → FieldsInRange schedule →
+    FinishAdd constants matched middle new after level remaining owner tif reuse filled result →
+    FinishAdd constants (carry_schedule_from matched schedule) middle (carry_schedule_from new schedule)
+        after level remaining owner tif reuse filled result
+carry_finish_effect constants matched new schedule middle after level remaining owner tif reuse filled result ranges effect =
+    let carry : Fields → Fields = λ fields. carry_schedule_from fields schedule in
+    elim effect [
+        inl dropped ↦ inl (dropped.0, dropped.1, dropped.2, dropped.3, ap carry dropped.4, dropped.5)
+      | inr rested ↦ inr (rested.0, carry rested.1, rested.2,
+            carry_rest_effect constants matched rested.1 schedule middle after level remaining owner reuse rested.2
+                ranges rested.3,
+            ap carry rested.4, rested.5)
+    ]
+
+pub carry_add_effect : (constants : Constants) (old new schedule : Fields) (before after schedule_witness : Witness)
+    (exempt instrument side price qty owner tif reuse : ℕ) (fills : List Fill) (result : EngineResult) →
+    InvAs constants schedule exempt schedule_witness →
+    AddEffect constants old before new after instrument side price qty owner tif reuse fills result →
+    AddEffect constants (carry_schedule_from old schedule) before (carry_schedule_from new schedule)
+        after instrument side price qty owner tif reuse fills result
+carry_add_effect constants old new schedule before after schedule_witness exempt instrument side price qty owner tif reuse fills result
+    schedule_shape effect =
+    let carry : Fields → Fields = λ fields. carry_schedule_from fields schedule in
+    let own = own_level constants.levels instrument side price in
+    let opposite = instrument * 2 + (1 - side) in
+    let limit = ladder constants.levels (1 - side) price in
+    ((refl, refl, (refl, refl)), effect.1,
+      elim effect.2 [
+          inl bad ↦ inl (bad.0, ap carry bad.1, bad.2, bad.3, bad.4, bad.5)
+        | inr valid ↦ inr (valid.0, valid.1, valid.2, valid.3, valid.4,
+              elim valid.5 [
+                  inl refused ↦ inl (refused.0, refused.1, refused.2, ap carry refused.3, refused.4, refused.5)
+                | inr added ↦
+                    let checked = with_tickets old valid.1 in
+                    let matched = added.1 in
+                    let middle = added.2 in
+                    let filled = added.3 in
+                    let held = cond (eqb reuse 0) no_ticket (ticket_of_handle reuse) in
+                    inr (added.0, carry matched, middle, filled,
+                        carry_schedule_shape constants matched schedule held exempt middle schedule_witness added.4 schedule_shape,
+                        carry_match_effect constants checked matched schedule before middle opposite limit qty fills filled added.5,
+                        carry_finish_effect constants matched new schedule middle after own (qty - filled) owner tif reuse
+                            filled result schedule_shape.ranges added.6)
+              ])
+      ])

@@ -1,0 +1,8 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Layer 2: one price level of the engine, on the contracts of //node, //ticket and //occupancy.
+rattle_library(
+    name = "level",
+    deps = ["//node", "//occupancy", "//ticket", "@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)

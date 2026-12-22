@@ -1,0 +1,166 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Reduce ⦃this_target : ThisTarget⦄ where
+
+-- reduce_in_place: the level keeps its shape.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.crate.proofs.Cache use packed_parts
+from Rattle.level.crate.proofs.Chain use distinct_split, member_append_left, member_append_right, member_middle
+from Rattle.level.crate.proofs.Links use Kept, kept_same, links_sound, links_transfer
+from Rattle.level.crate.proofs.Sums use sum_congr, sum_split
+from Rattle.level.specs use or_blank, nil, CacheOk, ChainLinks, Distinct, Ends, LevelShape, SoundNode, member, node_at, node_last, packed, sum_last
+from Rattle.node.specs.Totals use total_before
+from Rattle.node.specs.Sound use sound_after_reduce
+from Rattle.node.specs use Runs, NodeSound, size_at, total_at
+from Rattle.node.types use Node
+from RattleGenerated.Prelude use ◌≢◌, Some
+from native.Bool use eqb, eqb-eq-true_iff, leb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The new node 
+pub kept_changed : (nodes nodes' : List Node) (level n slot diff : ℕ)
+    → length nodes' ≡ length nodes
+    → SoundNode nodes n
+    → ((node_at nodes' n).count ≡ (node_at nodes n).count) → ((node_at nodes' n).tags ≡ (node_at nodes n).tags)
+    → ((node_at nodes' n).free_tags ≡ (node_at nodes n).free_tags)
+    → ((node_at nodes' n).prev ≡ (node_at nodes n).prev) → ((node_at nodes' n).level ≡ (node_at nodes n).level)
+    → ((node_at nodes' n).next ≡ (node_at nodes n).next)
+    → Runs (node_at nodes n).count (node_at nodes' n).totals → length (node_at nodes' n).totals ≡ 16
+    → Kept nodes nodes' n
+kept_changed nodes nodes' level n slot diff lengths sound same_count same_tags same_free same_prev same_level same_next runs_new new_length =
+    let sound_new : NodeSound (node_at nodes n).count (node_at nodes' n).totals (node_at nodes n).tags (node_at nodes n).free_tags =
+        sound_after_reduce (node_at nodes n).count (node_at nodes n).totals (node_at nodes n).tags (node_at nodes' n).totals
+          (node_at nodes n).free_tags sound.1 new_length runs_new in
+    ( (λ _. (omega only (sound.0, lengths), rw (same_count, same_tags, same_free) sound_new)), same_prev, same_level, same_next )
+
+-- Every node of the chain keeps its links and soundness when one node changes only its totals.
+pub kept_all : (nodes nodes' : List Node) (level n : ℕ)
+    → length nodes' ≡ length nodes → SoundNode nodes n
+    → ((other : ℕ) → eqb other n ≡ false → node_at nodes' other ≡ node_at nodes other)
+    → ((node_at nodes' n).count ≡ (node_at nodes n).count) → ((node_at nodes' n).tags ≡ (node_at nodes n).tags)
+    → ((node_at nodes' n).free_tags ≡ (node_at nodes n).free_tags)
+    → ((node_at nodes' n).prev ≡ (node_at nodes n).prev) → ((node_at nodes' n).level ≡ (node_at nodes n).level)
+    → ((node_at nodes' n).next ≡ (node_at nodes n).next)
+    → Runs (node_at nodes n).count (node_at nodes' n).totals → length (node_at nodes' n).totals ≡ 16
+    → (other : ℕ) → Kept nodes nodes' other
+kept_all nodes nodes' level n lengths sound others same_count same_tags same_free same_prev same_level same_next runs_new new_length other =
+    go (eqb other n) refl
+  where
+    go : (flag : Bool) → eqb other n ≡ flag → Kept nodes nodes' other
+    go true is =
+        let same : other ≡ n = (eqb-eq-true_iff other n).0 is in
+        rw same (kept_changed nodes nodes' level n 0 0 lengths sound same_count same_tags same_free same_prev same_level same_next runs_new new_length)
+    go false is = kept_same nodes nodes' other lengths (others other is)
+
+-- The tail cache after one order of node `n` is made smaller.
+pub cache_after_reduce : (nodes nodes' : List Node) (tail n cache cache' diff : ℕ)
+    → (tail ≢ nil → (cache / 65536 ≡ node_last nodes tail) × (cache % 65536 ≡ (node_at nodes tail).free_tags)) → tail ≢ nil
+    → (eqb tail n ≡ true → cache' ≡ packed (cache / 65536 - diff) (node_at nodes' n).free_tags)
+    → (eqb tail n ≡ false → cache' ≡ cache)
+    → ((other : ℕ) → eqb other n ≡ false → node_at nodes' other ≡ node_at nodes other)
+    → node_last nodes' n ≡ node_last nodes n - diff → diff ≤ node_last nodes n → node_last nodes n < 65536
+    → (node_at nodes' n).free_tags < 65536
+    → (cache' / 65536 ≡ node_last nodes' tail) × (cache' % 65536 ≡ (node_at nodes' tail).free_tags)
+cache_after_reduce nodes nodes' tail n cache cache' diff ok not_nil cache_tail cache_other others last_new diff_small last_small free_small =
+    go (eqb tail n) refl
+  where
+    go : (flag : Bool) → eqb tail n ≡ flag → (cache' / 65536 ≡ node_last nodes' tail) × (cache' % 65536 ≡ (node_at nodes' tail).free_tags)
+    go true is =
+        let same : tail ≡ n = (eqb-eq-true_iff tail n).0 is in
+        let old = ok not_nil in
+        let e_last_new : node_last nodes' tail ≡ node_last nodes' n = ap (λ index. node_last nodes' index) same in
+        let e_last_old : node_last nodes tail ≡ node_last nodes n = ap (λ index. node_last nodes index) same in
+        let e_free : (node_at nodes' tail).free_tags ≡ (node_at nodes' n).free_tags = ap (λ index. (node_at nodes' index).free_tags) same in
+        let parts = packed_parts (cache / 65536 - diff) (node_at nodes' n).free_tags
+            (omega only (old.0, e_last_old, diff_small, last_small)) free_small in
+        let eq = cache_tail is in
+        (grind_qf only (eq, parts.0, e_last_new, last_new, old.0, e_last_old, diff_small),
+         grind_qf only (eq, parts.1, e_free))
+    go false is =
+        let same_node : node_at nodes' tail ≡ node_at nodes tail = others tail is in
+        let old = ok not_nil in
+        let e_last : node_last nodes' tail ≡ node_last nodes tail = ap (λ node. total_at node.totals (node.count - 1)) same_node in
+        let e_free : (node_at nodes' tail).free_tags ≡ (node_at nodes tail).free_tags = ap (λ node. node.free_tags) same_node in
+        let kept = cache_other is in
+        (grind_qf only (kept, old.0, e_last), grind_qf only (kept, old.1, e_free))
+
+-- The shape after one order of node `n` is made smaller by `diff`.
+pub shape_after_reduce : (level head tail total cache total' cache' n slot diff : ℕ) (nodes nodes' : List Node) (before after : List ℕ)
+    → LevelShape level nodes head tail total cache (before ++ n ∷ after)
+    → slot < (node_at nodes n).count → diff < size_at (node_at nodes n).totals slot
+    → length nodes' ≡ length nodes
+    → ((other : ℕ) → eqb other n ≡ false → node_at nodes' other ≡ node_at nodes other)
+    → ((node_at nodes' n).count ≡ (node_at nodes n).count) → ((node_at nodes' n).tags ≡ (node_at nodes n).tags)
+    → ((node_at nodes' n).free_tags ≡ (node_at nodes n).free_tags)
+    → ((node_at nodes' n).prev ≡ (node_at nodes n).prev) → ((node_at nodes' n).level ≡ (node_at nodes n).level)
+    → ((node_at nodes' n).next ≡ (node_at nodes n).next)
+    → Runs (node_at nodes n).count (node_at nodes' n).totals → length (node_at nodes' n).totals ≡ 16
+    → ((at : ℕ) → at < (node_at nodes n).count
+        → total_at (node_at nodes' n).totals at ≡ total_at (node_at nodes n).totals at - cond (leb slot at) diff 0)
+    → total_at (node_at nodes n).totals ((node_at nodes n).count - 1) < 65536
+    → total' ≡ total - diff
+    → (eqb tail n ≡ true → cache' ≡ packed (cache / 65536 - diff) (node_at nodes' n).free_tags)
+    → (eqb tail n ≡ false → cache' ≡ cache)
+    → LevelShape level nodes' head tail total' cache' (before ++ n ∷ after)
+unfolding sum_last size_at
+shape_after_reduce level head tail total cache total' cache' n slot diff nodes nodes' before after shape inside smaller
+    lengths others same_count same_tags same_free same_prev same_level same_next runs_new new_length lane last_small total_is cache_tail cache_other =
+    let n_in : member n (before ++ n ∷ after) ≡ true = member_middle n before after in
+    let sound_n = (links_sound nodes level nil (before ++ n ∷ after) shape.1 n n_in).0 in
+    let apart : (other : ℕ) → member other (before ++ after) ≡ true → eqb other n ≡ false = distinct_split before after n shape.2 in
+    let links = links_transfer nodes nodes' level nil (before ++ n ∷ after)
+        (λ other found. kept_all nodes nodes' level n lengths sound_n others same_count same_tags same_free same_prev same_level same_next runs_new new_length other)
+        shape.1 in
+    let last_same : (other : ℕ) → eqb other n ≡ false → node_last nodes' other ≡ node_last nodes other =
+        λ other different. ap (λ node. total_at node.totals (node.count - 1)) (others other different) in
+    let before_same = sum_congr nodes nodes' before (λ other found. last_same other (apart other (member_append_left other before after found))) in
+    let after_same = sum_congr nodes nodes' after (λ other found. last_same other (apart other (member_append_right other before after found))) in
+    let last_old = node_last nodes n in
+    let count_one : (node_at nodes n).count - 1 < (node_at nodes n).count = omega only (sound_n.1.0) in
+    let le_true : leb slot ((node_at nodes n).count - 1) ≡ true = grind_qf only (inside) in
+    let last_new : node_last nodes' n ≡ last_old - diff =
+        ap (λ count. total_at (node_at nodes' n).totals (count - 1)) same_count
+        ∙ lane ((node_at nodes n).count - 1) count_one
+        ∙ ap (λ test. total_at (node_at nodes n).totals ((node_at nodes n).count - 1) - cond test diff 0) le_true in
+    let order : slot ≤ (node_at nodes n).count - 1 → total_at (node_at nodes n).totals slot ≤ last_old =
+        λ within. total_before (node_at nodes n).count (node_at nodes n).totals sound_n.1.4 slot ((node_at nodes n).count - 1) within count_one in
+    let here = (sound_n.1.4 slot inside).0 in
+    let diff_small : diff ≤ last_old = grind_qf only (order (omega only (inside)), here, smaller) in
+    let sums = sum_split nodes before n after in
+    let sums_new = sum_split nodes' before n after in
+    let total_new : total' ≡ sum_last nodes' (before ++ n ∷ after) =
+        grind_qf only (sums, sums_new, before_same, after_same, last_new, diff_small, total_is, shape.3) in
+    ( shape.0, links, shape.2, total_new, omega only (shape.4, total_is),
+      (λ tail_not_nil.
+        cache_after_reduce nodes nodes' tail n cache cache' diff shape.5 tail_not_nil cache_tail cache_other others last_new diff_small last_small
+          (omega only (sound_n.1.7, same_free))) )
+
+-- What an order smaller by `diff` in node `n` needs of the level: the node is sound, the amount is at most the node's lots,
+-- and those are at most the level's.
+pub reduce_bounds : (level head tail total cache n slot diff : ℕ) (nodes : List Node) (before after : List ℕ)
+    → LevelShape level nodes head tail total cache (before ++ n ∷ after)
+    → slot < (node_at nodes n).count → diff < size_at (node_at nodes n).totals slot
+    → SoundNode nodes n × (diff ≤ node_last nodes n) × (node_last nodes n ≤ total)
+unfolding size_at
+reduce_bounds level head tail total cache n slot diff nodes before after shape inside smaller =
+    let sound_n = (links_sound nodes level nil (before ++ n ∷ after) shape.1 n (member_middle n before after)).0 in
+    let count_one : (node_at nodes n).count - 1 < (node_at nodes n).count = omega only (sound_n.1.0) in
+    let order : slot ≤ (node_at nodes n).count - 1 → total_at (node_at nodes n).totals slot ≤ node_last nodes n =
+        λ within. total_before (node_at nodes n).count (node_at nodes n).totals sound_n.1.4 slot ((node_at nodes n).count - 1) within count_one in
+    let here = (sound_n.1.4 slot inside).0 in
+    let sums = sum_split nodes before n after in
+    (sound_n, grind_qf only (order (omega only (inside)), here, smaller), grind_qf only (sums, shape.3))
+
+-- The same shape for the same chain written another way.
+pub reshape : (level head tail total cache : ℕ) (nodes : List Node) (chain other : List ℕ) → chain ≡ other
+    → LevelShape level nodes head tail total cache chain → LevelShape level nodes head tail total cache other
+reshape level head tail total cache nodes chain other same shape =
+    subst (λ list. LevelShape level nodes head tail total cache list) same shape
+
+-- A node read out of the pool is the pool's node at that index.
+pub node_at_of_elem : (nodes : List Node) (index : ℕ) (found : Node) → get_elem? nodes index ≡ Some found → node_at nodes index ≡ found
+node_at_of_elem nodes index found is = ap or_blank is

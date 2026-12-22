@@ -16,7 +16,7 @@
 //! Usage: engine_check [requests=N per configuration and mode] [seed=S] [only=NAME]
 //! Exit status 0 and "ALL OK" if nothing differed.
 
-use engine::engine::{Engine, EngineResult, Request, Sink};
+use engine::engine::{Engine, EngineResult, FillSink, Request, Sink};
 use std::process::exit;
 
 const REST: u32 = 0;
@@ -304,10 +304,13 @@ struct Recorder {
     results: Vec<EngineResult>,
 }
 
-impl Sink for Recorder {
+impl FillSink for Recorder {
     fn fill(&mut self, ticket: u32, owner: u32, qty: u32, price: u32, leaves: u32) {
         self.fills.push(Fill { ticket, owner, qty, price, leaves });
     }
+}
+
+impl Sink for Recorder {
     fn done(&mut self, index: usize, result: &EngineResult) {
         if index != self.results.len() {
             eprintln!("done called with index {index}, expected {}", self.results.len());

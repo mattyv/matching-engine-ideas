@@ -1,0 +1,64 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.level.crate.given use matching-match_whole_node-given, matching-match_part_node-given
+from Rattle.level.crate.given use merge-fold_into_previous-given, merge-fold_into_next-given
+from Rattle.level.crate.proofs.FoldLoops use PrevPass, SlidePass, FillPass
+from Rattle.level.crate.proofs.Trade use run_of, whole_order_fill
+from Rattle.level.specs use row_at, node_at, node_last, tickets_of, released_all
+from Rattle.ticket.contracts use TicketTable-read-Hidden
+from Rattle.node.specs use before_total, set_free, count_le
+from native.List use set, take
+from RattleGenerated.Prelude use ◌≡◌, ◌≤◌, ◌++◌, List, ℕ
+from std.List use map
+
+abbrev pub matching-match_whole_node {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → (generics : _) → matching-match_whole_node-given {𝓁, _} generics
+matching-match_whole_node generics = record {
+  loop-slot = λ now.
+      (now.slot ≤ now.args.count)
+      × (now.previous ≡ before_total (node_at now.args.nodes.old now.args.node_index).totals now.slot)
+      × (generics.S-FillSink.fills now.sink.old ≡ generics.S-FillSink.fills now.sink-initial.old
+           ++ map (whole_order_fill now.args.price) (run_of (row_at now.args.rows.now now.args.node_index)
+                 (node_at now.args.nodes.old now.args.node_index).totals (node_at now.args.nodes.old now.args.node_index).tags 0 now.slot))
+      × (now.tickets.old ≡ released_all now.tickets-initial.old
+           (tickets_of (run_of (row_at now.args.rows.now now.args.node_index)
+                 (node_at now.args.nodes.old now.args.node_index).totals (node_at now.args.nodes.old now.args.node_index).tags 0 now.slot)))
+      × (generics.S-FillSink.completed now.sink.old ≡ generics.S-FillSink.completed now.sink-initial.old);
+}
+
+abbrev pub matching-match_part_node {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → (generics : _) → matching-match_part_node-given {𝓁, _} generics
+matching-match_part_node generics = record {
+  loop-slot = λ now.
+      (now.slot ≤ now.whole_slots)
+      × (now.previous ≡ before_total (node_at now.args.nodes.old now.args.node_index).totals now.slot)
+      × (now.nodes.old ≡ set now.args.nodes.old now.args.node_index
+           (record { next = (node_at now.args.nodes.old now.args.node_index).next; prev = (node_at now.args.nodes.old now.args.node_index).prev;
+                     level = (node_at now.args.nodes.old now.args.node_index).level;
+                     free_tags = set_free (node_at now.args.nodes.old now.args.node_index).free_tags (node_at now.args.nodes.old now.args.node_index).tags now.slot;
+                     count = (node_at now.args.nodes.old now.args.node_index).count; wide = (node_at now.args.nodes.old now.args.node_index).wide;
+                     totals = (node_at now.args.nodes.old now.args.node_index).totals; tags = (node_at now.args.nodes.old now.args.node_index).tags }))
+      × (generics.S-FillSink.fills now.sink.old ≡ generics.S-FillSink.fills now.sink-initial.old
+           ++ map (whole_order_fill now.args.price) (run_of (row_at now.args.rows.now now.args.node_index)
+                 (node_at now.args.nodes.old now.args.node_index).totals (node_at now.args.nodes.old now.args.node_index).tags 0 now.slot))
+      × (now.tickets.old ≡ released_all now.tickets-initial.old
+           (tickets_of (run_of (row_at now.args.rows.now now.args.node_index)
+                 (node_at now.args.nodes.old now.args.node_index).totals (node_at now.args.nodes.old now.args.node_index).tags 0 now.slot)))
+      × (generics.S-FillSink.completed now.sink.old ≡ generics.S-FillSink.completed now.sink-initial.old);
+}
+
+abbrev pub merge-fold_into_previous {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → (generics : _) → merge-fold_into_previous-given {𝓁, _} generics
+merge-fold_into_previous generics = record {
+  loop-slot = λ now.
+      (now.slot ≤ now.count_moving) × PrevPass now.args.nodes.old now.nodes.old now.args.rows.old now.rows.old now.args.tickets.old now.tickets.old now.args.node_index now.args.prev_index
+        now.args.count_prev now.args.last_prev now.slot;
+}
+
+abbrev pub merge-fold_into_next {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → (generics : _) → merge-fold_into_next-given {𝓁, _} generics
+merge-fold_into_next generics = record {
+  loop-slot = λ now.
+      (now.slot ≤ now.args.count_next) × SlidePass now.args.nodes.old now.nodes.old now.args.node_index now.args.next_index
+        now.args.count_next (node_last now.args.nodes.old now.args.node_index) now.slot;
+  loop-slot-2 = λ now.
+      (now.slot ≤ now.count_moving) × FillPass now.args.nodes.old now.nodes.old now.args.rows.old now.rows.old now.args.tickets.old now.tickets.old
+        now.args.node_index now.args.next_index now.args.count_next (node_last now.args.nodes.old now.args.node_index) now.slot;
+}

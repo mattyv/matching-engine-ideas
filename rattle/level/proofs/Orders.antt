@@ -1,0 +1,163 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Orders ⦃this_target : ThisTarget⦄ where
+
+-- A level's list of orders when nodes are read, split and shrunk.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.crate.proofs.Chain use member_append_left, member_append_right
+from Rattle.level.specs use Order, member, node_at, orders_of_level, orders_of_node, order_at, row_at, shrink_at, tag_at, size_at, orders_of
+from Rattle.level.types use IdRow
+from Rattle.node.specs use iota, shrunk
+from Rattle.node.types use Node
+from native.Bool use eqb, eqb-eq-true_iff, leb, ltb
+from native.List use length, length-map
+from RattleGenerated.Prelude use ◌≢◌
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append_assoc, map, ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, subst, ◌∙◌, ◌≡◌
+
+-- Nodes that read the same give the same orders.
+pub orders_same_on : (nodes nodes' : List Node) (rows : List IdRow) (chain : List ℕ)
+    → ((m : ℕ) → member m chain ≡ true → node_at nodes' m ≡ node_at nodes m)
+    → orders_of_level nodes' rows chain ≡ orders_of_level nodes rows chain
+unfolding orders_of_level member
+orders_same_on nodes nodes' rows [] same = refl
+orders_same_on nodes nodes' rows (head ∷ rest) same =
+    let here = same head grind_qf in
+    let later = orders_same_on nodes nodes' rows rest (λ other found. same other (grind_qf only (found))) in
+    ap₂ (λ first second. first ++ second) (ap (λ node. orders_of_node node (row_at rows head)) here) later
+
+-- The orders of a chain with a node in the middle.
+pub orders_split : (nodes : List Node) (rows : List IdRow) (before : List ℕ) (node : ℕ) (after : List ℕ)
+    → orders_of_level nodes rows (before ++ node ∷ after)
+      ≡ orders_of_level nodes rows before ++ (orders_of_node (node_at nodes node) (row_at rows node) ++ orders_of_level nodes rows after)
+unfolding orders_of_level
+orders_split nodes rows [] node after = refl
+orders_split nodes rows (head ∷ rest) node after =
+    ap (λ tail. orders_of_node (node_at nodes head) (row_at rows head) ++ tail) (orders_split nodes rows rest node after)
+    ∙ sym (append_assoc (orders_of_node (node_at nodes head) (row_at rows head)) (orders_of_level nodes rows rest)
+                        (orders_of_node (node_at nodes node) (row_at rows node) ++ orders_of_level nodes rows after))
+
+-- An order made smaller, in a list with orders in front of it.
+pub shrink_append : (diff position : ℕ) (front back : List Order)
+    → shrink_at (length front + position) diff (front ++ back) ≡ front ++ shrink_at position diff back
+unfolding shrink_at
+shrink_append diff position [] back = ap (λ at. shrink_at at diff back) (omega)
+shrink_append diff position (head ∷ rest) back =
+    let moved : length (head ∷ rest) + position ≡ suc (length rest + position) = omega in
+    ap (λ at. shrink_at at diff ((head ∷ rest) ++ back)) moved
+    ∙ ap (λ list. head ∷ list) (shrink_append diff position rest back)
+
+-- An order made smaller, in a list with orders behind it.
+pub shrink_inside : (diff position : ℕ) (front back : List Order) → position < length front
+    → shrink_at position diff (front ++ back) ≡ shrink_at position diff front ++ back
+unfolding shrink_at
+shrink_inside diff position [] back inside = absurd (omega only (inside))
+shrink_inside diff zero (head ∷ rest) back inside = refl
+shrink_inside diff (suc position) (head ∷ rest) back inside =
+    ap (λ list. head ∷ list) (shrink_inside diff position rest back (omega only (inside)))
+
+-- The length of a run of numbers.
+pub iota_length : (start count : ℕ) → length (iota start count) ≡ count
+unfolding iota
+iota_length start zero = refl
+iota_length start (suc count) = ap suc (iota_length (start + 1) count)
+
+-- A node has as many orders as its count.
+pub orders_length : (node : Node) (row : IdRow) → length (orders_of_node node row) ≡ node.count
+orders_length node row =
+    length-map (orders_of node.count node.totals node.tags) (order_at row)
+    ∙ length-map (iota 0 node.count) (λ slot. (tag_at node.tags slot, size_at node.totals slot))
+    ∙ iota_length 0 node.count
+
+-- The orders of the slots start, start + 1, ... (count of them) of a node, with sizes as the running totals give them.
+abbrev pub plain_run : IdRow → List ℕ → List ℕ → ℕ → ℕ → List Order
+plain_run row totals tags start count =
+    map (order_at row) (map (λ slot. (tag_at tags slot, size_at totals slot)) (iota start count))
+
+-- The same, with the order in `slot` made smaller by `diff` (the node's own statement of a shrink).
+abbrev pub shrunk_run : IdRow → List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → List Order
+shrunk_run row totals tags slot diff start count =
+    map (order_at row)
+      (map (λ at. (tag_at tags at, size_at totals at - cond (leb slot at) (cond (leb at slot) diff 0) 0)) (iota start count))
+
+-- Past the order that shrank, nothing changes.
+pub shrunk_after : (row : IdRow) (totals tags : List ℕ) (slot diff start count : ℕ) → slot < start
+    → shrunk_run row totals tags slot diff start count ≡ plain_run row totals tags start count
+unfolding iota
+shrunk_after row totals tags slot diff start zero after = refl
+shrunk_after row totals tags slot diff start (suc count) after =
+    let no : leb start slot ≡ false = grind_qf only (after) in
+    let same : size_at totals start - cond (leb slot start) (cond (leb start slot) diff 0) 0 ≡ size_at totals start = grind_qf only (no) in
+    ap₂ (λ first rest. first ∷ rest)
+      (ap (λ size. order_at row (tag_at tags start, size)) same)
+      (shrunk_after row totals tags slot diff (start + 1) count (omega only (after)))
+
+-- From the order that shrank on: the one made smaller is at `slot - start` in the run.
+pub shrunk_before : (row : IdRow) (totals tags : List ℕ) (slot diff start count : ℕ) → start ≤ slot
+    → shrunk_run row totals tags slot diff start count ≡ shrink_at (slot - start) diff (plain_run row totals tags start count)
+unfolding iota shrink_at
+shrunk_before row totals tags slot diff start zero before = refl
+shrunk_before row totals tags slot diff start (suc count) before =
+    go (eqb start slot) refl (λ different. shrunk_before row totals tags slot diff (start + 1) count (omega only (different)))
+  where
+    go : (flag : Bool) → eqb start slot ≡ flag
+        → (start < slot → shrunk_run row totals tags slot diff (start + 1) count ≡ shrink_at (slot - (start + 1)) diff (plain_run row totals tags (start + 1) count))
+        → shrunk_run row totals tags slot diff start (suc count)
+          ≡ shrink_at (slot - start) diff (plain_run row totals tags start (suc count))
+    go true is _ =
+        let same : start ≡ slot = (eqb-eq-true_iff start slot).0 is in
+        let zero_at : slot - start ≡ 0 = omega only (same) in
+        let yes : leb slot start ≡ true = grind_qf only (same) in
+        let yes_too : leb start slot ≡ true = grind_qf only (same) in
+        let rest = shrunk_after row totals tags slot diff (start + 1) count (omega only (same)) in
+        let head : size_at totals start - cond (leb slot start) (cond (leb start slot) diff 0) 0 ≡ size_at totals start - diff =
+            grind_qf only (yes, yes_too) in
+        ap₂ (λ first rest. first ∷ rest)
+          (ap (λ size. order_at row (tag_at tags start, size)) head)
+          rest
+        ∙ sym (ap (λ at. shrink_at at diff (plain_run row totals tags start (suc count))) zero_at)
+    go false is step =
+        let different : start < slot = grind_qf only (before, is) in
+        let no : leb slot start ≡ false = grind_qf only (different) in
+        let same : size_at totals start - cond (leb slot start) (cond (leb start slot) diff 0) 0 ≡ size_at totals start = grind_qf only (no) in
+        let later = step different in
+        let moved : slot - start ≡ suc (slot - (start + 1)) = omega only (different) in
+        ap₂ (λ first rest. first ∷ rest)
+          (ap (λ size. order_at row (tag_at tags start, size)) same)
+          later
+        ∙ sym (ap (λ at. shrink_at at diff (plain_run row totals tags start (suc count))) moved)
+
+-- A node whose running totals have been made smaller by the node's own statement holds the orders with one made smaller.
+pub node_shrink : (node node' : Node) (row : IdRow) (slot diff : ℕ)
+    → node'.count ≡ node.count → node'.tags ≡ node.tags
+    → orders_of node.count node'.totals node.tags ≡ shrunk node.count node.totals node.tags slot diff
+    → orders_of_node node' row ≡ shrink_at slot diff (orders_of_node node row)
+node_shrink node node' row slot diff same_count same_tags orders =
+    let minus_zero : slot - 0 ≡ slot = omega in
+    let shrunk_same : map (order_at row) (orders_of node.count node'.totals node.tags)
+        ≡ shrink_at (slot - 0) diff (plain_run row node.totals node.tags 0 node.count) =
+        ap (map (order_at row)) orders ∙ shrunk_before row node.totals node.tags slot diff 0 node.count (omega) in
+    ap (λ count. map (order_at row) (orders_of count node'.totals node'.tags)) same_count
+    ∙ ap (λ tags. map (order_at row) (orders_of node.count node'.totals tags)) same_tags
+    ∙ shrunk_same
+    ∙ ap (λ at. shrink_at at diff (orders_of_node node row)) minus_zero
+
+-- One order of the middle node made smaller: the level's list has that order made smaller, at its place.
+pub reduce_orders : (nodes nodes' : List Node) (rows : List IdRow) (before after : List ℕ) (node slot diff : ℕ)
+    → ((m : ℕ) → member m (before ++ after) ≡ true → node_at nodes' m ≡ node_at nodes m)
+    → orders_of_node (node_at nodes' node) (row_at rows node) ≡ shrink_at slot diff (orders_of_node (node_at nodes node) (row_at rows node))
+    → slot < (node_at nodes node).count
+    → orders_of_level nodes' rows (before ++ node ∷ after)
+      ≡ shrink_at (length (orders_of_level nodes rows before) + slot) diff (orders_of_level nodes rows (before ++ node ∷ after))
+reduce_orders nodes nodes' rows before after node slot diff same shrunk inside =
+    let front = orders_same_on nodes nodes' rows before (λ m found. same m (member_append_left m before after found)) in
+    let back = orders_same_on nodes nodes' rows after (λ m found. same m (member_append_right m before after found)) in
+    let short : slot < length (orders_of_node (node_at nodes node) (row_at rows node)) =
+        omega only (inside, orders_length (node_at nodes node) (row_at rows node)) in
+    orders_split nodes' rows before node after
+    ∙ ap₂ (λ first rest. first ++ rest) front (ap₂ (λ middle last. middle ++ last) shrunk back)
+    ∙ sym (ap (λ list. orders_of_level nodes rows before ++ list) (shrink_inside diff slot (orders_of_node (node_at nodes node) (row_at rows node)) (orders_of_level nodes rows after) short))
+    ∙ sym (shrink_append diff slot (orders_of_level nodes rows before) (orders_of_node (node_at nodes node) (row_at rows node) ++ orders_of_level nodes rows after))
+    ∙ sym (ap (λ list. shrink_at (length (orders_of_level nodes rows before) + slot) diff list) (orders_split nodes rows before node after))

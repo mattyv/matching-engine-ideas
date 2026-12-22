@@ -1,0 +1,1255 @@
+from RattleGenerated.Prelude use ThisTarget
+mod NewNode ⦃this_target : ThisTarget⦄ where
+
+-- Proofs for `alloc_node` and `rest_in_new_node`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.crate.needs use rest-rest_in_new_node-returns-clause-tickets_range-goal
+from Rattle.level.crate.proofs.Ranges use located_in_range
+from Rattle.level.crate.needs use rest-alloc_node-in_bounds-value-goal, rest-alloc_node-overflow_sub-count-goal, rest-alloc_node-returns-then-head-ne4294967295-clause-popped-goal, rest-alloc_node-returns-clause-popped-goal, rest-rest_in_new_node-overflow_add-total-goal, rest-rest_in_new_node-in_bounds-value-2-goal, rest-rest_in_new_node-in_bounds-value-3-goal, rest-rest_in_new_node-in_bounds-value-6-goal, rest-rest_in_new_node-pack_location-requires-goal, rest-rest_in_new_node-set_location-requires-clause-fits-goal, rest-rest_in_new_node-returns-clause-frame-goal, rest-rest_in_new_node-returns-clause-entry-goal, rest-rest_in_new_node-returns-clause-effect-goal
+from Rattle.level.crate.proofs.Levels use level_at_of_elem, tail_member
+from Rattle.level.crate.proofs.Links use links_sound
+from Rattle.level.crate.proofs.Reduce use node_at_of_elem, reshape
+from Rattle.level.types use LevelEntry
+from Rattle.level.specs use SoundNode, FreeChainOf, Popped, PoolFrame, AllShaped, nil, level_at, node_at, chain_at, member, WholeAs
+from RattleGenerated.Prelude use Some, None, true, false
+from Rattle.level.types use FreeNodes
+from Rattle.node.types use Node
+from Rattle.occupancy.contracts use Occupancy-read-Hidden
+from Rattle.ticket.contracts use TicketTable-read-Hidden
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, get_or-set-ne, get_or-set_same, length, length-set, set
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from std.Bool use Bool, cond
+from Rattle.level.specs use OnlyAt, blank_level
+from Rattle.level.crate.proofs.Entries use elem_set_other, entry_ext, only_at_set, not_listed
+from RattleGenerated.Prelude use List, [], ◌≢◌, ◌⊎◌, inl, inr, ◌∷◌, ◌++◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.level.specs use Distinct, ChainLinks, LevelShape, Ends, CacheOk, node_last, sum_last, last_of, first_or_nil, packed, Order, orders_of_level, orders_of_node, row_at, entry_of, ticket_at, TicketsDistinct, NotPlaced, Located, SoundNode
+from Rattle.level.crate.proofs.Cache use packed_parts
+from Rattle.node.specs use total_at, tag_at, size_at, orders_of, iota, NodeSound, is_free, before_total
+from Rattle.ticket.specs use Tab, Outside, Bounded, located
+from Rattle.level.crate.proofs.Shared use located_placed
+from Rattle.level.crate.proofs.Shared use free_chain_pop as free_chain_pop_again
+from Rattle.level.crate.proofs.Pool use node_at_set_ne, node_at_set_same
+from Rattle.level.crate.proofs.Shared use orders_append_node, orders_same_on_rows, same_orders_of_equal, free_chain_pop, distinct_placed, all_shaped_set, SameOrders, SameSlots, same_slots_of_equal
+from Rattle.level.types use IdRow, RowEntry
+from std.List use map
+from Rattle.level.specs use order_at, location_of, no_ticket
+from Rattle.level.specs use blank_row, PoolFrame, FreeChainOf
+from Rattle.level.specs.Pooled use blank_entry
+from Rattle.level.crate.proofs.Sums use sum_congr, sum_split
+from Rattle.level.crate.proofs.Levels use last_member, unwrap
+from Rattle.level.crate.proofs.Chain use member_append_cases
+from Rattle.level.crate.proofs.Shared use pool_frame_appended, member_head, member_tail, member_single, member_cons_cases, member_cons_false, member_append_false, chain_set_here, chain_set_apart, same_or_apart, member_single_false, free_head_in_no_chain
+from Rattle.level.crate.proofs.Chain use member_append_left, member_append_right
+
+
+-- ---- writes to the lists
+
+-- One write of `value` at `index` of the level list: that entry is the value, the others are as they were, the length is the same.
+abbrev pub LevelWrite : List LevelEntry → List LevelEntry → ℕ → LevelEntry → Type 0
+LevelWrite old new index value =
+    (level_at new index ≡ value) × ((other : ℕ) → other ≢ index → level_at new other ≡ level_at old other)
+      × (length new ≡ length old) × OnlyAt old new (index ∷ [])
+
+pub level_write : (old new : List LevelEntry) (index : ℕ) (value : LevelEntry) → index < length old → new ≡ set old index value
+    → LevelWrite old new index value
+level_write old new index value inside is =
+    ( ap (λ list. get_or list index blank_level) is ∙ get_or-set_same old index value blank_level inside,
+      (λ other different.
+        ap (λ list. get_or list other blank_level) is
+        ∙ get_or-set-ne old index other value blank_level (λ same. different (sym same))),
+      ap length is ∙ length-set old index value,
+      only_at_set old new index value is )
+
+-- Two writes in a row to one entry.
+pub level_compose : (first second third : List LevelEntry) (index : ℕ) (one two : LevelEntry)
+    → LevelWrite first second index one → LevelWrite second third index two → LevelWrite first third index two
+level_compose first second third index one two before after =
+    ( after.0,
+      (λ other different. after.1 other different ∙ before.1 other different),
+      after.2 ∙ before.2,
+      (after.3.0 ∙ before.3.0, (λ at outside. after.3.1 at outside ∙ before.3.1 at outside)) )
+
+-- The same list under another name.
+pub level_renamed : (first second third : List LevelEntry) (index : ℕ) (value : LevelEntry)
+    → LevelWrite first second index value → third ≡ second → LevelWrite first third index value
+level_renamed first second third index value write is =
+    subst (λ list. LevelWrite first list index value) (sym is) write
+
+pub set_congr : {A : Type 0} (first second : List A) (index : ℕ) (value : A) → first ≡ second → set first index value ≡ set second index value
+set_congr first second index value same = ap (λ list. set list index value) same
+
+pub cond_false : (flag : Bool) (first second : ℕ) → flag ≡ false → cond flag first second ≡ second
+cond_false true first second is = absurd (grind_qf only (is))
+cond_false false first second is = refl
+
+pub cond_true : (flag : Bool) (first second : ℕ) → flag ≡ true → cond flag first second ≡ first
+cond_true true first second is = refl
+cond_true false first second is = absurd (grind_qf only (is))
+
+-- Two positions that are not on the list.
+pub not_listed_two : (index first second : ℕ) → member index (first ∷ second ∷ []) ≡ false → (index ≢ first) × (index ≢ second)
+unfolding member
+not_listed_two index first second outside = (λ same. grind_qf only (outside, same), λ same. grind_qf only (outside, same))
+
+-- A list with one position written is that list outside that position and one more.
+pub only_at_pad : {A : Type 0} (old new : List A) (written other : ℕ) (value : A) → new ≡ set old written value
+    → OnlyAt old new (written ∷ other ∷ [])
+only_at_pad old new written other value is =
+    ( ap length is ∙ length-set old written value,
+      (λ index outside.
+        ap (λ list. get_elem? list index) is
+        ∙ elem_set_other old written index value (λ same. (not_listed_two index written other outside).0 (sym same))) )
+
+pub only_at_two : {A : Type 0} (old middle new : List A) (first second : ℕ) (one two : A) → middle ≡ set old first one → new ≡ set middle second two
+    → OnlyAt old new (first ∷ second ∷ [])
+only_at_two old middle new first second one two before after =
+    ( ap length after ∙ length-set middle second two ∙ ap length before ∙ length-set old first one,
+      (λ index outside.
+        let apart = not_listed_two index first second outside in
+        ap (λ list. get_elem? list index) after
+        ∙ elem_set_other middle second index two (λ same. apart.1 (sym same))
+        ∙ ap (λ list. get_elem? list index) before
+        ∙ elem_set_other old first index one (λ same. apart.0 (sym same))) )
+
+-- ---- the free chain
+
+-- The front of a free chain that does not end at once.
+pub pop_front : (nodes : List Node) (fresh head : ℕ) (chain : List ℕ) → FreeChainOf nodes fresh head chain → head ≢ nil
+    → (rest : List ℕ) × (chain ≡ head ∷ rest) × (head < fresh)
+unfolding FreeChainOf
+pop_front nodes fresh head [] free not_nil = absurd (not_nil free)
+pop_front nodes fresh head (node ∷ rest) free not_nil =
+    (rest, ap (λ front. front ∷ rest) (sym free.0), omega only (free.0, free.1))
+
+-- A free chain that ends at once is empty (the pool is small, so no node is NIL).
+pub chain_empty : (nodes : List Node) (fresh head : ℕ) (chain : List ℕ) → FreeChainOf nodes fresh head chain → head ≡ nil → fresh < nil
+    → chain ≡ []
+unfolding FreeChainOf
+chain_empty nodes fresh head [] free at_nil small = refl
+chain_empty nodes fresh head (node ∷ rest) free at_nil small = absurd (omega only (free.0, free.1, at_nil, small))
+
+-- The node `alloc_node` hands out is inside the pool.
+pub popped_below : (nodes : List Node) (free free' : FreeNodes) (chain rest : List ℕ) (new : ℕ)
+    → free.fresh ≤ length nodes → FreeChainOf nodes free.fresh free.head chain
+    → ((free.head ≢ nil) ⊎ (free.fresh < length nodes)) → length nodes ≤ 134217728
+    → Popped free free' chain new rest nodes → new < length nodes
+unfolding FreeChainOf
+popped_below nodes free free' chain rest new fresh_small fco room small popped =
+    elim popped [
+      inl front ↦
+        let on_chain : FreeChainOf nodes free.fresh free.head (new ∷ rest) = subst (λ list. FreeChainOf nodes free.fresh free.head list) front.0 fco in
+        omega only (on_chain.1, fresh_small)
+    | inr fresh_case ↦
+        let empty : FreeChainOf nodes free.fresh free.head [] = subst (λ list. FreeChainOf nodes free.fresh free.head list) fresh_case.0 fco in
+        elim room [
+          inl not_end ↦ absurd (not_end empty)
+        | inr fresh_room ↦ omega only (fresh_case.2, fresh_room) ] ]
+
+-- The tail of a level that has one is a node of the pool.
+pub tail_in_pool : (nodes : List Node) (levels : List LevelEntry) (chains : List (List ℕ)) (level tail : ℕ) (before : List ℕ)
+    → AllShaped nodes levels chains → level < length levels → chain_at chains level ≡ before
+    → (level_at levels level).tail ≡ tail → tail ≢ nil → tail < length nodes
+tail_in_pool nodes levels chains level tail before shaped inside chain_is tail_is not_nil =
+    let shape = reshape _ _ _ _ _ nodes (chain_at chains level) before chain_is (shaped level inside) in
+    let found = tail_member (level_at levels level).head (level_at levels level).tail before shape.0 (λ at_nil. not_nil (sym tail_is ∙ at_nil)) in
+    let tail_found : member tail before ≡ true = rw (← tail_is) found in
+    (links_sound nodes level nil before shape.1 tail tail_found).0.0
+
+-- ---- alloc_node
+
+pub rest-alloc_node-in_bounds-value {𝓁} : rest-alloc_node-in_bounds-value-goal {𝓁}
+rest-alloc_node-in_bounds-value known =
+    let listed = known.requires.listed in
+    let front = pop_front known.args.nodes.now known.args.free.old.fresh known.args.free.old.head listed.0 listed.3 known.if-head-ne4294967295.is in
+    let same_length : length known.deref-head.result.now ≡ length known.args.nodes.now = ap length known.deref-head.ensures.value in
+    omega only (front.2, listed.1, same_length)
+
+pub rest-alloc_node-overflow_sub-count {𝓁} : rest-alloc_node-overflow_sub-count-goal {𝓁}
+rest-alloc_node-overflow_sub-count known =
+    let listed = known.requires.listed in
+    let front = pop_front known.args.nodes.now known.args.free.old.fresh known.args.free.old.head listed.0 listed.3 known.if-head-ne4294967295.is in
+    let counted : length listed.0 ≡ suc (length front.0) = ap length front.1 in
+    omega only (listed.2, counted)
+
+pub rest-alloc_node-returns-then-head-ne4294967295-clause-popped {𝓁} : rest-alloc_node-returns-then-head-ne4294967295-clause-popped-goal {𝓁}
+rest-alloc_node-returns-then-head-ne4294967295-clause-popped known =
+    λ chain free.
+      let front = pop_front known.args.nodes.now known.args.free.old.fresh known.args.free.old.head chain free known.if-head-ne4294967295.is in
+      let found : get_elem? known.args.nodes.now known.args.free.old.head ≡ Some known.element-value.value =
+        ap (λ list. get_elem? list known.args.free.old.head) (sym known.deref-head.ensures.value) ∙ known.element-value.is in
+      let next_is : known.element-value.value.next ≡ (node_at known.args.nodes.now known.args.free.old.head).next =
+        ap (λ node. node.next) (sym (node_at_of_elem known.args.nodes.now known.args.free.old.head known.element-value.value found)) in
+      (front.0, inl (front.1, known.end-free
+        ∙ ap (λ next. record { head = next; count = known.args.free.old.count - 1; fresh = known.args.free.old.fresh }) next_is))
+
+pub rest-alloc_node-returns-clause-popped {𝓁} : rest-alloc_node-returns-clause-popped-goal {𝓁}
+rest-alloc_node-returns-clause-popped known =
+    λ chain free.
+      let small : known.args.free.old.fresh < nil = omega only (known.requires.listed.1, known.requires.small) in
+      let empty : chain ≡ [] = chain_empty known.args.nodes.now known.args.free.old.fresh known.args.free.old.head chain free known.if-head-ne4294967295.is small in
+      ([], inr (empty, refl, refl, known.end-free))
+
+-- ---- rest_in_new_node: the small goals
+
+pub rest-rest_in_new_node-overflow_add-total {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_new_node-overflow_add-total-goal {𝓁}
+rest-rest_in_new_node-overflow_add-total generics known =
+    let value_is = level_at_of_elem known.deref_mut.result.old known.args.level_index known.element-value.value
+        (rw known.deref_mut.ensures.before known.requires.in_pool) known.element-value.is in
+    let total_is : (level_at known.args.levels.old known.args.level_index).total ≡ known.element-value.value.total =
+        ap (λ entry. entry.total) (sym (ap (λ list. level_at list known.args.level_index) known.deref_mut.ensures.before) ∙ value_is) in
+    omega only (known.requires.lots, total_is)
+
+pub rest-rest_in_new_node-in_bounds-value-2 {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_new_node-in_bounds-value-2-goal {𝓁}
+rest-rest_in_new_node-in_bounds-value-2 generics known =
+    let placed = known.requires.placed in
+    let popped = known.alloc_node-new_index.ensures.popped placed.1 placed.3.0.2 in
+    let below = popped_below known.args.nodes.old known.args.free.old known.args.free.new placed.1 popped.0 known.alloc_node-new_index.result
+        placed.3.0.0 placed.3.0.2 known.requires.room known.requires.small popped.1 in
+    let same_length : length known.deref_mut-node.result.old ≡ length known.args.nodes.old = ap length known.deref_mut-node.ensures.before in
+    omega only (below, same_length)
+
+pub rest-rest_in_new_node-in_bounds-value-3 {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_new_node-in_bounds-value-3-goal {𝓁}
+rest-rest_in_new_node-in_bounds-value-3 generics known =
+    let placed = known.requires.placed in
+    let not_nil : known.args.tail_index ≢ nil = known.if-tail_index-ne4294967295.is in
+    let inside = tail_in_pool known.args.nodes.old known.args.levels.old placed.0 known.args.level_index known.args.tail_index placed.2
+        placed.3.1 known.requires.in_pool placed.4 known.requires.tail_is not_nil in
+    let step_one : length known.deref_mut-then-tail_index-ne4294967295.result.old ≡ length known.borrow-deref_mut-2.new =
+        ap length known.deref_mut-then-tail_index-ne4294967295.ensures.before in
+    let step_two : length known.borrow-deref_mut-2.new ≡ length known.deref_mut-node.result.new =
+        ap length (sym known.deref_mut-node.ensures.after) in
+    let step_three : length known.deref_mut-node.result.new ≡ length known.deref_mut-node.result.old =
+        ap length known.end-value-2 ∙ length-set known.deref_mut-node.result.old known.alloc_node-new_index.result known.borrow-node.new in
+    let step_four : length known.deref_mut-node.result.old ≡ length known.args.nodes.old = ap length known.deref_mut-node.ensures.before in
+    omega only (inside, step_one, step_two, step_three, step_four)
+
+pub rest-rest_in_new_node-in_bounds-value-6 {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_new_node-in_bounds-value-6-goal {𝓁}
+rest-rest_in_new_node-in_bounds-value-6 generics known =
+    let placed = known.requires.placed in
+    let popped = known.alloc_node-new_index.ensures.popped placed.1 placed.3.0.2 in
+    let below = popped_below known.args.nodes.old known.args.free.old known.args.free.new placed.1 popped.0 known.alloc_node-new_index.result
+        placed.3.0.0 placed.3.0.2 known.requires.room known.requires.small popped.1 in
+    let same_length : length known.deref_mut-2.result.old ≡ length known.args.rows.old = ap length known.deref_mut-2.ensures.before in
+    omega only (below, same_length, placed.3.4)
+
+pub rest-rest_in_new_node-pack_location-requires {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_new_node-pack_location-requires-goal {𝓁}
+rest-rest_in_new_node-pack_location-requires generics known =
+    let placed = known.requires.placed in
+    let popped = known.alloc_node-new_index.ensures.popped placed.1 placed.3.0.2 in
+    let below = popped_below known.args.nodes.old known.args.free.old known.args.free.new placed.1 popped.0 known.alloc_node-new_index.result
+        placed.3.0.0 placed.3.0.2 known.requires.room known.requires.small popped.1 in
+    record { unnamed-1 = omega only (below, known.requires.small); unnamed-2 = omega }
+
+pub rest-rest_in_new_node-set_location-requires-clause-fits {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_new_node-set_location-requires-clause-fits-goal {𝓁}
+rest-rest_in_new_node-set_location-requires-clause-fits generics known =
+    let placed = known.requires.placed in
+    let popped = known.alloc_node-new_index.ensures.popped placed.1 placed.3.0.2 in
+    let below = popped_below known.args.nodes.old known.args.free.old known.args.free.new placed.1 popped.0 known.alloc_node-new_index.result
+        placed.3.0.0 placed.3.0.2 known.requires.room known.requires.small popped.1 in
+    omega only (below, known.requires.small, known.pack_location.ensures.value)
+
+pub rest-rest_in_new_node-returns-clause-frame {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_new_node-returns-clause-frame-goal {𝓁}
+rest-rest_in_new_node-returns-clause-frame generics known =
+    let inside = known.requires.in_pool in
+    let value_is : known.element-value.value ≡ level_at known.args.levels.old known.args.level_index =
+        sym (level_at_of_elem known.deref_mut.result.old known.args.level_index known.element-value.value
+              (rw known.deref_mut.ensures.before inside) known.element-value.is)
+        ∙ ap (λ list. level_at list known.args.level_index) known.deref_mut.ensures.before in
+    let step_one = level_write known.args.levels.old known.borrow-deref_mut.new known.args.level_index
+        (record { head = known.element-value.value.head; tail = known.element-value.value.tail;
+                  total = known.element-value.value.total + known.args.qty; cache = known.element-value.value.cache })
+        inside (sym known.deref_mut.ensures.after ∙ known.end-value
+                ∙ set_congr known.deref_mut.result.old known.args.levels.old known.args.level_index _ known.deref_mut.ensures.before) in
+    let inside_one : known.args.level_index < length known.borrow-deref_mut.new = omega only (inside, step_one.2) in
+    let middle : (entry : LevelEntry) × LevelWrite known.args.levels.old known.if-tail_index-ne4294967295.levels known.args.level_index entry
+        × (entry.head ≡ cond (eqb known.args.tail_index nil) known.alloc_node-new_index.result (level_at known.args.levels.old known.args.level_index).head)
+        × (entry.total ≡ (level_at known.args.levels.old known.args.level_index).total + known.args.qty) =
+      elim known.if-tail_index-ne4294967295.branch [
+        inl way ↦
+          let kept = level_renamed known.args.levels.old known.borrow-deref_mut.new known.if-tail_index-ne4294967295.levels known.args.level_index _ step_one way.levels-is in
+          let total_old : known.element-value.value.total ≡ (level_at known.args.levels.old known.args.level_index).total =
+              ap (λ entry. entry.total) value_is in
+          let head_old : known.element-value.value.head ≡ (level_at known.args.levels.old known.args.level_index).head =
+              ap (λ entry. entry.head) value_is in
+          let not_nil : eqb known.args.tail_index nil ≡ false = (eqb-eq-false_iff known.args.tail_index nil).1 way.if-tail_index-ne4294967295.is in
+          (_, kept,
+           head_old ∙ sym (cond_false (eqb known.args.tail_index nil) known.alloc_node-new_index.result (level_at known.args.levels.old known.args.level_index).head not_nil),
+           omega only (total_old))
+      | inr way ↦
+          let write_two = level_write known.borrow-deref_mut.new way.borrow-deref_mut-else-tail_index-ne4294967295.new known.args.level_index
+              (record { head = known.alloc_node-new_index.result; tail = way.element-value-3.value.tail; total = way.element-value-3.value.total;
+                        cache = way.element-value-3.value.cache })
+              inside_one (sym way.deref_mut-else-tail_index-ne4294967295.ensures.after ∙ way.end-value-3
+                          ∙ set_congr way.deref_mut-else-tail_index-ne4294967295.result.old known.borrow-deref_mut.new known.args.level_index _
+                              way.deref_mut-else-tail_index-ne4294967295.ensures.before) in
+          let both = level_compose known.args.levels.old known.borrow-deref_mut.new way.borrow-deref_mut-else-tail_index-ne4294967295.new known.args.level_index _ _ step_one write_two in
+          let kept = level_renamed known.args.levels.old way.borrow-deref_mut-else-tail_index-ne4294967295.new known.if-tail_index-ne4294967295.levels known.args.level_index _ both way.levels-is in
+          let read_is : way.element-value-3.value ≡ level_at known.borrow-deref_mut.new known.args.level_index =
+              sym (level_at_of_elem way.deref_mut-else-tail_index-ne4294967295.result.old known.args.level_index way.element-value-3.value
+                    (rw way.deref_mut-else-tail_index-ne4294967295.ensures.before inside_one) way.element-value-3.is)
+              ∙ ap (λ list. level_at list known.args.level_index) way.deref_mut-else-tail_index-ne4294967295.ensures.before in
+          let total_read : way.element-value-3.value.total ≡ (level_at known.borrow-deref_mut.new known.args.level_index).total =
+              ap (λ entry. entry.total) read_is in
+          let total_one : (level_at known.borrow-deref_mut.new known.args.level_index).total ≡ known.element-value.value.total + known.args.qty =
+              ap (λ entry. entry.total) step_one.0 in
+          let total_old : known.element-value.value.total ≡ (level_at known.args.levels.old known.args.level_index).total =
+              ap (λ entry. entry.total) value_is in
+          let at_nil : eqb known.args.tail_index nil ≡ true = (eqb-eq-true_iff known.args.tail_index nil).1 way.if-tail_index-ne4294967295.is in
+          (_, kept, sym (cond_true (eqb known.args.tail_index nil) known.alloc_node-new_index.result (level_at known.args.levels.old known.args.level_index).head at_nil),
+           omega only (total_read, total_one, total_old)) ] in
+    let inside_two : known.args.level_index < length known.if-tail_index-ne4294967295.levels = omega only (inside, middle.1.2) in
+    let read_is : known.element-value-3.value ≡ level_at known.if-tail_index-ne4294967295.levels known.args.level_index =
+        sym (level_at_of_elem known.deref_mut-level.result.old known.args.level_index known.element-value-3.value
+              (rw known.deref_mut-level.ensures.before inside_two) known.element-value-3.is)
+        ∙ ap (λ list. level_at list known.args.level_index) known.deref_mut-level.ensures.before in
+    let last_write = level_write known.if-tail_index-ne4294967295.levels known.args.levels.new known.args.level_index known.borrow-level.new inside_two
+        (sym known.deref_mut-level.ensures.after ∙ known.end-value-3
+         ∙ set_congr known.deref_mut-level.result.old known.if-tail_index-ne4294967295.levels known.args.level_index _ known.deref_mut-level.ensures.before) in
+    let whole = level_compose known.args.levels.old known.if-tail_index-ne4294967295.levels known.args.levels.new known.args.level_index _ _ middle.1 last_write in
+    let pool_mid : known.borrow-deref_mut-2.new ≡ set known.args.nodes.old known.alloc_node-new_index.result known.borrow-node.new =
+        sym known.deref_mut-node.ensures.after ∙ known.end-value-2
+        ∙ set_congr known.deref_mut-node.result.old known.args.nodes.old known.alloc_node-new_index.result known.borrow-node.new known.deref_mut-node.ensures.before in
+    let nodes_part : OnlyAt known.args.nodes.old known.args.nodes.new (known.alloc_node-new_index.result ∷ known.args.tail_index ∷ []) =
+      elim known.if-tail_index-ne4294967295.branch [
+        inl way ↦
+          only_at_two known.args.nodes.old known.borrow-deref_mut-2.new known.args.nodes.new known.alloc_node-new_index.result known.args.tail_index _ _
+            pool_mid (sym way.deref_mut-then-tail_index-ne4294967295.ensures.after ∙ way.end-value-3
+                      ∙ set_congr way.deref_mut-then-tail_index-ne4294967295.result.old known.borrow-deref_mut-2.new known.args.tail_index _
+                          way.deref_mut-then-tail_index-ne4294967295.ensures.before)
+      | inr way ↦
+          only_at_pad known.args.nodes.old known.args.nodes.new known.alloc_node-new_index.result known.args.tail_index known.borrow-node.new
+            (way.end-nodes ∙ pool_mid) ] in
+    let rows_eq : known.args.rows.new ≡ set known.args.rows.old known.alloc_node-new_index.result _ =
+        sym known.deref_mut-2.ensures.after ∙ known.end-value-4
+        ∙ set_congr known.deref_mut-2.result.old known.args.rows.old known.alloc_node-new_index.result _ known.deref_mut-2.ensures.before in
+    (nodes_part, only_at_set known.args.rows.old known.args.rows.new known.alloc_node-new_index.result _ rows_eq, whole.3)
+
+pub rest-rest_in_new_node-returns-clause-entry {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_new_node-returns-clause-entry-goal {𝓁}
+rest-rest_in_new_node-returns-clause-entry generics known =
+    let inside = known.requires.in_pool in
+    let value_is : known.element-value.value ≡ level_at known.args.levels.old known.args.level_index =
+        sym (level_at_of_elem known.deref_mut.result.old known.args.level_index known.element-value.value
+              (rw known.deref_mut.ensures.before inside) known.element-value.is)
+        ∙ ap (λ list. level_at list known.args.level_index) known.deref_mut.ensures.before in
+    let step_one = level_write known.args.levels.old known.borrow-deref_mut.new known.args.level_index
+        (record { head = known.element-value.value.head; tail = known.element-value.value.tail;
+                  total = known.element-value.value.total + known.args.qty; cache = known.element-value.value.cache })
+        inside (sym known.deref_mut.ensures.after ∙ known.end-value
+                ∙ set_congr known.deref_mut.result.old known.args.levels.old known.args.level_index _ known.deref_mut.ensures.before) in
+    let inside_one : known.args.level_index < length known.borrow-deref_mut.new = omega only (inside, step_one.2) in
+    let middle : (entry : LevelEntry) × LevelWrite known.args.levels.old known.if-tail_index-ne4294967295.levels known.args.level_index entry
+        × (entry.head ≡ cond (eqb known.args.tail_index nil) known.alloc_node-new_index.result (level_at known.args.levels.old known.args.level_index).head)
+        × (entry.total ≡ (level_at known.args.levels.old known.args.level_index).total + known.args.qty) =
+      elim known.if-tail_index-ne4294967295.branch [
+        inl way ↦
+          let kept = level_renamed known.args.levels.old known.borrow-deref_mut.new known.if-tail_index-ne4294967295.levels known.args.level_index _ step_one way.levels-is in
+          let total_old : known.element-value.value.total ≡ (level_at known.args.levels.old known.args.level_index).total =
+              ap (λ entry. entry.total) value_is in
+          let head_old : known.element-value.value.head ≡ (level_at known.args.levels.old known.args.level_index).head =
+              ap (λ entry. entry.head) value_is in
+          let not_nil : eqb known.args.tail_index nil ≡ false = (eqb-eq-false_iff known.args.tail_index nil).1 way.if-tail_index-ne4294967295.is in
+          (_, kept,
+           head_old ∙ sym (cond_false (eqb known.args.tail_index nil) known.alloc_node-new_index.result (level_at known.args.levels.old known.args.level_index).head not_nil),
+           omega only (total_old))
+      | inr way ↦
+          let write_two = level_write known.borrow-deref_mut.new way.borrow-deref_mut-else-tail_index-ne4294967295.new known.args.level_index
+              (record { head = known.alloc_node-new_index.result; tail = way.element-value-3.value.tail; total = way.element-value-3.value.total;
+                        cache = way.element-value-3.value.cache })
+              inside_one (sym way.deref_mut-else-tail_index-ne4294967295.ensures.after ∙ way.end-value-3
+                          ∙ set_congr way.deref_mut-else-tail_index-ne4294967295.result.old known.borrow-deref_mut.new known.args.level_index _
+                              way.deref_mut-else-tail_index-ne4294967295.ensures.before) in
+          let both = level_compose known.args.levels.old known.borrow-deref_mut.new way.borrow-deref_mut-else-tail_index-ne4294967295.new known.args.level_index _ _ step_one write_two in
+          let kept = level_renamed known.args.levels.old way.borrow-deref_mut-else-tail_index-ne4294967295.new known.if-tail_index-ne4294967295.levels known.args.level_index _ both way.levels-is in
+          let read_is : way.element-value-3.value ≡ level_at known.borrow-deref_mut.new known.args.level_index =
+              sym (level_at_of_elem way.deref_mut-else-tail_index-ne4294967295.result.old known.args.level_index way.element-value-3.value
+                    (rw way.deref_mut-else-tail_index-ne4294967295.ensures.before inside_one) way.element-value-3.is)
+              ∙ ap (λ list. level_at list known.args.level_index) way.deref_mut-else-tail_index-ne4294967295.ensures.before in
+          let total_read : way.element-value-3.value.total ≡ (level_at known.borrow-deref_mut.new known.args.level_index).total =
+              ap (λ entry. entry.total) read_is in
+          let total_one : (level_at known.borrow-deref_mut.new known.args.level_index).total ≡ known.element-value.value.total + known.args.qty =
+              ap (λ entry. entry.total) step_one.0 in
+          let total_old : known.element-value.value.total ≡ (level_at known.args.levels.old known.args.level_index).total =
+              ap (λ entry. entry.total) value_is in
+          let at_nil : eqb known.args.tail_index nil ≡ true = (eqb-eq-true_iff known.args.tail_index nil).1 way.if-tail_index-ne4294967295.is in
+          (_, kept, sym (cond_true (eqb known.args.tail_index nil) known.alloc_node-new_index.result (level_at known.args.levels.old known.args.level_index).head at_nil),
+           omega only (total_read, total_one, total_old)) ] in
+    let inside_two : known.args.level_index < length known.if-tail_index-ne4294967295.levels = omega only (inside, middle.1.2) in
+    let read_is : known.element-value-3.value ≡ level_at known.if-tail_index-ne4294967295.levels known.args.level_index =
+        sym (level_at_of_elem known.deref_mut-level.result.old known.args.level_index known.element-value-3.value
+              (rw known.deref_mut-level.ensures.before inside_two) known.element-value-3.is)
+        ∙ ap (λ list. level_at list known.args.level_index) known.deref_mut-level.ensures.before in
+    let last_write = level_write known.if-tail_index-ne4294967295.levels known.args.levels.new known.args.level_index known.borrow-level.new inside_two
+        (sym known.deref_mut-level.ensures.after ∙ known.end-value-3
+         ∙ set_congr known.deref_mut-level.result.old known.if-tail_index-ne4294967295.levels known.args.level_index _ known.deref_mut-level.ensures.before) in
+    let whole = level_compose known.args.levels.old known.if-tail_index-ne4294967295.levels known.args.levels.new known.args.level_index _ _ middle.1 last_write in
+    let head_is : known.element-value-3.value.head ≡ cond (eqb known.args.tail_index nil) known.alloc_node-new_index.result (level_at known.args.levels.old known.args.level_index).head =
+        ap (λ entry. entry.head) read_is ∙ ap (λ entry. entry.head) middle.1.0 ∙ middle.2 in
+    let total_is : known.element-value-3.value.total ≡ (level_at known.args.levels.old known.args.level_index).total + known.args.qty =
+        ap (λ entry. entry.total) read_is ∙ ap (λ entry. entry.total) middle.1.0 ∙ middle.3 in
+    whole.0 ∙ known.end-level ∙ entry_ext _ _ head_is refl total_is known.pack_tail_cache-cache.ensures.value
+
+-- ---- A node is added after the tail of a chain (pure lemmas)
+
+-- A node that keeps everything of its own that a level's shape looks at (not `next`).
+abbrev pub NodeKeeps : List Node → List Node → ℕ → Type 0
+NodeKeeps nodes nodes' m =
+    ((node_at nodes' m).count ≡ (node_at nodes m).count) × ((node_at nodes' m).totals ≡ (node_at nodes m).totals)
+      × ((node_at nodes' m).tags ≡ (node_at nodes m).tags) × ((node_at nodes' m).free_tags ≡ (node_at nodes m).free_tags)
+      × ((node_at nodes' m).prev ≡ (node_at nodes m).prev) × ((node_at nodes' m).level ≡ (node_at nodes m).level)
+
+pub keeps_sound : (nodes nodes' : List Node) (m : ℕ) → length nodes' ≡ length nodes → NodeKeeps nodes nodes' m
+    → SoundNode nodes m → SoundNode nodes' m
+keeps_sound nodes nodes' m lengths keeps sound = (omega only (sound.0, lengths), rw (keeps.0, keeps.1, keeps.2, keeps.3) sound.1)
+
+pub keeps_last : (nodes nodes' : List Node) (m : ℕ) → NodeKeeps nodes nodes' m → node_last nodes' m ≡ node_last nodes m
+keeps_last nodes nodes' m keeps = ap₂ (λ totals count. total_at totals (count - 1)) keeps.1 keeps.0
+
+pub last_of_append : (first : ℕ) (rest : List ℕ) (new : ℕ) → last_of first (rest ++ new ∷ []) ≡ new
+unfolding last_of
+last_of_append first [] new = refl
+last_of_append first (next ∷ rest) new = last_of_append next rest new
+
+pub distinct_append : (chain : List ℕ) (new : ℕ) → Distinct chain → member new chain ≡ false → Distinct (chain ++ new ∷ [])
+unfolding Distinct member
+distinct_append [] new distinct absent = (refl, record {})
+distinct_append (first ∷ rest) new distinct absent =
+    let apart = member_cons_false new first rest absent in
+    ( member_append_false first rest (new ∷ []) distinct.0 (member_single_false first new (λ same. apart.0 (sym same))),
+      distinct_append rest new distinct.1 apart.1 )
+
+-- The links of a chain that has a node added at its back: the old tail's `next` is the new node, the new node points back at the
+-- tail and on to nothing, every other node's `next` and every node's `prev`, level and soundness are as they were.
+pub chain_links_append : (nodes nodes' : List Node) (level prev first : ℕ) (rest : List ℕ) (new : ℕ)
+    → length nodes' ≡ length nodes
+    → ChainLinks nodes level prev (first ∷ rest) → Distinct (first ∷ rest)
+    → ((m : ℕ) → member m (first ∷ rest) ≡ true → NodeKeeps nodes nodes' m)
+    → ((m : ℕ) → member m (first ∷ rest) ≡ true → m ≢ last_of first rest → (node_at nodes' m).next ≡ (node_at nodes m).next)
+    → (node_at nodes' (last_of first rest)).next ≡ new
+    → SoundNode nodes' new → ((node_at nodes' new).prev ≡ last_of first rest) → ((node_at nodes' new).level ≡ level)
+    → ((node_at nodes' new).next ≡ nil)
+    → ChainLinks nodes' level prev (first ∷ (rest ++ new ∷ []))
+unfolding ChainLinks last_of Distinct
+chain_links_append nodes nodes' level prev first [] new lengths links distinct keeps next_kept tail_next new_sound new_prev new_level new_next =
+    let here = keeps first (member_head first []) in
+    ( keeps_sound nodes nodes' first lengths here links.0,
+      here.4 ∙ links.1,
+      here.5 ∙ links.2,
+      tail_next,
+      (new_sound, new_prev, new_level, new_next, record {}) )
+chain_links_append nodes nodes' level prev first (next ∷ rest) new lengths links distinct keeps next_kept tail_next new_sound new_prev new_level new_next =
+    let here = keeps first (member_head first (next ∷ rest)) in
+    let not_last : first ≢ last_of next rest =
+        λ same.
+          let found : member (last_of next rest) (next ∷ rest) ≡ true = last_member next rest in
+          let moved : member first (next ∷ rest) ≡ member (last_of next rest) (next ∷ rest) = ap (λ node. member node (next ∷ rest)) same in
+          absurd (grind_qf only (distinct.0, moved, found)) in
+    ( keeps_sound nodes nodes' first lengths here links.0,
+      here.4 ∙ links.1,
+      here.5 ∙ links.2,
+      next_kept first (member_head first (next ∷ rest)) not_last ∙ links.3,
+      chain_links_append nodes nodes' level first next rest new lengths links.4 distinct.1
+        (λ other found. keeps other (member_tail other first (next ∷ rest) found))
+        (λ other found apart. next_kept other (member_tail other first (next ∷ rest) found) apart)
+        tail_next new_sound new_prev new_level new_next )
+
+-- The shape of a level whose chain gets a node at its back.
+pub shape_appended : (nodes nodes' : List Node) (level head total cache total' cache' new qty first : ℕ) (rest : List ℕ)
+    → LevelShape level nodes head (last_of first rest) total cache (first ∷ rest)
+    → length nodes' ≡ length nodes
+    → ((m : ℕ) → member m (first ∷ rest) ≡ true → NodeKeeps nodes nodes' m)
+    → ((m : ℕ) → member m (first ∷ rest) ≡ true → m ≢ last_of first rest → (node_at nodes' m).next ≡ (node_at nodes m).next)
+    → (node_at nodes' (last_of first rest)).next ≡ new
+    → member new (first ∷ rest) ≡ false
+    → SoundNode nodes' new → ((node_at nodes' new).prev ≡ last_of first rest) → ((node_at nodes' new).level ≡ level)
+    → ((node_at nodes' new).next ≡ nil)
+    → (node_last nodes' new ≡ qty) → ((node_at nodes' new).free_tags ≡ 65534) → qty < 4096
+    → total' ≡ total + qty → total + qty < 4294967296 → cache' ≡ packed qty 65534
+    → new ≢ nil
+    → LevelShape level nodes' head new total' cache' ((first ∷ rest) ++ new ∷ [])
+unfolding sum_last
+shape_appended nodes nodes' level head total cache total' cache' new qty first rest shape lengths keeps next_kept tail_next absent
+    new_sound new_prev new_level new_next new_last new_free qty_small total_is room cache_is new_not_nil =
+    let parts = packed_parts qty 65534 (omega only (qty_small)) (omega) in
+    let same_lots : sum_last nodes' (first ∷ rest) ≡ sum_last nodes (first ∷ rest) =
+        sum_congr nodes nodes' (first ∷ rest) (λ m found. keeps_last nodes nodes' m (keeps m found)) in
+    let appended : sum_last nodes' ((first ∷ rest) ++ new ∷ []) ≡ sum_last nodes' (first ∷ rest) + node_last nodes' new + sum_last nodes' [] =
+        sum_split nodes' (first ∷ rest) new [] in
+    ( (shape.0.0, sym (last_of_append first rest new)),
+      chain_links_append nodes nodes' level nil first rest new lengths shape.1 shape.2 keeps next_kept tail_next new_sound new_prev new_level new_next,
+      distinct_append (first ∷ rest) new shape.2 absent,
+      omega only (appended, same_lots, shape.3, total_is, new_last),
+      omega only (room, total_is),
+      (λ not_nil. (omega only (parts.0, cache_is, new_last), omega only (parts.1, cache_is, new_free))) )
+
+-- The shape of a level that had no node and gets its first.
+pub shape_first : (nodes' : List Node) (level head' tail' total' cache' new qty : ℕ)
+    → SoundNode nodes' new → ((node_at nodes' new).prev ≡ nil) → ((node_at nodes' new).level ≡ level) → ((node_at nodes' new).next ≡ nil)
+    → (node_last nodes' new ≡ qty) → ((node_at nodes' new).free_tags ≡ 65534) → qty < 4096
+    → head' ≡ new → tail' ≡ new → total' ≡ qty → cache' ≡ packed qty 65534
+    → LevelShape level nodes' head' tail' total' cache' (new ∷ [])
+unfolding ChainLinks Distinct sum_last member last_of
+shape_first nodes' level head' tail' total' cache' new qty new_sound new_prev new_level new_next new_last new_free qty_small
+    head_is tail_is total_is cache_is =
+    let parts = packed_parts qty 65534 (omega only (qty_small)) (omega) in
+    ( (head_is, tail_is),
+      (new_sound, new_prev, new_level, new_next, record {}),
+      (refl, record {}),
+      omega only (total_is, new_last),
+      omega only (total_is, qty_small),
+      (λ not_nil.
+        let at_new : (node_last nodes' tail' ≡ node_last nodes' new) × ((node_at nodes' tail').free_tags ≡ (node_at nodes' new).free_tags) =
+            (ap (λ node. node_last nodes' node) tail_is, ap (λ node. (node_at nodes' node).free_tags) tail_is) in
+        (omega only (parts.0, cache_is, new_last, at_new.0), omega only (parts.1, cache_is, new_free, at_new.1))) )
+
+-- ---- The pool after the new node's fields are written (pure lemmas)
+
+-- The pool of nodes when only the new node is written (the level was empty).
+pub nodes_after_else : (nodes nodes' : List Node) (new : ℕ) (node' : Node) → new < length nodes → nodes' ≡ set nodes new node'
+    → (length nodes' ≡ length nodes) × (node_at nodes' new ≡ node') × ((m : ℕ) → m ≢ new → node_at nodes' m ≡ node_at nodes m)
+nodes_after_else nodes nodes' new node' inside is =
+    ( ap length is ∙ length-set nodes new node',
+      ap (λ list. node_at list new) is ∙ node_at_set_same nodes new node' inside,
+      (λ m apart. ap (λ list. node_at list m) is ∙ node_at_set_ne nodes new m node' (λ same. apart (sym same))) )
+
+-- The pool of nodes when the new node is written, then the old tail (`written`).
+pub nodes_after_then : (nodes mid nodes' : List Node) (new tail : ℕ) (node' written : Node)
+    → new < length nodes → tail < length nodes → tail ≢ new → mid ≡ set nodes new node' → nodes' ≡ set mid tail written
+    → (length nodes' ≡ length nodes) × (node_at nodes' new ≡ node') × (node_at nodes' tail ≡ written) × (node_at mid tail ≡ node_at nodes tail)
+      × ((m : ℕ) → m ≢ new → m ≢ tail → node_at nodes' m ≡ node_at nodes m)
+nodes_after_then nodes mid nodes' new tail node' written new_in tail_in apart mid_is is =
+    let mid_length : length mid ≡ length nodes = ap length mid_is ∙ length-set nodes new node' in
+    ( ap length is ∙ length-set mid tail written ∙ mid_length,
+      ap (λ list. node_at list new) is ∙ node_at_set_ne mid tail new written apart
+        ∙ ap (λ list. node_at list new) mid_is ∙ node_at_set_same nodes new node' new_in,
+      ap (λ list. node_at list tail) is ∙ node_at_set_same mid tail written (omega only (tail_in, mid_length)),
+      ap (λ list. node_at list tail) mid_is ∙ node_at_set_ne nodes new tail node' (λ same. apart (sym same)),
+      (λ m not_new not_tail.
+        ap (λ list. node_at list m) is ∙ node_at_set_ne mid tail m written (λ same. not_tail (sym same))
+        ∙ ap (λ list. node_at list m) mid_is ∙ node_at_set_ne nodes new m node' (λ same. not_new (sym same))) )
+
+-- The old tail as written: only its `next` is different.
+pub written_keeps : (nodes nodes' : List Node) (tail new : ℕ) (old written : Node)
+    → node_at nodes' tail ≡ written → old ≡ node_at nodes tail
+    → written ≡ record { next = new; prev = old.prev; level = old.level; free_tags = old.free_tags; count = old.count; wide = old.wide;
+                         totals = old.totals; tags = old.tags }
+    → NodeKeeps nodes nodes' tail × ((node_at nodes' tail).next ≡ new)
+written_keeps nodes nodes' tail new old written at_tail old_is written_is =
+    let whole = at_tail ∙ written_is in
+    ( ( ap (λ node. node.count) whole ∙ ap (λ node. node.count) old_is,
+        ap (λ node. node.totals) whole ∙ ap (λ node. node.totals) old_is,
+        ap (λ node. node.tags) whole ∙ ap (λ node. node.tags) old_is,
+        ap (λ node. node.free_tags) whole ∙ ap (λ node. node.free_tags) old_is,
+        ap (λ node. node.prev) whole ∙ ap (λ node. node.prev) old_is,
+        ap (λ node. node.level) whole ∙ ap (λ node. node.level) old_is ),
+      ap (λ node. node.next) whole )
+
+-- The id rows when one row is written.
+pub rows_after : (rows rows' : List IdRow) (new : ℕ) (row' : IdRow) → new < length rows → rows' ≡ set rows new row'
+    → (length rows' ≡ length rows) × (row_at rows' new ≡ row') × ((m : ℕ) → m ≢ new → row_at rows' m ≡ row_at rows m)
+rows_after rows rows' new row' inside is =
+    ( ap length is ∙ length-set rows new row',
+      ap (λ list. get_or list new blank_row) is ∙ get_or-set_same rows new row' blank_row inside,
+      (λ m apart. ap (λ list. get_or list m blank_row) is ∙ get_or-set-ne rows new m row' blank_row (λ same. apart (sym same))) )
+
+-- The entries of the new node's id row: entry 0 is written, the others are as they were.
+pub entries_after : (row row' : IdRow) (written : RowEntry) → length row.entries ≡ 16 → row'.entries ≡ set row.entries 0 written
+    → (entry_of row' 0 ≡ written) × ((other : ℕ) → other ≢ 0 → entry_of row' other ≡ entry_of row other)
+entries_after row row' written sixteen is =
+    ( ap (λ list. get_or list 0 blank_entry) is ∙ get_or-set_same row.entries 0 written blank_entry (omega only (sixteen)),
+      (λ other apart. ap (λ list. get_or list other blank_entry) is ∙ get_or-set-ne row.entries 0 other written blank_entry (λ same. apart (sym same))) )
+
+pub rows_length : (rows rows' : List IdRow) (nodes nodes' : List Node)
+    → length rows' ≡ length rows → length rows ≡ length nodes → length nodes' ≡ length nodes → length rows' ≡ length nodes'
+rows_length rows rows' nodes nodes' rows_same rows_nodes nodes_same = omega only (rows_same, rows_nodes, nodes_same)
+
+-- ---- The orders
+
+pub new_node_orders : (node : Node) (row : IdRow) (ticket owner qty : ℕ)
+    → node.count ≡ 1 → tag_at node.tags 0 ≡ 0 → size_at node.totals 0 ≡ qty → entry_of row 0 ≡ record { ticket = ticket; owner = owner }
+    → orders_of_node node row ≡ record { ticket = ticket; owner = owner; size = qty } ∷ []
+unfolding iota
+new_node_orders node row ticket owner qty count_one tag_zero size_qty entry_zero =
+    let lanes : orders_of node.count node.totals node.tags ≡ (0, qty) ∷ [] =
+        rw count_one (ap₂ (λ tag size. (tag, size) ∷ []) tag_zero size_qty) in
+    ap (λ list. map (order_at row) list) lanes
+    ∙ ap (λ entry. record { ticket = entry.ticket; owner = entry.owner; size = qty } ∷ []) entry_zero
+
+-- The orders of the level that has the new node at its back.
+pub orders_appended : (nodes nodes' : List Node) (rows rows' : List IdRow) (before : List ℕ) (new : ℕ) (order : Order)
+    → ((m : ℕ) → member m before ≡ true → SameOrders nodes nodes' rows rows' m)
+    → orders_of_node (node_at nodes' new) (row_at rows' new) ≡ order ∷ []
+    → orders_of_level nodes' rows' (before ++ new ∷ []) ≡ orders_of_level nodes rows before ++ order ∷ []
+orders_appended nodes nodes' rows rows' before new order same one =
+    orders_append_node nodes' rows' before new
+    ∙ ap₂ (λ first second. first ++ second) (orders_same_on_rows nodes nodes' rows rows' before same) one
+
+-- The nodes of the level before the new one read the same: the tail changed only its `next`.
+pub same_orders_before : (nodes nodes' : List Node) (rows rows' : List IdRow) (new tail : ℕ) (before : List ℕ)
+    → member new before ≡ false
+    → ((m : ℕ) → m ≢ new → m ≢ tail → node_at nodes' m ≡ node_at nodes m)
+    → (tail ≢ new → NodeKeeps nodes nodes' tail)
+    → ((m : ℕ) → m ≢ new → row_at rows' m ≡ row_at rows m)
+    → (m : ℕ) → member m before ≡ true → SameOrders nodes nodes' rows rows' m
+same_orders_before nodes nodes' rows rows' new tail before absent kept keeps rows_same m found =
+    let not_new : m ≢ new = λ same.
+        let moved : member m before ≡ member new before = ap (λ node. member node before) same in
+        absurd (grind_qf only (absent, moved, found)) in
+    elim (same_or_apart m tail) [
+      inl is_tail ↦
+        let tail_apart : tail ≢ new = λ same. not_new (is_tail ∙ same) in
+        let at_tail : SameOrders nodes nodes' rows rows' tail = ((keeps tail_apart).0, (keeps tail_apart).1, (keeps tail_apart).2, rows_same tail tail_apart) in
+        rw is_tail at_tail
+    | inr apart ↦ same_orders_of_equal nodes nodes' rows rows' m (kept m not_new apart) (rows_same m not_new) ]
+
+-- The orders of a level whose chain has neither the new node nor the old tail.
+pub orders_other : (nodes nodes' : List Node) (rows rows' : List IdRow) (new tail : ℕ) (chain : List ℕ)
+    → ((m : ℕ) → member m chain ≡ true → (m ≢ new) × (m ≢ tail))
+    → ((m : ℕ) → m ≢ new → m ≢ tail → node_at nodes' m ≡ node_at nodes m)
+    → ((m : ℕ) → m ≢ new → row_at rows' m ≡ row_at rows m)
+    → orders_of_level nodes' rows' chain ≡ orders_of_level nodes rows chain
+orders_other nodes nodes' rows rows' new tail chain away kept rows_same =
+    orders_same_on_rows nodes nodes' rows rows' chain
+      (λ m found. same_orders_of_equal nodes nodes' rows rows' m (kept m (away m found).0 (away m found).1) (rows_same m (away m found).0))
+
+-- ---- The ticket distinctness
+
+-- No ticket belongs to two orders after the new order is placed with tag 0 in the empty new node.
+pub distinct_after_new : (nodes nodes' : List Node) (rows rows' : List IdRow) (ticket owner new tail : ℕ)
+    → TicketsDistinct nodes rows → NotPlaced nodes rows ticket
+    → (node_at nodes new).count ≡ 0 → (node_at nodes' new).count ≡ 1 → tag_at (node_at nodes' new).tags 0 ≡ 0
+    → ((m : ℕ) → m ≢ new → m ≢ tail → node_at nodes' m ≡ node_at nodes m) → (tail ≢ new → SameSlots nodes nodes' tail)
+    → ((m : ℕ) → m ≢ new → row_at rows' m ≡ row_at rows m)
+    → entry_of (row_at rows' new) 0 ≡ record { ticket = ticket; owner = owner }
+    → ((other : ℕ) → other ≢ 0 → entry_of (row_at rows' new) other ≡ entry_of (row_at rows new) other)
+    → TicketsDistinct nodes' rows'
+distinct_after_new nodes nodes' rows rows' ticket owner new tail distinct unplaced count_old count_new tag_zero kept slots_tail rows_same
+    entry_zero entries_same =
+    distinct_placed nodes nodes' rows rows' ticket new 0 distinct unplaced
+      (omega only (count_old, count_new))
+      (rw count_old tag_zero)
+      (λ slot below. absurd (omega only (below, count_old)))
+      (λ slot below. absurd (omega only (below, count_old)))
+      (λ other apart.
+        elim (same_or_apart other tail) [
+          inl is_tail ↦ rw is_tail (slots_tail (λ same. apart (is_tail ∙ same)))
+        | inr not_tail ↦ same_slots_of_equal nodes nodes' other (kept other apart not_tail) ])
+      rows_same entries_same
+      (ap (λ entry. entry.ticket) entry_zero)
+
+-- ---- The all-levels shape
+
+pub all_shaped_appended : (nodes nodes' : List Node) (levels levels' : List LevelEntry) (chains : List (List ℕ)) (level new tail : ℕ) (before : List ℕ)
+    → length nodes' ≡ length nodes → AllShaped nodes levels chains → length chains ≡ length levels → level < length levels
+    → ((m : ℕ) → m ≢ new → m ≢ tail → node_at nodes' m ≡ node_at nodes m)
+    → ((other : ℕ) → other < length levels → member new (chain_at chains other) ≡ false)
+    → ((other : ℕ) → other < length levels → other ≢ level → member tail (chain_at chains other) ≡ false)
+    → LevelShape level nodes' (level_at levels' level).head (level_at levels' level).tail (level_at levels' level).total
+        (level_at levels' level).cache (before ++ new ∷ [])
+    → ((other : ℕ) → other < length levels → other ≢ level → level_at levels' other ≡ level_at levels other)
+    → length levels' ≡ length levels
+    → AllShaped nodes' levels' (set chains level (before ++ new ∷ []))
+all_shaped_appended nodes nodes' levels levels' chains level new tail before lengths shaped chains_length inside kept new_apart tail_apart shape entries levels_length =
+    all_shaped_set nodes nodes' levels levels' chains level (before ++ new ∷ []) (new ∷ tail ∷ []) lengths shaped chains_length inside
+      (λ m absent. let apart = not_listed_two m new tail absent in kept m apart.0 apart.1)
+      (λ m other found in_levels apart.
+        elim (member_cons_cases m new (tail ∷ []) found) [
+          inl same ↦ rw same (new_apart other in_levels)
+        | inr in_tail ↦ rw (member_single m tail in_tail) (tail_apart other in_levels apart) ])
+      shape entries levels_length
+
+-- ---- The pool frame
+
+-- A never used node goes to the back of a level's chain (the free chain was empty).
+pub pool_frame_fresh : (nodes nodes' : List Node) (free free' : FreeNodes) (levels levels' : List LevelEntry) (chains : List (List ℕ)) (level node : ℕ)
+    → PoolFrame nodes free levels chains []
+    → level < length levels → length levels' ≡ length levels → length nodes' ≡ length nodes
+    → node ≡ free.fresh → free.fresh < length nodes
+    → free'.fresh ≡ free.fresh + 1 → free'.count ≡ free.count → free'.head ≡ free.head
+    → ((m : ℕ) → free.fresh < m → (node_at nodes' m).count ≡ (node_at nodes m).count)
+    → (node_at nodes' node).level ≡ level
+    → ((m : ℕ) → m ≢ node → (node_at nodes' m).level ≡ (node_at nodes m).level)
+    → PoolFrame nodes' free' levels' (set chains level (chain_at chains level ++ node ∷ [])) []
+unfolding FreeChainOf member
+pool_frame_fresh nodes nodes' free free' levels levels' chains level node frame inside lengths nodes_length is_fresh room fresh_up count_same head_same
+    counts_above own_level other_level =
+    let level_old : level < length chains = omega only (inside, frame.4) in
+    let appended : chain_at (set chains level (chain_at chains level ++ node ∷ [])) level ≡ chain_at chains level ++ node ∷ [] =
+        chain_set_here chains level (chain_at chains level ++ node ∷ []) level_old in
+    ( omega only (frame.0, nodes_length, fresh_up, room),
+      omega only (frame.1, count_same),
+      head_same ∙ frame.2,
+      (λ m above. counts_above m (omega only (above, fresh_up)) ∙ frame.3 m (omega only (above, fresh_up))),
+      length-set chains level (chain_at chains level ++ node ∷ []) ∙ frame.4 ∙ sym lengths,
+      (λ lv m in_levels found.
+        let in_old : lv < length levels = omega only (in_levels, lengths) in
+        elim (same_or_apart lv level) [
+          inl same ↦
+            let chain_new : chain_at (set chains level (chain_at chains level ++ node ∷ [])) lv ≡ chain_at chains level ++ node ∷ [] =
+                ap (λ at. chain_at (set chains level (chain_at chains level ++ node ∷ [])) at) same ∙ appended in
+            let found_new : member m (chain_at chains level ++ node ∷ []) ≡ true = rw (sym chain_new) found in
+            elim (member_append_cases m (chain_at chains level) (node ∷ []) found_new) [
+              inl in_chain ↦ (omega only ((frame.5 level m inside in_chain).0, fresh_up), refl)
+            | inr in_single ↦
+                let same_node : m ≡ node = member_single m node in_single in
+                (omega only (same_node, is_fresh, fresh_up), refl) ]
+        | inr apart ↦
+            let chain_new : chain_at (set chains level (chain_at chains level ++ node ∷ [])) lv ≡ chain_at chains lv =
+                chain_set_apart chains level lv (chain_at chains level ++ node ∷ []) apart in
+            let old = frame.5 lv m in_old (rw (sym chain_new) found) in
+            (omega only (old.0, fresh_up), refl) ]),
+      (λ first second m first_in second_in apart found.
+        let first_old : first < length levels = omega only (first_in, lengths) in
+        let second_old : second < length levels = omega only (second_in, lengths) in
+        elim (same_or_apart first level) [
+          inl first_level ↦
+            let second_apart : second ≢ level = λ same. apart (first_level ∙ sym same) in
+            let first_new : chain_at (set chains level (chain_at chains level ++ node ∷ [])) first ≡ chain_at chains level ++ node ∷ [] =
+                ap (λ at. chain_at (set chains level (chain_at chains level ++ node ∷ [])) at) first_level ∙ appended in
+            let second_new : chain_at (set chains level (chain_at chains level ++ node ∷ [])) second ≡ chain_at chains second =
+                chain_set_apart chains level second (chain_at chains level ++ node ∷ []) second_apart in
+            elim (member_append_cases m (chain_at chains level) (node ∷ []) (rw (sym first_new) found)) [
+              inl in_chain ↦
+                rw second_new (frame.6 level second m inside second_old (λ same. second_apart (sym same)) in_chain)
+            | inr in_single ↦
+                let same_node : m ≡ node = member_single m node in_single in
+                rw second_new (go_absent second m second_old (omega only (same_node, is_fresh)) (member m (chain_at chains second)) refl) ]
+        | inr first_apart ↦
+            let first_new : chain_at (set chains level (chain_at chains level ++ node ∷ [])) first ≡ chain_at chains first =
+                chain_set_apart chains level first (chain_at chains level ++ node ∷ []) first_apart in
+            let found_old : member m (chain_at chains first) ≡ true = rw (sym first_new) found in
+            elim (same_or_apart second level) [
+              inl second_level ↦
+                let second_new : chain_at (set chains level (chain_at chains level ++ node ∷ [])) second ≡ chain_at chains level ++ node ∷ [] =
+                    ap (λ at. chain_at (set chains level (chain_at chains level ++ node ∷ [])) at) second_level ∙ appended in
+                let in_pool = frame.5 first m first_old found_old in
+                let not_node : m ≢ node = λ same_node. absurd (omega only (in_pool.0, same_node, is_fresh)) in
+                let not_chain : member m (chain_at chains level) ≡ false = frame.6 first level m first_old inside (λ same. first_apart same) found_old in
+                rw second_new (member_append_false m (chain_at chains level) (node ∷ []) not_chain (member_single_false m node not_node))
+            | inr second_apart ↦
+                let second_new : chain_at (set chains level (chain_at chains level ++ node ∷ [])) second ≡ chain_at chains second =
+                    chain_set_apart chains level second (chain_at chains level ++ node ∷ []) second_apart in
+                rw second_new (frame.6 first second m first_old second_old apart found_old) ] ]),
+      (λ m below.
+        let below_new : m < free.fresh + 1 = omega only (below, fresh_up) in
+        go_orphan m below_new (same_or_apart m node)) )
+  where
+    go_absent : (lv m : ℕ) → lv < length levels → m ≡ free.fresh → (flag : Bool) → member m (chain_at chains lv) ≡ flag
+        → member m (chain_at chains lv) ≡ false
+    go_absent lv m in_levels same false is = is
+    go_absent lv m in_levels same true is = absurd (omega only ((frame.5 lv m in_levels is).0, same))
+
+    go_orphan : (m : ℕ) → m < free.fresh + 1 → (m ≡ node) ⊎ (m ≢ node)
+        → (member m [] ≡ true) ⊎ (((node_at nodes' m).level < length levels')
+            × (member m (chain_at (set chains level (chain_at chains level ++ node ∷ [])) (node_at nodes' m).level) ≡ true))
+    go_orphan m below (inl same_node) =
+        let appended : chain_at (set chains level (chain_at chains level ++ node ∷ [])) level ≡ chain_at chains level ++ node ∷ [] =
+            chain_set_here chains level (chain_at chains level ++ node ∷ []) (omega only (inside, frame.4)) in
+        let ok : ((node_at nodes' node).level < length levels')
+            × (member node (chain_at (set chains level (chain_at chains level ++ node ∷ [])) (node_at nodes' node).level) ≡ true) =
+            rw own_level (omega only (inside, lengths),
+              rw appended (member_append_right node (chain_at chains level) (node ∷ []) (member_head node []))) in
+        rw same_node (inr ok)
+    go_orphan m below (inr apart) =
+        elim (frame.7 m (omega only (below, is_fresh, apart))) [
+          inl listed ↦ absurd (grind_qf only (listed))
+        | inr placed ↦
+            let same_level : (node_at nodes' m).level ≡ (node_at nodes m).level = other_level m apart in
+            let found : member m (chain_at (set chains level (chain_at chains level ++ node ∷ [])) (node_at nodes m).level) ≡ true =
+                elim (same_or_apart (node_at nodes m).level level) [
+                  inl is_level ↦
+                    let appended : chain_at (set chains level (chain_at chains level ++ node ∷ [])) (node_at nodes m).level ≡ chain_at chains level ++ node ∷ [] =
+                        ap (λ at. chain_at (set chains level (chain_at chains level ++ node ∷ [])) at) is_level
+                        ∙ chain_set_here chains level (chain_at chains level ++ node ∷ []) (omega only (inside, frame.4)) in
+                    rw appended (member_append_left m (chain_at chains level) (node ∷ []) (rw (sym is_level) placed.1))
+                | inr is_apart ↦
+                    rw (chain_set_apart chains level (node_at nodes m).level (chain_at chains level ++ node ∷ []) is_apart) placed.1 ] in
+            inr (rw same_level (omega only (placed.0, lengths), found)) ]
+
+-- The node at the front of the free chain goes to the back of a level's chain; the old tail `tail` (a node of some level, or, for a
+-- level that had none, the node itself) is the only other node that changed, and only in its `next`.
+pub pool_after_pop : (nodes nodes' : List Node) (free free' : FreeNodes) (levels levels' : List LevelEntry) (chains : List (List ℕ))
+    (rest : List ℕ) (level node tail : ℕ)
+    → PoolFrame nodes free levels chains (node ∷ rest)
+    → level < length levels → length levels' ≡ length levels → length nodes' ≡ length nodes
+    → free'.fresh ≡ free.fresh → free'.count + 1 ≡ free.count → free'.head ≡ (node_at nodes node).next
+    → ((m : ℕ) → m ≢ node → m ≢ tail → node_at nodes' m ≡ node_at nodes m)
+    → member tail rest ≡ false → tail < free.fresh
+    → (node_at nodes' node).level ≡ level
+    → (tail ≢ node → (node_at nodes' tail).level ≡ (node_at nodes tail).level)
+    → PoolFrame nodes' free' levels' (set chains level (chain_at chains level ++ node ∷ [])) rest
+unfolding FreeChainOf
+pool_after_pop nodes nodes' free free' levels levels' chains rest level node tail frame inside lengths nodes_length fresh_same count_one head_is
+    kept tail_free tail_below own_level tail_level =
+    let apart_node : (m : ℕ) → member m rest ≡ true → m ≢ node = λ m found same.
+        absurd (grind_qf only (frame.2.3, found, ap (λ x. member x rest) same)) in
+    let rest_same : (m : ℕ) → member m rest ≡ true → ((node_at nodes' m).count ≡ (node_at nodes m).count) × ((node_at nodes' m).next ≡ (node_at nodes m).next) =
+        λ m found.
+          let not_tail : m ≢ tail = λ same. absurd (grind_qf only (tail_free, found, ap (λ x. member x rest) same)) in
+          let same_node = kept m (apart_node m found) not_tail in
+          (ap (λ n. n.count) same_node, ap (λ n. n.next) same_node) in
+    let chain_rest = free_chain_pop nodes nodes' free.fresh free.head node rest frame.2 rest_same in
+    pool_frame_appended nodes nodes' free free' levels levels' chains rest level node frame inside lengths nodes_length fresh_same count_one
+      (rw (head_is, fresh_same) chain_rest)
+      (λ m above.
+        let not_node : m ≢ node = λ same. absurd (omega only (frame.2.1, above, same)) in
+        let not_tail : m ≢ tail = λ same. absurd (omega only (tail_below, above, same)) in
+        ap (λ n. n.count) (kept m not_node not_tail))
+      own_level
+      (λ m apart.
+        elim (same_or_apart m tail) [
+          inl is_tail ↦ rw is_tail (tail_level (λ same. apart (is_tail ∙ same)))
+        | inr not_tail ↦ ap (λ n. n.level) (kept m apart not_tail) ])
+
+-- The same for a never used node (the free chain is empty). `tail` is at most the node.
+pub pool_after_fresh : (nodes nodes' : List Node) (free free' : FreeNodes) (levels levels' : List LevelEntry) (chains : List (List ℕ))
+    (level node tail : ℕ)
+    → PoolFrame nodes free levels chains []
+    → level < length levels → length levels' ≡ length levels → length nodes' ≡ length nodes
+    → node ≡ free.fresh → free.fresh < length nodes
+    → free'.fresh ≡ free.fresh + 1 → free'.count ≡ free.count → free'.head ≡ free.head
+    → ((m : ℕ) → m ≢ node → m ≢ tail → node_at nodes' m ≡ node_at nodes m)
+    → tail ≤ free.fresh
+    → (node_at nodes' node).level ≡ level
+    → (tail ≢ node → (node_at nodes' tail).level ≡ (node_at nodes tail).level)
+    → PoolFrame nodes' free' levels' (set chains level (chain_at chains level ++ node ∷ [])) []
+pool_after_fresh nodes nodes' free free' levels levels' chains level node tail frame inside lengths nodes_length is_fresh room fresh_up count_same head_same
+    kept tail_below own_level tail_level =
+    pool_frame_fresh nodes nodes' free free' levels levels' chains level node frame inside lengths nodes_length is_fresh room fresh_up count_same head_same
+      (λ m above.
+        let not_node : m ≢ node = λ same. absurd (omega only (is_fresh, above, same)) in
+        let not_tail : m ≢ tail = λ same. absurd (omega only (tail_below, above, same)) in
+        ap (λ n. n.count) (kept m not_node not_tail))
+      own_level
+      (λ m apart.
+        elim (same_or_apart m tail) [
+          inl is_tail ↦ rw is_tail (tail_level (λ same. apart (is_tail ∙ same)))
+        | inr not_tail ↦ ap (λ n. n.level) (kept m apart not_tail) ])
+
+-- ---- Whole effect except the facts about the nodes written
+
+pub member_fresh_false : (nodes : List Node) (free : FreeNodes) (levels : List LevelEntry) (chains : List (List ℕ)) (free_chain : List ℕ) (lv m : ℕ)
+    → PoolFrame nodes free levels chains free_chain → lv < length levels → m ≡ free.fresh → member m (chain_at chains lv) ≡ false
+member_fresh_false nodes free levels chains free_chain lv m frame inside same = go (member m (chain_at chains lv)) refl
+  where
+    go : (flag : Bool) → member m (chain_at chains lv) ≡ flag → member m (chain_at chains lv) ≡ false
+    go false is = is
+    go true is = absurd (omega only ((frame.5 lv m inside is).0, same))
+
+pub not_member_apart : (chain : List ℕ) (x m : ℕ) → member x chain ≡ false → member m chain ≡ true → m ≢ x
+not_member_apart chain x m absent found = λ same. absurd (grind_qf only (absent, found, ap (λ y. member y chain) same))
+
+-- Only tag 0 is used in a node with free tags 0xFFFE.
+pub free_mask_zero : (tag : ℕ) → tag < 16 → is_free 65534 tag ≡ false → tag ≡ 0
+free_mask_zero zero below is = refl
+free_mask_zero (suc zero) below is = absurd (grind_qf only (is))
+free_mask_zero (suc (suc zero)) below is = absurd (grind_qf only (is))
+free_mask_zero (suc (suc (suc zero))) below is = absurd (grind_qf only (is))
+free_mask_zero (suc (suc (suc (suc zero)))) below is = absurd (grind_qf only (is))
+free_mask_zero (suc (suc (suc (suc (suc zero))))) below is = absurd (grind_qf only (is))
+free_mask_zero (suc (suc (suc (suc (suc (suc zero)))))) below is = absurd (grind_qf only (is))
+free_mask_zero (suc (suc (suc (suc (suc (suc (suc zero))))))) below is = absurd (grind_qf only (is))
+free_mask_zero (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) below is = absurd (grind_qf only (is))
+free_mask_zero (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) below is = absurd (grind_qf only (is))
+free_mask_zero (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) below is = absurd (grind_qf only (is))
+free_mask_zero (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))) below is = absurd (grind_qf only (is))
+free_mask_zero (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))) below is = absurd (grind_qf only (is))
+free_mask_zero (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))) below is = absurd (grind_qf only (is))
+free_mask_zero (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))) below is = absurd (grind_qf only (is))
+free_mask_zero (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))) below is = absurd (grind_qf only (is))
+free_mask_zero (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc tag))))))))))))))))  below is = absurd (omega only (below))
+
+pub new_node_sound : (totals tags : List ℕ) (qty : ℕ) → length totals ≡ 16 → length tags ≡ 16 → 1 ≤ qty → qty < 4096
+    → NodeSound 1 (set totals 0 qty) (set tags 0 0) 65534
+new_node_sound totals tags qty totals_length tags_length positive small =
+    let total_zero : get_or (set totals 0 qty) 0 0 ≡ qty = get_or-set_same totals 0 qty 0 (omega only (totals_length)) in
+    let tag_zero : get_or (set tags 0 0) 0 0 ≡ 0 = get_or-set_same tags 0 0 0 (omega only (tags_length)) in
+    ( omega, omega,
+      length-set totals 0 qty ∙ totals_length,
+      length-set tags 0 0 ∙ tags_length,
+      (λ slot below.
+        let zero_slot : slot ≡ 0 = omega only (below) in
+        rw zero_slot (omega only (total_zero, positive), omega only (total_zero, small))),
+      (λ slot below.
+        let zero_slot : slot ≡ 0 = omega only (below) in
+        rw zero_slot (omega only (tag_zero))),
+      (λ first second below_first below_second equal. omega only (below_first, below_second)),
+      omega,
+      (λ slot below.
+        let zero_slot : slot ≡ 0 = omega only (below) in
+        rw zero_slot (rw tag_zero refl)),
+      (λ tag below unused. (0, omega, tag_zero ∙ sym (free_mask_zero tag below unused))) )
+
+-- The whole effect of `rest_in_new_node` apart from how the nodes, rows and level entries were written. `tailp` is the old tail, or
+-- the new node itself when the level had none.
+pub effect_core : (nodes nodes' : List Node) (rows rows' : List IdRow) (levels levels' : List LevelEntry) (free free' : FreeNodes) (tab tab' : Tab)
+    (chains : List (List ℕ)) (free_chain before : List ℕ) (level tailp new qty owner ticket : ℕ)
+    → WholeAs nodes rows tab free levels ticket chains free_chain
+    → chain_at chains level ≡ before → level < length levels
+    → ((free.head ≢ nil) ⊎ (free.fresh < length nodes)) → length nodes ≤ 134217728
+    → ((rest : List ℕ) × Popped free free' free_chain new rest nodes)
+    → Outside tab ticket → Bounded tab → NotPlaced nodes rows ticket → 1 ≤ qty → qty < 4096
+    → length nodes' ≡ length nodes
+    → (node_at nodes' new).count ≡ 1 → tag_at (node_at nodes' new).tags 0 ≡ 0 → size_at (node_at nodes' new).totals 0 ≡ qty
+    → (node_at nodes' new).level ≡ level
+    → ((m : ℕ) → m ≢ new → m ≢ tailp → node_at nodes' m ≡ node_at nodes m)
+    → (tailp ≢ new → NodeKeeps nodes nodes' tailp)
+    → ((tailp ≡ new) ⊎ (member tailp before ≡ true))
+    → length rows' ≡ length rows → ((m : ℕ) → m ≢ new → row_at rows' m ≡ row_at rows m)
+    → entry_of (row_at rows' new) 0 ≡ record { ticket = ticket; owner = owner }
+    → ((other : ℕ) → other ≢ 0 → entry_of (row_at rows' new) other ≡ entry_of (row_at rows new) other)
+    → length levels' ≡ length levels
+    → ((other : ℕ) → other < length levels → other ≢ level → level_at levels' other ≡ level_at levels other)
+    → LevelShape level nodes' (level_at levels' level).head (level_at levels' level).tail (level_at levels' level).total
+        (level_at levels' level).cache (before ++ new ∷ [])
+    → tab' ≡ located tab ticket (location_of new 0)
+    → (rest : List ℕ) × Popped free free' free_chain new rest nodes
+        × WholeAs nodes' rows' tab' free' levels' no_ticket (set chains level (before ++ new ∷ [])) rest
+        × (orders_of_level nodes' rows' (before ++ new ∷ [])
+            ≡ orders_of_level nodes rows before ++ record { ticket = ticket; owner = owner; size = qty } ∷ [])
+        × ((other : ℕ) → other < length levels → other ≢ level
+            → orders_of_level nodes' rows' (chain_at chains other) ≡ orders_of_level nodes rows (chain_at chains other))
+unfolding FreeChainOf
+effect_core nodes nodes' rows rows' levels levels' free free' tab tab' chains free_chain before level tailp new qty owner ticket
+    whole split inside room small pp outside bounded unplaced qty_pos qty_small
+    nodes_len count_one tag_zero size_qty own_level kept keeps tailp_where rows_len rows_same entry_zero entries_same levels_len levels_others shape tab_is =
+    let frame = whole.0 in
+    let rest = pp.0 in
+    let popped = pp.1 in
+    let new_below : new < length nodes = popped_below nodes free free' free_chain rest new frame.0 frame.2 room small popped in
+    let new_apart : (lv : ℕ) → lv < length levels → member new (chain_at chains lv) ≡ false =
+        elim popped [
+          inl front ↦
+            λ lv in_levels. free_head_in_no_chain nodes free levels chains rest new lv
+              (subst (λ chain. PoolFrame nodes free levels chains chain) front.0 frame) in_levels
+        | inr fresh ↦ λ lv in_levels. member_fresh_false nodes free levels chains free_chain lv new frame in_levels fresh.2 ] in
+    let tailp_apart : (other : ℕ) → other < length levels → other ≢ level → member tailp (chain_at chains other) ≡ false =
+        λ other in_other apart.
+          elim tailp_where [
+            inl is_new ↦ rw is_new (new_apart other in_other)
+          | inr in_before ↦ frame.6 level other tailp inside in_other (λ same. apart (sym same)) (rw split in_before) ] in
+    let nodes_old_count : (node_at nodes new).count ≡ 0 =
+        elim popped [
+          inl front ↦ (subst (λ chain. PoolFrame nodes free levels chains chain) front.0 frame).2.2
+        | inr fresh ↦ frame.3 new (omega only (fresh.2)) ] in
+    let before_eq : set chains level (chain_at chains level ++ new ∷ []) ≡ set chains level (before ++ new ∷ []) =
+        ap (λ chain. set chains level (chain ++ new ∷ [])) split in
+    let pool_after : PoolFrame nodes' free' levels' (set chains level (before ++ new ∷ [])) rest =
+        elim popped [
+          inl front ↦
+            let frame_pop = subst (λ chain. PoolFrame nodes free levels chains chain) front.0 frame in
+            let tail_info : (member tailp rest ≡ false) × (tailp < free.fresh) =
+                elim tailp_where [
+                  inl is_new ↦ (rw is_new frame_pop.2.3, rw is_new frame_pop.2.1)
+                | inr in_before ↦
+                    let info = frame.5 level tailp inside (rw split in_before) in
+                    ((member_cons_false tailp new rest (rw (← front.0) info.1)).1, info.0) ] in
+            let len_cons : length (new ∷ rest) ≡ length rest + 1 = omega in
+            let count_is : free'.count + 1 ≡ free.count =
+                omega only (ap (λ state. state.count) front.1, frame.1, ap length front.0, len_cons) in
+            subst (λ chain. PoolFrame nodes' free' levels' (set chains level (chain ++ new ∷ [])) rest) split
+              (pool_after_pop nodes nodes' free free' levels levels' chains rest level new tailp frame_pop inside levels_len nodes_len
+                (ap (λ state. state.fresh) front.1) count_is (ap (λ state. state.head) front.1)
+                kept tail_info.0 tail_info.1 own_level (λ different. (keeps different).5))
+        | inr fresh ↦
+            let frame_empty = subst (λ chain. PoolFrame nodes free levels chains chain) fresh.0 frame in
+            let room_fresh : free.fresh < length nodes =
+                elim room [ inl not_nil ↦ absurd (not_nil frame_empty.2) | inr below ↦ below ] in
+            let tail_below : tailp ≤ free.fresh =
+                elim tailp_where [
+                  inl is_new ↦ omega only (is_new, fresh.2)
+                | inr in_before ↦ omega only ((frame.5 level tailp inside (rw split in_before)).0) ] in
+            subst (λ chain. PoolFrame nodes' free' levels' (set chains level (before ++ new ∷ [])) chain) (sym fresh.1)
+              (subst (λ chain. PoolFrame nodes' free' levels' (set chains level (chain ++ new ∷ [])) []) split
+                (pool_after_fresh nodes nodes' free free' levels levels' chains level new tailp frame_empty inside levels_len nodes_len
+                  fresh.2 room_fresh (ap (λ state. state.fresh) fresh.3) (ap (λ state. state.count) fresh.3) (ap (λ state. state.head) fresh.3)
+                  kept tail_below own_level (λ different. (keeps different).5))) ] in
+    let slots_tail : tailp ≢ new → SameSlots nodes nodes' tailp = λ different. ((keeps different).0, (keeps different).2) in
+    let slots_others : (other : ℕ) → other ≢ new → SameSlots nodes nodes' other =
+        λ other apart.
+          elim (same_or_apart other tailp) [
+            inl is_tail ↦ rw is_tail (slots_tail (λ same. apart (is_tail ∙ same)))
+          | inr not_tail ↦ same_slots_of_equal nodes nodes' other (kept other apart not_tail) ] in
+    let ticket_zero : ticket_at rows' new 0 ≡ ticket = ap (λ entry. entry.ticket) entry_zero in
+    let located_after = located_placed nodes nodes' rows rows' tab ticket new 0 whole.2 unplaced (omega only (outside.0, bounded.0)) outside.0 omega
+        (omega only (new_below, small)) (omega only (nodes_old_count, count_one)) (rw nodes_old_count tag_zero)
+        (λ slot below. absurd (omega only (below, nodes_old_count))) (λ slot below. absurd (omega only (below, nodes_old_count)))
+        slots_others rows_same entries_same ticket_zero in
+    let distinct_after = distinct_after_new nodes nodes' rows rows' ticket owner new tailp whole.3 unplaced nodes_old_count count_one tag_zero
+        kept slots_tail rows_same entry_zero entries_same in
+    let shaped_after = all_shaped_appended nodes nodes' levels levels' chains level new tailp before nodes_len whole.1 frame.4 inside kept new_apart
+        tailp_apart shape levels_others levels_len in
+    let absent_before : member new before ≡ false = rw (← split) (new_apart level inside) in
+    let same_before = same_orders_before nodes nodes' rows rows' new tailp before absent_before kept keeps rows_same in
+    let order_one = new_node_orders (node_at nodes' new) (row_at rows' new) ticket owner qty count_one tag_zero size_qty entry_zero in
+    let orders = orders_appended nodes nodes' rows rows' before new (record { ticket = ticket; owner = owner; size = qty }) same_before order_one in
+    ( rest, popped,
+      (pool_after, shaped_after, subst (λ table. Located nodes' rows' table no_ticket) (sym tab_is) located_after, distinct_after,
+       rows_length rows rows' nodes nodes' rows_len whole.4 nodes_len),
+      orders,
+      (λ other in_other apart.
+        orders_other nodes nodes' rows rows' new tailp (chain_at chains other)
+          (λ m found. (not_member_apart (chain_at chains other) new m (new_apart other in_other) found,
+                       not_member_apart (chain_at chains other) tailp m (tailp_apart other in_other apart) found))
+          kept rows_same) )
+
+-- ---- Small lemmas for the effect answer
+
+pub keeps_of_equal : (nodes nodes' : List Node) (m : ℕ) → node_at nodes' m ≡ node_at nodes m → NodeKeeps nodes nodes' m
+keeps_of_equal nodes nodes' m same =
+    ( ap (λ node. node.count) same, ap (λ node. node.totals) same, ap (λ node. node.tags) same,
+      ap (λ node. node.free_tags) same, ap (λ node. node.prev) same, ap (λ node. node.level) same )
+
+pub sum_last_nil : (nodes : List Node) → sum_last nodes [] ≡ 0
+unfolding sum_last
+sum_last_nil nodes = refl
+
+pub before_cons : (nodes : List Node) (level head tail total cache : ℕ) (before : List ℕ)
+    → LevelShape level nodes head tail total cache before → tail ≢ nil → (first : ℕ) × (rest : List ℕ) × (before ≡ first ∷ rest)
+before_cons nodes level head tail total cache [] shape not_nil = absurd (not_nil shape.0.1)
+before_cons nodes level head tail total cache (first ∷ rest) shape not_nil = (first, rest, refl)
+
+pub before_empty_of_nil : (nodes : List Node) (free : FreeNodes) (levels : List LevelEntry) (chains : List (List ℕ)) (free_chain : List ℕ)
+    (level head tail total cache : ℕ) (before : List ℕ)
+    → PoolFrame nodes free levels chains free_chain → level < length levels → chain_at chains level ≡ before
+    → LevelShape level nodes head tail total cache before → tail ≡ nil → length nodes ≤ 134217728 → before ≡ []
+before_empty_of_nil nodes free levels chains free_chain level head tail total cache [] frame inside split shape at_nil small = refl
+before_empty_of_nil nodes free levels chains free_chain level head tail total cache (first ∷ rest) frame inside split shape at_nil small =
+    let found : member (last_of first rest) (chain_at chains level) ≡ true = rw split (last_member first rest) in
+    absurd (omega only ((frame.5 level (last_of first rest) inside found).0, frame.0, small, shape.0.1, at_nil))
+
+pub shape_retarget : (nodes : List Node) (level head head' tail tail' total cache : ℕ) (chain : List ℕ)
+    → head' ≡ head → tail' ≡ tail → LevelShape level nodes head tail total cache chain → LevelShape level nodes head' tail' total cache chain
+shape_retarget nodes level head head' tail tail' total cache chain head_is tail_is shape = rw (head_is, tail_is) shape
+
+pub row_at_of_elem : (rows : List IdRow) (index : ℕ) (found : IdRow) → index < length rows → get_elem? rows index ≡ Some found
+    → row_at rows index ≡ found
+row_at_of_elem rows index found inside is =
+    ap (λ option. unwrap option found) (sym (get_elem?-eq-get_or rows blank_row {n = index} inside) ∙ is)
+
+pub new_not_in_chains : (nodes : List Node) (free free' : FreeNodes) (levels : List LevelEntry) (chains : List (List ℕ)) (free_chain rest : List ℕ) (new : ℕ)
+    → PoolFrame nodes free levels chains free_chain → Popped free free' free_chain new rest nodes
+    → (lv : ℕ) → lv < length levels → member new (chain_at chains lv) ≡ false
+new_not_in_chains nodes free free' levels chains free_chain rest new frame popped =
+    elim popped [
+      inl front ↦
+        λ lv in_levels. free_head_in_no_chain nodes free levels chains rest new lv
+          (subst (λ chain. PoolFrame nodes free levels chains chain) front.0 frame) in_levels
+    | inr fresh ↦ λ lv in_levels. member_fresh_false nodes free levels chains free_chain lv new frame in_levels fresh.2 ]
+
+pub new_node_reads : (nodes' : List Node) (new : ℕ) (node' : Node) (totals tags : List ℕ) (qty : ℕ)
+    → new < length nodes' → node_at nodes' new ≡ node' → node'.count ≡ 1 → node'.totals ≡ set totals 0 qty → node'.tags ≡ set tags 0 0
+    → node'.free_tags ≡ 65534 → length totals ≡ 16 → length tags ≡ 16 → 1 ≤ qty → qty < 4096
+    → SoundNode nodes' new × (node_last nodes' new ≡ qty) × (size_at (node_at nodes' new).totals 0 ≡ qty)
+      × (tag_at (node_at nodes' new).tags 0 ≡ 0) × ((node_at nodes' new).count ≡ 1) × ((node_at nodes' new).free_tags ≡ 65534)
+new_node_reads nodes' new node' totals tags qty inside node_is count_is totals_is tags_is free_is totals_length tags_length positive small =
+    let count_new : (node_at nodes' new).count ≡ 1 = ap (λ node. node.count) node_is ∙ count_is in
+    let totals_new : (node_at nodes' new).totals ≡ set totals 0 qty = ap (λ node. node.totals) node_is ∙ totals_is in
+    let tags_new : (node_at nodes' new).tags ≡ set tags 0 0 = ap (λ node. node.tags) node_is ∙ tags_is in
+    let free_new : (node_at nodes' new).free_tags ≡ 65534 = ap (λ node. node.free_tags) node_is ∙ free_is in
+    let total_zero : get_or (set totals 0 qty) 0 0 ≡ qty = get_or-set_same totals 0 qty 0 (omega only (totals_length)) in
+    let tag_zero : get_or (set tags 0 0) 0 0 ≡ 0 = get_or-set_same tags 0 0 0 (omega only (tags_length)) in
+    let before_zero : before_total (set totals 0 qty) 0 ≡ 0 = refl in
+    let size_zero : size_at (set totals 0 qty) 0 ≡ qty = omega only (total_zero, before_zero) in
+    ( (inside, rw (count_new, totals_new, tags_new, free_new) (new_node_sound totals tags qty totals_length tags_length positive small)),
+      rw (count_new, totals_new) total_zero,
+      rw totals_new size_zero,
+      rw tags_new tag_zero,
+      count_new,
+      free_new )
+
+
+pub rest-rest_in_new_node-returns-clause-effect {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_new_node-returns-clause-effect-goal {𝓁}
+rest-rest_in_new_node-returns-clause-effect generics known =
+    λ chains free_chain before whole split.
+    let inside = known.requires.in_pool in
+    let value_is : known.element-value.value ≡ level_at known.args.levels.old known.args.level_index =
+        sym (level_at_of_elem known.deref_mut.result.old known.args.level_index known.element-value.value
+              (rw known.deref_mut.ensures.before inside) known.element-value.is)
+        ∙ ap (λ list. level_at list known.args.level_index) known.deref_mut.ensures.before in
+    let step_one = level_write known.args.levels.old known.borrow-deref_mut.new known.args.level_index
+        (record { head = known.element-value.value.head; tail = known.element-value.value.tail;
+                  total = known.element-value.value.total + known.args.qty; cache = known.element-value.value.cache })
+        inside (sym known.deref_mut.ensures.after ∙ known.end-value
+                ∙ set_congr known.deref_mut.result.old known.args.levels.old known.args.level_index _ known.deref_mut.ensures.before) in
+    let inside_one : known.args.level_index < length known.borrow-deref_mut.new = omega only (inside, step_one.2) in
+    let middle : (entry : LevelEntry) × LevelWrite known.args.levels.old known.if-tail_index-ne4294967295.levels known.args.level_index entry
+        × (entry.head ≡ cond (eqb known.args.tail_index nil) known.alloc_node-new_index.result (level_at known.args.levels.old known.args.level_index).head)
+        × (entry.total ≡ (level_at known.args.levels.old known.args.level_index).total + known.args.qty) =
+      elim known.if-tail_index-ne4294967295.branch [
+        inl way ↦
+          let kept = level_renamed known.args.levels.old known.borrow-deref_mut.new known.if-tail_index-ne4294967295.levels known.args.level_index _ step_one way.levels-is in
+          let total_old : known.element-value.value.total ≡ (level_at known.args.levels.old known.args.level_index).total =
+              ap (λ entry. entry.total) value_is in
+          let head_old : known.element-value.value.head ≡ (level_at known.args.levels.old known.args.level_index).head =
+              ap (λ entry. entry.head) value_is in
+          let not_nil : eqb known.args.tail_index nil ≡ false = (eqb-eq-false_iff known.args.tail_index nil).1 way.if-tail_index-ne4294967295.is in
+          (_, kept,
+           head_old ∙ sym (cond_false (eqb known.args.tail_index nil) known.alloc_node-new_index.result (level_at known.args.levels.old known.args.level_index).head not_nil),
+           omega only (total_old))
+      | inr way ↦
+          let write_two = level_write known.borrow-deref_mut.new way.borrow-deref_mut-else-tail_index-ne4294967295.new known.args.level_index
+              (record { head = known.alloc_node-new_index.result; tail = way.element-value-3.value.tail; total = way.element-value-3.value.total;
+                        cache = way.element-value-3.value.cache })
+              inside_one (sym way.deref_mut-else-tail_index-ne4294967295.ensures.after ∙ way.end-value-3
+                          ∙ set_congr way.deref_mut-else-tail_index-ne4294967295.result.old known.borrow-deref_mut.new known.args.level_index _
+                              way.deref_mut-else-tail_index-ne4294967295.ensures.before) in
+          let both = level_compose known.args.levels.old known.borrow-deref_mut.new way.borrow-deref_mut-else-tail_index-ne4294967295.new known.args.level_index _ _ step_one write_two in
+          let kept = level_renamed known.args.levels.old way.borrow-deref_mut-else-tail_index-ne4294967295.new known.if-tail_index-ne4294967295.levels known.args.level_index _ both way.levels-is in
+          let read_is : way.element-value-3.value ≡ level_at known.borrow-deref_mut.new known.args.level_index =
+              sym (level_at_of_elem way.deref_mut-else-tail_index-ne4294967295.result.old known.args.level_index way.element-value-3.value
+                    (rw way.deref_mut-else-tail_index-ne4294967295.ensures.before inside_one) way.element-value-3.is)
+              ∙ ap (λ list. level_at list known.args.level_index) way.deref_mut-else-tail_index-ne4294967295.ensures.before in
+          let total_read : way.element-value-3.value.total ≡ (level_at known.borrow-deref_mut.new known.args.level_index).total =
+              ap (λ entry. entry.total) read_is in
+          let total_one : (level_at known.borrow-deref_mut.new known.args.level_index).total ≡ known.element-value.value.total + known.args.qty =
+              ap (λ entry. entry.total) step_one.0 in
+          let total_old : known.element-value.value.total ≡ (level_at known.args.levels.old known.args.level_index).total =
+              ap (λ entry. entry.total) value_is in
+          let at_nil : eqb known.args.tail_index nil ≡ true = (eqb-eq-true_iff known.args.tail_index nil).1 way.if-tail_index-ne4294967295.is in
+          (_, kept, sym (cond_true (eqb known.args.tail_index nil) known.alloc_node-new_index.result (level_at known.args.levels.old known.args.level_index).head at_nil),
+           omega only (total_read, total_one, total_old)) ] in
+    let inside_two : known.args.level_index < length known.if-tail_index-ne4294967295.levels = omega only (inside, middle.1.2) in
+    let read_is : known.element-value-3.value ≡ level_at known.if-tail_index-ne4294967295.levels known.args.level_index =
+        sym (level_at_of_elem known.deref_mut-level.result.old known.args.level_index known.element-value-3.value
+              (rw known.deref_mut-level.ensures.before inside_two) known.element-value-3.is)
+        ∙ ap (λ list. level_at list known.args.level_index) known.deref_mut-level.ensures.before in
+    let last_write = level_write known.if-tail_index-ne4294967295.levels known.args.levels.new known.args.level_index known.borrow-level.new inside_two
+        (sym known.deref_mut-level.ensures.after ∙ known.end-value-3
+         ∙ set_congr known.deref_mut-level.result.old known.if-tail_index-ne4294967295.levels known.args.level_index _ known.deref_mut-level.ensures.before) in
+    let lwhole = level_compose known.args.levels.old known.if-tail_index-ne4294967295.levels known.args.levels.new known.args.level_index _ _ middle.1 last_write in
+    let head_is : known.element-value-3.value.head ≡ cond (eqb known.args.tail_index nil) known.alloc_node-new_index.result (level_at known.args.levels.old known.args.level_index).head =
+        ap (λ entry. entry.head) read_is ∙ ap (λ entry. entry.head) middle.1.0 ∙ middle.2 in
+    let total_is : known.element-value-3.value.total ≡ (level_at known.args.levels.old known.args.level_index).total + known.args.qty =
+        ap (λ entry. entry.total) read_is ∙ ap (λ entry. entry.total) middle.1.0 ∙ middle.3 in
+    let entry : level_at known.args.levels.new known.args.level_index ≡ record { head = cond (eqb known.args.tail_index nil) known.alloc_node-new_index.result (level_at known.args.levels.old known.args.level_index).head; tail = known.alloc_node-new_index.result; total = (level_at known.args.levels.old known.args.level_index).total + known.args.qty; cache = packed known.args.qty 65534 } =
+        lwhole.0 ∙ known.end-level ∙ entry_ext _ _ head_is refl total_is known.pack_tail_cache-cache.ensures.value in
+    let pp = known.alloc_node-new_index.ensures.popped free_chain whole.0.2 in
+    let new_below : known.alloc_node-new_index.result < length known.args.nodes.old = popped_below known.args.nodes.old known.args.free.old known.args.free.new free_chain pp.0 known.alloc_node-new_index.result whole.0.0 whole.0.2 known.requires.room known.requires.small pp.1 in
+    let new_apart = new_not_in_chains known.args.nodes.old known.args.free.old known.args.free.new known.args.levels.old chains free_chain pp.0 known.alloc_node-new_index.result whole.0 pp.1 in
+    let absent_before : member known.alloc_node-new_index.result before ≡ false = rw (← split) (new_apart known.args.level_index inside) in
+    let pool_mid : known.borrow-deref_mut-2.new ≡ set known.args.nodes.old known.alloc_node-new_index.result known.borrow-node.new =
+        sym known.deref_mut-node.ensures.after ∙ known.end-value-2
+        ∙ set_congr known.deref_mut-node.result.old known.args.nodes.old known.alloc_node-new_index.result known.borrow-node.new known.deref_mut-node.ensures.before in
+    let rows_inside : known.alloc_node-new_index.result < length known.args.rows.old = omega only (new_below, whole.4) in
+    let rows_result_inside : known.alloc_node-new_index.result < length known.deref_mut-2.result.old = rw known.deref_mut-2.ensures.before rows_inside in
+    let row_old_is : known.element-value-4.value ≡ row_at known.args.rows.old known.alloc_node-new_index.result =
+        sym (row_at_of_elem known.deref_mut-2.result.old known.alloc_node-new_index.result known.element-value-4.value rows_result_inside known.element-value-4.is)
+        ∙ ap (λ list. row_at list known.alloc_node-new_index.result) known.deref_mut-2.ensures.before in
+    let rows_eq : known.args.rows.new ≡ set known.args.rows.old known.alloc_node-new_index.result (record { entries = set known.element-value-4.value.entries 0 (record { ticket = known.args.ticket; owner = known.args.owner }) }) =
+        sym known.deref_mut-2.ensures.after ∙ known.end-value-4
+        ∙ set_congr known.deref_mut-2.result.old known.args.rows.old known.alloc_node-new_index.result _ known.deref_mut-2.ensures.before in
+    let rows_facts = rows_after known.args.rows.old known.args.rows.new known.alloc_node-new_index.result _ rows_inside rows_eq in
+    let sixteen : length known.element-value-4.value.entries ≡ 16 =
+        known.deref_mut-2.range-items-entries-length known.alloc_node-new_index.result known.element-value-4.value known.element-value-4.is in
+    let entries_facts = entries_after known.element-value-4.value (record { entries = set known.element-value-4.value.entries 0 (record { ticket = known.args.ticket; owner = known.args.owner }) })
+        (record { ticket = known.args.ticket; owner = known.args.owner }) sixteen refl in
+    let entry_zero : entry_of (row_at known.args.rows.new known.alloc_node-new_index.result) 0 ≡ record { ticket = known.args.ticket; owner = known.args.owner } =
+        ap (λ row. entry_of row 0) rows_facts.1 ∙ entries_facts.0 in
+    let entries_same : (other : ℕ) → other ≢ 0 → entry_of (row_at known.args.rows.new known.alloc_node-new_index.result) other ≡ entry_of (row_at known.args.rows.old known.alloc_node-new_index.result) other =
+        λ other apart. ap (λ row. entry_of row other) rows_facts.1 ∙ entries_facts.1 other apart
+          ∙ ap (λ row. entry_of row other) row_old_is in
+    let tab_is : known.args.tickets.new ≡ located known.args.tickets.old known.args.ticket (location_of known.alloc_node-new_index.result 0) =
+        known.set_location.ensures.value ∙ ap (λ place. located known.args.tickets.old known.args.ticket place) known.pack_location.ensures.value in
+    let levels_others : (other : ℕ) → other < length known.args.levels.old → other ≢ known.args.level_index → level_at known.args.levels.new other ≡ level_at known.args.levels.old other =
+        λ other below apart. lwhole.1 other apart in
+    let shape_old = whole.1 known.args.level_index inside in
+    let shape_before : LevelShape known.args.level_index known.args.nodes.old (level_at known.args.levels.old known.args.level_index).head (level_at known.args.levels.old known.args.level_index).tail (level_at known.args.levels.old known.args.level_index).total (level_at known.args.levels.old known.args.level_index).cache before =
+        rw (sym split) shape_old in
+    let end_fields = known.end-node in
+    let new_not_nil : known.alloc_node-new_index.result ≢ nil = λ same. absurd (omega only (new_below, known.requires.small, same)) in
+    let total_entry : (level_at known.args.levels.new known.args.level_index).total ≡ (level_at known.args.levels.old known.args.level_index).total + known.args.qty = ap (λ e. e.total) entry in
+    let cache_entry : (level_at known.args.levels.new known.args.level_index).cache ≡ packed known.args.qty 65534 = ap (λ e. e.cache) entry in
+    let tail_entry : (level_at known.args.levels.new known.args.level_index).tail ≡ known.alloc_node-new_index.result = ap (λ e. e.tail) entry in
+    elim known.if-tail_index-ne4294967295.branch [
+      inl way ↦
+        let not_nil : known.args.tail_index ≢ nil = way.if-tail_index-ne4294967295.is in
+        let not_nil_false : eqb known.args.tail_index nil ≡ false = (eqb-eq-false_iff known.args.tail_index nil).1 not_nil in
+        let tail_in : known.args.tail_index < length known.args.nodes.old = tail_in_pool known.args.nodes.old known.args.levels.old chains known.args.level_index known.args.tail_index before whole.1 inside split known.requires.tail_is not_nil in
+        let found = tail_member (level_at known.args.levels.old known.args.level_index).head (level_at known.args.levels.old known.args.level_index).tail (chain_at chains known.args.level_index) shape_old.0
+            (λ at_nil. not_nil (sym known.requires.tail_is ∙ at_nil)) in
+        let tail_chain : member known.args.tail_index (chain_at chains known.args.level_index) ≡ true = rw (← known.requires.tail_is) found in
+        let tail_before : member known.args.tail_index before ≡ true = rw (sym split) tail_chain in
+        let apart_new : known.args.tail_index ≢ known.alloc_node-new_index.result = not_member_apart (chain_at chains known.args.level_index) known.alloc_node-new_index.result known.args.tail_index (new_apart known.args.level_index inside) tail_chain in
+        let nodes_eq = sym way.deref_mut-then-tail_index-ne4294967295.ensures.after ∙ way.end-value-3
+            ∙ set_congr way.deref_mut-then-tail_index-ne4294967295.result.old known.borrow-deref_mut-2.new known.args.tail_index _ way.deref_mut-then-tail_index-ne4294967295.ensures.before in
+        let na = nodes_after_then known.args.nodes.old known.borrow-deref_mut-2.new known.args.nodes.new known.alloc_node-new_index.result known.args.tail_index known.borrow-node.new
+            (record { next = known.alloc_node-new_index.result; prev = way.element-value-3.value.prev; level = way.element-value-3.value.level;
+                free_tags = way.element-value-3.value.free_tags; count = way.element-value-3.value.count; wide = way.element-value-3.value.wide;
+                totals = way.element-value-3.value.totals; tags = way.element-value-3.value.tags })
+            new_below tail_in apart_new pool_mid nodes_eq in
+        let old_is : way.element-value-3.value ≡ node_at known.args.nodes.old known.args.tail_index =
+            sym (node_at_of_elem way.deref_mut-then-tail_index-ne4294967295.result.old known.args.tail_index way.element-value-3.value way.element-value-3.is)
+            ∙ ap (λ list. node_at list known.args.tail_index) way.deref_mut-then-tail_index-ne4294967295.ensures.before ∙ na.3 in
+        let wk = written_keeps known.args.nodes.old known.args.nodes.new known.args.tail_index known.alloc_node-new_index.result way.element-value-3.value
+            (record { next = known.alloc_node-new_index.result; prev = way.element-value-3.value.prev; level = way.element-value-3.value.level;
+                free_tags = way.element-value-3.value.free_tags; count = way.element-value-3.value.count; wide = way.element-value-3.value.wide;
+                totals = way.element-value-3.value.totals; tags = way.element-value-3.value.tags })
+            na.2 old_is refl in
+        let reads = new_node_reads known.args.nodes.new known.alloc_node-new_index.result known.borrow-node.new known.element-value-2.value.totals known.element-value-2.value.tags known.args.qty
+            (omega only (new_below, na.0)) na.1 (ap (λ node. node.count) end_fields) (ap (λ node. node.totals) end_fields)
+            (ap (λ node. node.tags) end_fields) (ap (λ node. node.free_tags) end_fields)
+            known.ranges-node.node-totals-length known.ranges-node.node-tags-length known.requires.size.0 known.requires.size.1 in
+        let own_level : (node_at known.args.nodes.new known.alloc_node-new_index.result).level ≡ known.args.level_index = ap (λ node. node.level) na.1 ∙ ap (λ node. node.level) end_fields in
+        let bc = before_cons known.args.nodes.old known.args.level_index (level_at known.args.levels.old known.args.level_index).head (level_at known.args.levels.old known.args.level_index).tail (level_at known.args.levels.old known.args.level_index).total (level_at known.args.levels.old known.args.level_index).cache before shape_before
+            (λ at_nil. not_nil (sym known.requires.tail_is ∙ at_nil)) in
+        let shape_cons : LevelShape known.args.level_index known.args.nodes.old (level_at known.args.levels.old known.args.level_index).head (level_at known.args.levels.old known.args.level_index).tail (level_at known.args.levels.old known.args.level_index).total (level_at known.args.levels.old known.args.level_index).cache (bc.0 ∷ bc.1) =
+            subst (λ chain. LevelShape known.args.level_index known.args.nodes.old (level_at known.args.levels.old known.args.level_index).head (level_at known.args.levels.old known.args.level_index).tail (level_at known.args.levels.old known.args.level_index).total (level_at known.args.levels.old known.args.level_index).cache chain) bc.2 shape_before in
+        let is_last : (level_at known.args.levels.old known.args.level_index).tail ≡ last_of bc.0 bc.1 = shape_cons.0.1 in
+        let lastt : last_of bc.0 bc.1 ≡ known.args.tail_index = sym is_last ∙ known.requires.tail_is in
+        let shape_last : LevelShape known.args.level_index known.args.nodes.old (level_at known.args.levels.old known.args.level_index).head (last_of bc.0 bc.1) (level_at known.args.levels.old known.args.level_index).total (level_at known.args.levels.old known.args.level_index).cache (bc.0 ∷ bc.1) =
+            subst (λ last. LevelShape known.args.level_index known.args.nodes.old (level_at known.args.levels.old known.args.level_index).head last (level_at known.args.levels.old known.args.level_index).total (level_at known.args.levels.old known.args.level_index).cache (bc.0 ∷ bc.1)) is_last shape_cons in
+        let not_new : (m : ℕ) → member m (bc.0 ∷ bc.1) ≡ true → m ≢ known.alloc_node-new_index.result =
+            λ m found_m. not_member_apart before known.alloc_node-new_index.result m absent_before (rw bc.2 found_m) in
+        let keeps_chain : (m : ℕ) → member m (bc.0 ∷ bc.1) ≡ true → NodeKeeps known.args.nodes.old known.args.nodes.new m =
+            λ m found_m.
+              elim (same_or_apart m known.args.tail_index) [
+                inl is_tail ↦ rw is_tail wk.0
+              | inr not_tail ↦ keeps_of_equal known.args.nodes.old known.args.nodes.new m (na.4 m (not_new m found_m) not_tail) ] in
+        let next_kept : (m : ℕ) → member m (bc.0 ∷ bc.1) ≡ true → m ≢ last_of bc.0 bc.1 → (node_at known.args.nodes.new m).next ≡ (node_at known.args.nodes.old m).next =
+            λ m found_m apart. ap (λ node. node.next) (na.4 m (not_new m found_m) (λ same. apart (same ∙ sym lastt))) in
+        let tail_next : (node_at known.args.nodes.new (last_of bc.0 bc.1)).next ≡ known.alloc_node-new_index.result = rw lastt wk.1 in
+        let new_prev : (node_at known.args.nodes.new known.alloc_node-new_index.result).prev ≡ last_of bc.0 bc.1 = ap (λ node. node.prev) na.1 ∙ ap (λ node. node.prev) end_fields ∙ sym lastt in
+        let new_next : (node_at known.args.nodes.new known.alloc_node-new_index.result).next ≡ nil = ap (λ node. node.next) na.1 ∙ ap (λ node. node.next) end_fields in
+        let absent_cons : member known.alloc_node-new_index.result (bc.0 ∷ bc.1) ≡ false = rw (sym bc.2) absent_before in
+        let shape_app = shape_appended known.args.nodes.old known.args.nodes.new known.args.level_index (level_at known.args.levels.old known.args.level_index).head (level_at known.args.levels.old known.args.level_index).total (level_at known.args.levels.old known.args.level_index).cache (level_at known.args.levels.new known.args.level_index).total (level_at known.args.levels.new known.args.level_index).cache
+            known.alloc_node-new_index.result known.args.qty bc.0 bc.1 shape_last na.0 keeps_chain next_kept tail_next absent_cons reads.0 new_prev own_level new_next reads.1 reads.5 known.requires.size.1
+            total_entry known.requires.lots cache_entry new_not_nil in
+        let shape_final : LevelShape known.args.level_index known.args.nodes.new (level_at known.args.levels.new known.args.level_index).head (level_at known.args.levels.new known.args.level_index).tail (level_at known.args.levels.new known.args.level_index).total (level_at known.args.levels.new known.args.level_index).cache (before ++ known.alloc_node-new_index.result ∷ []) =
+            rw bc.2 (shape_retarget known.args.nodes.new known.args.level_index (level_at known.args.levels.old known.args.level_index).head (level_at known.args.levels.new known.args.level_index).head known.alloc_node-new_index.result (level_at known.args.levels.new known.args.level_index).tail (level_at known.args.levels.new known.args.level_index).total (level_at known.args.levels.new known.args.level_index).cache
+              ((bc.0 ∷ bc.1) ++ known.alloc_node-new_index.result ∷ [])
+              (ap (λ e. e.head) entry ∙ cond_false (eqb known.args.tail_index nil) known.alloc_node-new_index.result (level_at known.args.levels.old known.args.level_index).head not_nil_false) tail_entry shape_app) in
+      effect_core known.args.nodes.old known.args.nodes.new known.args.rows.old known.args.rows.new known.args.levels.old known.args.levels.new known.args.free.old known.args.free.new known.args.tickets.old known.args.tickets.new chains free_chain before known.args.level_index known.args.tail_index known.alloc_node-new_index.result known.args.qty
+          known.args.owner known.args.ticket whole split inside known.requires.room known.requires.small pp known.requires.outside known.requires.bounded known.requires.unplaced
+          known.requires.size.0 known.requires.size.1 na.0 reads.4 reads.3 reads.2 own_level na.4 (λ different. wk.0) (inr tail_before)
+          rows_facts.0 rows_facts.2 entry_zero entries_same lwhole.2 levels_others shape_final tab_is
+    | inr way ↦
+        let at_nil : known.args.tail_index ≡ nil = way.if-tail_index-ne4294967295.is in
+        let na = nodes_after_else known.args.nodes.old known.args.nodes.new known.alloc_node-new_index.result known.borrow-node.new new_below (way.end-nodes ∙ pool_mid) in
+        let reads = new_node_reads known.args.nodes.new known.alloc_node-new_index.result known.borrow-node.new known.element-value-2.value.totals known.element-value-2.value.tags known.args.qty
+            (omega only (new_below, na.0)) na.1 (ap (λ node. node.count) end_fields) (ap (λ node. node.totals) end_fields)
+            (ap (λ node. node.tags) end_fields) (ap (λ node. node.free_tags) end_fields)
+            known.ranges-node.node-totals-length known.ranges-node.node-tags-length known.requires.size.0 known.requires.size.1 in
+        let own_level : (node_at known.args.nodes.new known.alloc_node-new_index.result).level ≡ known.args.level_index = ap (λ node. node.level) na.1 ∙ ap (λ node. node.level) end_fields in
+        let before_nil : before ≡ [] = before_empty_of_nil known.args.nodes.old known.args.free.old known.args.levels.old chains free_chain known.args.level_index (level_at known.args.levels.old known.args.level_index).head (level_at known.args.levels.old known.args.level_index).tail (level_at known.args.levels.old known.args.level_index).total
+            (level_at known.args.levels.old known.args.level_index).cache before whole.0 inside split shape_before (known.requires.tail_is ∙ at_nil) known.requires.small in
+        let at_true : eqb known.args.tail_index nil ≡ true = (eqb-eq-true_iff known.args.tail_index nil).1 at_nil in
+        let head_new : (level_at known.args.levels.new known.args.level_index).head ≡ known.alloc_node-new_index.result = ap (λ e. e.head) entry ∙ cond_true (eqb known.args.tail_index nil) known.alloc_node-new_index.result (level_at known.args.levels.old known.args.level_index).head at_true in
+        let old_total_zero : (level_at known.args.levels.old known.args.level_index).total ≡ 0 = shape_before.3 ∙ ap (λ chain. sum_last known.args.nodes.old chain) before_nil ∙ sum_last_nil known.args.nodes.old in
+        let total_new : (level_at known.args.levels.new known.args.level_index).total ≡ known.args.qty = omega only (total_entry, old_total_zero) in
+        let new_prev : (node_at known.args.nodes.new known.alloc_node-new_index.result).prev ≡ nil = ap (λ node. node.prev) na.1 ∙ ap (λ node. node.prev) end_fields ∙ at_nil in
+        let new_next : (node_at known.args.nodes.new known.alloc_node-new_index.result).next ≡ nil = ap (λ node. node.next) na.1 ∙ ap (λ node. node.next) end_fields in
+        let shape_final : LevelShape known.args.level_index known.args.nodes.new (level_at known.args.levels.new known.args.level_index).head (level_at known.args.levels.new known.args.level_index).tail (level_at known.args.levels.new known.args.level_index).total (level_at known.args.levels.new known.args.level_index).cache (before ++ known.alloc_node-new_index.result ∷ []) =
+            rw before_nil (shape_first known.args.nodes.new known.args.level_index (level_at known.args.levels.new known.args.level_index).head (level_at known.args.levels.new known.args.level_index).tail (level_at known.args.levels.new known.args.level_index).total (level_at known.args.levels.new known.args.level_index).cache known.alloc_node-new_index.result known.args.qty
+              reads.0 new_prev own_level new_next reads.1 reads.5 known.requires.size.1 head_new tail_entry total_new cache_entry) in
+      effect_core known.args.nodes.old known.args.nodes.new known.args.rows.old known.args.rows.new known.args.levels.old known.args.levels.new known.args.free.old known.args.free.new known.args.tickets.old known.args.tickets.new chains free_chain before known.args.level_index known.alloc_node-new_index.result known.alloc_node-new_index.result known.args.qty
+          known.args.owner known.args.ticket whole split inside known.requires.room known.requires.small pp known.requires.outside known.requires.bounded known.requires.unplaced
+          known.requires.size.0 known.requires.size.1 na.0 reads.4 reads.3 reads.2 own_level (λ m not_new not_tail. na.2 m not_new) (λ different. absurd (different refl)) (inl refl)
+          rows_facts.0 rows_facts.2 entry_zero entries_same lwhole.2 levels_others shape_final tab_is ]
+
+pub rest-rest_in_new_node-returns-clause-tickets_range {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_new_node-returns-clause-tickets_range-goal {𝓁}
+rest-rest_in_new_node-returns-clause-tickets_range generics known previous =
+    rw known.set_location.ensures.value
+      (located_in_range known.args.tickets.old known.args.ticket known.pack_location.result known.pack_location.range previous)

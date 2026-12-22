@@ -1,0 +1,268 @@
+from RattleGenerated.Prelude use ThisTarget
+mod RangeAnswers ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use ◌+◌, ◌-◌, ◌<◌, inl, inr
+from std.Path use ap, sym, ◌∙◌
+from native.Bits use bit_and-le_left
+from Rattle.level.specs.Ranges use LevelRanges
+from Rattle.level.crate.proofs.Ranges use
+    EachElement, NodeTypeRanges, RowTypeRanges,
+    nodes_in_range, rows_in_range, levels_in_range,
+    nodes_after_write, rows_after_write, levels_after_write,
+    lane_write_in_range, row_entry_in_range, nodes_type_ranges, rows_type_ranges, levels_type_ranges
+from Rattle.level.crate.proofs.Rest use tail_sound, tail_taken
+from Rattle.occupancy.contracts use Occupancy-read-Hidden
+from Rattle.ticket.contracts use TicketTable-read-Hidden
+from Rattle.level.crate.needs use
+    reduce_in_place-returns-clause-nodes_range-goal,
+    reduce_in_place-returns-clause-levels_range-goal,
+    rest-rest_in_tail-returns-clause-rows_range-goal,
+    rest-rest_in_new_node-returns-clause-rows_range-goal,
+    rest-rest_in_tail-returns-clause-levels_range-goal,
+    rest-rest_in_tail-returns-clause-nodes_range-goal,
+    rest-rest_in_new_node-returns-clause-levels_range-goal,
+    rest-rest_in_new_node-returns-clause-nodes_range-goal,
+    cancel-drop_node-returns-clause-nodes_range-goal,
+    cancel-drop_node-returns-clause-levels_range-goal,
+    cancel-cancel_located_core-returns-clause-nodes_range-goal,
+    cancel-cancel_located_core-returns-clause-levels_range-goal,
+    matching-match_part_node-returns-clause-nodes_range-goal,
+    matching-match_part_node-returns-clause-levels_range-goal,
+    merge-fold_into_previous-returns-clause-nodes_range-goal,
+    merge-fold_into_previous-returns-clause-rows_range-goal,
+    merge-fold_into_next-returns-clause-nodes_range-goal,
+    merge-fold_into_next-returns-clause-rows_range-goal,
+    merge-merge_node-returns-clause-nodes_range-goal,
+    merge-merge_node-returns-clause-levels_range-goal,
+    merge-merge_node-returns-clause-rows_range-goal,
+    merge-merge_node-returns-then-last_moving-last_prev-clause-nodes_range-goal,
+    merge-merge_node-returns-then-last_moving-last_prev-clause-levels_range-goal,
+    merge-merge_node-returns-then-last_moving-last_prev-clause-rows_range-goal
+
+pub reduce_in_place-returns-clause-nodes_range {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → reduce_in_place-returns-clause-nodes_range-goal {𝓁}
+reduce_in_place-returns-clause-nodes_range generics known =
+    rw known.end-nodes (nodes_in_range _ (nodes_type_ranges _ known.ranges-returned-nodes.nodes-facts.1))
+
+pub reduce_in_place-returns-clause-levels_range {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → reduce_in_place-returns-clause-levels_range-goal {𝓁}
+reduce_in_place-returns-clause-levels_range generics known =
+    let slice = known.deref_mut-level in
+    let ranges : EachElement slice.result.old LevelRanges = rw slice.ensures.before (levels_type_ranges _ known.ranges-returned-levels.levels-facts.1) in
+    let previous = ranges known.args.level_index known.element-value-4.value known.element-value-4.is in
+    let updated : LevelRanges known.borrow-level.new = rw known.end-level
+        (previous.0, previous.1, previous.2, known.ranges-if-tail-node_index.value) in
+    levels_after_write slice.result.old known.args.levels.new known.args.level_index _
+      (sym slice.ensures.after ∙ known.end-value-3) ranges updated
+
+pub rest-rest_in_tail-returns-clause-rows_range {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_tail-returns-clause-rows_range-goal {𝓁}
+rest-rest_in_tail-returns-clause-rows_range generics known =
+    let slice = known.deref_mut-2 in
+    let previous : EachElement slice.result.old RowTypeRanges = rw slice.ensures.before (rows_type_ranges _ known.ranges.rows-facts.1) in
+    let row = known.element-value-3.value in
+    let facts = previous known.args.tail_index row known.element-value-3.is in
+    rows_after_write slice.result.old known.args.rows.new known.args.tail_index _
+      (sym slice.ensures.after ∙ known.end-value-3) previous
+      (row_entry_in_range row known.trailing_zeros-tag.result known.args.ticket known.args.owner facts known.ranges.ticket known.ranges.owner)
+
+pub rest-rest_in_new_node-returns-clause-rows_range {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_new_node-returns-clause-rows_range-goal {𝓁}
+rest-rest_in_new_node-returns-clause-rows_range generics known =
+    let slice = known.deref_mut-2 in
+    let previous : EachElement slice.result.old RowTypeRanges = rw slice.ensures.before (rows_type_ranges _ known.ranges.rows-facts.1) in
+    let row = known.element-value-4.value in
+    let facts = previous known.alloc_node-new_index.result row known.element-value-4.is in
+    rows_after_write slice.result.old known.args.rows.new known.alloc_node-new_index.result _
+      (sym slice.ensures.after ∙ known.end-value-4) previous
+      (row_entry_in_range row 0 known.args.ticket known.args.owner facts known.ranges.ticket known.ranges.owner)
+
+pub rest-rest_in_tail-returns-clause-levels_range {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_tail-returns-clause-levels_range-goal {𝓁}
+rest-rest_in_tail-returns-clause-levels_range generics known =
+    let slice = known.deref_mut-3 in
+    let ranges : EachElement slice.result.old LevelRanges = rw slice.ensures.before (levels_type_ranges _ known.ranges-returned-levels.levels-facts.1) in
+    let previous = ranges known.args.level_index known.element-value-4.value known.element-value-4.is in
+    levels_after_write slice.result.old known.args.levels.new known.args.level_index _
+      (sym slice.ensures.after ∙ known.end-value-4) ranges (previous.0, previous.1, previous.2, known.pack_tail_cache-cache.range)
+
+pub rest-rest_in_tail-returns-clause-nodes_range {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_tail-returns-clause-nodes_range-goal {𝓁}
+rest-rest_in_tail-returns-clause-nodes_range generics known =
+    let target = known.args.tail_index in
+    let slice = known.deref_mut-node in
+    let previous : EachElement slice.result.old NodeTypeRanges = rw slice.ensures.before (nodes_type_ranges _ known.ranges.nodes-facts.1) in
+    let node = known.element-value-2.value in
+    let facts = previous target node known.element-value-2.is in
+    let placed = known.requires.placed in
+    let tail = tail_sound known.args.nodes.old known.args.rows.old known.args.tickets.old known.args.free.now known.args.levels.old
+        known.args.ticket placed.0 placed.1 known.args.level_index target placed.2 placed.3 placed.4 in
+    let tag = known.trailing_zeros-tag.result in
+    let tag_fits = (tail_taken known.args.nodes.old known.args.rows.old known.args.tickets.old known.args.free.now known.args.levels.old
+        known.args.ticket placed.0 placed.1 known.args.level_index target placed.2 known.args.count known.args.free_tags tag
+        placed.3 placed.4 known.requires.count_is known.requires.tags_are known.requires.room known.trailing_zeros-tag.ensures.value).1 in
+    let mask_fits : known.free_tags.result < 65536 =
+        omega only (known.free_tags.is, known.requires.tags_are, tail.1.7,
+                    bit_and-le_left known.args.free_tags (known.args.free_tags - 1)) in
+    let totals = lane_write_in_range node.totals known.args.count (known.args.last_total + known.args.qty) 65536 facts.6 facts.7 known.requires.fits in
+    let tags = lane_write_in_range node.tags known.args.count tag 256 facts.8 facts.9 (omega only (tag_fits)) in
+    let updated : NodeTypeRanges known.borrow-node.new = rw known.end-node
+        (facts.0, facts.1, facts.2, mask_fits, omega only (known.requires.room), facts.5, totals.0, totals.1, tags.0, tags.1) in
+    nodes_after_write slice.result.old known.args.nodes.new target known.borrow-node.new
+      (sym slice.ensures.after ∙ known.end-value-2) previous updated
+
+pub rest-rest_in_new_node-returns-clause-levels_range {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_new_node-returns-clause-levels_range-goal {𝓁}
+rest-rest_in_new_node-returns-clause-levels_range generics known =
+    let slice = known.deref_mut-level in
+    let ranges : EachElement slice.result.old LevelRanges = rw slice.ensures.before (levels_type_ranges _ known.ranges-if-tail_index-ne4294967295.levels-facts.1) in
+    let previous = ranges known.args.level_index known.element-value-3.value known.element-value-3.is in
+    let updated : LevelRanges known.borrow-level.new = rw known.end-level
+        (previous.0, known.alloc_node-new_index.range, previous.2, known.pack_tail_cache-cache.range) in
+    levels_after_write slice.result.old known.args.levels.new known.args.level_index known.borrow-level.new
+      (sym slice.ensures.after ∙ known.end-value-3) ranges updated
+
+pub rest-rest_in_new_node-returns-clause-nodes_range {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_new_node-returns-clause-nodes_range-goal {𝓁}
+rest-rest_in_new_node-returns-clause-nodes_range generics known =
+    elim known.if-tail_index-ne4294967295.branch [
+      inl way ↦
+        let slice = way.deref_mut-then-tail_index-ne4294967295 in
+        let previous : EachElement slice.result.old NodeTypeRanges = rw slice.ensures.before (nodes_type_ranges _ known.ranges-returned-nodes.nodes-facts.1) in
+        let target = known.args.tail_index in
+        let facts = previous target way.element-value-3.value way.element-value-3.is in
+        nodes_after_write slice.result.old known.args.nodes.new target _
+          (sym slice.ensures.after ∙ way.end-value-3) previous
+          (known.alloc_node-new_index.range, facts.1, facts.2, facts.3, facts.4, facts.5, facts.6, facts.7, facts.8, facts.9)
+    | inr way ↦ rw way.end-nodes (nodes_in_range _ (nodes_type_ranges _ known.ranges-returned-nodes.nodes-facts.1)) ]
+
+pub cancel-drop_node-returns-clause-nodes_range {𝓁} : cancel-drop_node-returns-clause-nodes_range-goal {𝓁}
+cancel-drop_node-returns-clause-nodes_range known =
+    let slice = known.deref_mut-node in
+    let previous : EachElement slice.result.old NodeTypeRanges = rw slice.ensures.before (nodes_type_ranges _ known.ranges-if-next-ne4294967295.nodes-facts.1) in
+    let target = known.args.node_index in
+    let facts = previous target known.element-value-4.value known.element-value-4.is in
+    let updated : NodeTypeRanges known.borrow-node.new = rw known.end-node
+        (known.ranges.free-head, facts.1, facts.2, facts.3, omega, facts.5, facts.6, facts.7, facts.8, facts.9) in
+    nodes_after_write slice.result.old known.args.nodes.new target known.borrow-node.new
+      (sym slice.ensures.after ∙ known.end-value) previous updated
+
+pub cancel-drop_node-returns-clause-levels_range {𝓁} : cancel-drop_node-returns-clause-levels_range-goal {𝓁}
+cancel-drop_node-returns-clause-levels_range known =
+    elim known.after-if-next-eq4294967295.branch [
+      inl way ↦
+        let slice = way.deref_mut-then-prev-ne4294967295 in
+        let ranges : EachElement slice.result.old LevelRanges = rw slice.ensures.before (levels_type_ranges _ known.ranges-if-next-ne4294967295.levels-facts.1) in
+        let previous = ranges known.element-value-3.value.level way.element-value-6.value way.element-value-6.is in
+        levels_after_write slice.result.old known.args.levels.new known.element-value-3.value.level _
+          (sym slice.ensures.after ∙ way.end-value) ranges (previous.0, previous.1, previous.2, way.pack_tail_cache-cache.range)
+    | inr way ↦ rw way.end-levels (levels_in_range _ (levels_type_ranges _ known.ranges-if-next-ne4294967295.levels-facts.1)) ]
+
+pub cancel-cancel_located_core-returns-clause-nodes_range {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → cancel-cancel_located_core-returns-clause-nodes_range-goal {𝓁}
+cancel-cancel_located_core-returns-clause-nodes_range generics known =
+    rw known.end-nodes (nodes_in_range _ (nodes_type_ranges _ known.ranges-returned-nodes.nodes-facts.1))
+
+pub cancel-cancel_located_core-returns-clause-levels_range {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → cancel-cancel_located_core-returns-clause-levels_range-goal {𝓁}
+cancel-cancel_located_core-returns-clause-levels_range generics known =
+    rw known.end-levels (levels_in_range _ (levels_type_ranges _ known.ranges-returned-levels.levels-facts.1))
+
+pub matching-match_part_node-returns-clause-nodes_range {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → matching-match_part_node-returns-clause-nodes_range-goal {𝓁}
+matching-match_part_node-returns-clause-nodes_range generics known =
+    let slice = known.deref_mut-node-2 in
+    let previous : EachElement slice.result.old NodeTypeRanges = rw slice.ensures.before (nodes_type_ranges _ known.ranges-loop-slot.nodes-facts.1) in
+    let facts = known.ranges-returned-node in
+    let updated : NodeTypeRanges known.borrow-node-2.new = rw known.end-node
+        (facts.node-next, facts.node-prev, facts.node-level, facts.node-free_tags, known.ranges-if-whole_slots-ne0.node-count,
+         facts.node-wide, facts.node-totals-length, facts.node-totals-items, facts.node-tags-length, facts.node-tags-items) in
+    nodes_after_write slice.result.old known.args.nodes.new known.args.node_index known.borrow-node-2.new
+      (sym slice.ensures.after ∙ known.end-value) previous updated
+
+pub matching-match_part_node-returns-clause-levels_range {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → matching-match_part_node-returns-clause-levels_range-goal {𝓁}
+matching-match_part_node-returns-clause-levels_range generics known =
+    let slice = known.deref_mut-level in
+    let ranges : EachElement slice.result.old LevelRanges = rw slice.ensures.before (levels_type_ranges _ known.ranges.levels-facts.1) in
+    let previous = ranges known.args.level_index known.element-value-3.value known.element-value-3.is in
+    let updated : LevelRanges known.borrow-level.new = rw known.end-level
+        (previous.0, previous.1, omega only (previous.2), known.ranges-if-tail-node_index.level-cache) in
+    levels_after_write slice.result.old known.args.levels.new known.args.level_index known.borrow-level.new
+      (sym slice.ensures.after ∙ known.end-value-2) ranges updated
+
+pub merge-fold_into_previous-returns-clause-nodes_range {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_previous-returns-clause-nodes_range-goal {𝓁}
+merge-fold_into_previous-returns-clause-nodes_range generics known =
+    let target = known.args.prev_index in
+    let slice = known.deref_mut-2 in
+    let previous : EachElement slice.result.old NodeTypeRanges = rw slice.ensures.before (nodes_type_ranges _ known.ranges-loop-slot.nodes-facts.1) in
+    let facts = previous target known.element-value.value known.element-value.is in
+    let small : known.args.count_prev + known.count_moving.result < 256 =
+        omega only (known.requires.fits_count, known.count_moving.is, ap (λ node. node.count) known.requires.copied) in
+    nodes_after_write slice.result.old known.args.nodes.new target _
+      (sym slice.ensures.after ∙ known.end-value) previous
+      (facts.0, facts.1, facts.2, facts.3, small, facts.5, facts.6, facts.7, facts.8, facts.9)
+
+pub merge-fold_into_previous-returns-clause-rows_range {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_previous-returns-clause-rows_range-goal {𝓁}
+merge-fold_into_previous-returns-clause-rows_range generics known =
+    rw known.end-rows (rows_in_range _ (rows_type_ranges _ known.ranges-loop-slot.rows-facts.1))
+
+pub merge-fold_into_next-returns-clause-nodes_range {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_next-returns-clause-nodes_range-goal {𝓁}
+merge-fold_into_next-returns-clause-nodes_range generics known =
+    let target = known.args.next_index in
+    let slice = known.deref_mut-2 in
+    let previous : EachElement slice.result.old NodeTypeRanges = rw slice.ensures.before (nodes_type_ranges _ known.ranges-loop-slot-2.nodes-facts.1) in
+    let facts = previous target known.element-value.value known.element-value.is in
+    let small : known.args.count_next + known.count_moving.result < 256 =
+        omega only (known.requires.fits_count, known.count_moving.is, ap (λ node. node.count) known.requires.copied) in
+    nodes_after_write slice.result.old known.args.nodes.new target _
+      (sym slice.ensures.after ∙ known.end-value) previous
+      (facts.0, facts.1, facts.2, facts.3, small, facts.5, facts.6, facts.7, facts.8, facts.9)
+
+pub merge-fold_into_next-returns-clause-rows_range {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_next-returns-clause-rows_range-goal {𝓁}
+merge-fold_into_next-returns-clause-rows_range generics known =
+    rw known.end-rows (rows_in_range _ (rows_type_ranges _ known.ranges-loop-slot-2.rows-facts.1))
+
+pub merge-merge_node-returns-clause-nodes_range {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-merge_node-returns-clause-nodes_range-goal {𝓁}
+merge-merge_node-returns-clause-nodes_range generics known =
+    elim known.if-next_index-ne4294967295.branch [
+      inl neighbour ↦
+        elim neighbour.after-if-count_next-le16.branch [
+          inl folded ↦ folded.drop_node-then-last_moving-last_next.ensures.nodes_range
+        | inr skipped ↦ rw skipped.end-nodes (nodes_in_range _ (nodes_type_ranges _ known.ranges.nodes-facts.1)) ]
+    | inr skipped ↦ rw skipped.end-nodes (nodes_in_range _ (nodes_type_ranges _ known.ranges.nodes-facts.1)) ]
+
+pub merge-merge_node-returns-clause-levels_range {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-merge_node-returns-clause-levels_range-goal {𝓁}
+merge-merge_node-returns-clause-levels_range generics known =
+    elim known.if-next_index-ne4294967295.branch [
+      inl neighbour ↦
+        elim neighbour.after-if-count_next-le16.branch [
+          inl folded ↦ folded.drop_node-then-last_moving-last_next.ensures.levels_range
+        | inr skipped ↦ rw skipped.end-levels (levels_in_range _ (levels_type_ranges _ known.ranges.levels-facts.1)) ]
+    | inr skipped ↦ rw skipped.end-levels (levels_in_range _ (levels_type_ranges _ known.ranges.levels-facts.1)) ]
+
+pub merge-merge_node-returns-clause-rows_range {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-merge_node-returns-clause-rows_range-goal {𝓁}
+merge-merge_node-returns-clause-rows_range generics known =
+    rw known.end-rows (rows_in_range _ (rows_type_ranges _ known.ranges-if-next_index-ne4294967295.rows-facts.1))
+
+pub merge-merge_node-returns-then-last_moving-last_prev-clause-nodes_range {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-merge_node-returns-then-last_moving-last_prev-clause-nodes_range-goal {𝓁}
+merge-merge_node-returns-then-last_moving-last_prev-clause-nodes_range generics known =
+    known.drop_node.ensures.nodes_range
+
+pub merge-merge_node-returns-then-last_moving-last_prev-clause-levels_range {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-merge_node-returns-then-last_moving-last_prev-clause-levels_range-goal {𝓁}
+merge-merge_node-returns-then-last_moving-last_prev-clause-levels_range generics known =
+    known.drop_node.ensures.levels_range
+
+pub merge-merge_node-returns-then-last_moving-last_prev-clause-rows_range {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-merge_node-returns-then-last_moving-last_prev-clause-rows_range-goal {𝓁}
+merge-merge_node-returns-then-last_moving-last_prev-clause-rows_range generics known =
+    rw known.end-rows (rows_in_range _ (rows_type_ranges _ known.ranges-returned-rows.rows-facts.1))

@@ -6,15 +6,18 @@ pub mod Chain
 pub mod Bits
 pub mod Alloc
 pub mod Total
+pub mod Receipt
 
-from RattleGenerated.Prelude use List, ltb, true, ◌*◌, bit_or, bit_and, Some, ◌%◌, ◌≡◌, ◌≤◌, ◌<◌, ◌++◌, ◌∷◌, ◌+◌, [], inl, inr, refl, ℕ, ⊤
+from RattleGenerated.Prelude use length, List, ltb, true, ◌*◌, bit_or, bit_and, Some, ◌%◌, ◌≡◌, ◌≤◌, ◌<◌, ◌++◌, ◌∷◌, ◌+◌, [], inl, inr, refl, ℕ, ⊤
 from std.Path use ap, sym, subst, ◌∙◌
 from native.List use get_elem?, set, replicate, length-replicate, replicate-append-replicate
 from native.Bits use two-pow-pos, two-pow-lt-two-pow
 from Rattle.ticket.specs use make_handle, Allocated, CanAllocated, Dropped, ChainOf, list_end, mk_tab, gen_max, HandleLive, ticket_of_handle, generation_of_handle, LiveTicket, Outside, mk_tab, Sound, blank, gen_max, released, located, entry_at
-from Rattle.ticket.crate.proofs.Chain use sound_new, sound_released, sound_located, entry_at_found
+from Rattle.ticket.crate.proofs.Chain use sound_new, sound_released, sound_located, entry_at_found, sound_generation
 from Rattle.ticket.crate.proofs.Bits use mask_is_mod, or_is_add, flag_clear_lt, lt_flag_clear
 from Rattle.ticket.crate.proofs.Total use walk_smaller
+from Rattle.ticket.crate.proofs.Receipt use handed_of_allocated, steady_of_can_allocated, chain_head_bound
+from Rattle.ticket.specs use Handed, Bounded, Steady
 from Rattle.ticket.crate.proofs.Alloc use dropped_start, dropped_step, can_alloc_found, can_alloc_end, allocated_none, allocated_fresh, allocated_recycled
 from Rattle.ticket.crate.proofs.Chain use head_in_bounds, sound_next, entry_unique, head_below_fresh, sound_taken, sound_fresh_taken
 from Rattle.ticket.crate.needs use
@@ -38,13 +41,21 @@ from Rattle.ticket.crate.needs use
     impl-TicketTable-MAX_LIVE-GENERATION_BITS-can_alloc-returns-goal,
     ticket_of-returns-goal,
     make_handle-returns-goal,
+    impl-TicketTable-MAX_LIVE-GENERATION_BITS-is_free-returns-goal,
     impl-TicketTable-MAX_LIVE-GENERATION_BITS-is_live-returns-goal,
+    impl-TicketTable-MAX_LIVE-GENERATION_BITS-is_live-returns-clause-unnamed-2-goal,
     impl-TicketTable-MAX_LIVE-GENERATION_BITS-generation_max-overflow_sub-result-goal,
     impl-TicketTable-MAX_LIVE-GENERATION_BITS-generation_max-returns-goal,
     impl-TicketTable-MAX_LIVE-GENERATION_BITS-new-loop-at-preserved-goal,
     impl-TicketTable-MAX_LIVE-GENERATION_BITS-new-invariant_of-result-goal,
     impl-TicketTable-MAX_LIVE-GENERATION_BITS-release-invariant_of-self-goal,
-    impl-TicketTable-MAX_LIVE-GENERATION_BITS-set_location-invariant_of-self-goal
+    impl-TicketTable-MAX_LIVE-GENERATION_BITS-set_location-invariant_of-self-goal,
+    impl-TicketTable-MAX_LIVE-GENERATION_BITS-alloc-returns-then-last_generation-generation_max-clause-unnamed-2-goal,
+    impl-TicketTable-MAX_LIVE-GENERATION_BITS-alloc-returns-then-fresh-truncating_cast-clause-unnamed-2-goal,
+    impl-TicketTable-MAX_LIVE-GENERATION_BITS-set_location-returns-clause-unnamed-2-goal,
+    impl-TicketTable-MAX_LIVE-GENERATION_BITS-can_alloc-returns-then-last_generation-generation_max-clause-unnamed-2-goal,
+    impl-TicketTable-MAX_LIVE-GENERATION_BITS-can_alloc-returns-clause-unnamed-2-goal,
+    impl-TicketTable-MAX_LIVE-GENERATION_BITS-alloc-returns-clause-unnamed-2-goal
 
 pub impl-TicketTable-MAX_LIVE-GENERATION_BITS-generation_max-overflow_sub-result {𝓁} : impl-TicketTable-MAX_LIVE-GENERATION_BITS-generation_max-overflow_sub-result-goal {𝓁}
 impl-TicketTable-MAX_LIVE-GENERATION_BITS-generation_max-overflow_sub-result generics known =
@@ -58,7 +69,7 @@ impl-TicketTable-MAX_LIVE-GENERATION_BITS-generation_max-returns generics known 
     | inr way ↦ grind_qf only (way, known.ranges.generics-GENERATION_BITS, two-pow-lt-two-pow generics.GENERATION_BITS 32 (omega only (way.if-truncating_cast-ge32.is, known.ranges.generics-GENERATION_BITS)), two-pow-pos generics.GENERATION_BITS) ]
 
 pub impl-TicketTable-MAX_LIVE-GENERATION_BITS-new-loop-at-preserved {𝓁} : impl-TicketTable-MAX_LIVE-GENERATION_BITS-new-loop-at-preserved-goal {𝓁}
-unfolding replicate
+unfolding replicate blank
 impl-TicketTable-MAX_LIVE-GENERATION_BITS-new-loop-at-preserved generics known =
     let before = known.loop-at.invariant in
     let grown : known.borrow-push.new ≡ replicate (known.loop-at.at + 1) blank =
@@ -101,6 +112,35 @@ make_handle-returns known =
     rw wrap
        (or_is_add known.args.generation known.args.ticket known.ranges.ticket)
 
+pub impl-TicketTable-MAX_LIVE-GENERATION_BITS-is_free-returns {𝓁} : impl-TicketTable-MAX_LIVE-GENERATION_BITS-is_free-returns-goal {𝓁}
+impl-TicketTable-MAX_LIVE-GENERATION_BITS-is_free-returns generics known =
+    let ticket = known.args.ticket in
+    let entries = known.fields_of-self.entries in
+    elim known.after-if-ticket-fresh.branch [
+      inl way ↦
+        let found : get_elem? entries ticket ≡ Some way.element-value.value =
+            rw (sym way.deref.ensures.value) way.element-value.is in
+        let location_is = ap (λ entry. entry.location) (entry_at_found entries ticket way.element-value.value found) in
+        let cannot_be_live : way.element-value.value.location < 2147483648 → ⊥ =
+            λ smaller. way.if-location-ne0.is (lt_flag_clear way.element-value.value.location smaller) in
+        let flagged : 2147483648 ≤ way.element-value.value.location = omega only (cannot_be_live) in
+        (λ yes. (rw known.fields_of-self.is way.if-ticket-fresh.is, rw known.fields_of-self.is (rw location_is flagged)),
+         λ issued_and_free. way.value-is)
+    | inr way ↦
+        (λ yes. absurd (grind_qf only (yes, way.value-is)),
+         λ issued_and_free. elim way.not-then-ticket-fresh.branch [
+           inl unissued ↦
+             let issued : ticket < known.fields_of-self.fresh = subst (λ tab. ticket < tab.fresh) known.fields_of-self.is issued_and_free.0 in
+             absurd (omega only (issued, unissued.if-ticket-fresh.is))
+         | inr issued ↦
+             let found : get_elem? entries ticket ≡ Some issued.element-value.value =
+                 rw (sym issued.deref.ensures.value) issued.element-value.is in
+             let location_is = ap (λ entry. entry.location) (entry_at_found entries ticket issued.element-value.value found) in
+             let flagged : 2147483648 ≤ issued.element-value.value.location =
+                 subst (λ location. 2147483648 ≤ location) location_is
+                     (subst (λ tab. 2147483648 ≤ (entry_at tab.entries ticket).location) known.fields_of-self.is issued_and_free.1) in
+             absurd (omega only (flagged, flag_clear_lt issued.element-value.value.location issued.ranges-value-location.value issued.if-location-ne0.is)) ]) ]
+
 pub impl-TicketTable-MAX_LIVE-GENERATION_BITS-is_live-returns {𝓁} : impl-TicketTable-MAX_LIVE-GENERATION_BITS-is_live-returns-goal {𝓁}
 impl-TicketTable-MAX_LIVE-GENERATION_BITS-is_live-returns generics known =
     let handle = known.args.handle in
@@ -138,6 +178,30 @@ impl-TicketTable-MAX_LIVE-GENERATION_BITS-is_live-returns generics known =
             (λ yes. absurd (grind_qf only (yes, way.value-is)),
              λ live. absurd (unequal.if-generation-generation_of.is
                 (ap (λ entry. entry.generation) same ∙ rw (sym at_handle) (from_now live).1 ∙ sym unequal.generation_of.ensures.value))) ] ]
+
+pub impl-TicketTable-MAX_LIVE-GENERATION_BITS-is_live-returns-clause-unnamed-2 {𝓁} : impl-TicketTable-MAX_LIVE-GENERATION_BITS-is_live-returns-clause-unnamed-2-goal {𝓁}
+impl-TicketTable-MAX_LIVE-GENERATION_BITS-is_live-returns-clause-unnamed-2 generics known =
+    let handle = known.args.handle in
+    let entries = known.fields_of-self.entries in
+    let tr_eq : known.ticket_of-ticket.result ≡ ticket_of_handle handle = known.ticket_of-ticket.ensures.value in
+    let eq_one : known.deref-location.result.now ≡ entries = known.deref-location.ensures.value in
+    let eq_two : known.deref-generation.result.now ≡ entries = known.deref-generation.ensures.value in
+    let found_one : get_elem? entries known.ticket_of-ticket.result ≡ Some known.element-value.value = rw (sym eq_one) known.element-value.is in
+    let found_two : get_elem? entries known.ticket_of-ticket.result ≡ Some known.element-value-2.value = rw (sym eq_two) known.element-value-2.is in
+    let at_one : entry_at entries known.ticket_of-ticket.result ≡ known.element-value.value = entry_at_found entries known.ticket_of-ticket.result known.element-value.value found_one in
+    let at_two : entry_at entries known.ticket_of-ticket.result ≡ known.element-value-2.value = entry_at_found entries known.ticket_of-ticket.result known.element-value-2.value found_two in
+    let same : known.element-value-2.value ≡ known.element-value.value = sym at_two ∙ at_one in
+    let one_le : 1 ≤ (entry_at entries known.ticket_of-ticket.result).generation =
+        sound_generation generics.MAX_LIVE entries known.fields_of-self.free_head known.fields_of-self.fresh known.ticket_of-ticket.result known.invariant_of-self.sound known.if-ticket-fresh.is in
+    let entry_generation : (entry_at entries known.ticket_of-ticket.result).generation ≡ known.element-value.value.generation =
+        ap (λ entry. entry.generation) at_one in
+    elim known.after-if-location-eq0.branch [
+      inl way ↦
+        let gen_eq : known.element-value.value.generation ≡ generation_of_handle handle =
+            ap (λ entry. entry.generation) (sym same) ∙ way.if-generation-generation_of.is ∙ way.generation_of.ensures.value in
+        (λ _. omega only (one_le, entry_generation, gen_eq))
+    | inr way ↦
+        (λ yes. absurd (grind_qf only (yes, way.value-is))) ]
 
 pub impl-TicketTable-MAX_LIVE-GENERATION_BITS-can_alloc-loop-self-init {𝓁} : impl-TicketTable-MAX_LIVE-GENERATION_BITS-can_alloc-loop-self-init-goal {𝓁}
 impl-TicketTable-MAX_LIVE-GENERATION_BITS-can_alloc-loop-self-init generics known =
@@ -334,3 +398,108 @@ impl-TicketTable-MAX_LIVE-GENERATION_BITS-can_alloc-loop-self-smaller generics k
     let found : get_elem? entries known.loop-self.self-free_head ≡ Some known.element-value.value =
         rw (sym known.deref-link.ensures.value) known.element-value.is in
     walk_smaller generics.MAX_LIVE entries known.loop-self.self-free_head known.fields_of-self.fresh known.element-value.value known.loop-self.invariant.0 known.loop-self-test.is found
+
+pub impl-TicketTable-MAX_LIVE-GENERATION_BITS-alloc-returns-then-last_generation-generation_max-clause-unnamed-2 {𝓁} : impl-TicketTable-MAX_LIVE-GENERATION_BITS-alloc-returns-then-last_generation-generation_max-clause-unnamed-2-goal {𝓁}
+impl-TicketTable-MAX_LIVE-GENERATION_BITS-alloc-returns-then-last_generation-generation_max-clause-unnamed-2 generics known =
+    let entries = known.fields_of-self.entries in
+    let head = known.loop-self.self-free_head in
+    let found : get_elem? entries head ≡ Some known.element-value.value = rw (sym known.deref-link.ensures.value) known.element-value.is in
+    let found_two : get_elem? entries head ≡ Some known.element-value-2.value = rw (sym known.deref-last_generation.ensures.value) known.element-value-2.is in
+    let found_three : get_elem? entries head ≡ Some known.element-value-3.value = rw (sym known.deref_mut.ensures.before) known.element-value-3.is in
+    let same_two : known.element-value-2.value ≡ known.element-value.value = entry_unique entries head known.element-value.value known.element-value-2.value found found_two in
+    let same_three : known.element-value-3.value ≡ known.element-value.value = entry_unique entries head known.element-value.value known.element-value-3.value found found_three in
+    let end_value : known.deref_mut.result.new ≡ set known.deref_mut.result.old head (record { location = known.element-value.value.location; generation = known.generation.result }) =
+        rw (sym same_three) known.end-value in
+    let generation_is : known.generation.result ≡ known.element-value.value.generation + 1 =
+        known.generation.is ∙ ap (λ entry. entry.generation + 1) same_two in
+    let written : known.borrow-deref_mut.new ≡ set entries head (record { location = known.element-value.value.location; generation = known.element-value.value.generation + 1 }) =
+        sym known.deref_mut.ensures.after ∙ rw (sym known.deref_mut.ensures.before) end_value
+          ∙ ap (λ value. set entries head (record { location = known.element-value.value.location; generation = value })) generation_is in
+    let below : known.element-value.value.generation < gen_max generics.GENERATION_BITS =
+        rw (sym known.generation_max.ensures.value) (rw (sym (ap (λ entry. entry.generation) same_two)) known.if-last_generation-generation_max.is) in
+    let proof = allocated_recycled generics.GENERATION_BITS generics.MAX_LIVE entries known.fields_of-self.free_head known.fields_of-self.fresh head known.element-value.value
+        known.loop-self.invariant.1 known.loop-self-test.is (head_below_fresh generics.MAX_LIVE entries head known.fields_of-self.fresh known.loop-self.invariant.0 known.loop-self-test.is) found below in
+    let new_eq : known.args.self.new ≡ mk_tab (set entries head (record { location = known.element-value.value.location; generation = known.element-value.value.generation + 1 }))
+                   (bit_and known.element-value.value.location 2147483647) known.fields_of-self.fresh =
+        known.end-self ∙ ap (λ list. mk_tab list (bit_and known.element-value.value.location 2147483647) known.fields_of-self.fresh) written in
+    let result_is : known.make_handle.result ≡ make_handle head (known.element-value.value.generation + 1) =
+        known.make_handle.ensures.value ∙ ap (λ generation. make_handle head generation) generation_is in
+    subst (λ result. Handed generics.MAX_LIVE known.args.self.old known.args.self.new result) (sym result_is)
+      (subst (λ tab. Handed generics.MAX_LIVE tab known.args.self.new (make_handle head (known.element-value.value.generation + 1))) (sym known.fields_of-self.is)
+        (subst (λ tab. Handed generics.MAX_LIVE (mk_tab entries known.fields_of-self.free_head known.fields_of-self.fresh) tab (make_handle head (known.element-value.value.generation + 1))) (sym new_eq) (handed_of_allocated generics.GENERATION_BITS generics.MAX_LIVE entries known.fields_of-self.free_head known.fields_of-self.fresh _ _ known.invariant_of-self.sound proof)))
+
+pub impl-TicketTable-MAX_LIVE-GENERATION_BITS-alloc-returns-then-fresh-truncating_cast-clause-unnamed-2 {𝓁} : impl-TicketTable-MAX_LIVE-GENERATION_BITS-alloc-returns-then-fresh-truncating_cast-clause-unnamed-2-goal {𝓁}
+impl-TicketTable-MAX_LIVE-GENERATION_BITS-alloc-returns-then-fresh-truncating_cast-clause-unnamed-2 generics known =
+    let entries = known.fields_of-self.entries in
+    let before_eq : known.deref_mut-then-fresh-truncating_cast.result.old ≡ entries = known.deref_mut-then-fresh-truncating_cast.ensures.before in
+    let found : get_elem? entries known.fields_of-self.fresh ≡ Some known.element-value.value = rw (sym before_eq) known.element-value.is in
+    let written : known.borrow-deref_mut-then-fresh-truncating_cast.new ≡ set entries known.fields_of-self.fresh (record { location = known.element-value.value.location; generation = 1 }) =
+        sym known.deref_mut-then-fresh-truncating_cast.ensures.after ∙ rw (sym before_eq) known.end-value in
+    let state_end : (tickets : List ℕ) → ChainOf entries known.fields_of-self.fresh known.fields_of-self.free_head tickets → Dropped entries known.fields_of-self.fresh (gen_max generics.GENERATION_BITS) tickets list_end =
+        subst (λ head. (tickets : List ℕ) → ChainOf entries known.fields_of-self.fresh known.fields_of-self.free_head tickets → Dropped entries known.fields_of-self.fresh (gen_max generics.GENERATION_BITS) tickets head)
+          known.loop-self-test.is known.loop-self.invariant.1 in
+    let proof = allocated_fresh generics.GENERATION_BITS generics.MAX_LIVE entries known.fields_of-self.free_head known.fields_of-self.fresh known.element-value.value
+        known.invariant_of-self.sound (omega only (known.if-fresh-truncating_cast.is, known.ranges.generics-MAX_LIVE)) found state_end in
+    let at_end : known.loop-self.self-free_head ≡ list_end = known.loop-self-test.is in
+    let new_eq : known.args.self.new ≡ mk_tab (set entries known.fields_of-self.fresh (record { location = known.element-value.value.location; generation = 1 })) list_end (known.fields_of-self.fresh + 1) =
+        known.end-self ∙ ap (λ list. mk_tab list known.loop-self.self-free_head (known.fields_of-self.fresh + 1)) written
+          ∙ ap (λ head. mk_tab (set entries known.fields_of-self.fresh (record { location = known.element-value.value.location; generation = 1 })) head (known.fields_of-self.fresh + 1)) at_end in
+    subst (λ result. Handed generics.MAX_LIVE known.args.self.old known.args.self.new result) (sym known.make_handle-then-fresh-truncating_cast.ensures.value)
+      (subst (λ tab. Handed generics.MAX_LIVE tab known.args.self.new (make_handle known.fields_of-self.fresh 1)) (sym known.fields_of-self.is)
+        (subst (λ tab. Handed generics.MAX_LIVE (mk_tab entries known.fields_of-self.free_head known.fields_of-self.fresh) tab (make_handle known.fields_of-self.fresh 1)) (sym new_eq) (handed_of_allocated generics.GENERATION_BITS generics.MAX_LIVE entries known.fields_of-self.free_head known.fields_of-self.fresh _ _ known.invariant_of-self.sound proof)))
+
+pub impl-TicketTable-MAX_LIVE-GENERATION_BITS-set_location-returns-clause-unnamed-2 {𝓁} : impl-TicketTable-MAX_LIVE-GENERATION_BITS-set_location-returns-clause-unnamed-2-goal {𝓁}
+impl-TicketTable-MAX_LIVE-GENERATION_BITS-set_location-returns-clause-unnamed-2 generics known =
+    let sound = known.invariant_of-self.sound in
+    let length_new : length known.borrow-deref_mut.new ≡ generics.MAX_LIVE =
+        ap (λ list. length list) (sym known.deref_mut.ensures.after) ∙ known.deref_mut.range-last_length
+          ∙ ap (λ list. length list) known.deref_mut.ensures.before ∙ sound.0 in
+    let bounded : Bounded (mk_tab known.borrow-deref_mut.new known.fields_of-self.free_head known.fields_of-self.fresh) =
+        (omega only (length_new, sound.1), omega only (length_new, sound.2),
+         chain_head_bound known.fields_of-self.entries known.fields_of-self.fresh known.fields_of-self.free_head sound.3.0
+           (omega only (sound.1, sound.2)) sound.3.1) in
+    rw known.end-self (length_new, bounded)
+
+pub impl-TicketTable-MAX_LIVE-GENERATION_BITS-can_alloc-returns-then-last_generation-generation_max-clause-unnamed-2 {𝓁} : impl-TicketTable-MAX_LIVE-GENERATION_BITS-can_alloc-returns-then-last_generation-generation_max-clause-unnamed-2-goal {𝓁}
+impl-TicketTable-MAX_LIVE-GENERATION_BITS-can_alloc-returns-then-last_generation-generation_max-clause-unnamed-2 generics known =
+    let entries = known.fields_of-self.entries in
+    let found : get_elem? entries known.loop-self.self-free_head ≡ Some known.element-value-2.value =
+        rw (sym known.deref-last_generation.ensures.value) known.element-value-2.is in
+    let below : known.element-value-2.value.generation < gen_max generics.GENERATION_BITS =
+        rw (sym known.generation_max.ensures.value) known.if-last_generation-generation_max.is in
+    let proof : CanAllocated generics.GENERATION_BITS generics.MAX_LIVE (mk_tab entries known.fields_of-self.free_head known.fields_of-self.fresh)
+                  (mk_tab entries known.loop-self.self-free_head known.fields_of-self.fresh) true =
+        can_alloc_found generics.GENERATION_BITS generics.MAX_LIVE entries known.fields_of-self.free_head known.fields_of-self.fresh
+          known.loop-self.self-free_head known.element-value-2.value known.loop-self.invariant.1 known.loop-self-test.is found below in
+    subst (λ tab. Steady generics.MAX_LIVE tab known.args.self.new) (sym known.fields_of-self.is)
+      (subst (λ tab. Steady generics.MAX_LIVE (mk_tab entries known.fields_of-self.free_head known.fields_of-self.fresh) tab)
+         (sym known.end-self) (steady_of_can_allocated generics.GENERATION_BITS generics.MAX_LIVE entries known.fields_of-self.free_head known.fields_of-self.fresh _ _ known.invariant_of-self.sound proof))
+
+
+pub impl-TicketTable-MAX_LIVE-GENERATION_BITS-can_alloc-returns-clause-unnamed-2 {𝓁} : impl-TicketTable-MAX_LIVE-GENERATION_BITS-can_alloc-returns-clause-unnamed-2-goal {𝓁}
+impl-TicketTable-MAX_LIVE-GENERATION_BITS-can_alloc-returns-clause-unnamed-2 generics known =
+    let entries = known.fields_of-self.entries in
+    let state_end : (tickets : List ℕ) → ChainOf entries known.fields_of-self.fresh known.fields_of-self.free_head tickets → Dropped entries known.fields_of-self.fresh (gen_max generics.GENERATION_BITS) tickets list_end =
+        subst (λ head. (tickets : List ℕ) → ChainOf entries known.fields_of-self.fresh known.fields_of-self.free_head tickets → Dropped entries known.fields_of-self.fresh (gen_max generics.GENERATION_BITS) tickets head)
+          known.loop-self-test.is known.loop-self.invariant.1 in
+    let same_limit : ltb known.fields_of-self.fresh (generics.MAX_LIVE % 4294967296) ≡ ltb known.fields_of-self.fresh generics.MAX_LIVE =
+        ap (λ limit. ltb known.fields_of-self.fresh limit) (omega only (known.ranges.generics-MAX_LIVE)) in
+    let proof = can_alloc_end generics.GENERATION_BITS generics.MAX_LIVE entries known.fields_of-self.free_head known.fields_of-self.fresh
+        known.invariant_of-self.sound state_end (ltb known.fields_of-self.fresh (generics.MAX_LIVE % 4294967296)) same_limit in
+    let at_end : known.loop-self.self-free_head ≡ list_end = known.loop-self-test.is in
+    subst (λ tab. Steady generics.MAX_LIVE tab known.args.self.new) (sym known.fields_of-self.is)
+      (subst (λ tab. Steady generics.MAX_LIVE (mk_tab entries known.fields_of-self.free_head known.fields_of-self.fresh) tab)
+         (sym (known.end-self ∙ ap (λ head. mk_tab entries head known.fields_of-self.fresh) at_end)) (steady_of_can_allocated generics.GENERATION_BITS generics.MAX_LIVE entries known.fields_of-self.free_head known.fields_of-self.fresh _ _ known.invariant_of-self.sound proof))
+
+pub impl-TicketTable-MAX_LIVE-GENERATION_BITS-alloc-returns-clause-unnamed-2 {𝓁} : impl-TicketTable-MAX_LIVE-GENERATION_BITS-alloc-returns-clause-unnamed-2-goal {𝓁}
+impl-TicketTable-MAX_LIVE-GENERATION_BITS-alloc-returns-clause-unnamed-2 generics known =
+    let entries = known.fields_of-self.entries in
+    let state_end : (tickets : List ℕ) → ChainOf entries known.fields_of-self.fresh known.fields_of-self.free_head tickets → Dropped entries known.fields_of-self.fresh (gen_max generics.GENERATION_BITS) tickets list_end =
+        subst (λ head. (tickets : List ℕ) → ChainOf entries known.fields_of-self.fresh known.fields_of-self.free_head tickets → Dropped entries known.fields_of-self.fresh (gen_max generics.GENERATION_BITS) tickets head)
+          known.loop-self-test.is known.loop-self.invariant.1 in
+    let proof = allocated_none generics.GENERATION_BITS generics.MAX_LIVE entries known.fields_of-self.free_head known.fields_of-self.fresh
+        known.invariant_of-self.sound (omega only (known.if-fresh-truncating_cast.is, known.ranges.generics-MAX_LIVE)) state_end in
+    let at_end : known.loop-self.self-free_head ≡ list_end = known.loop-self-test.is in
+    subst (λ tab. Handed generics.MAX_LIVE tab known.args.self.new 0) (sym known.fields_of-self.is)
+      (subst (λ tab. Handed generics.MAX_LIVE (mk_tab entries known.fields_of-self.free_head known.fields_of-self.fresh) tab 0)
+         (sym (known.end-self ∙ ap (λ head. mk_tab entries head known.fields_of-self.fresh) at_end)) (handed_of_allocated generics.GENERATION_BITS generics.MAX_LIVE entries known.fields_of-self.free_head known.fields_of-self.fresh _ _ known.invariant_of-self.sound proof))

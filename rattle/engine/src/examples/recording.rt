@@ -1,0 +1,70 @@
+//! A sink with independent histories for fills and completions.
+
+use crate::engine::{EngineResult, FillSink, Sink};
+use std::marker::Model;
+
+ghost { from Rattle.level.specs use Fill, Completion };
+
+#[derive(Copy, Clone)]
+struct RecordedFill {
+    ticket: u32,
+    owner: u32,
+    size: u32,
+    price: u32,
+    leaves: u32,
+}
+
+impl Model for RecordedFill {
+    ghost Value = { Fill };
+    ghost RecordedFill = {
+        λ ticket owner size price leaves.
+          record { ticket = ticket; owner = owner; size = size; price = price; leaves = leaves }
+    };
+    ghost any = { record { ticket = 0; owner = 0; size = 0; price = 0; leaves = 0 } };
+}
+
+#[derive(Copy, Clone)]
+struct RecordedCompletion {
+    index: usize,
+    fill_end: usize,
+    result: EngineResult,
+}
+
+impl Model for RecordedCompletion {
+    ghost Value = { Completion };
+    ghost RecordedCompletion = { λ index fill_end result. specs.completion_of index fill_end result };
+    ghost any = { specs.completion_of 0 0 (specs.outcome 0 0 0 false false) };
+}
+
+#[derive(Drop)]
+pub struct RecordingSink {
+    fill_log: Vec<RecordedFill>,
+    completion_log: Vec<RecordedCompletion>,
+}
+
+impl RecordingSink {
+    #[partial]
+    pub fn new() -> RecordingSink
+        ensures empty { (result.fill_log ≡ []) × (result.completion_log ≡ []) }
+    {
+        RecordingSink { fill_log: Vec::new(), completion_log: Vec::new() }
+    }
+}
+
+impl FillSink for RecordingSink {
+    ghost fills = { λ sink. sink.fill_log };
+    ghost completed = { λ sink. sink.completion_log };
+
+    #[partial]
+    fn fill(&mut self, ticket: u32, owner: u32, qty: u32, price: u32, leaves: u32) {
+        self.fill_log.push(RecordedFill { ticket, owner, size: qty, price, leaves });
+    }
+}
+
+impl Sink for RecordingSink {
+    #[partial]
+    fn done(&mut self, index: usize, completion: &EngineResult) {
+        let fill_end = self.fill_log.len();
+        self.completion_log.push(RecordedCompletion { index, fill_end, result: *completion });
+    }
+}

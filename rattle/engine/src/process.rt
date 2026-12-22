@@ -1,0 +1,132 @@
+//! Block processing and look-ahead.
+
+use crate::engine::{Engine, EngineResult, Request, Sink};
+use crate::helpers::unpack_node;
+use crate::prefetch::{prefetch_element, prefetch_line};
+use occupancy::NIL;
+
+ghost { from Rattle.engine.types use engine-EngineResult as ResultValue };
+ghost { from Rattle.level.specs use Fill, Completion, no_ticket };
+
+impl<
+    const LEVELS: u32,
+    const MERGE_DELAY: u32,
+    const LOOKAHEAD_TABLE: u32,
+    const LOOKAHEAD_NODE: u32,
+    const NODE_CAPACITY: u32,
+    const MAX_LIVE: u32,
+    const GENERATION_BITS: u32,
+> Engine<LEVELS, MERGE_DELAY, LOOKAHEAD_TABLE, LOOKAHEAD_NODE, NODE_CAPACITY, MAX_LIVE, GENERATION_BITS>
+{
+    /// Applies each request of the block in order, calling `sink.done` after each, with look-ahead: while it works
+    /// on request i it asks the CPU to load what request i + LOOKAHEAD_NODE (its ticket's node, or its level's tail
+    /// node and id row) and request i + LOOKAHEAD_TABLE (its ticket entry and level entry) will need.
+    pub fn process<S: Sink>(&mut self, block: &[Request], sink: &mut S)
+        requires sound {
+            specs.Inv (specs.constants_of LEVELS MERGE_DELAY LOOKAHEAD_TABLE LOOKAHEAD_NODE NODE_CAPACITY MAX_LIVE GENERATION_BITS)
+                (self.old LEVELS) no_ticket
+        }
+        requires gateway {
+            (index : ℕ) → index < length block.now → specs.ValidRequest (self.old LEVELS) (specs.request_at block.now index)
+        }
+        ensures effects {
+            (before : specs.Witness) → specs.InvAs (specs.constants_of LEVELS MERGE_DELAY LOOKAHEAD_TABLE LOOKAHEAD_NODE NODE_CAPACITY MAX_LIVE GENERATION_BITS) (self.old LEVELS) no_ticket before →
+            (after : specs.Witness) × specs.InvAs (specs.constants_of LEVELS MERGE_DELAY LOOKAHEAD_TABLE LOOKAHEAD_NODE NODE_CAPACITY MAX_LIVE GENERATION_BITS) (self.new LEVELS) no_ticket after
+            × ((self.new LEVELS).instrument_count ≡ (self.old LEVELS).instrument_count)
+            × ((fills : List Fill) × (completed : List Completion)
+               × specs.Processed (specs.constants_of LEVELS MERGE_DELAY LOOKAHEAD_TABLE LOOKAHEAD_NODE NODE_CAPACITY MAX_LIVE GENERATION_BITS)
+                   (self.old LEVELS) before (self.new LEVELS) after 0 (length (S-FillSink.fills sink.old)) block.now fills completed
+               × (S-FillSink.completed sink.new ≡ S-FillSink.completed sink.old ++ completed)
+               × (S-FillSink.fills sink.new ≡ S-FillSink.fills sink.old ++ fills))
+        }
+    {
+        let block_size = block.len();
+        let table_distance = LOOKAHEAD_TABLE as usize;
+        let node_distance = LOOKAHEAD_NODE as usize;
+        let mut at = 0usize;
+        while at + table_distance < block_size {
+            self.table_ahead(&block[at + table_distance]);
+            self.node_ahead(&block[at + node_distance]);
+            self.apply(&block[at], at, sink);
+            at += 1;
+        }
+        while at + node_distance < block_size {
+            self.node_ahead(&block[at + node_distance]);
+            self.apply(&block[at], at, sink);
+            at += 1;
+        }
+        while at < block_size {
+            self.apply(&block[at], at, sink);
+            at += 1;
+        }
+    }
+
+    #[inline(always)]
+    fn apply<S: Sink>(&mut self, request: &Request, index: usize, sink: &mut S)
+        requires gateway { specs.ValidRequest (self.old LEVELS) request.now }
+        ensures effects {
+            (before : specs.Witness) → specs.InvAs (specs.constants_of LEVELS MERGE_DELAY LOOKAHEAD_TABLE LOOKAHEAD_NODE NODE_CAPACITY MAX_LIVE GENERATION_BITS) (self.old LEVELS) no_ticket before →
+            (after : specs.Witness) × specs.InvAs (specs.constants_of LEVELS MERGE_DELAY LOOKAHEAD_TABLE LOOKAHEAD_NODE NODE_CAPACITY MAX_LIVE GENERATION_BITS) (self.new LEVELS) no_ticket after
+            × ((self.new LEVELS).instrument_count ≡ (self.old LEVELS).instrument_count)
+            × ((fills : List Fill) × (outcome : ResultValue)
+               × specs.Applied (specs.constants_of LEVELS MERGE_DELAY LOOKAHEAD_TABLE LOOKAHEAD_NODE NODE_CAPACITY MAX_LIVE GENERATION_BITS) (self.old LEVELS) before (self.new LEVELS) after request.now fills outcome
+               × (S-FillSink.fills sink.new ≡ S-FillSink.fills sink.old ++ fills) × (S-FillSink.completed sink.new ≡ S-FillSink.completed sink.old ++ [ specs.completion_of index (length (S-FillSink.fills sink.old) + length fills) outcome ]))
+        }
+    {
+        if request.kind == 0 {
+            let result = self.add(request.instrument, request.side as u32, request.price, request.qty, request.owner, request.tif as u32, sink);
+            sink.done(index, &result);
+        } else if request.kind == 1 {
+            let cancelled = self.cancel(request.handle);
+            let result = EngineResult { resting: 0, filled: 0, remaining: 0, rejected: false, stale: !cancelled };
+            sink.done(index, &result);
+        } else if request.kind == 2 {
+            let result = self.amend(request.handle, request.price, request.qty, sink);
+            sink.done(index, &result);
+        }
+    }
+
+    /// The level a request will touch, from its price and instrument, clamped to exist: only a look-ahead hint.
+    #[inline(always)]
+    fn level_ahead(&self, request: &Request) -> u32
+        ensures { (result ≡ specs.level_hint (specs.constants_of LEVELS MERGE_DELAY LOOKAHEAD_TABLE LOOKAHEAD_NODE NODE_CAPACITY MAX_LIVE GENERATION_BITS) (self.now LEVELS) request.now) × (result < length (self.now LEVELS).levels) }
+    {
+        let price = if request.price < LEVELS { request.price } else { 0 };
+        let instrument = if request.instrument < self.instrument_count { request.instrument } else { 0 };
+        Self::own_level_index(instrument, (request.side & 1) as u32, price)
+    }
+
+    /// Prefetches the node a ticket's location names. A freed ticket's location holds a free-list link, so the node
+    /// index may lie past the pool; `prefetch_element` then prefetches nothing.
+    #[inline(always)]
+    fn prefetch_node_of_location(&self, node_index: u32)
+        ensures { ⊤ }
+    {
+        prefetch_element(&self.nodes.nodes, node_index);
+    }
+
+    #[inline(always)]
+    fn table_ahead(&self, request: &Request)
+        ensures { ⊤ }
+    {
+        let ticket = self.tickets.ticket_to_preload(request.handle);
+        prefetch_line(self.tickets.entry(ticket));
+        prefetch_line(&self.levels[self.level_ahead(request) as usize]);
+    }
+
+    #[inline(always)]
+    fn node_ahead(&self, request: &Request)
+        ensures { ⊤ }
+    {
+        let ticket = self.tickets.ticket_to_preload(request.handle);
+        let packed = self.tickets.location_unchecked(ticket);
+        self.prefetch_node_of_location(unpack_node(packed));
+        let tail = self.levels[self.level_ahead(request) as usize].tail;
+        // A level with no tail (NIL) prefetches node 0, which exists.
+        let tail_node = tail.wrapping_add((tail == NIL) as u32);
+        prefetch_line(self.nodes.get(tail_node));
+        let row = self.rows.get(tail_node);
+        prefetch_line(&row.entries[0]);
+        prefetch_line(&row.entries[8]);
+    }
+}

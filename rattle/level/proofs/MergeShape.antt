@@ -1,0 +1,533 @@
+from RattleGenerated.Prelude use ThisTarget
+mod MergeShape ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌+◌, ◌≤◌, ◌<◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.crate.proofs.Cancelled use get_or_beyond, only_at_compose, only_at_widen, level_inside, links_skip, pool_frame_after_cancel, levels_shaped_apart, cache_ok_same
+from Rattle.level.crate.proofs.Chain use member_middle, member_append_left, member_append_right, member_append_cases
+from Rattle.level.crate.proofs.FoldLoops use only_at_refl
+from Rattle.level.crate.proofs.Fold use sum_fold_prev, sum_fold_next, level_orders_fold_prev, level_orders_fold_next, orders_level_congr
+from Rattle.level.crate.proofs.RestShape use ends_tail
+from Rattle.level.crate.proofs.Shared use member_head, member_tail, member_cons_false, member_cons_absent, orders_concat, SameSlots, same_slots_of_equal
+from Rattle.level.crate.proofs.Dropped use Pointers, pointers, level_at_only, tail_in_after, orders_of_node_body
+from Rattle.level.crate.proofs.FoldTickets use equal_or_apart, FoldTags, fold_done
+from Rattle.level.crate.proofs.Links use Kept, kept_same, links_sound
+from Rattle.level.crate.proofs.Surgery use run_of_links, distinct_parts, first_or, last_in
+from Rattle.level.specs use FoldSurvivors, node_orders, Located, TicketsDistinct, AfterDrop, AllShaped, BeforeDrop, blank_level, CacheOk, ChainLinks, Distinct, Ends, OnlyAt, PoolFrame, SoundNode, chain_at, last_of, level_at, member, nil, node_at, node_last, or_blank, sum_last, FoldRows, FoldTab, MergeKept, Order, NotPlaced, WholeAs, row_at, slot_ticket, location_of, orders_of_level, orders_of_node
+from Rattle.level.types use FreeNodes, IdRow, LevelEntry
+from Rattle.node.specs use tag_at, total_at
+from Rattle.ticket.specs use Tab
+from Rattle.node.specs.Sound use eqb_false
+from Rattle.node.types use Node
+from native.Bool use eqb, eqb-eq-false_iff
+from native.Decide use dec_lt
+from native.List use get_or-set-ne, get_or-set_same, length, length-append, set
+from std.Bool use false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, ap₂, refl, sym, subst, ◌∙◌, ◌≡◌
+from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌
+
+pub merge_placement : (nodes : List Node) (levels : List LevelEntry) (free : FreeNodes)
+    (chains : List (List ℕ)) (free_chain before after : List ℕ) (moving : ℕ)
+    → PoolFrame nodes free levels chains free_chain → AllShaped nodes levels chains
+    → chain_at chains (node_at nodes moving).level ≡ before ++ moving ∷ after
+    → ((node_at nodes moving).level < length levels) × SoundNode nodes moving × Pointers nodes moving before after
+merge_placement nodes levels free chains free_chain before after moving frame shaped split =
+    let level = (node_at nodes moving).level in
+    let inside = level_inside nodes free levels chains free_chain before after level moving frame split in
+    let shape = shaped level inside in
+    let links = subst (ChainLinks nodes level nil) split shape.1 in
+    let distinct : Distinct (before ++ moving ∷ after) = rw (sym split) shape.2 in
+    let run = run_of_links nodes level nil moving (before ++ moving ∷ after)
+        (links_skip nodes nodes level nil moving (before ++ moving ∷ after) (λ other present. (refl, refl, refl)) (λ other present apart sound. sound) links) in
+    (inside, (links_sound nodes level nil (before ++ moving ∷ after) links moving (member_middle moving before after)).0,
+     pointers nodes level moving before after run distinct)
+
+pub fold_other_node : (original nodes : List Node) (target other : ℕ)
+    → OnlyAt original nodes (target ∷ []) → other ≢ target → node_at nodes other ≡ node_at original other
+unfolding member
+fold_other_node original nodes target other only apart =
+    ap or_blank (only.1 other (grind_qf only (eqb_false other target apart)))
+
+pub fold_other_level : (original levels : List LevelEntry) (level other : ℕ)
+    → OnlyAt original levels (level ∷ []) → other ≢ level → other < length original → level_at levels other ≡ level_at original other
+unfolding member
+fold_other_level original levels level other only apart below =
+    level_at_only original levels (level ∷ []) other only (grind_qf only (eqb_false other level apart)) below
+
+-- A larger target already accounts for the moving node's lots. The chain still
+-- has its original links and the cache must describe its current tail.
+pub ready_after_fold : (original nodes : List Node) (old_levels levels : List LevelEntry) (free : FreeNodes)
+    (chains : List (List ℕ)) (free_chain before after : List ℕ) (level moving target : ℕ)
+    → PoolFrame original free old_levels chains free_chain → AllShaped original old_levels chains
+    → level < length old_levels → chain_at chains level ≡ before ++ moving ∷ after
+    → member target (chain_at chains level) ≡ true
+    → OnlyAt original nodes (target ∷ []) → OnlyAt old_levels levels (level ∷ [])
+    → SoundNode nodes target
+    → ((node_at nodes target).prev ≡ (node_at original target).prev)
+    → ((node_at nodes target).level ≡ (node_at original target).level)
+    → ((node_at nodes target).next ≡ (node_at original target).next)
+    → ((level_at levels level).head ≡ (level_at old_levels level).head)
+    → ((level_at levels level).tail ≡ (level_at old_levels level).tail)
+    → ((level_at levels level).total ≡ (level_at old_levels level).total)
+    → sum_last nodes (before ++ after) ≡ sum_last original (chain_at chains level)
+    → (moving ≢ (level_at levels level).tail → CacheOk nodes (level_at levels level).tail (level_at levels level).cache)
+    → BeforeDrop nodes levels free level moving chains free_chain before after
+ready_after_fold original nodes old_levels levels free chains free_chain before after level moving target frame shaped inside split target_member
+    nodes_only levels_only sound prev_same level_same next_same head_same tail_same total_same sum_cache cached =
+    let other_node : (other : ℕ) → eqb other target ≡ false → node_at nodes other ≡ node_at original other =
+        λ other apart. fold_other_node original nodes target other nodes_only ((eqb-eq-false_iff other target).0 apart) in
+    let other_level : (other : ℕ) → other < length old_levels → other ≢ level → level_at levels other ≡ level_at old_levels other =
+        λ other below apart. fold_other_level old_levels levels level other levels_only apart below in
+    let frame_new = pool_frame_after_cancel original nodes free old_levels levels chains free_chain level target frame inside
+        target_member nodes_only.0 levels_only.0 other_node level_same in
+    let shaped_other = levels_shaped_apart original nodes old_levels levels chains level target nodes_only.0 shaped frame.6
+        inside target_member other_node other_level levels_only.0 in
+    let kept : (other : ℕ) → Kept original nodes other =
+        λ other. elim (equal_or_apart other target) [
+          inl equal ↦ rw equal ((λ old_sound. sound), prev_same, level_same, next_same)
+        | inr apart ↦ kept_same original nodes other nodes_only.0 (fold_other_node original nodes target other nodes_only apart) ] in
+    let old_shape = shaped level inside in
+    let links = links_skip original nodes level nil moving (chain_at chains level)
+        (λ other found. ((kept other).1, (kept other).2, (kept other).3))
+        (λ other found apart old_sound. (kept other).0 old_sound) old_shape.1 in
+    ( frame_new, shaped_other, split,
+      ( rw (head_same, tail_same) old_shape.0, links, old_shape.2,
+        total_same ∙ old_shape.3 ∙ sym sum_cache, omega only (old_shape.4, total_same), cached ) )
+
+pub split_last : (first : ℕ) (rest : List ℕ) → (prefix : List ℕ) × (first ∷ rest ≡ prefix ++ last_of first rest ∷ [])
+unfolding last_of
+split_last first [] = ([], refl)
+split_last first (next ∷ rest) =
+    let later = split_last next rest in
+    (first ∷ later.0, ap (λ chain. first ∷ chain) later.1)
+
+pub previous_prefix : (before : List ℕ) (target : ℕ) → target ≢ nil → target ≡ last_of nil before
+    → (prefix : List ℕ) × (before ≡ prefix ++ target ∷ [])
+unfolding last_of
+previous_prefix [] target present last = absurd (present last)
+previous_prefix (first ∷ rest) target present last =
+    let split = split_last first rest in
+    (split.0, split.1 ∙ ap (λ node. split.0 ++ node ∷ []) (sym last))
+
+pub next_suffix : (after : List ℕ) (target : ℕ) → target ≢ nil → target ≡ first_or nil after
+    → (suffix : List ℕ) × (after ≡ target ∷ suffix)
+next_suffix [] target present first = absurd (present first)
+next_suffix (next ∷ rest) target present first = (rest, ap (λ node. node ∷ rest) (sym first))
+
+pub prev_tail_cache : (nodes updated : List Node) (before after : List ℕ) (moving target head tail cache : ℕ)
+    → Distinct (before ++ moving ∷ after) → Ends head tail (before ++ moving ∷ after)
+    → member target before ≡ true → OnlyAt nodes updated (target ∷ []) → CacheOk nodes tail cache
+    → moving ≢ tail → CacheOk updated tail cache
+prev_tail_cache nodes updated before [] moving target head tail cache distinct ends target_before only cache_ok not_moving =
+    absurd (not_moving (sym (ends_tail head tail moving before ends)))
+prev_tail_cache nodes updated before (first ∷ rest) moving target head tail cache distinct ends target_before only cache_ok not_moving =
+    let tail_in : member tail (first ∷ rest) ≡ true =
+        rw (tail_in_after before moving first rest head tail ends) (last_in first rest) in
+    let apart : tail ≢ target = λ same.
+        let conflict : member target (first ∷ rest) ≡ true = rw (sym same) tail_in in
+        absurd (grind_qf only ((distinct_parts before (first ∷ rest) moving distinct).4 target target_before, conflict)) in
+    cache_ok_same nodes updated tail cache cache_ok (fold_other_node nodes updated target tail only apart)
+
+-- The target occurs once. Consequently the prefix and suffix of its folded
+-- chain use unchanged nodes and the original lot total is still correct.
+pub prev_fold_sum : (nodes updated : List Node) (before after : List ℕ) (moving target : ℕ)
+    → Distinct (before ++ moving ∷ after)
+    → (prefix : List ℕ) → before ≡ prefix ++ target ∷ []
+    → OnlyAt nodes updated (target ∷ [])
+    → node_last updated target ≡ node_last nodes target + node_last nodes moving
+    → sum_last updated (before ++ after) ≡ sum_last nodes (before ++ moving ∷ after)
+prev_fold_sum nodes updated before after moving target distinct prefix before_split only target_sum =
+    let original_chain : before ++ moving ∷ after ≡ prefix ++ target ∷ moving ∷ after =
+        ap (λ front. front ++ moving ∷ after) before_split ∙ append_assoc prefix (target ∷ []) (moving ∷ after) in
+    let remaining_chain : before ++ after ≡ prefix ++ target ∷ after =
+        ap (λ front. front ++ after) before_split ∙ append_assoc prefix (target ∷ []) after in
+    let pieces = distinct_parts prefix (moving ∷ after) target (subst Distinct original_chain distinct) in
+    let unchanged : (other : ℕ) → other ≢ target → node_last updated other ≡ node_last nodes other =
+        λ other apart. ap (λ node. total_at node.totals (node.count - 1)) (fold_other_node nodes updated target other only apart) in
+    let prefix_same : (other : ℕ) → member other prefix ≡ true → node_last updated other ≡ node_last nodes other =
+        λ other present. unchanged other (λ same. absurd (grind_qf only (ap (λ index. member index prefix) same, pieces.2, present))) in
+    let suffix_same : (other : ℕ) → member other after ≡ true → node_last updated other ≡ node_last nodes other =
+        λ other present. unchanged other (λ same. absurd (grind_qf only
+          (ap (λ index. member index (moving ∷ after)) same, pieces.3, member_tail other moving after present))) in
+    rw (remaining_chain, original_chain) (sum_fold_prev nodes updated prefix after target moving target_sum prefix_same suffix_same)
+
+pub next_fold_sum : (nodes updated : List Node) (before after : List ℕ) (moving target : ℕ)
+    → Distinct (before ++ moving ∷ after)
+    → (suffix : List ℕ) → after ≡ target ∷ suffix
+    → OnlyAt nodes updated (target ∷ [])
+    → node_last updated target ≡ node_last nodes target + node_last nodes moving
+    → sum_last updated (before ++ after) ≡ sum_last nodes (before ++ moving ∷ after)
+unfolding Distinct
+next_fold_sum nodes updated before after moving target distinct suffix after_split only target_sum =
+    let original_chain : before ++ moving ∷ after ≡ before ++ moving ∷ target ∷ suffix =
+        ap (λ back. before ++ moving ∷ back) after_split in
+    let pieces = distinct_parts before (target ∷ suffix) moving (subst Distinct original_chain distinct) in
+    let unchanged : (other : ℕ) → other ≢ target → node_last updated other ≡ node_last nodes other =
+        λ other apart. ap (λ node. total_at node.totals (node.count - 1)) (fold_other_node nodes updated target other only apart) in
+    let prefix_same : (other : ℕ) → member other before ≡ true → node_last updated other ≡ node_last nodes other =
+        λ other present. unchanged other (λ same. absurd (grind_qf only
+          (ap (λ index. member index (target ∷ suffix)) same, pieces.4 other present, member_head target suffix))) in
+    let suffix_same : (other : ℕ) → member other suffix ≡ true → node_last updated other ≡ node_last nodes other =
+        λ other present. unchanged other (λ same. absurd (grind_qf only (ap (λ index. member index suffix) same, pieces.1.0, present))) in
+    rw after_split (sum_fold_next nodes updated before suffix moving target target_sum prefix_same suffix_same)
+
+-- A successful fold carries enough node shape to call drop_node.
+abbrev pub FoldedNode : (original nodes : List Node) (target : ℕ) → Type 0
+FoldedNode original nodes target =
+    OnlyAt original nodes (target ∷ []) × SoundNode nodes target
+    × ((node_at nodes target).next ≡ (node_at original target).next)
+    × ((node_at nodes target).prev ≡ (node_at original target).prev)
+    × ((node_at nodes target).level ≡ (node_at original target).level)
+
+abbrev pub FoldedLevel : (original levels : List LevelEntry) (level : ℕ) → Type 0
+FoldedLevel original levels level =
+    OnlyAt original levels (level ∷ [])
+    × ((level_at levels level).head ≡ (level_at original level).head)
+    × ((level_at levels level).tail ≡ (level_at original level).tail)
+    × ((level_at levels level).total ≡ (level_at original level).total)
+
+pub ready_after_previous : (original nodes : List Node) (levels : List LevelEntry) (free : FreeNodes)
+    (chains : List (List ℕ)) (free_chain before after : List ℕ) (moving : ℕ)
+    → PoolFrame original free levels chains free_chain → AllShaped original levels chains
+    → chain_at chains (node_at original moving).level ≡ before ++ moving ∷ after
+    → (node_at original moving).prev ≢ nil
+    → FoldedNode original nodes (node_at original moving).prev
+    → node_last nodes (node_at original moving).prev ≡ node_last original (node_at original moving).prev + node_last original moving
+    → BeforeDrop nodes levels free (node_at nodes moving).level moving chains free_chain before after
+ready_after_previous original nodes levels free chains free_chain before after moving frame shaped split has_previous folded target_sum =
+    let level = (node_at original moving).level in
+    let target = (node_at original moving).prev in
+    let placement = merge_placement original levels free chains free_chain before after moving frame shaped split in
+    let before_info = placement.2.2 has_previous in
+    let target_in = member_append_left target before (moving ∷ after) before_info.0 in
+    let shape = shaped level placement.0 in
+    let distinct : Distinct (before ++ moving ∷ after) = rw (sym split) shape.2 in
+    let prefix = previous_prefix before target has_previous placement.2.0 in
+    let total = prev_fold_sum original nodes before after moving target distinct prefix.0 prefix.1 folded.0 target_sum ∙ ap (sum_last original) (sym split) in
+    let cache = prev_tail_cache original nodes before after moving target (level_at levels level).head (level_at levels level).tail
+        (level_at levels level).cache distinct (rw (sym split) shape.0) before_info.0 folded.0 shape.5 in
+    let level_same = ap (λ node. node.level) (fold_other_node original nodes target moving folded.0 (λ same. before_info.2 (sym same))) in
+    rw level_same (ready_after_fold original nodes levels levels free chains free_chain before after level moving target frame shaped
+        placement.0 split (rw split target_in) folded.0 (only_at_refl levels (level ∷ []))
+        folded.1 folded.3 folded.4 folded.2 refl refl refl total cache)
+
+pub ready_after_next : (original nodes : List Node) (old_levels levels : List LevelEntry) (free : FreeNodes)
+    (chains : List (List ℕ)) (free_chain before after : List ℕ) (moving : ℕ)
+    → PoolFrame original free old_levels chains free_chain → AllShaped original old_levels chains
+    → chain_at chains (node_at original moving).level ≡ before ++ moving ∷ after
+    → (node_at original moving).next ≢ nil
+    → FoldedNode original nodes (node_at original moving).next
+    → node_last nodes (node_at original moving).next ≡ node_last original (node_at original moving).next + node_last original moving
+    → FoldedLevel old_levels levels (node_at original moving).level
+    → CacheOk nodes (level_at levels (node_at original moving).level).tail (level_at levels (node_at original moving).level).cache
+    → BeforeDrop nodes levels free (node_at nodes moving).level moving chains free_chain before after
+ready_after_next original nodes old_levels levels free chains free_chain before after moving frame shaped split has_next folded target_sum level_frame cache =
+    let level = (node_at original moving).level in
+    let target = (node_at original moving).next in
+    let placement = merge_placement original old_levels free chains free_chain before after moving frame shaped split in
+    let after_info = placement.2.3 has_next in
+    let target_in = member_append_right target before (moving ∷ after) (member_tail target moving after after_info.0) in
+    let shape = shaped level placement.0 in
+    let distinct : Distinct (before ++ moving ∷ after) = rw (sym split) shape.2 in
+    let suffix = next_suffix after target has_next placement.2.1 in
+    let total = next_fold_sum original nodes before after moving target distinct suffix.0 suffix.1 folded.0 target_sum ∙ ap (sum_last original) (sym split) in
+    let level_same = ap (λ node. node.level) (fold_other_node original nodes target moving folded.0 (λ same. after_info.2 (sym same))) in
+    rw level_same (ready_after_fold original nodes old_levels levels free chains free_chain before after level moving target frame shaped
+        placement.0 split (rw split target_in) folded.0 level_frame.0 folded.1 folded.3 folded.4 folded.2
+        level_frame.1 level_frame.2 level_frame.3 total (λ moving_not_tail. cache))
+
+-- Unlinking can change links. The slots clause carries the orders' tags and
+-- counts across that call and says the unlinked node has no orders left.
+pub folded_slots : (original folded nodes : List Node) (rows new_rows : List IdRow) (table new_table : Tab)
+    (exempt moving target count : ℕ) (new_tag : ℕ → ℕ)
+    → Located original rows table exempt → TicketsDistinct original rows
+    → target ≢ moving → target < 134217728
+    → (node_at original target).count ≡ count
+    → (node_at folded target).count ≡ count + (node_at original moving).count
+    → OnlyAt original folded (target ∷ [])
+    → ((other : ℕ) → other ≢ moving → SameSlots folded nodes other)
+    → (node_at nodes moving).count ≡ 0
+    → FoldTags original folded target count (node_at original moving).count new_tag
+    → FoldRows rows new_rows target (slot_ticket original rows moving) new_tag (node_at original moving).count
+    → FoldTab table new_table (slot_ticket original rows moving) (λ slot. location_of target (new_tag slot)) (node_at original moving).count
+    → Located nodes new_rows new_table exempt × TicketsDistinct nodes new_rows
+      × ((ticket : ℕ) → NotPlaced original rows ticket → NotPlaced nodes new_rows ticket)
+folded_slots original folded nodes rows new_rows table new_table exempt moving target count new_tag located distinct apart small old_count
+    new_count only slots moving_empty tags folded_rows folded_table =
+    let counts_tags = slots target apart in
+    let transferred : FoldTags original nodes target count (node_at original moving).count new_tag =
+        ( (λ slot inside. rw counts_tags.1 (tags.0 slot inside)),
+          (λ slot inside. rw counts_tags.1 (tags.1 slot inside)),
+          (λ slot inside. rw counts_tags.1 (tags.2 slot inside)),
+          (λ first second first_in second_in equal. tags.3 first second first_in second_in (rw (sym counts_tags.1) equal)),
+          tags.4, tags.5 ) in
+    fold_done original nodes rows new_rows table new_table exempt target moving count (node_at original moving).count new_tag
+        located distinct apart small old_count refl (counts_tags.0 ∙ new_count) moving_empty
+        (λ other not_target not_moving.
+          let same = same_slots_of_equal original folded other (fold_other_node original folded target other only not_target) in
+          ((slots other not_moving).0 ∙ same.0, (slots other not_moving).1 ∙ same.1))
+        transferred folded_rows.2 folded_rows.3 folded_rows.4 folded_table.0 folded_table.2 folded_table.3
+
+pub fold_order_frame : (original folded nodes : List Node) (rows new_rows : List IdRow) (table new_table : Tab)
+    (moving target : ℕ) (new_tag : ℕ → ℕ)
+    → target ≢ moving
+    → OnlyAt original folded (target ∷ [])
+    → ((other : ℕ) → other ≢ moving → SameSlots folded nodes other)
+    → ((other : ℕ) → other ≢ moving → (node_at nodes other).totals ≡ (node_at folded other).totals)
+    → ((other : ℕ) → other ≢ target → row_at new_rows other ≡ row_at rows other)
+    → FoldTab table new_table (slot_ticket original rows moving) (λ slot. location_of target (new_tag slot)) (node_at original moving).count
+    → (node_orders nodes new_rows target ≡ node_orders folded new_rows target)
+      × FoldSurvivors original nodes rows new_rows table new_table moving target
+fold_order_frame original folded nodes rows new_rows table new_table moving target new_tag apart only slots totals row_same tab_fold =
+    let after_drop : (other : ℕ) → other ≢ moving → node_orders nodes new_rows other ≡ node_orders folded new_rows other =
+        λ other survives. orders_of_node_body (node_at nodes other) (node_at folded other) (row_at new_rows other)
+            (slots other survives).0 (totals other survives) (slots other survives).1 in
+    (after_drop target apart,
+     ((λ other survives different. after_drop other survives ∙
+        ap₂ orders_of_node (fold_other_node original folded target other only different) (row_same other different)),
+      tab_fold.3))
+
+pub present_after_drop : (before after : List ℕ) (moving target : ℕ) → member target (before ++ after) ≡ true
+    → member target (before ++ moving ∷ after) ≡ true
+present_after_drop before after moving target present =
+    elim (member_append_cases target before after present) [
+      inl front ↦ member_append_left target before (moving ∷ after) front
+    | inr back ↦ member_append_right target before (moving ∷ after) (member_tail target moving after back) ]
+
+pub nonempty_of_member : (target : ℕ) (chain : List ℕ) → member target chain ≡ true → eqb (length chain) 0 ≡ false
+unfolding member
+nonempty_of_member target [] present = absurd (grind_qf only (present))
+nonempty_of_member target (first ∷ rest) present = grind_qf
+
+pub merge_kept : (original folded nodes : List Node) (rows new_rows : List IdRow) (levels : List LevelEntry)
+    (chains : List (List ℕ)) (before after : List ℕ) (level moving target : ℕ)
+    → {free : FreeNodes} → {free_chain : List ℕ} → PoolFrame original free levels chains free_chain → level < length levels
+    → chain_at chains level ≡ before ++ moving ∷ after
+    → member target (before ++ after) ≡ true
+    → OnlyAt original folded (target ∷ [])
+    → ((other : ℕ) → other ≢ target → row_at new_rows other ≡ row_at rows other)
+    → orders_of_level folded new_rows (before ++ after) ≡ orders_of_level original rows (chain_at chains level)
+    → orders_of_level nodes new_rows (before ++ after) ≡ orders_of_level folded new_rows before ++ orders_of_level folded new_rows after
+    → ((other : ℕ) → other < length levels → other ≢ level
+        → orders_of_level nodes new_rows (chain_at chains other) ≡ orders_of_level folded new_rows (chain_at chains other))
+    → ((ticket : ℕ) → NotPlaced original rows ticket → NotPlaced nodes new_rows ticket)
+    → MergeKept original nodes rows new_rows levels chains (set chains level (before ++ after))
+unfolding member
+merge_kept original folded nodes rows new_rows levels chains before after level moving target frame inside split target_present only row_same
+    own_order dropped_order dropped_other not_placed =
+    let target_member : member target (chain_at chains level) ≡ true =
+        rw split (present_after_drop before after moving target target_present) in
+    let chain_bound : level < length chains = omega only (inside, frame.4) in
+    let current_chain : chain_at (set chains level (before ++ after)) level ≡ before ++ after =
+        get_or-set_same chains level (before ++ after) [] chain_bound in
+    let own_preserved : orders_of_level nodes new_rows (chain_at (set chains level (before ++ after)) level)
+        ≡ orders_of_level original rows (chain_at chains level) =
+        ap (orders_of_level nodes new_rows) current_chain ∙ dropped_order ∙ sym (orders_concat folded new_rows before after) ∙ own_order in
+    let nonempty_new : eqb (length (before ++ after)) 0 ≡ false =
+        nonempty_of_member target (before ++ after) target_present in
+    let nonempty_old : eqb (length (chain_at chains level)) 0 ≡ false =
+        nonempty_of_member target (chain_at chains level) target_member in
+    ( (λ other below. elim (equal_or_apart other level) [
+          inl same ↦ rw same (own_preserved, ap (λ chain. eqb (length chain) 0) current_chain ∙ nonempty_new ∙ sym nonempty_old)
+        | inr not_level ↦
+            let chain_kept : chain_at (set chains level (before ++ after)) other ≡ chain_at chains other =
+                get_or-set-ne chains level other (before ++ after) [] (λ same. not_level (sym same)) in
+            let target_absent = frame.6 level other target inside below (λ same. not_level (sym same)) target_member in
+            let folded_kept = orders_level_congr original folded rows new_rows (chain_at chains other)
+                (λ node member_node.
+                  let different : node ≢ target = λ same. absurd (grind_qf only (ap (λ index. member index (chain_at chains other)) same, member_node, target_absent)) in
+                  ap₂ orders_of_node (fold_other_node original folded target node only different) (row_same node different)) in
+            (ap (orders_of_level nodes new_rows) chain_kept ∙ dropped_other other below not_level ∙ folded_kept,
+             ap (λ chain. eqb (length chain) 0) chain_kept) ]),
+      not_placed )
+
+abbrev pub MergeLevels : List LevelEntry → List LevelEntry → Type 0
+MergeLevels original levels =
+    ((level : ℕ) → (level_at levels level).total ≡ (level_at original level).total)
+    × ((level : ℕ) → eqb (level_at levels level).head nil ≡ eqb (level_at original level).head nil)
+    × ((level : ℕ) → eqb (level_at levels level).tail nil ≡ eqb (level_at original level).tail nil)
+
+pub merge_live_ends : (head tail : ℕ) (chain : List ℕ)
+    → Ends head tail chain → chain ≢ []
+    → ((node : ℕ) → member node chain ≡ true → node < nil)
+    → (eqb head nil ≡ false) × (eqb tail nil ≡ false)
+merge_live_ends head tail [] ends nonempty small = absurd (nonempty refl)
+merge_live_ends head tail (first ∷ rest) ends nonempty small =
+    let head_small = small first (member_head first rest) in
+    let tail_small = small (last_of first rest) (last_in first rest) in
+    (eqb_false head nil (λ equal. omega only (head_small, ends.0, equal)),
+     eqb_false tail nil (λ equal. omega only (tail_small, ends.1, equal)))
+
+pub merge_foreign_level : (original levels : List LevelEntry) (changed other : ℕ)
+    → OnlyAt original levels (changed ∷ []) → other ≢ changed → level_at levels other ≡ level_at original other
+merge_foreign_level original levels changed other only apart =
+    elim (dec_lt other (length original)) [
+      yes below ↦ fold_other_level original levels changed other only apart below
+    | no above ↦ get_or_beyond levels other blank_level (omega only (above, only.0))
+                 ∙ sym (get_or_beyond original other blank_level (omega only (above))) ]
+
+pub merge_levels_kept : (original levels : List LevelEntry) (level : ℕ)
+    → OnlyAt original levels (level ∷ []) → ((level_at levels level).total ≡ (level_at original level).total)
+    → (eqb (level_at original level).head nil ≡ false) → (eqb (level_at original level).tail nil ≡ false)
+    → (eqb (level_at levels level).head nil ≡ false) → (eqb (level_at levels level).tail nil ≡ false)
+    → MergeLevels original levels
+merge_levels_kept original levels level only total old_head old_tail new_head new_tail =
+    ( (λ other. elim (equal_or_apart other level) [
+         inl same ↦ rw same total
+       | inr apart ↦ ap (λ entry. entry.total) (merge_foreign_level original levels level other only apart) ]),
+      (λ other. elim (equal_or_apart other level) [
+         inl same ↦ rw same (new_head ∙ sym old_head)
+       | inr apart ↦ ap (λ entry. eqb entry.head nil) (merge_foreign_level original levels level other only apart) ]),
+      (λ other. elim (equal_or_apart other level) [
+         inl same ↦ rw same (new_tail ∙ sym old_tail)
+       | inr apart ↦ ap (λ entry. eqb entry.tail nil) (merge_foreign_level original levels level other only apart) ]) )
+
+pub listed_level_ends : (nodes : List Node) (levels : List LevelEntry) (free : FreeNodes) (chains : List (List ℕ)) (free_chain chain : List ℕ)
+    (level : ℕ)
+    → length nodes ≤ 134217728
+    → PoolFrame nodes free levels chains free_chain → AllShaped nodes levels chains
+    → level < length levels → chain_at chains level ≡ chain → chain ≢ []
+    → (eqb (level_at levels level).head nil ≡ false) × (eqb (level_at levels level).tail nil ≡ false)
+listed_level_ends nodes levels free chains free_chain chain level small frame shaped inside split nonempty =
+    merge_live_ends (level_at levels level).head (level_at levels level).tail chain
+        (rw (sym split) (shaped level inside).0) nonempty
+        (λ node present.
+          let position = frame.5 level node inside (rw split present) in
+          omega only (small, position.0, frame.0))
+
+abbrev pub MergeFrame : (original nodes : List Node) (rows new_rows : List IdRow) (levels new_levels : List LevelEntry) (moving : ℕ) → Type 0
+MergeFrame original nodes rows new_rows levels new_levels moving =
+    OnlyAt original nodes (moving ∷ (node_at original moving).prev ∷ (node_at original moving).next ∷ [])
+    × OnlyAt rows new_rows ((node_at original moving).prev ∷ (node_at original moving).next ∷ [])
+    × OnlyAt levels new_levels ((node_at original moving).level ∷ [])
+    × (length new_levels ≡ length levels)
+
+-- The fold writes its target, then the unlink writes the moving node and its
+-- two neighbours. The level entry can be written by either call.
+pub merged_frame : (original folded nodes : List Node) (rows new_rows : List IdRow) (levels mid_levels new_levels : List LevelEntry)
+    (moving target : ℕ)
+    → ((target ≡ (node_at original moving).prev) ⊎ (target ≡ (node_at original moving).next))
+    → (node_at folded moving ≡ node_at original moving)
+    → OnlyAt original folded (target ∷ []) → OnlyAt rows new_rows (target ∷ [])
+    → OnlyAt folded nodes (moving ∷ (node_at folded moving).prev ∷ (node_at folded moving).next ∷ [])
+    → OnlyAt levels mid_levels ((node_at original moving).level ∷ [])
+    → OnlyAt mid_levels new_levels ((node_at folded moving).level ∷ [])
+    → MergeFrame original nodes rows new_rows levels new_levels moving
+unfolding member
+merged_frame original folded nodes rows new_rows levels mid_levels new_levels moving target side moving_kept
+    folded_nodes folded_rows dropped_nodes folded_levels dropped_levels =
+    let prev = (node_at original moving).prev in
+    let next = (node_at original moving).next in
+    let level = (node_at original moving).level in
+    let kept_nodes : OnlyAt folded nodes (moving ∷ prev ∷ next ∷ []) = rw (sym moving_kept) dropped_nodes in
+    let kept_levels : OnlyAt mid_levels new_levels (level ∷ []) = rw (sym moving_kept) dropped_levels in
+    let levels_only = only_at_compose levels mid_levels new_levels (level ∷ []) (level ∷ []) (level ∷ [])
+        folded_levels kept_levels (λ other absent. absent) (λ other absent. absent) in
+    let row_absent : (other : ℕ) → member other (prev ∷ next ∷ []) ≡ false → member other (target ∷ []) ≡ false =
+        λ other absent. elim side [
+          inl same ↦ rw same (member_cons_absent other prev [] (member_cons_false other prev (next ∷ []) absent).0 refl)
+        | inr same ↦ rw same (member_cons_false other prev (next ∷ []) absent).1 ] in
+    ( only_at_compose original folded nodes (target ∷ []) (moving ∷ prev ∷ next ∷ []) (moving ∷ prev ∷ next ∷ [])
+        folded_nodes kept_nodes (λ other absent. row_absent other (member_cons_false other moving (prev ∷ next ∷ []) absent).1) (λ other absent. absent),
+      only_at_widen rows new_rows (target ∷ []) (prev ∷ next ∷ []) folded_rows row_absent,
+      levels_only, levels_only.0 )
+
+
+pub prev_fold_orders : (nodes updated : List Node) (rows new_rows : List IdRow) (before after : List ℕ) (moving target : ℕ)
+    → Distinct (before ++ moving ∷ after)
+    → (prefix : List ℕ) → before ≡ prefix ++ target ∷ []
+    → OnlyAt nodes updated (target ∷ [])
+    → ((other : ℕ) → other ≢ target → row_at new_rows other ≡ row_at rows other)
+    → orders_of_node (node_at updated target) (row_at new_rows target)
+        ≡ orders_of_node (node_at nodes target) (row_at rows target) ++ orders_of_node (node_at nodes moving) (row_at rows moving)
+    → orders_of_level updated new_rows (before ++ after) ≡ orders_of_level nodes rows (before ++ moving ∷ after)
+prev_fold_orders nodes updated rows new_rows before after moving target distinct prefix before_split only row_same target_orders =
+    let original_chain : before ++ moving ∷ after ≡ prefix ++ target ∷ moving ∷ after =
+        ap (λ front. front ++ moving ∷ after) before_split ∙ append_assoc prefix (target ∷ []) (moving ∷ after) in
+    let remaining_chain : before ++ after ≡ prefix ++ target ∷ after =
+        ap (λ front. front ++ after) before_split ∙ append_assoc prefix (target ∷ []) after in
+    let pieces = distinct_parts prefix (moving ∷ after) target (subst Distinct original_chain distinct) in
+    let unchanged : (other : ℕ) → other ≢ target → orders_of_node (node_at updated other) (row_at new_rows other) ≡ orders_of_node (node_at nodes other) (row_at rows other) =
+        λ other apart. ap₂ orders_of_node (fold_other_node nodes updated target other only apart) (row_same other apart) in
+    let prefix_same : (other : ℕ) → member other prefix ≡ true → orders_of_node (node_at updated other) (row_at new_rows other) ≡ orders_of_node (node_at nodes other) (row_at rows other) =
+        λ other present. unchanged other (λ same. absurd (grind_qf only (ap (λ index. member index prefix) same, pieces.2, present))) in
+    let suffix_same : (other : ℕ) → member other after ≡ true → orders_of_node (node_at updated other) (row_at new_rows other) ≡ orders_of_node (node_at nodes other) (row_at rows other) =
+        λ other present. unchanged other (λ same. absurd (grind_qf only
+          (ap (λ index. member index (moving ∷ after)) same, pieces.3, member_tail other moving after present))) in
+    rw (remaining_chain, original_chain) (level_orders_fold_prev nodes updated rows new_rows prefix after target moving target_orders prefix_same suffix_same)
+
+pub next_fold_orders : (nodes updated : List Node) (rows new_rows : List IdRow) (before after : List ℕ) (moving target : ℕ)
+    → Distinct (before ++ moving ∷ after)
+    → (suffix : List ℕ) → after ≡ target ∷ suffix
+    → OnlyAt nodes updated (target ∷ [])
+    → ((other : ℕ) → other ≢ target → row_at new_rows other ≡ row_at rows other)
+    → orders_of_node (node_at updated target) (row_at new_rows target)
+        ≡ orders_of_node (node_at nodes moving) (row_at rows moving) ++ orders_of_node (node_at nodes target) (row_at rows target)
+    → orders_of_level updated new_rows (before ++ after) ≡ orders_of_level nodes rows (before ++ moving ∷ after)
+unfolding Distinct
+next_fold_orders nodes updated rows new_rows before after moving target distinct suffix after_split only row_same target_orders =
+    let original_chain : before ++ moving ∷ after ≡ before ++ moving ∷ target ∷ suffix =
+        ap (λ back. before ++ moving ∷ back) after_split in
+    let pieces = distinct_parts before (target ∷ suffix) moving (subst Distinct original_chain distinct) in
+    let unchanged : (other : ℕ) → other ≢ target → orders_of_node (node_at updated other) (row_at new_rows other) ≡ orders_of_node (node_at nodes other) (row_at rows other) =
+        λ other apart. ap₂ orders_of_node (fold_other_node nodes updated target other only apart) (row_same other apart) in
+    let prefix_same : (other : ℕ) → member other before ≡ true → orders_of_node (node_at updated other) (row_at new_rows other) ≡ orders_of_node (node_at nodes other) (row_at rows other) =
+        λ other present. unchanged other (λ same. absurd (grind_qf only
+          (ap (λ index. member index (target ∷ suffix)) same, pieces.4 other present, member_head target suffix))) in
+    let suffix_same : (other : ℕ) → member other suffix ≡ true → orders_of_node (node_at updated other) (row_at new_rows other) ≡ orders_of_node (node_at nodes other) (row_at rows other) =
+        λ other present. unchanged other (λ same. absurd (grind_qf only (ap (λ index. member index suffix) same, pieces.1.0, present))) in
+    rw after_split (level_orders_fold_next nodes updated rows new_rows before suffix moving target target_orders prefix_same suffix_same)
+
+pub fold_reassembled : (original folded nodes : List Node) (rows new_rows : List IdRow) (table new_table : Tab)
+    (old_levels levels : List LevelEntry) (old_free free : FreeNodes)
+    (chains : List (List ℕ)) (free_chain before after : List ℕ) (exempt moving target count : ℕ) (new_tag : ℕ → ℕ)
+    → WholeAs original rows table old_free old_levels exempt chains free_chain
+    → chain_at chains (node_at original moving).level ≡ before ++ moving ∷ after
+    → (node_at original moving).level < length old_levels → member target (before ++ after) ≡ true
+    → AfterDrop nodes levels free (node_at original moving).level moving chains free_chain before after
+    → target ≢ moving → target < 134217728
+    → (node_at original target).count ≡ count
+    → (node_at folded target).count ≡ count + (node_at original moving).count
+    → OnlyAt original folded (target ∷ []) → OnlyAt folded nodes (moving ∷ (node_at original moving).prev ∷ (node_at original moving).next ∷ [])
+    → ((other : ℕ) → other ≢ moving → SameSlots folded nodes other)
+    → (node_at nodes moving).count ≡ 0
+    → FoldTags original folded target count (node_at original moving).count new_tag
+    → FoldRows rows new_rows target (slot_ticket original rows moving) new_tag (node_at original moving).count
+    → FoldTab table new_table (slot_ticket original rows moving) (λ slot. location_of target (new_tag slot)) (node_at original moving).count
+    → orders_of_level folded new_rows (before ++ after) ≡ orders_of_level original rows (chain_at chains (node_at original moving).level)
+    → orders_of_level nodes new_rows (before ++ after) ≡ orders_of_level folded new_rows before ++ orders_of_level folded new_rows after
+    → ((other : ℕ) → other < length old_levels → other ≢ (node_at original moving).level
+         → orders_of_level nodes new_rows (chain_at chains other) ≡ orders_of_level folded new_rows (chain_at chains other))
+    → WholeAs nodes new_rows new_table free levels exempt (set chains (node_at original moving).level (before ++ after)) (moving ∷ free_chain)
+      × MergeKept original nodes rows new_rows old_levels chains (set chains (node_at original moving).level (before ++ after))
+fold_reassembled original folded nodes rows new_rows table new_table old_levels levels old_free free chains free_chain before after
+    exempt moving target count new_tag whole split inside target_member after_drop apart small count_old count_grown
+    fold_only drop_only slots empty tags row_fold tab_fold own_orders listed other_orders =
+    let rebuilt = folded_slots original folded nodes rows new_rows table new_table exempt moving target count new_tag
+        whole.2 whole.3 apart small count_old count_grown fold_only slots empty tags row_fold tab_fold in
+    ( (after_drop.0, after_drop.1, rebuilt.0, rebuilt.1, row_fold.0 ∙ whole.4 ∙ sym (drop_only.0 ∙ fold_only.0)),
+      merge_kept original folded nodes rows new_rows old_levels chains before after (node_at original moving).level moving target
+        whole.0 inside split target_member fold_only row_fold.2 own_orders listed other_orders rebuilt.2 )
+
+pub merge_levels_after : (original nodes : List Node) (original_levels levels : List LevelEntry) (original_free free : FreeNodes)
+    (chains : List (List ℕ)) (free_chain before after : List ℕ) (level moving target : ℕ)
+    → PoolFrame original original_free original_levels chains free_chain → AllShaped original original_levels chains
+    → level < length original_levels → chain_at chains level ≡ before ++ moving ∷ after
+    → member target (before ++ after) ≡ true
+    → AfterDrop nodes levels free level moving chains free_chain before after
+    → length original ≤ 134217728 → length nodes ≡ length original
+    → OnlyAt original_levels levels (level ∷ []) → (level_at levels level).total ≡ (level_at original_levels level).total
+    → MergeLevels original_levels levels
+merge_levels_after original nodes original_levels levels original_free free chains free_chain before after level moving target frame shaped
+    inside split target_member dropped small nodes_length levels_only total_unchanged =
+    let old_ends = listed_level_ends original original_levels original_free chains free_chain (before ++ moving ∷ after) level small
+        frame shaped inside split (λ empty. absurd (omega only (ap length empty, length-append before (moving ∷ after)))) in
+    let new_inside : level < length levels = omega only (inside, levels_only.0) in
+    let chain_set : chain_at (set chains level (before ++ after)) level ≡ before ++ after =
+        get_or-set_same chains level (before ++ after) [] (omega only (frame.4, inside)) in
+    let new_ends = listed_level_ends nodes levels free (set chains level (before ++ after)) (moving ∷ free_chain) (before ++ after) level
+        (omega only (small, nodes_length)) dropped.0 dropped.1 new_inside chain_set
+        (λ empty. absurd (grind_qf only (nonempty_of_member target (before ++ after) target_member, ap length empty))) in
+    merge_levels_kept original_levels levels level levels_only total_unchanged old_ends.0 old_ends.1 new_ends.0 new_ends.1

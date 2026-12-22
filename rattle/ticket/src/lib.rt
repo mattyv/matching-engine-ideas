@@ -83,6 +83,7 @@ impl<const MAX_LIVE: u32, const GENERATION_BITS: u32> TicketTable<MAX_LIVE, GENE
     pub fn new() -> TicketTable<MAX_LIVE, GENERATION_BITS>
         requires { MAX_LIVE ≤ 2147483647 }
         ensures { result ≡ specs.mk_tab (replicate MAX_LIVE specs.blank) 2147483647 0 }
+        ensures { (length result.entries ≡ MAX_LIVE) × specs.Bounded result }
     {
         let mut entries = Vec::with_capacity(MAX_LIVE as usize);
         let mut at = 0;
@@ -99,6 +100,7 @@ impl<const MAX_LIVE: u32, const GENERATION_BITS: u32> TicketTable<MAX_LIVE, GENE
     #[inline(always)]
     pub fn alloc(&mut self) -> u64
         ensures { specs.Allocated GENERATION_BITS MAX_LIVE self.old self.new result }
+        ensures { specs.Handed MAX_LIVE self.old self.new result }
     {
         while self.free_head != LIST_END {
             let free_ticket = self.free_head;
@@ -133,6 +135,7 @@ impl<const MAX_LIVE: u32, const GENERATION_BITS: u32> TicketTable<MAX_LIVE, GENE
     /// Whether `alloc` would succeed now. Drops retired tickets from the front of the free list, as `alloc` would.
     pub fn can_alloc(&mut self) -> bool
         ensures { specs.CanAllocated GENERATION_BITS MAX_LIVE self.old self.new result }
+        ensures { specs.Steady MAX_LIVE self.old self.new }
     {
         while self.free_head != LIST_END {
             let link = self.entries[self.free_head as usize].location;
@@ -159,6 +162,7 @@ impl<const MAX_LIVE: u32, const GENERATION_BITS: u32> TicketTable<MAX_LIVE, GENE
     pub fn release(&mut self, ticket: u32)
         requires { specs.LiveTicket self.old ticket }
         ensures { self.new ≡ specs.released self.old ticket }
+        ensures { (length self.new.entries ≡ MAX_LIVE) × specs.Bounded self.new }
     {
         self.entries[ticket as usize].location = FREE_BIT | self.free_head;
         self.free_head = ticket;
@@ -168,6 +172,7 @@ impl<const MAX_LIVE: u32, const GENERATION_BITS: u32> TicketTable<MAX_LIVE, GENE
     #[inline(always)]
     pub fn is_live(&self, handle: u64) -> bool
         ensures { ((result ≡ true) → specs.HandleLive self.now handle) × (specs.HandleLive self.now handle → result ≡ true) }
+        ensures { result ≡ true → 1 ≤ specs.generation_of_handle handle }
     {
         let ticket = ticket_of(handle);
         if ticket >= self.fresh {
@@ -192,6 +197,7 @@ impl<const MAX_LIVE: u32, const GENERATION_BITS: u32> TicketTable<MAX_LIVE, GENE
         requires { specs.Outside self.old ticket }
         requires fits { location < 2147483648 }
         ensures { self.new ≡ specs.located self.old ticket location }
+        ensures { (length self.new.entries ≡ MAX_LIVE) × specs.Bounded self.new }
     {
         self.entries[ticket as usize].location = location;
     }
@@ -241,6 +247,10 @@ impl<const MAX_LIVE: u32, const GENERATION_BITS: u32> TicketTable<MAX_LIVE, GENE
     /// Whether the ticket has been handed out and is free now.
     pub fn is_free(&self, ticket: u32) -> bool
         requires { ticket < MAX_LIVE }
+        ensures {
+            (result ≡ true → (ticket < self.now.fresh) × specs.FreeLocation (specs.entry_at self.now.entries ticket).location)
+            × (((ticket < self.now.fresh) × specs.FreeLocation (specs.entry_at self.now.entries ticket).location) → result ≡ true)
+        }
     {
         ticket < self.fresh && (self.entries[ticket as usize].location & FREE_BIT) != 0
     }

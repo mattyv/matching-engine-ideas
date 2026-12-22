@@ -1,0 +1,16 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Location ⦃this_target : ThisTarget⦄ where
+
+-- A node location: node << 4 | tag.
+
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.specs use location_of
+from native.Bits use mul-two-pow-bit_or
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub location_parts : (node tag : ℕ) → node < 134217728 → tag < 16 → bit_or (node * 2 ^ 4 % 4294967296) tag ≡ location_of node tag
+location_parts node tag node_small tag_small =
+    let no_wrap : node * 2 ^ 4 % 4294967296 ≡ node * 2 ^ 4 = omega only (node_small) in
+    let whole : bit_or (node * 2 ^ 4) tag ≡ node * 2 ^ 4 + tag = mul-two-pow-bit_or 4 node tag (omega only (tag_small)) in
+    ap (λ high. bit_or high tag) no_wrap ∙ omega only (whole)

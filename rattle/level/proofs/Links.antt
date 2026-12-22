@@ -1,0 +1,52 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Links ⦃this_target : ThisTarget⦄ where
+
+-- The links of a chain survive a change of pool that keeps each node's links and soundness.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.specs use ChainLinks, SoundNode, member, node_at
+from Rattle.node.types use Node
+from native.Bool use eqb, eqb-eq-true_iff
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A node of the pool that a change of pool leaves sound, in its level, with the links it had.
+abbrev pub Kept : List Node → List Node → ℕ → Type 0
+Kept nodes nodes' other =
+    (SoundNode nodes other → SoundNode nodes' other) × ((node_at nodes' other).prev ≡ (node_at nodes other).prev)
+      × ((node_at nodes' other).level ≡ (node_at nodes other).level) × ((node_at nodes' other).next ≡ (node_at nodes other).next)
+
+pub links_transfer : (nodes nodes' : List Node) (level before : ℕ) (chain : List ℕ)
+    → ((other : ℕ) → member other chain ≡ true → Kept nodes nodes' other)
+    → ChainLinks nodes level before chain → ChainLinks nodes' level before chain
+unfolding ChainLinks member
+links_transfer nodes nodes' level before [] kept links = links
+links_transfer nodes nodes' level before (head ∷ rest) kept links =
+    let here = kept head (grind_qf) in
+    let later = links_transfer nodes nodes' level head rest (λ other found. kept other (grind_qf only (found))) links.4 in
+    (here.0 links.0, here.1 ∙ links.1, here.2 ∙ links.2, here.3 ∙ links.3, later)
+
+-- A node of the chain is sound and belongs to the level.
+pub links_sound : (nodes : List Node) (level before : ℕ) (chain : List ℕ) → ChainLinks nodes level before chain
+    → (other : ℕ) → member other chain ≡ true → SoundNode nodes other × ((node_at nodes other).level ≡ level)
+unfolding ChainLinks member
+links_sound nodes level before [] links other found = absurd (grind_qf only (found))
+links_sound nodes level before (head ∷ rest) links other found =
+    go (eqb other head) refl (λ in_rest. links_sound nodes level head rest links.4 other in_rest)
+  where
+    go : (flag : Bool) → eqb other head ≡ flag → (member other rest ≡ true → SoundNode nodes other × ((node_at nodes other).level ≡ level))
+        → SoundNode nodes other × ((node_at nodes other).level ≡ level)
+    go true is _ =
+        let same : other ≡ head = (eqb-eq-true_iff other head).0 is in
+        (rw same links.0, rw same links.2)
+    go false is step = step (grind_qf only (found, is))
+
+-- A node that is the same in two pools keeps its links and soundness.
+pub kept_same : (nodes nodes' : List Node) (other : ℕ) → length nodes' ≡ length nodes → node_at nodes' other ≡ node_at nodes other
+    → Kept nodes nodes' other
+kept_same nodes nodes' other lengths equal =
+    ( (λ sound. (omega only (sound.0, lengths), rw equal sound.1)),
+      ap (λ node. node.prev) equal, ap (λ node. node.level) equal, ap (λ node. node.next) equal )

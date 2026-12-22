@@ -22,7 +22,7 @@ from Rattle.occupancy.crate.proofs.SetModel use best_after_write
 pub impl-Occupancy-LEVELS-clear-cast-word_at {𝓁} : impl-Occupancy-LEVELS-clear-cast-word_at-goal {𝓁}
 impl-Occupancy-LEVELS-clear-cast-word_at generics known =
     let shape = known.invariant_of-self.sound.shape in
-    let books : known.args.self.old.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let books : (known.args.self.old generics.LEVELS).book_count ≡ length known.fields_of-self.best = ap (λ model. (model generics.LEVELS).book_count) known.fields_of-self.is in
     let level_ok : known.args.level_index < length known.fields_of-self.best * generics.LEVELS = rw (sym books) known.requires in
     let mod_small : generics.LEVELS % 4294967296 ≡ generics.LEVELS = omega only known.ranges.generics-LEVELS in
     let book_is : known.book.result ≡ known.args.level_index / generics.LEVELS = known.book.is ∙ ap (λ size. known.args.level_index / size) mod_small in
@@ -43,7 +43,7 @@ impl-Occupancy-LEVELS-clear-cast-word_at generics known =
 pub impl-Occupancy-LEVELS-clear-overflow_add-word_at-then-layer-layers {𝓁} : impl-Occupancy-LEVELS-clear-overflow_add-word_at-then-layer-layers-goal {𝓁}
 impl-Occupancy-LEVELS-clear-overflow_add-word_at-then-layer-layers generics known =
     let shape = known.invariant_of-self.sound.shape in
-    let books : known.args.self.old.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let books : (known.args.self.old generics.LEVELS).book_count ≡ length known.fields_of-self.best = ap (λ model. (model generics.LEVELS).book_count) known.fields_of-self.is in
     let level_ok : known.args.level_index < length known.fields_of-self.best * generics.LEVELS = rw (sym books) known.requires in
     let mod_small : generics.LEVELS % 4294967296 ≡ generics.LEVELS = omega only known.ranges.generics-LEVELS in
     let book_is : known.book.result ≡ known.args.level_index / generics.LEVELS = known.book.is ∙ ap (λ size. known.args.level_index / size) mod_small in
@@ -64,7 +64,7 @@ impl-Occupancy-LEVELS-clear-overflow_add-word_at-then-layer-layers generics know
 pub impl-Occupancy-LEVELS-clear-in_bounds-value {𝓁} : impl-Occupancy-LEVELS-clear-in_bounds-value-goal {𝓁}
 impl-Occupancy-LEVELS-clear-in_bounds-value generics known =
     let shape = known.invariant_of-self.sound.shape in
-    let books : known.args.self.old.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let books : (known.args.self.old generics.LEVELS).book_count ≡ length known.fields_of-self.best = ap (λ model. (model generics.LEVELS).book_count) known.fields_of-self.is in
     let level_ok : known.args.level_index < length known.fields_of-self.best * generics.LEVELS = rw (sym books) known.requires in
     let mod_small : generics.LEVELS % 4294967296 ≡ generics.LEVELS = omega only known.ranges.generics-LEVELS in
     let book_is : known.book.result ≡ known.args.level_index / generics.LEVELS = known.book.is ∙ ap (λ size. known.args.level_index / size) mod_small in
@@ -87,7 +87,7 @@ impl-Occupancy-LEVELS-clear-in_bounds-value generics known =
 pub impl-Occupancy-LEVELS-clear-in_bounds-value-2 {𝓁} : impl-Occupancy-LEVELS-clear-in_bounds-value-2-goal {𝓁}
 impl-Occupancy-LEVELS-clear-in_bounds-value-2 generics known =
     let shape = known.invariant_of-self.sound.shape in
-    let books : known.args.self.old.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let books : (known.args.self.old generics.LEVELS).book_count ≡ length known.fields_of-self.best = ap (λ model. (model generics.LEVELS).book_count) known.fields_of-self.is in
     let level_ok : known.args.level_index < length known.fields_of-self.best * generics.LEVELS = rw (sym books) known.requires in
     let mod_small : generics.LEVELS % 4294967296 ≡ generics.LEVELS = omega only known.ranges.generics-LEVELS in
     let book_is : known.book.result ≡ known.args.level_index / generics.LEVELS = known.book.is ∙ ap (λ size. known.args.level_index / size) mod_small in
@@ -110,7 +110,7 @@ impl-Occupancy-LEVELS-clear-in_bounds-value-2 generics known =
 pub impl-Occupancy-LEVELS-clear-loop-climbing-preserved {𝓁} : impl-Occupancy-LEVELS-clear-loop-climbing-preserved-goal {𝓁}
 impl-Occupancy-LEVELS-clear-loop-climbing-preserved generics known =
     let shape = known.invariant_of-self.sound.shape in
-    let books : known.args.self.old.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let books : (known.args.self.old generics.LEVELS).book_count ≡ length known.fields_of-self.best = ap (λ model. (model generics.LEVELS).book_count) known.fields_of-self.is in
     let level_ok : known.args.level_index < length known.fields_of-self.best * generics.LEVELS = rw (sym books) known.requires in
     let mod_small : generics.LEVELS % 4294967296 ≡ generics.LEVELS = omega only known.ranges.generics-LEVELS in
     let book_is : known.book.result ≡ known.args.level_index / generics.LEVELS = known.book.is ∙ ap (λ size. known.args.level_index / size) mod_small in
@@ -206,7 +206,7 @@ impl-Occupancy-LEVELS-clear-loop-climbing-preserved generics known =
 pub impl-Occupancy-LEVELS-clear-search-found-requires-clause-structure {𝓁} : impl-Occupancy-LEVELS-clear-search-found-requires-clause-structure-goal {𝓁}
 impl-Occupancy-LEVELS-clear-search-found-requires-clause-structure generics known =
     let shape = known.invariant_of-self.sound.shape in
-    let books : known.args.self.old.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let books : (known.args.self.old generics.LEVELS).book_count ≡ length known.fields_of-self.best = ap (λ model. (model generics.LEVELS).book_count) known.fields_of-self.is in
     let level_ok : known.args.level_index < length known.fields_of-self.best * generics.LEVELS = rw (sym books) known.requires in
     let mod_small : generics.LEVELS % 4294967296 ≡ generics.LEVELS = omega only known.ranges.generics-LEVELS in
     let book_is : known.book.result ≡ known.args.level_index / generics.LEVELS = known.book.is ∙ ap (λ size. known.args.level_index / size) mod_small in
@@ -232,7 +232,7 @@ impl-Occupancy-LEVELS-clear-search-found-requires-clause-structure generics know
 pub impl-Occupancy-LEVELS-clear-invariant_of-self {𝓁} : impl-Occupancy-LEVELS-clear-invariant_of-self-goal {𝓁}
 impl-Occupancy-LEVELS-clear-invariant_of-self generics known =
     let shape = known.invariant_of-self.sound.shape in
-    let books : known.args.self.old.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let books : (known.args.self.old generics.LEVELS).book_count ≡ length known.fields_of-self.best = ap (λ model. (model generics.LEVELS).book_count) known.fields_of-self.is in
     let level_ok : known.args.level_index < length known.fields_of-self.best * generics.LEVELS = rw (sym books) known.requires in
     let mod_small : generics.LEVELS % 4294967296 ≡ generics.LEVELS = omega only known.ranges.generics-LEVELS in
     let book_is : known.book.result ≡ known.args.level_index / generics.LEVELS = known.book.is ∙ ap (λ size. known.args.level_index / size) mod_small in
@@ -298,7 +298,7 @@ impl-Occupancy-LEVELS-clear-invariant_of-self generics known =
 pub impl-Occupancy-LEVELS-clear-returns-clause-occupied {𝓁} : impl-Occupancy-LEVELS-clear-returns-clause-occupied-goal {𝓁}
 impl-Occupancy-LEVELS-clear-returns-clause-occupied generics known =
     let shape = known.invariant_of-self.sound.shape in
-    let books : known.args.self.old.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let books : (known.args.self.old generics.LEVELS).book_count ≡ length known.fields_of-self.best = ap (λ model. (model generics.LEVELS).book_count) known.fields_of-self.is in
     let level_ok : known.args.level_index < length known.fields_of-self.best * generics.LEVELS = rw (sym books) known.requires in
     let mod_small : generics.LEVELS % 4294967296 ≡ generics.LEVELS = omega only known.ranges.generics-LEVELS in
     let book_is : known.book.result ≡ known.args.level_index / generics.LEVELS = known.book.is ∙ ap (λ size. known.args.level_index / size) mod_small in

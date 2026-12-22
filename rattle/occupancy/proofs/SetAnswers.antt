@@ -18,7 +18,7 @@ from Rattle.occupancy.crate.proofs.SetModel use sound_after_set, occupied_after_
 pub impl-Occupancy-LEVELS-set-overflow_add-word_at-2 {𝓁} : impl-Occupancy-LEVELS-set-overflow_add-word_at-2-goal {𝓁}
 impl-Occupancy-LEVELS-set-overflow_add-word_at-2 generics known =
     let shape = known.invariant_of-self.sound.shape in
-    let books : known.args.self.old.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let books : (known.args.self.old generics.LEVELS).book_count ≡ length known.fields_of-self.best = ap (λ model. (model generics.LEVELS).book_count) known.fields_of-self.is in
     let level_ok : known.args.level_index < length known.fields_of-self.best * generics.LEVELS = rw (sym books) known.requires in
     let mod_small : generics.LEVELS % 4294967296 ≡ generics.LEVELS = omega only known.ranges.generics-LEVELS in
     let book_is : known.book.result ≡ known.args.level_index / generics.LEVELS = known.book.is ∙ ap (λ size. known.args.level_index / size) mod_small in
@@ -39,7 +39,7 @@ impl-Occupancy-LEVELS-set-overflow_add-word_at-2 generics known =
 pub impl-Occupancy-LEVELS-set-in_bounds-value {𝓁} : impl-Occupancy-LEVELS-set-in_bounds-value-goal {𝓁}
 impl-Occupancy-LEVELS-set-in_bounds-value generics known =
     let shape = known.invariant_of-self.sound.shape in
-    let books : known.args.self.old.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let books : (known.args.self.old generics.LEVELS).book_count ≡ length known.fields_of-self.best = ap (λ model. (model generics.LEVELS).book_count) known.fields_of-self.is in
     let level_ok : known.args.level_index < length known.fields_of-self.best * generics.LEVELS = rw (sym books) known.requires in
     let mod_small : generics.LEVELS % 4294967296 ≡ generics.LEVELS = omega only known.ranges.generics-LEVELS in
     let book_is : known.book.result ≡ known.args.level_index / generics.LEVELS = known.book.is ∙ ap (λ size. known.args.level_index / size) mod_small in
@@ -62,7 +62,7 @@ impl-Occupancy-LEVELS-set-in_bounds-value generics known =
 pub impl-Occupancy-LEVELS-set-loop-layer-preserved {𝓁} : impl-Occupancy-LEVELS-set-loop-layer-preserved-goal {𝓁}
 impl-Occupancy-LEVELS-set-loop-layer-preserved generics known =
     let shape = known.invariant_of-self.sound.shape in
-    let books : known.args.self.old.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let books : (known.args.self.old generics.LEVELS).book_count ≡ length known.fields_of-self.best = ap (λ model. (model generics.LEVELS).book_count) known.fields_of-self.is in
     let level_ok : known.args.level_index < length known.fields_of-self.best * generics.LEVELS = rw (sym books) known.requires in
     let mod_small : generics.LEVELS % 4294967296 ≡ generics.LEVELS = omega only known.ranges.generics-LEVELS in
     let book_is : known.book.result ≡ known.args.level_index / generics.LEVELS = known.book.is ∙ ap (λ size. known.args.level_index / size) mod_small in
@@ -115,7 +115,7 @@ impl-Occupancy-LEVELS-set-loop-layer-preserved generics known =
 pub impl-Occupancy-LEVELS-set-invariant_of-self {𝓁} : impl-Occupancy-LEVELS-set-invariant_of-self-goal {𝓁}
 impl-Occupancy-LEVELS-set-invariant_of-self generics known =
     let shape = known.invariant_of-self.sound.shape in
-    let books : known.args.self.old.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let books : (known.args.self.old generics.LEVELS).book_count ≡ length known.fields_of-self.best = ap (λ model. (model generics.LEVELS).book_count) known.fields_of-self.is in
     let level_ok : known.args.level_index < length known.fields_of-self.best * generics.LEVELS = rw (sym books) known.requires in
     let mod_small : generics.LEVELS % 4294967296 ≡ generics.LEVELS = omega only known.ranges.generics-LEVELS in
     let book_is : known.book.result ≡ known.args.level_index / generics.LEVELS = known.book.is ∙ ap (λ size. known.args.level_index / size) mod_small in
@@ -162,7 +162,7 @@ impl-Occupancy-LEVELS-set-invariant_of-self generics known =
 pub impl-Occupancy-LEVELS-set-returns-clause-occupied {𝓁} : impl-Occupancy-LEVELS-set-returns-clause-occupied-goal {𝓁}
 impl-Occupancy-LEVELS-set-returns-clause-occupied generics known =
     let shape = known.invariant_of-self.sound.shape in
-    let books : known.args.self.old.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let books : (known.args.self.old generics.LEVELS).book_count ≡ length known.fields_of-self.best = ap (λ model. (model generics.LEVELS).book_count) known.fields_of-self.is in
     let level_ok : known.args.level_index < length known.fields_of-self.best * generics.LEVELS = rw (sym books) known.requires in
     let mod_small : generics.LEVELS % 4294967296 ≡ generics.LEVELS = omega only known.ranges.generics-LEVELS in
     let book_is : known.book.result ≡ known.args.level_index / generics.LEVELS = known.book.is ∙ ap (λ size. known.args.level_index / size) mod_small in

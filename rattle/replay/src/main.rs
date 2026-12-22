@@ -21,7 +21,7 @@
 //! `lookahead=0` builds the engine with look-ahead distances of 1000 and 500 (no block of at most 500 requests is long
 //! enough to use them), the twin's `rt16_blocks_nolook`: the same blocks, no look-ahead. (It no longer means blocks of one.)
 
-use engine::engine::{Engine, EngineResult, Request, Sink};
+use engine::engine::{Engine, EngineResult, FillSink, Request, Sink};
 use std::io::Read;
 use std::process::exit;
 use std::time::Instant;
@@ -83,13 +83,16 @@ struct UntimedSink {
     in_window: bool,
 }
 
-impl Sink for UntimedSink {
+impl FillSink for UntimedSink {
     fn fill(&mut self, ticket: u32, owner: u32, qty: u32, price: u32, leaves: u32) {
         self.day.add_fill(ticket, owner, qty, price, leaves);
         if self.in_window {
             self.window.add_fill(ticket, owner, qty, price, leaves);
         }
     }
+}
+
+impl Sink for UntimedSink {
     fn done(&mut self, _index: usize, _result: &EngineResult) {}
 }
 
@@ -99,11 +102,14 @@ struct TimedSink {
     position_base: u64,
 }
 
-impl Sink for TimedSink {
+impl FillSink for TimedSink {
     #[inline(always)]
     fn fill(&mut self, ticket: u32, owner: u32, qty: u32, price: u32, leaves: u32) {
         self.hashes.add_fill(ticket, owner, qty, price, leaves);
     }
+}
+
+impl Sink for TimedSink {
     #[inline(always)]
     fn done(&mut self, index: usize, result: &EngineResult) {
         self.hashes.add_result(self.position_base + index as u64, result);

@@ -1,0 +1,49 @@
+from RattleGenerated.Prelude use ℕ, List, ◌≡◌, ◌<◌, length
+from native.List use get_or
+from Rattle.node.types use Node
+from Rattle.level.types use IdRow, LevelEntry, FreeNodes
+from Rattle.level.specs.Shape use node_at
+from Rattle.level.specs.Pooled use row_at, entry_of, level_at
+from Rattle.ticket.specs use Tab, entry_at
+
+abbrev pub U32 : ℕ → Type 0
+U32 value = value < 4294967296
+
+abbrev pub LanesInRange : List ℕ → ℕ → Type 0
+LanesInRange lanes bound =
+    (length lanes ≡ 16) × ((slot : ℕ) → slot < 16 → get_or lanes slot 0 < bound)
+
+abbrev pub NodeRanges : Node → Type 0
+NodeRanges node =
+    U32 node.next × U32 node.prev × U32 node.level × (node.free_tags < 65536)
+    × (node.count < 256) × (node.wide < 256)
+    × LanesInRange node.totals 65536 × LanesInRange node.tags 256
+
+abbrev pub RowRanges : IdRow → Type 0
+RowRanges row =
+    (length row.entries ≡ 16)
+    × ((tag : ℕ) → tag < 16 → U32 (entry_of row tag).ticket × U32 (entry_of row tag).owner)
+
+abbrev pub LevelRanges : LevelEntry → Type 0
+LevelRanges level = U32 level.head × U32 level.tail × U32 level.total × U32 level.cache
+
+abbrev pub TicketRanges : Tab → Type 0
+TicketRanges tab =
+    U32 tab.free_head × U32 tab.fresh
+    × ((ticket : ℕ) → ticket < length tab.entries →
+        U32 (entry_at tab.entries ticket).location × U32 (entry_at tab.entries ticket).generation)
+
+abbrev pub NodesInRange : List Node → Type 0
+NodesInRange nodes = (index : ℕ) → index < length nodes → NodeRanges (node_at nodes index)
+
+abbrev pub RowsInRange : List IdRow → Type 0
+RowsInRange rows = (index : ℕ) → index < length rows → RowRanges (row_at rows index)
+
+abbrev pub LevelsInRange : List LevelEntry → Type 0
+LevelsInRange levels = (index : ℕ) → index < length levels → LevelRanges (level_at levels index)
+
+abbrev pub FreeNodesInRange : FreeNodes → Type 0
+FreeNodesInRange free = U32 free.head × U32 free.count × U32 free.fresh
+
+abbrev pub LotsInRange : ℕ → Type 0
+LotsInRange lots = lots < 18446744073709551616

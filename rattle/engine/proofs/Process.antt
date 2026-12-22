@@ -1,0 +1,275 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Process ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use ℕ, Some, None, Option, List, eqb, ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌*◌, ◌%◌, ◌^◌, ◌⊎◌, inl, inr, not, false, cond
+from Rattle.occupancy.contracts use Occupancy-read-Hidden
+from Rattle.ticket.contracts use TicketTable-read-Hidden
+use Rattle.engine.crate.needs as goal
+from Rattle.engine.crate.proofs.Shared_process use start_replay, advance_replay, finish_replay, gateway_at_cursor, tail_in_pool
+from Rattle.engine.specs use constants_of, completion_of, own_level, ladder, InvAs, outcome, Fields, Constants, Witness
+from Rattle.engine.types use engine-EngineResult as EngineResult
+from Rattle.level.specs use Fill, Completion, no_ticket, nil, level_at, chain_at, blank_level
+from Rattle.level.types use LevelEntry
+from Rattle.core.specs.Lemmas.Numbers.Integers.Bits use low_bit
+from Prim.Native.Nat use bit_and
+from native.Nat use mul-le-mul_right, add-mul
+from native.Bool use ltb
+from native.List use length, length-append, get_elem?, get_elem?-eq-get_or
+from std.List use ◌++◌, ◌∷◌, [], append-nil
+from std.Path use refl, sym, ap, ap₂, ◌∙◌
+
+completed_with_fills : (initial_fills traded_fills emitted : List Fill)
+    (initial_done traded_done final_done : List Completion) (index : ℕ) (result : EngineResult) →
+    traded_fills ≡ initial_fills ++ emitted → traded_done ≡ initial_done →
+    final_done ≡ traded_done ++ [ completion_of index (length traded_fills) result ] →
+    final_done ≡ initial_done ++ [ completion_of index (length initial_fills + length emitted) result ]
+completed_with_fills initial_fills traded_fills emitted initial_done traded_done final_done index result
+    fills_written done_kept done_written =
+    let fill_end = ap length fills_written ∙ length-append initial_fills emitted in
+    done_written ∙ ap₂ (λ done count. done ++ [ completion_of index count result ]) done_kept fill_end
+
+pub process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-apply-returns-clause-effects {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-apply-returns-clause-effects-goal {𝓁}
+process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-apply-returns-clause-effects generics known before valid =
+    elim known.if-kind-eq0.branch [
+    | inl add ↦
+        let step = add.add-result.ensures.effects before valid in
+        (step.0, step.1, step.2, (step.3.0, add.add-result.result,
+          (step.2, inl (add.if-kind-eq0.is, step.3.1)),
+          add.done.ensures.fills_kept ∙ step.3.2,
+          completed_with_fills _ _ _ _ _ _ _ _ step.3.2 step.3.3 add.done.ensures.value))
+    | inr skipped_add ↦ elim skipped_add.if-kind-eq1.branch [
+      | inl cancel ↦
+          let step = cancel.cancel-cancelled.ensures.effects before valid in
+          (step.0, step.1, step.2, ([], outcome 0 0 0 false (not cancel.cancel-cancelled.result),
+            (step.2, inr (inl (cancel.if-kind-eq1.is, cancel.cancel-cancelled.result, step.3, refl, refl))),
+            cancel.done-then-kind-eq1.ensures.fills_kept ∙ sym (append-nil _),
+            completed_with_fills _ _ [] _ _ _ _ _ (sym (append-nil _)) refl cancel.done-then-kind-eq1.ensures.value))
+      | inr skipped_cancel ↦ elim skipped_cancel.if-kind-eq2.branch [
+        | inl amend ↦
+            let step = amend.amend-result.ensures.effects before valid in
+            (step.0, step.1, step.2, (step.3.0, amend.amend-result.result,
+              (step.2, inr (inr (amend.if-kind-eq2.is, step.3.1))),
+              amend.done-then-kind-eq2.ensures.fills_kept ∙ step.3.2,
+              completed_with_fills _ _ _ _ _ _ _ _ step.3.2 step.3.3 amend.done-then-kind-eq2.ensures.value))
+        | inr skipped_amend ↦ absurd (omega only (known.requires.gateway.0, skipped_add.if-kind-eq0.is,
+              skipped_cancel.if-kind-eq1.is, skipped_amend.if-kind-eq2.is))
+        ]
+      ]
+    ]
+
+pub process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-apply-requires-clause-gateway {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-apply-requires-clause-gateway-goal {𝓁}
+process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-apply-requires-clause-gateway generics known =
+    gateway_at_cursor (known.args.self.old generics.LEVELS) (known.loop-at.self generics.LEVELS)
+      _ _ _ known.requires.gateway known.loop-at.invariant.3
+      (omega only (known.loop-at-test.is, known.len-block_size.ensures.value)) known.element-block-3.is
+
+pub process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-loop-at-init {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-loop-at-init-goal {𝓁}
+process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-loop-at-init generics known =
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let initial = known.args.self.old generics.LEVELS in
+    let sound = known.requires.sound in
+    (omega only (known.table_distance.range),
+     omega only (known.node_distance.is, known.table_distance.is, known.ranges.generics-LOOKAHEAD_TABLE,
+         known.ranges.generics-LOOKAHEAD_NODE, sound.1.params.5),
+     omega, refl, sound,
+     start_replay constants initial known.args.block.now
+         (generics.S-FillSink.fills known.args.sink.old)
+         (generics.S-FillSink.completed known.args.sink.old))
+
+pub process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-loop-at-preserved {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-loop-at-preserved-goal {𝓁}
+process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-loop-at-preserved generics known =
+    let previous = known.loop-at.invariant in
+    let step = known.apply.ensures.effects previous.4.0 previous.4.1 in
+    let replay = advance_replay _ _ _ _ _ _ _ _ _ _ _ _ _ known.element-block-3.is previous.5 known.apply.ensures.effects in
+    (omega only (known.at.is, known.loop-at-test.is, known.len-block_size.range), previous.1,
+     omega only (known.at.is, known.loop-at-test.is, known.len-block_size.ensures.value),
+      step.2 ∙ previous.3, (step.0, step.1), rw known.at.is replay)
+
+pub process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-apply-2-requires-clause-gateway {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-apply-2-requires-clause-gateway-goal {𝓁}
+process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-apply-2-requires-clause-gateway generics known =
+    gateway_at_cursor (known.args.self.old generics.LEVELS) (known.loop-at-2.self generics.LEVELS)
+      _ _ _ known.requires.gateway known.loop-at-2.invariant.2
+      (omega only (known.loop-at-2-test.is, known.len-block_size.ensures.value)) known.element-block-2.is
+
+pub process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-loop-at-2-preserved {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-loop-at-2-preserved-goal {𝓁}
+process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-loop-at-2-preserved generics known =
+    let previous = known.loop-at-2.invariant in
+    let step = known.apply-2.ensures.effects previous.3.0 previous.3.1 in
+    let replay = advance_replay _ _ _ _ _ _ _ _ _ _ _ _ _ known.element-block-2.is previous.4 known.apply-2.ensures.effects in
+    (omega only (known.at.is, known.loop-at-2-test.is, known.len-block_size.range),
+     omega only (known.at.is, known.loop-at-2-test.is, known.len-block_size.ensures.value),
+      step.2 ∙ previous.2, (step.0, step.1), rw known.at.is replay)
+
+pub process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-apply-3-requires-clause-gateway {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-apply-3-requires-clause-gateway-goal {𝓁}
+process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-apply-3-requires-clause-gateway generics known =
+    gateway_at_cursor (known.args.self.old generics.LEVELS) (known.loop-at-3.self generics.LEVELS)
+      _ _ _ known.requires.gateway known.loop-at-3.invariant.1
+      (omega only (known.loop-at-3-test.is, known.len-block_size.ensures.value)) known.element-block.is
+
+pub process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-loop-at-3-preserved {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-loop-at-3-preserved-goal {𝓁}
+process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-loop-at-3-preserved generics known =
+    let previous = known.loop-at-3.invariant in
+    let step = known.apply-3.ensures.effects previous.2.0 previous.2.1 in
+    let replay = advance_replay _ _ _ _ _ _ _ _ _ _ _ _ _ known.element-block.is previous.3 known.apply-3.ensures.effects in
+    (omega only (known.at.is, known.loop-at-3-test.is, known.len-block_size.ensures.value),
+      step.2 ∙ previous.1, (step.0, step.1), rw known.at.is replay)
+
+pub process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-loop-at-2-init {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-loop-at-2-init-goal {𝓁}
+process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-loop-at-2-init generics known =
+    let previous = known.loop-at.invariant in
+    (omega only (previous.0, previous.1), previous.2, previous.3, previous.4, previous.5)
+
+pub process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-loop-at-3-init {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-loop-at-3-init-goal {𝓁}
+process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-loop-at-3-init generics known =
+    let previous = known.loop-at-2.invariant in
+    (previous.1, previous.2, previous.3, previous.4)
+
+pub process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-returns-clause-effects {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-returns-clause-effects-goal {𝓁}
+process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-returns-clause-effects generics known =
+    rw known.end-self (rw known.end-sink
+      (finish_replay _ _ _ _ _ _ _ _ _
+        (omega only (known.loop-at-3.invariant.0, known.loop-at-3-test.is, known.len-block_size.ensures.value))
+        known.loop-at-3.invariant.1 known.loop-at-3.invariant.3))
+
+pub process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-overflow_add-at {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-overflow_add-at-goal {𝓁}
+process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-overflow_add-at generics known = known.loop-at.invariant.0
+
+pub process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-overflow_add-at-5 {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-overflow_add-at-5-goal {𝓁}
+process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-overflow_add-at-5 generics known = known.loop-at-2.invariant.0
+
+pub process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-overflow_add-at-3 {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-overflow_add-at-3-goal {𝓁}
+process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-overflow_add-at-3 generics known = omega only (known.loop-at.invariant.0, known.loop-at.invariant.1)
+
+pub process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-in_bounds-block-2 {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-in_bounds-block-2-goal {𝓁}
+process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-in_bounds-block-2 generics known = omega only (known.loop-at.invariant.1, known.loop-at-test.is, known.len-block_size.ensures.value)
+
+level_inside_ladder : (levels instruments instrument side price : ℕ) →
+    0 < levels → instrument < instruments → side ≤ 1 → price < levels →
+    own_level levels instrument side price < instruments * 2 * levels
+level_inside_ladder levels instruments instrument side price levels_positive instrument_inside side_inside price_inside =
+    let book_inside : instrument * 2 + side + 1 ≤ instruments * 2 =
+        omega only (instrument_inside, side_inside) in
+    let book_end = mul-le-mul_right levels book_inside in
+    let ladder_inside : ladder levels side price < levels = grind_qf only (price_inside, levels_positive) in
+    omega only (ladder_inside, book_end, add-mul (instrument * 2 + side) 1 levels)
+
+pub process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-level_ahead-returns {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-level_ahead-returns-goal {𝓁}
+process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-level_ahead-returns generics known =
+    let shape = known.invariant_of-self.sound.1 in
+    let levels = generics.LEVELS in
+    let instruments = known.fields_of-self.instrument_count in
+    let request = known.args.request.now in
+    let price_as_hint : known.if-price-truncating_cast.price ≡ cond (ltb request.price levels) request.price 0 =
+        elim known.if-price-truncating_cast.branch [
+        | inl way ↦ grind_qf only (way.price-is, way.if-price-truncating_cast.is, known.ranges.generics-LEVELS)
+        | inr way ↦ grind_qf only (way.price-is, way.if-price-truncating_cast.is, known.ranges.generics-LEVELS)
+        ] in
+    let instrument_as_hint : known.if-instrument-instrument_count.instrument ≡
+        cond (ltb request.instrument instruments) request.instrument 0 =
+        elim known.if-instrument-instrument_count.branch [
+        | inl way ↦ grind_qf only (way.instrument-is, way.if-instrument-instrument_count.is)
+        | inr way ↦ grind_qf only (way.instrument-is, way.if-instrument-instrument_count.is)
+        ] in
+    let hint_within : own_level levels (cond (ltb request.instrument instruments) request.instrument 0) (request.side % 2)
+        (cond (ltb request.price levels) request.price 0) < instruments * 2 * levels =
+        level_inside_ladder levels instruments _ _ _ shape.params.0
+          (grind_qf only (shape.params.12)) (omega) (grind_qf only (shape.params.0)) in
+    let result_is_hint = known.own_level_index.ensures.value
+        ∙ ap (λ instrument. own_level levels instrument (bit_and request.side 1) known.if-price-truncating_cast.price) instrument_as_hint
+        ∙ ap (λ side. own_level levels (cond (ltb request.instrument instruments) request.instrument 0) side
+                        known.if-price-truncating_cast.price) (low_bit request.side)
+        ∙ ap (λ price. own_level levels (cond (ltb request.instrument instruments) request.instrument 0) (request.side % 2) price) price_as_hint in
+    rw known.fields_of-self.is
+      (result_is_hint, omega only (result_is_hint, hint_within, shape.level_count))
+
+abbrev level_or_blank : Option LevelEntry → LevelEntry
+level_or_blank None = blank_level
+level_or_blank (Some value) = value
+
+node_hint_inside : (constants : Constants) (fields : Fields) (witness : Witness)
+    (level : ℕ) (entry : LevelEntry) (picked : ℕ) →
+    InvAs constants fields no_ticket witness → level < length fields.levels →
+    get_elem? fields.levels level ≡ Some entry →
+    picked ≡ (entry.tail + cond (eqb entry.tail nil) 1 0) % (2 ^ 32) →
+    picked < length fields.nodes
+node_hint_inside constants fields witness level entry picked shape inside read wraps =
+    let chain = chain_at witness.chains level in
+    let level_shape = shape.pool.1 level inside in
+    let entry_is : entry ≡ level_at fields.levels level =
+        ap level_or_blank (sym read ∙ get_elem?-eq-get_or fields.levels blank_level {n = level} inside) in
+    let tail_is = ap (λ entry. entry.tail) entry_is in
+    let tail_bound = tail_in_pool _ level _ _ chain level_shape.0 level_shape.1 in
+    elim tail_bound [
+    | inl empty ↦ grind_qf only (tail_is, empty, shape.node_capacity, shape.params.6, wraps)
+    | inr occupied ↦ grind_qf only (tail_is, occupied, shape.node_capacity, shape.params.7, wraps)
+    ]
+
+pub process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-node_ahead-get-requires {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-node_ahead-get-requires-goal {𝓁}
+process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-node_ahead-get-requires generics known =
+    node_hint_inside _ _ _ known.level_ahead.result known.element-value.value _ known.invariant_of-self.sound.1
+      (rw known.fields_of-self.is at known.level_ahead.ensures.value.1)
+      (rw (sym known.deref-tail.ensures.value) known.element-value.is)
+      known.wrapping_add-tail_node.ensures.value
+
+pub process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-node_ahead-get-row-requires {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-node_ahead-get-row-requires-goal {𝓁}
+process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-node_ahead-get-row-requires generics known =
+    rw known.invariant_of-self.sound.1.pool.4
+      (node_hint_inside _ _ _ known.level_ahead.result known.element-value.value _ known.invariant_of-self.sound.1
+      (rw known.fields_of-self.is at known.level_ahead.ensures.value.1)
+      (rw (sym known.deref-tail.ensures.value) known.element-value.is)
+      known.wrapping_add-tail_node.ensures.value)

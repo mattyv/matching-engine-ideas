@@ -1,0 +1,171 @@
+-- The whole pool as layer 2 sees it: every level's list of orders, the free nodes, the location map and the tickets.
+-- Read `level/DESIGN.md` first. Each definition has a worked example in its comment.
+
+from Prim.Native.Nat use bit_or, suc, zero
+from RattleGenerated.Prelude use ℕ, List, Option, None, Some, Bool, true, false, cond, eqb, ◌≡◌, ◌≢◌, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌, ◌%◌, ◌/◌, ◌^◌, ◌∷◌, ◌++◌, [], ⊤, ◌⊎◌, length
+from std.List use map
+from native.List use get_elem?, replicate, get_or, set
+from Rattle.node.types use Node
+from Rattle.node.specs use NodeSound, size_at, total_at, tag_at, orders_of
+from Rattle.level.types use LevelEntry, IdRow, RowEntry, FreeNodes
+from Rattle.ticket.specs use Tab, LiveTicket, entry_at
+from Rattle.level.specs.Shape use node_at, nil, member, Distinct, LevelShape, Ends, ChainLinks, SoundNode, CacheOk, sum_last, first_or_nil, node_last
+
+-- One resting order as a level's list has it: the ticket and owner from the id row, the size from the node.
+pub record Order : Type 0 where
+  pub ticket : ℕ
+  pub owner : ℕ
+  pub size : ℕ
+
+-- One completion in a sink, in the order reported by the engine.
+pub record Completion : Type 0 where
+  pub index : ℕ
+  pub resting : ℕ
+  pub filled : ℕ
+  pub remaining : ℕ
+  pub rejected : Bool
+  pub stale : Bool
+  pub fill_end : ℕ
+
+-- A fill the engine reports: the order hit, the lots taken, the price, and the lots the order has left.
+pub record Fill : Type 0 where
+  pub ticket : ℕ
+  pub owner : ℕ
+  pub size : ℕ
+  pub price : ℕ
+  pub leaves : ℕ
+
+-- A ticket value that is never a live ticket: "no ticket" (a ticket is below 2^31).
+abbrev pub no_ticket : ℕ
+no_ticket = 4294967295
+
+-- A node's id row as the pool has it; an index past the pool reads as a blank row.
+abbrev pub blank_entry : RowEntry
+blank_entry = record { ticket = 0; owner = 0 }
+
+abbrev pub blank_row : IdRow
+blank_row = record { entries = replicate 16 blank_entry }
+
+abbrev pub row_at : List IdRow → ℕ → IdRow
+row_at rows node = get_or rows node blank_row
+
+abbrev pub entry_of : IdRow → ℕ → RowEntry
+entry_of row tag = get_or row.entries tag blank_entry
+
+-- The ticket the id row of `node` holds for `tag`.
+abbrev pub ticket_at : List IdRow → ℕ → ℕ → ℕ
+ticket_at rows node tag = (entry_of (row_at rows node) tag).ticket
+
+-- The ticket of the order in `slot` of `node`: its tag, then the row.
+abbrev pub slot_ticket : List Node → List IdRow → ℕ → ℕ → ℕ
+slot_ticket nodes rows node slot = ticket_at rows node (tag_at (node_at nodes node).tags slot)
+
+-- The order the node holds for one (tag, size) pair, with the ticket and owner from the id row.
+abbrev pub order_at : IdRow → (ℕ × ℕ) → Order
+order_at row pair = record { ticket = (entry_of row pair.0).ticket; owner = (entry_of row pair.0).owner; size = pair.1 }
+
+-- A node's orders, oldest first. Example: tags 4 0, totals 5 8, row: tag 4 is (ticket 7, owner 1), tag 0 is (ticket 9, owner 2):
+-- [(7, 1, 5), (9, 2, 3)].
+abbrev pub orders_of_node : Node → IdRow → List Order
+orders_of_node node row = map (order_at row) (orders_of node.count node.totals node.tags)
+
+-- The orders of a level: the nodes of its chain from head to tail, each one's orders in turn. This is the list that
+-- every operation is stated against.
+unfoldable pub orders_of_level : List Node → List IdRow → List ℕ → List Order
+orders_of_level nodes rows [] = []
+orders_of_level nodes rows (node ∷ rest) = orders_of_node (node_at nodes node) (row_at rows node) ++ orders_of_level nodes rows rest
+
+-- A location as the ticket table keeps it: node << 4 | tag.
+abbrev pub location_of : ℕ → ℕ → ℕ
+location_of node tag = node * 16 + tag
+
+abbrev pub blank_level : LevelEntry
+blank_level = record { head = 4294967295; tail = 4294967295; total = 0; cache = 0 }
+
+abbrev pub level_at : List LevelEntry → ℕ → LevelEntry
+level_at levels level = get_or levels level blank_level
+
+abbrev pub chain_at : List (List ℕ) → ℕ → List ℕ
+chain_at chains level = get_or chains level []
+
+abbrev pub ticket_location : Tab → ℕ → ℕ
+ticket_location tab ticket = (entry_at tab.entries ticket).location
+
+-- The free chain: the nodes on the free list, front first. Each is below `fresh`, holds no orders (count 0), names the
+-- next through `next`, and no node is there twice. The last names nil.
+unfoldable pub FreeChainOf : List Node → ℕ → ℕ → List ℕ → Type 0
+FreeChainOf nodes fresh head [] = head ≡ nil
+FreeChainOf nodes fresh head (node ∷ rest) =
+    (head ≡ node) × (node < fresh) × ((node_at nodes node).count ≡ 0) × (member node rest ≡ false)
+      × FreeChainOf nodes fresh (node_at nodes node).next rest
+
+-- What holds of the pool apart from the levels' own shapes: the free list, the nodes never used, and which nodes the
+-- level chains may hold. `chains` is the witness: one chain of nodes for each level; `free_chain` the free list.
+--  - the nodes below `fresh` are in the pool; the free list has `count` nodes and is a FreeChainOf;
+--  - a node at or above `fresh` has never been used and holds no orders;
+--  - a level's chain holds nodes below `fresh`, none of them free, and two levels share no node;
+--  - no node is lost: every node below `fresh` is on the free list, or in the chain of the level its `level` field names.
+abbrev pub PoolFrame : List Node → FreeNodes → List LevelEntry → List (List ℕ) → List ℕ → Type 0
+PoolFrame nodes free levels chains free_chain =
+    (free.fresh ≤ length nodes) × (free.count ≡ length free_chain) × FreeChainOf nodes free.fresh free.head free_chain
+      × ((node : ℕ) → free.fresh ≤ node → (node_at nodes node).count ≡ 0)
+      × (length chains ≡ length levels)
+      × ((level node : ℕ) → level < length levels → member node (chain_at chains level) ≡ true
+          → (node < free.fresh) × (member node free_chain ≡ false))
+      × ((first second node : ℕ) → first < length levels → second < length levels → first ≢ second
+          → member node (chain_at chains first) ≡ true → member node (chain_at chains second) ≡ false)
+      × ((node : ℕ) → node < free.fresh →
+          (member node free_chain ≡ true)
+            ⊎ (((node_at nodes node).level < length levels) × (member node (chain_at chains (node_at nodes node).level) ≡ true)))
+
+-- Every level but `except` has the shape of its chain (LevelShape: ends, links, sound nodes, total, tail cache).
+abbrev pub LevelsShaped : List Node → List LevelEntry → List (List ℕ) → ℕ → Type 0
+LevelsShaped nodes levels chains except =
+    (level : ℕ) → level < length levels → level ≢ except →
+        LevelShape level nodes (level_at levels level).head (level_at levels level).tail (level_at levels level).total
+          (level_at levels level).cache (chain_at chains level)
+
+-- Every level has the shape of its chain.
+abbrev pub AllShaped : List Node → List LevelEntry → List (List ℕ) → Type 0
+AllShaped nodes levels chains =
+    (level : ℕ) → level < length levels →
+        LevelShape level nodes (level_at levels level).head (level_at levels level).tail (level_at levels level).total
+          (level_at levels level).cache (chain_at chains level)
+
+-- The location map, both ways. Forward: every order of every node has a live ticket whose location is that node and
+-- tag. Backward: every live ticket, but `exempt` (an order taken out for an amend and not yet put back), names a node
+-- and a tag that hold an order with that ticket. Slots past a node's `count` and rows at free tags are not looked at.
+abbrev pub Located : List Node → List IdRow → Tab → ℕ → Type 0
+Located nodes rows tab exempt =
+    ((node slot : ℕ) → slot < (node_at nodes node).count →
+        LiveTicket tab (slot_ticket nodes rows node slot)
+          × (ticket_location tab (slot_ticket nodes rows node slot) ≡ location_of node (tag_at (node_at nodes node).tags slot)))
+    × ((ticket : ℕ) → ticket ≢ exempt → LiveTicket tab ticket →
+        (slot : ℕ) × (slot < (node_at nodes (ticket_location tab ticket / 16)).count)
+          × (tag_at (node_at nodes (ticket_location tab ticket / 16)).tags slot ≡ ticket_location tab ticket % 16)
+          × (ticket_at rows (ticket_location tab ticket / 16) (ticket_location tab ticket % 16) ≡ ticket))
+
+-- No ticket belongs to two orders.
+abbrev pub TicketsDistinct : List Node → List IdRow → Type 0
+TicketsDistinct nodes rows =
+    (first_node first_slot second_node second_slot : ℕ)
+      → first_slot < (node_at nodes first_node).count → second_slot < (node_at nodes second_node).count
+      → slot_ticket nodes rows first_node first_slot ≡ slot_ticket nodes rows second_node second_slot
+      → (first_node ≡ second_node) × (first_slot ≡ second_slot)
+
+-- No order has this ticket.
+abbrev pub NotPlaced : List Node → List IdRow → ℕ → Type 0
+NotPlaced nodes rows ticket =
+    (node slot : ℕ) → slot < (node_at nodes node).count → slot_ticket nodes rows node slot ≢ ticket
+
+-- The whole pool is sound, for the witnesses `chains` (one chain per level) and `free_chain`; `exempt` is the ticket of
+-- an order that is out of its node for the moment (`no_ticket` if none). There is one id row for each node.
+abbrev pub WholeAs : List Node → List IdRow → Tab → FreeNodes → List LevelEntry → ℕ → List (List ℕ) → List ℕ → Type 0
+WholeAs nodes rows tab free levels exempt chains free_chain =
+    PoolFrame nodes free levels chains free_chain × AllShaped nodes levels chains
+      × Located nodes rows tab exempt × TicketsDistinct nodes rows × (length rows ≡ length nodes)
+
+-- The same, with the witnesses hidden.
+abbrev pub Whole : List Node → List IdRow → Tab → FreeNodes → List LevelEntry → ℕ → Type 0
+Whole nodes rows tab free levels exempt =
+    (chains : List (List ℕ)) × (free_chain : List ℕ) × WholeAs nodes rows tab free levels exempt chains free_chain

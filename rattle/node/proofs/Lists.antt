@@ -2,6 +2,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod Lists ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.node.crate.proofs.Lanes use get_or_iota, length_iota
+from Rattle.node.specs.Totals use total_before
 from Rattle.node.specs use iota, remove_at, Runs, total_at, before_total, size_at
 from native.Bool use leb, ltb
 from std.Bool use Bool, cond, false, true
@@ -19,28 +20,6 @@ pub get_or_of_elem : (list : List ℕ) (i value default : ℕ) → get_elem? lis
 get_or_of_elem [] i value default found = absurd (grind_qf only (found))
 get_or_of_elem (first ∷ rest) zero value default found = grind_qf only (found)
 get_or_of_elem (first ∷ rest) (suc i) value default found = get_or_of_elem rest i value default found
-
--- One step of `total_before`, given the step before it.
-total_before_step : (count : ℕ) (totals : List ℕ) → Runs count totals → (i j : ℕ) → i ≤ suc j → suc j < count
-    → (i ≤ j → total_at totals i ≤ total_at totals j) → (flag : Bool) → leb i j ≡ flag
-    → total_at totals i ≤ total_at totals (suc j)
-total_before_step count totals runs i j below within earlier true is =
-    let step = (runs (suc j) within).0 in
-    let previous : before_total totals (suc j) ≡ total_at totals j = grind_qf in
-    grind_qf only (previous, step, earlier (grind_qf only (is)))
-total_before_step count totals runs i j below within earlier false is =
-    let same : i ≡ suc j = grind_qf only (is, below) in
-    subst (λ k. total_at totals k ≤ total_at totals (suc j)) (sym same) omega
-
--- The totals of a well-formed row never fall as the slot rises.
-pub total_before : (count : ℕ) (totals : List ℕ) → Runs count totals → (i j : ℕ) → i ≤ j → j < count
-    → total_at totals i ≤ total_at totals j
-total_before count totals runs i zero below within =
-    let same : i ≡ 0 = grind_qf only (below) in
-    subst (λ k. total_at totals k ≤ total_at totals 0) (sym same) omega
-total_before count totals runs i (suc j) below within =
-    total_before_step count totals runs i j below within
-      (λ shorter. total_before count totals runs i j shorter (grind_qf only (within))) (leb i j) refl
 
 -- Two maps over the same run of numbers are equal if the functions agree on the run.
 pub map_iota_ext : {A : Type 0} → (start count : ℕ) (first second : ℕ → A)

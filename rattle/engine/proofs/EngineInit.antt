@@ -1,0 +1,162 @@
+from RattleGenerated.Prelude use ThisTarget
+mod EngineInit ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use zero, suc
+from RattleGenerated.Prelude use ℕ, List, Some, [], ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, ◌⊎◌, ◌%◌, ◌^◌, ◌*◌, length, inl, inr
+from Rattle.engine.specs.Invariant use Constants, Params, Inv, FieldsInRange, fields_of, constants_of, sum_lots, count_nodes, count_orders, U32
+from Rattle.level.specs use node_at, blank_node, or_blank, blank_row, blank_level, row_at, level_at, chain_at, nil, no_ticket, NodesInRange, FreeChainOf, WholeAs, orders_of_level, member, ChainLinks, last_of, sum_last, Distinct
+from Rattle.node.types use Node
+from Rattle.level.types use IdRow
+from Rattle.level.specs.Pooled use blank_entry
+from Rattle.ticket.specs use blank, entry_at, mk_tab, list_end, Bounded, ChainOf, or_blank as ticket_or_blank
+from Rattle.occupancy.specs use empty_model
+from Rattle.occupancy.contracts use Occupancy-read-Hidden
+from Rattle.ticket.contracts use TicketTable-read-Hidden
+from native.List use get_or, replicate, length-replicate, get_or-replicate, get_or-eq_default, get_elem?-eq-get_or, get_elem?-eq-none
+from native.Nat use mod-eq_of_lt
+from std.Path use ap, sym, refl, ◌∙◌
+
+from Rattle.engine.crate.needs use
+    engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-new-invariant_of-result-goal,
+    engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-new-returns-clause-shape-goal
+
+replicated_or_default : {Item : Type 0} → (value : Item) (count index : ℕ)
+    → get_or (replicate count value) index value ≡ value
+replicated_or_default value count index =
+    let cases : (index < count) ⊎ (count ≤ index) = omega in
+    elim cases [
+      inl inside ↦ get_or-replicate value value count inside
+    | inr outside ↦ get_or-eq_default (replicate count value) value
+        (omega only (length-replicate count value, outside)) ]
+
+unused_node_is_empty : (nodes : List Node)
+    → ((index : ℕ) → index < length nodes → (node_at nodes index).count ≡ 0)
+    → (index : ℕ) → (node_at nodes index).count ≡ 0
+unused_node_is_empty nodes empty index =
+    let cases : (index < length nodes) ⊎ (length nodes ≤ index) = omega in
+    elim cases [
+      inl inside ↦ empty index inside
+    | inr outside ↦ ap (λ item. (or_blank item).count) (get_elem?-eq-none nodes {n = index} outside) ]
+
+blank_ticket_at : (count index : ℕ) → entry_at (replicate count blank) index ≡ blank
+blank_ticket_at count index =
+    let entries = replicate count blank in
+    let cases : (index < count) ⊎ (count ≤ index) = omega in
+    elim cases [
+      inl inside ↦ ap ticket_or_blank (get_elem?-eq-get_or entries blank {n = index}
+        (omega only (inside, length-replicate count blank))) ∙ get_or-replicate blank blank count inside
+    | inr outside ↦ ap ticket_or_blank (get_elem?-eq-none entries {n = index}
+        (omega only (outside, length-replicate count blank))) ]
+
+blank_lots : (count : ℕ) → sum_lots (replicate count blank_level) ≡ 0
+unfolding replicate sum_lots
+blank_lots zero = refl
+blank_lots (suc count) = omega only (blank_lots count)
+
+empty_chain_counts : (nodes : List Node) (rows : List IdRow) (count : ℕ)
+    → (count_nodes (replicate count []) ≡ 0) × (count_orders nodes rows (replicate count []) ≡ 0)
+unfolding replicate count_nodes count_orders orders_of_level
+empty_chain_counts nodes rows zero = (refl, refl)
+empty_chain_counts nodes rows (suc count) =
+    let rest = empty_chain_counts nodes rows count in
+    (omega only (rest.0), omega only (rest.1))
+
+initial_shape : (constants : Constants) (instruments : ℕ) (nodes : List Node)
+    → Params constants instruments → U32 instruments → length nodes ≡ constants.node_capacity
+    → NodesInRange nodes → ((index : ℕ) → index < length nodes → (node_at nodes index).count ≡ 0)
+    → Inv constants
+        (fields_of nodes (replicate constants.node_capacity blank_row)
+          (mk_tab (replicate constants.max_live blank) list_end 0)
+          (replicate (instruments * 2 * constants.levels) blank_level)
+          (empty_model (instruments * 2)) instruments (replicate constants.delay nil) 0
+          (record { head = nil; count = 0; fresh = 0 }) 0 0 0)
+        no_ticket
+unfolding blank ChainOf FreeChainOf member Distinct ChainLinks sum_last last_of
+initial_shape constants instruments nodes params instrument_range node_capacity node_ranges empty =
+    let level_count = instruments * 2 * constants.levels in
+    let rows = replicate constants.node_capacity blank_row in
+    let levels = replicate level_count blank_level in
+    let chains = replicate level_count [] in
+    let counts = empty_chain_counts nodes rows level_count in
+    let level_blank = replicated_or_default blank_level level_count in
+    let blank_chain : List ℕ = [] in
+    let chain_empty = replicated_or_default blank_chain level_count in
+    let node_empty = unused_node_is_empty nodes empty in
+    let entry_blank = blank_ticket_at constants.max_live in
+    (record { chains = chains; free_chain = []; tchain = [] },
+     record {
+        params = params;
+        node_capacity = node_capacity;
+        level_count = length-replicate level_count blank_level;
+        book_count = refl;
+        ring_size = length-replicate constants.delay nil;
+        ranges = record {
+          nodes = node_ranges;
+          rows = λ index inside. rw (replicated_or_default blank_row constants.node_capacity index)
+              (length-replicate 16 blank_entry, λ tag below.
+                  rw (replicated_or_default blank_entry 16 tag) (grind_qf, grind_qf));
+          levels = λ index inside. rw (level_blank index) (grind_qf, grind_qf, grind_qf, grind_qf);
+          tickets = (grind_qf, grind_qf, λ ticket inside.
+              rw (entry_blank ticket) (grind_qf, grind_qf));
+          pending = λ slot inside. rw (replicated_or_default nil constants.delay slot) (grind_qf);
+          scalars = (instrument_range, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf);
+        };
+        pool = ((omega, refl, refl, λ node above. node_empty node,
+              length-replicate level_count [] ∙ sym (length-replicate level_count blank_level),
+              λ level node inside occurs. absurd (grind_qf only (chain_empty level, occurs)),
+              λ first second node first_inside second_inside apart occurs.
+                  rw (chain_empty second) refl,
+              λ node below. absurd (omega only (below))),
+            λ level inside. rw (level_blank level, chain_empty level)
+                ((refl, refl), grind_qf, grind_qf, refl, grind_qf, grind_qf),
+            (λ node slot inside. absurd (omega only (inside, node_empty node)),
+             λ ticket aside live. absurd (omega only (live.0))),
+            λ first first_slot second second_slot first_in second_in equal.
+                absurd (omega only (first_in, node_empty first)),
+            length-replicate constants.node_capacity blank_row ∙ sym node_capacity);
+        held = λ apart. absurd (apart refl);
+        ticket_capacity = length-replicate constants.max_live blank;
+        ticket_bounds = (omega, omega only (length-replicate constants.max_live blank, params.9), grind_qf);
+        generations = λ ticket below. absurd (omega only (below));
+        generation_bounds = λ ticket. (λ below. absurd (omega only (below)), λ above. rw (entry_blank ticket) refl);
+        ticket_chain = refl;
+        occupied = λ level. rw (level_blank level) refl;
+        lots = sym (blank_lots level_count);
+        ticket_count = omega only (counts.1);
+        fresh_bound = omega;
+        ticket_coverage = λ ticket below free. absurd (omega only (below));
+        ring = λ slot inside. inl (replicated_or_default nil constants.delay slot);
+        node_count = omega only (counts.0);
+        node_orders = omega only (counts.0, counts.1);
+     })
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-new-invariant_of-result {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-new-invariant_of-result-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-new-invariant_of-result generics known =
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let capacity_cast = mod-eq_of_lt known.ranges.generics-NODE_CAPACITY in
+    let levels_cast = mod-eq_of_lt known.ranges.generics-LEVELS in
+    let delay_cast = mod-eq_of_lt known.ranges.generics-MERGE_DELAY in
+    let node_count = known.new.ensures.value ∙ capacity_cast in
+    let levels_done : known.loop-at.at ≡ known.args.instrument_count * 2 * generics.LEVELS =
+        (omega only (known.loop-at.invariant.1, known.loop-at-test.is))
+        ∙ known.level_count.is ∙ ap (λ books. books * (generics.LEVELS % (2 ^ 32))) known.book_count.is
+        ∙ ap (λ width. known.args.instrument_count * 2 * width) levels_cast in
+    let ring_done : known.loop-slot.slot ≡ generics.MERGE_DELAY =
+        omega only (known.loop-slot.invariant.1, known.loop-slot-test.is, delay_cast) in
+    rw (known.new-2.ensures.value, capacity_cast, known.new-3.ensures.value,
+        known.loop-at.invariant.0, levels_done, known.new-4.ensures.value, known.book_count.is,
+        known.loop-slot.invariant.0, ring_done)
+      (record { sound = initial_shape constants known.args.instrument_count known.new.result known.requires.params
+        known.ranges.instrument_count node_count known.new.ensures.ranges
+        (λ index inside. known.new.ensures.empty index (rw (← known.new.ensures.value) inside)) })
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-new-returns-clause-shape {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-new-returns-clause-shape-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-new-returns-clause-shape generics known =
+    (engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-new-invariant_of-result generics known).sound

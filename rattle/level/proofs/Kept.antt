@@ -1,0 +1,77 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Kept ⦃this_target : ThisTarget⦄ where
+
+-- What a match leaves of the ticket table: the tickets of the orders it takes whole are released, and every ticket that has no
+-- order keeps its entry; the table keeps its length and stays Bounded.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.crate.proofs.Shared use released_all_other, released_all_length
+from Rattle.level.specs use Located, TicketsDistinct, NotPlaced, node_at, slot_ticket, released_all, member, Distinct
+from Rattle.level.specs.Lemmas.Placed use iota_member_out, slot_tickets_distinct, ticket_member_head, ticket_member_tail, placed_bool_cases
+from Rattle.node.specs use iota
+from Rattle.node.types use Node
+from Rattle.level.types use IdRow
+from Rattle.ticket.specs use Tab, Bounded, LiveTicket, entry_at, released
+from Rattle.ticket.specs.Lemmas.Held use entry_at_set_other
+from Rattle.ticket.types use TicketEntry
+from native.List use length, length-set, set
+from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌, bit_or
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr
+from std.List use List, [], map, ◌∷◌
+from std.Path use ap, refl, sym, subst, ◌∙◌, ◌≡◌
+
+-- Releasing a live ticket keeps the table Bounded.
+pub bounded_after_release : (tab : Tab) (ticket : ℕ) → Bounded tab → LiveTicket tab ticket → Bounded (released tab ticket)
+bounded_after_release tab ticket bounded live =
+    let value : TicketEntry = record { location = bit_or 2147483648 tab.free_head; generation = (entry_at tab.entries ticket).generation } in
+    let same_length : length (released tab ticket).entries ≡ length tab.entries = length-set tab.entries ticket value in
+    (omega only (bounded.0, same_length), omega only (bounded.1, same_length), omega only (live.0, bounded.0, bounded.1))
+
+-- A ticket other than the released one stays live.
+pub live_after_released : (tab : Tab) (ticket other : ℕ) → ticket ≢ other → LiveTicket tab other → LiveTicket (released tab ticket) other
+live_after_released tab ticket other differs live =
+    let value : TicketEntry = record { location = bit_or 2147483648 tab.free_head; generation = (entry_at tab.entries ticket).generation } in
+    let same_entry : entry_at (released tab ticket).entries other ≡ entry_at tab.entries other =
+        entry_at_set_other tab.entries ticket other value (λ equal. differs (sym equal)) in
+    (omega only (live.0), omega only (live.1, ap (λ entry. entry.location) same_entry))
+
+-- Releasing live tickets, each one once, keeps the table Bounded.
+pub released_all_bounded : (tab : Tab) (tickets : List ℕ) → Bounded tab → ((ticket : ℕ) → member ticket tickets ≡ true → LiveTicket tab ticket)
+    → Distinct tickets → Bounded (released_all tab tickets)
+unfolding released_all member Distinct
+released_all_bounded tab [] bounded live distinct = bounded
+released_all_bounded tab (first ∷ rest) bounded live distinct =
+    released_all_bounded (released tab first) rest
+      (bounded_after_release tab first bounded (live first (ticket_member_head first rest)))
+      (λ other found.
+         live_after_released tab first other (λ same. absurd (grind_qf only (distinct.0, found, same)))
+           (live other (ticket_member_tail other first rest found)))
+      distinct.1
+
+-- The first `k` slots of a node leave and their tickets are released: a ticket that has no order keeps its entry, and the table
+-- keeps its length and stays Bounded.
+pub kept_of_node_release : (nodes : List Node) (rows : List IdRow) (tab : Tab) (exempt node k : ℕ) (tab_new : Tab)
+    → Located nodes rows tab exempt → TicketsDistinct nodes rows → Bounded tab → k ≤ (node_at nodes node).count
+    → tab_new ≡ released_all tab (map (slot_ticket nodes rows node) (iota 0 k))
+    → ((ticket : ℕ) → NotPlaced nodes rows ticket → entry_at tab_new.entries ticket ≡ entry_at tab.entries ticket)
+      × Bounded tab_new × (length tab_new.entries ≡ length tab.entries)
+kept_of_node_release nodes rows tab exempt node k tab_new located distinct bounded small is_released =
+    let live_all : (ticket : ℕ) → member ticket (map (slot_ticket nodes rows node) (iota 0 k)) ≡ true → LiveTicket tab ticket =
+        λ ticket found.
+          let hit = iota_member_out (slot_ticket nodes rows node) 0 k ticket found in
+          subst (λ value. LiveTicket tab value) hit.3 (located.0 node hit.0 (omega only (hit.2, small))).0 in
+    let absent : (ticket : ℕ) → NotPlaced nodes rows ticket → member ticket (map (slot_ticket nodes rows node) (iota 0 k)) ≡ false =
+        λ ticket unplaced.
+          elim (placed_bool_cases (member ticket (map (slot_ticket nodes rows node) (iota 0 k)))) [
+            inl found ↦
+              let hit = iota_member_out (slot_ticket nodes rows node) 0 k ticket found in
+              absurd (unplaced node hit.0 (omega only (hit.2, small)) hit.3)
+          | inr none ↦ none ] in
+    subst (λ value. ((ticket : ℕ) → NotPlaced nodes rows ticket → entry_at value.entries ticket ≡ entry_at tab.entries ticket)
+                    × Bounded value × (length value.entries ≡ length tab.entries))
+      (sym is_released)
+      ( (λ ticket unplaced. released_all_other tab (map (slot_ticket nodes rows node) (iota 0 k)) ticket (absent ticket unplaced)),
+        released_all_bounded tab (map (slot_ticket nodes rows node) (iota 0 k)) bounded live_all (slot_tickets_distinct nodes rows node k distinct small),
+        released_all_length tab (map (slot_ticket nodes rows node) (iota 0 k)) )

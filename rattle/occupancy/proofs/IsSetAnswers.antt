@@ -13,7 +13,7 @@ from Rattle.occupancy.crate.proofs.Index use reading_facts, read_occupied
 
 pub impl-Occupancy-LEVELS-is_set-overflow_add-word_at {𝓁} : impl-Occupancy-LEVELS-is_set-overflow_add-word_at-goal {𝓁}
 impl-Occupancy-LEVELS-is_set-overflow_add-word_at generics known =
-    let books : known.args.self.now.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let books : (known.args.self.now generics.LEVELS).book_count ≡ length known.fields_of-self.best = ap (λ model. (model generics.LEVELS).book_count) known.fields_of-self.is in
     let facts = reading_facts generics.LEVELS (generics.LEVELS % 4294967296) known.fields_of-self.words_per_book known.fields_of-self.layers
         (length known.fields_of-self.best) known.args.level_index known.book.result known.local.result known.element-self-first_word.value
         known.fields_of-self.first_word known.invariant_of-self.sound.shape (omega only known.ranges.generics-LEVELS) (rw (sym books) known.requires)
@@ -22,7 +22,7 @@ impl-Occupancy-LEVELS-is_set-overflow_add-word_at generics known =
 
 pub impl-Occupancy-LEVELS-is_set-overflow_add-word_at-2 {𝓁} : impl-Occupancy-LEVELS-is_set-overflow_add-word_at-2-goal {𝓁}
 impl-Occupancy-LEVELS-is_set-overflow_add-word_at-2 generics known =
-    let books : known.args.self.now.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let books : (known.args.self.now generics.LEVELS).book_count ≡ length known.fields_of-self.best = ap (λ model. (model generics.LEVELS).book_count) known.fields_of-self.is in
     let facts = reading_facts generics.LEVELS (generics.LEVELS % 4294967296) known.fields_of-self.words_per_book known.fields_of-self.layers
         (length known.fields_of-self.best) known.args.level_index known.book.result known.local.result known.element-self-first_word.value
         known.fields_of-self.first_word known.invariant_of-self.sound.shape (omega only known.ranges.generics-LEVELS) (rw (sym books) known.requires)
@@ -31,7 +31,7 @@ impl-Occupancy-LEVELS-is_set-overflow_add-word_at-2 generics known =
 
 pub impl-Occupancy-LEVELS-is_set-cast-word_at {𝓁} : impl-Occupancy-LEVELS-is_set-cast-word_at-goal {𝓁}
 impl-Occupancy-LEVELS-is_set-cast-word_at generics known =
-    let books : known.args.self.now.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let books : (known.args.self.now generics.LEVELS).book_count ≡ length known.fields_of-self.best = ap (λ model. (model generics.LEVELS).book_count) known.fields_of-self.is in
     let facts = reading_facts generics.LEVELS (generics.LEVELS % 4294967296) known.fields_of-self.words_per_book known.fields_of-self.layers
         (length known.fields_of-self.best) known.args.level_index known.book.result known.local.result known.element-self-first_word.value
         known.fields_of-self.first_word known.invariant_of-self.sound.shape (omega only known.ranges.generics-LEVELS) (rw (sym books) known.requires)
@@ -40,7 +40,7 @@ impl-Occupancy-LEVELS-is_set-cast-word_at generics known =
 
 pub impl-Occupancy-LEVELS-is_set-in_bounds-value {𝓁} : impl-Occupancy-LEVELS-is_set-in_bounds-value-goal {𝓁}
 impl-Occupancy-LEVELS-is_set-in_bounds-value generics known =
-    let books : known.args.self.now.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let books : (known.args.self.now generics.LEVELS).book_count ≡ length known.fields_of-self.best = ap (λ model. (model generics.LEVELS).book_count) known.fields_of-self.is in
     let facts = reading_facts generics.LEVELS (generics.LEVELS % 4294967296) known.fields_of-self.words_per_book known.fields_of-self.layers
         (length known.fields_of-self.best) known.args.level_index known.book.result known.local.result known.element-self-first_word.value
         known.fields_of-self.first_word known.invariant_of-self.sound.shape (omega only known.ranges.generics-LEVELS) (rw (sym books) known.requires)
@@ -51,7 +51,7 @@ impl-Occupancy-LEVELS-is_set-in_bounds-value generics known =
 
 pub impl-Occupancy-LEVELS-is_set-returns {𝓁} : impl-Occupancy-LEVELS-is_set-returns-goal {𝓁}
 impl-Occupancy-LEVELS-is_set-returns generics known =
-    let books : known.args.self.now.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let books : (known.args.self.now generics.LEVELS).book_count ≡ length known.fields_of-self.best = ap (λ model. (model generics.LEVELS).book_count) known.fields_of-self.is in
     let facts = reading_facts generics.LEVELS (generics.LEVELS % 4294967296) known.fields_of-self.words_per_book known.fields_of-self.layers
         (length known.fields_of-self.best) known.args.level_index known.book.result known.local.result known.element-self-first_word.value
         known.fields_of-self.first_word known.invariant_of-self.sound.shape (omega only known.ranges.generics-LEVELS) (rw (sym books) known.requires)

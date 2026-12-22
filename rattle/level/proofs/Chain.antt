@@ -1,0 +1,86 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Chain ⦃this_target : ThisTarget⦄ where
+
+-- Lemmas about chains of node indexes (lists of numbers), nothing about nodes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.specs use Distinct, member
+from native.Bool use eqb, eqb-eq-true_iff
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr
+from RattleGenerated.Prelude use ◌⊎◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A node that is in a list is in a longer list.
+pub member_append_left : (node : ℕ) (first second : List ℕ) → member node first ≡ true → member node (first ++ second) ≡ true
+unfolding member
+member_append_left node [] second found = absurd (grind_qf only (found))
+member_append_left node (head ∷ rest) second found =
+    go (eqb node head) refl (λ in_rest. member_append_left node rest second in_rest)
+  where
+    go : (flag : Bool) → eqb node head ≡ flag → (member node rest ≡ true → member node (rest ++ second) ≡ true)
+        → member node ((head ∷ rest) ++ second) ≡ true
+    go true is _ = grind_qf only (is)
+    go false is step = grind_qf only (is, found, step (grind_qf only (found, is)))
+
+pub member_append_right : (node : ℕ) (first second : List ℕ) → member node second ≡ true → member node (first ++ second) ≡ true
+unfolding member
+member_append_right node [] second found = found
+member_append_right node (head ∷ rest) second found =
+    go (eqb node head) refl (member_append_right node rest second found)
+  where
+    go : (flag : Bool) → eqb node head ≡ flag → member node (rest ++ second) ≡ true → member node ((head ∷ rest) ++ second) ≡ true
+    go true is _ = grind_qf only (is)
+    go false is step = grind_qf only (is, step)
+
+-- A node that is in an appended list is in one of the two lists.
+pub member_append_cases : (node : ℕ) (first second : List ℕ) → member node (first ++ second) ≡ true
+    → (member node first ≡ true) ⊎ (member node second ≡ true)
+unfolding member
+member_append_cases node [] second found = inr found
+member_append_cases node (head ∷ rest) second found =
+    go (eqb node head) refl (λ in_both. member_append_cases node rest second in_both)
+  where
+    go : (flag : Bool) → eqb node head ≡ flag
+        → (member node (rest ++ second) ≡ true → (member node rest ≡ true) ⊎ (member node second ≡ true))
+        → (member node (head ∷ rest) ≡ true) ⊎ (member node second ≡ true)
+    go true is _ = inl (grind_qf only (is))
+    go false is step =
+        elim (step (grind_qf only (found, is))) [
+          inl in_rest ↦ inl (grind_qf only (is, in_rest))
+        | inr in_second ↦ inr in_second ]
+
+-- A node is in the list that has it in the middle.
+pub member_middle : (node : ℕ) (before after : List ℕ) → member node (before ++ node ∷ after) ≡ true
+unfolding member
+member_middle node [] after = grind_qf
+member_middle node (head ∷ rest) after = go (eqb node head) refl (member_middle node rest after)
+  where
+    go : (flag : Bool) → eqb node head ≡ flag → member node (rest ++ node ∷ after) ≡ true
+        → member node ((head ∷ rest) ++ node ∷ after) ≡ true
+    go true is _ = grind_qf only (is)
+    go false is step = grind_qf only (is, step)
+
+-- In a chain with no repeated node, the nodes before and after one are not that node.
+pub distinct_split : (before after : List ℕ) (node : ℕ) → Distinct (before ++ node ∷ after)
+    → (other : ℕ) → member other (before ++ after) ≡ true → eqb other node ≡ false
+unfolding member Distinct
+distinct_split [] after node distinct other found = go (eqb other node) refl
+  where
+    go : (flag : Bool) → eqb other node ≡ flag → flag ≡ false
+    go true is =
+        let same : other ≡ node = (eqb-eq-true_iff other node).0 is in
+        absurd (grind_qf only (distinct.0, found, same))
+    go false is = refl
+distinct_split (head ∷ rest) after node distinct other found =
+    go (eqb other head) refl (member_middle node rest after)
+      (λ in_rest. distinct_split rest after node distinct.1 other in_rest)
+  where
+    go : (flag : Bool) → eqb other head ≡ flag → member node (rest ++ node ∷ after) ≡ true
+        → (member other (rest ++ after) ≡ true → eqb other node ≡ false) → eqb other node ≡ false
+    go true is inside _ =
+        let same : other ≡ head = (eqb-eq-true_iff other head).0 is in
+        grind_qf only (distinct.0, inside, same)
+    go false is _ step = step (grind_qf only (found, is))

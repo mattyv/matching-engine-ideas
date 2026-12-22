@@ -1,0 +1,132 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Entries ⦃this_target : ThisTarget⦄ where
+
+-- Level entries, and what two writes to one entry leave.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.crate.proofs.Levels use level_at_of_elem, levels_after
+from Rattle.level.specs use OnlyAt, blank_level, level_at, member
+from Rattle.level.types use LevelEntry
+from native.Bool use eqb, eqb-eq-true_iff
+from native.List use get_elem?, get_or, get_or-set_same, length, length-set, set
+from std.List use List, [], ◌∷◌
+from RattleGenerated.Prelude use Some
+from std.Bool use Bool, cond, false, true
+from RattleGenerated.Prelude use ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Two entries with the same four fields are the same entry.
+pub entry_ext : (first second : LevelEntry) → first.head ≡ second.head → first.tail ≡ second.tail → first.total ≡ second.total
+    → first.cache ≡ second.cache → first ≡ second
+entry_ext first second head tail total cache = rw (head, tail, total, cache) refl
+
+-- The level entry after the code's two writes (total down by `diff`, then the cache set to `cache`): the head and tail are as
+-- they were, the total is `diff` less, the cache is the one set; every other entry is as it was.
+pub levels_result : (levels first second : List LevelEntry) (index diff cache : ℕ) (value read : LevelEntry)
+    → index < length levels → value ≡ level_at levels index
+    → first ≡ set levels index (record { head = value.head; tail = value.tail; total = value.total - diff; cache = value.cache })
+    → level_at first index ≡ read
+    → second ≡ set first index (record { head = read.head; tail = read.tail; total = read.total; cache = cache })
+    → (level_at second index
+         ≡ record { head = (level_at levels index).head; tail = (level_at levels index).tail;
+                    total = (level_at levels index).total - diff; cache = cache })
+      × ((other : ℕ) → other ≢ index → level_at second other ≡ level_at levels other)
+      × (length second ≡ length levels)
+      × ((read.tail ≡ (level_at levels index).tail) × (read.cache ≡ (level_at levels index).cache))
+levels_result levels first second index diff cache value read inside value_is is_first read_is is_second =
+    let one : LevelEntry = record { head = value.head; tail = value.tail; total = value.total - diff; cache = value.cache } in
+    let two : LevelEntry = record { head = read.head; tail = read.tail; total = read.total; cache = cache } in
+    let parts = levels_after levels first second index one two inside is_first is_second in
+    let at_first : level_at first index ≡ one =
+        ap (λ list. get_or list index blank_level) is_first ∙ get_or-set_same levels index one blank_level inside in
+    let read_one : read ≡ one = sym read_is ∙ at_first in
+    let head : read.head ≡ (level_at levels index).head = ap (λ entry. entry.head) read_one ∙ ap (λ entry. entry.head) value_is in
+    let tail : read.tail ≡ (level_at levels index).tail = ap (λ entry. entry.tail) read_one ∙ ap (λ entry. entry.tail) value_is in
+    let total : read.total ≡ (level_at levels index).total - diff =
+        ap (λ entry. entry.total) read_one ∙ ap (λ total. total - diff) (ap (λ entry. entry.total) value_is) in
+    ( parts.0 ∙ entry_ext two (record { head = (level_at levels index).head; tail = (level_at levels index).tail;
+                                        total = (level_at levels index).total - diff; cache = cache }) head tail total refl,
+      parts.1, parts.2,
+      (tail, ap (λ entry. entry.cache) read_one ∙ ap (λ entry. entry.cache) value_is) )
+
+-- Writing one position of a list leaves every other position as it was.
+pub elem_set_other : {A : Type 0} (pool : List A) (written other : ℕ) (value : A) → written ≢ other
+    → get_elem? (set pool written value) other ≡ get_elem? pool other
+elem_set_other [] written other value apart = refl
+elem_set_other (head ∷ rest) zero zero value apart = absurd (apart refl)
+elem_set_other (head ∷ rest) zero (suc other) value apart = refl
+elem_set_other (head ∷ rest) (suc written) zero value apart = refl
+elem_set_other (head ∷ rest) (suc written) (suc other) value apart = elem_set_other rest written other value (λ same. apart (ap suc same))
+
+-- A position that is not on the one-position list is a different number.
+pub not_listed : (index written : ℕ) → member index (written ∷ []) ≡ false → index ≢ written
+unfolding member
+not_listed index written outside = go (eqb index written) refl
+  where
+    go : (flag : Bool) → eqb index written ≡ flag → index ≢ written
+    go true is = λ same. grind_qf
+    go false is = λ same. grind_qf
+
+-- A list with one position written is that list outside that position.
+pub only_at_set : {A : Type 0} (old new : List A) (written : ℕ) (value : A) → new ≡ set old written value
+    → OnlyAt old new (written ∷ [])
+only_at_set old new written value is =
+    ( ap length is ∙ length-set old written value,
+      (λ index outside.
+        ap (λ list. get_elem? list index) is
+        ∙ elem_set_other old written index value (λ same. not_listed index written outside (sym same))) )
+
+-- The code's two writes to one level entry, read from the facts the compiler states: first the total comes down by `diff`, then the
+-- entry is read again and written with the cache `cache`. The result is `levels_result` for the list before and the list after.
+pub level_steps : (levels first_old first_new middle second_old second_new levels_new : List LevelEntry) (index diff cache : ℕ)
+    (value read : LevelEntry) (second_value : LevelEntry)
+    → index < length levels
+    → first_old ≡ levels → first_new ≡ middle
+    → first_new ≡ set first_old index (record { head = value.head; tail = value.tail; total = value.total - diff; cache = value.cache })
+    → get_elem? first_old index ≡ Some value
+    → second_old ≡ middle → second_new ≡ levels_new
+    → get_elem? second_old index ≡ Some read
+    → second_new ≡ set second_old index second_value
+    → second_value ≡ record { head = read.head; tail = read.tail; total = read.total; cache = cache }
+    → (level_at levels_new index
+         ≡ record { head = (level_at levels index).head; tail = (level_at levels index).tail;
+                    total = (level_at levels index).total - diff; cache = cache })
+      × ((other : ℕ) → other ≢ index → level_at levels_new other ≡ level_at levels other)
+      × (length levels_new ≡ length levels)
+      × ((read.tail ≡ (level_at levels index).tail) × (read.cache ≡ (level_at levels index).cache))
+      × OnlyAt levels levels_new (index ∷ [])
+level_steps levels first_old first_new middle second_old second_new levels_new index diff cache value read second_value inside
+    first_before first_after first_end first_elem second_before second_after second_elem second_end second_is =
+    let record_one : LevelEntry = record { head = value.head; tail = value.tail; total = value.total - diff; cache = value.cache } in
+    let middle_is : middle ≡ set levels index record_one = sym first_after ∙ first_end ∙ ap (λ list. set list index record_one) first_before in
+    let value_is : value ≡ level_at levels index =
+        sym (level_at_of_elem first_old index value (rw first_before inside) first_elem)
+        ∙ ap (λ list. level_at list index) first_before in
+    let middle_length : length middle ≡ length levels = ap length middle_is ∙ length-set levels index record_one in
+    let read_is : level_at middle index ≡ read =
+        level_at_of_elem middle index read (omega only (inside, middle_length))
+          (rw (← second_before) second_elem) in
+    let parts = levels_result levels middle second_new index diff cache value read inside value_is middle_is read_is
+        (second_end ∙ ap (λ list. set list index second_value) second_before ∙ ap (λ target. set middle index target) second_is) in
+    ( ap (λ list. level_at list index) (sym second_after) ∙ parts.0,
+      (λ other different. ap (λ list. level_at list other) (sym second_after) ∙ parts.1 other different),
+      sym (ap length second_after) ∙ parts.2,
+      parts.3,
+      ( sym (ap length second_after) ∙ parts.2,
+        (λ other outside.
+          let different : index ≢ other = λ same. not_listed other index outside (sym same) in
+          ap (λ list. get_elem? list other) (sym second_after ∙ second_end ∙ ap (λ list. set list index second_value) second_before)
+          ∙ elem_set_other middle index other second_value different
+          ∙ ap (λ list. get_elem? list other) middle_is
+          ∙ elem_set_other levels index other record_one different) ) )
+
+-- The entry the code leaves, whichever way the tail test went: the cache is the packed one when the node was the tail, else the old one.
+pub entry_final : (new old : LevelEntry) (diff cache_if packed_value : ℕ) (flag : Bool)
+    → new ≡ record { head = old.head; tail = old.tail; total = old.total - diff; cache = cache_if }
+    → (flag ≡ true → cache_if ≡ packed_value) → (flag ≡ false → cache_if ≡ old.cache)
+    → new ≡ record { head = old.head; tail = old.tail; total = old.total - diff; cache = cond flag packed_value old.cache }
+entry_final new old diff cache_if packed_value true is_new if_true if_false =
+    is_new ∙ entry_ext _ _ refl refl refl (if_true refl)
+entry_final new old diff cache_if packed_value false is_new if_true if_false =
+    is_new ∙ entry_ext _ _ refl refl refl (if_false refl)

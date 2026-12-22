@@ -1,0 +1,142 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Shared_process ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use ℕ, List, Option, Some, None, ◌≡◌, ◌<◌, ◌+◌, ◌⊎◌, inl, inr
+from Prim.Native.Nat use suc, zero
+from std.List use [], ◌∷◌, ◌++◌, append-nil, append_assoc
+from std.Path use refl, sym, ap, subst, ◌∙◌
+from native.List use drop, length, length-append, get_elem?, get_elem?-eq-get_or
+from Rattle.engine.specs use Constants, Fields, Witness, InvAs, Processed, Applied, ValidRequest, completion_of, request_at
+from Rattle.engine.types use engine-Request as Request, engine-EngineResult as EngineResult
+from Rattle.level.specs use Fill, Completion, no_ticket, nil, Ends, ChainLinks, last_of
+from Rattle.node.types use Node
+
+abbrev pub Application :
+    Constants → Fields → Fields → Request → ℕ → List Fill → List Fill → List Completion → List Completion → Type 0
+Application constants old new request index old_fills new_fills old_done new_done =
+    (before : Witness) → InvAs constants old no_ticket before →
+    (after : Witness) × InvAs constants new no_ticket after × (new.instrument_count ≡ old.instrument_count)
+    × ((fills : List Fill) × (result : EngineResult)
+       × Applied constants old before new after request fills result
+       × (new_fills ≡ old_fills ++ fills)
+       × (new_done ≡ old_done ++ [ completion_of index (length old_fills + length fills) result ]))
+
+-- The prefix can precede any replay of the suffix. Keep the cursor's actual
+-- witness and fill count, so the next request starts with exactly that state.
+abbrev pub ReplayPrefix :
+    Constants → Fields → Fields → List Request → ℕ → List Fill → List Fill → List Completion → List Completion → Type 0
+ReplayPrefix constants old current block index old_fills current_fills old_done current_done =
+    (before : Witness) → InvAs constants old no_ticket before →
+    (at_witness : Witness) × InvAs constants current no_ticket at_witness
+    × ((final : Fields) (after : Witness) (fills : List Fill) (completed : List Completion) →
+       Processed constants current at_witness final after index (length current_fills) (drop index block) fills completed →
+       (all_fills : List Fill) × (all_done : List Completion)
+       × Processed constants old before final after 0 (length old_fills) block all_fills all_done
+       × (current_done ++ completed ≡ old_done ++ all_done)
+       × (current_fills ++ fills ≡ old_fills ++ all_fills))
+
+pub start_replay : (constants : Constants) (state : Fields) (block : List Request)
+    (fills : List Fill) (completed : List Completion) →
+    ReplayPrefix constants state state block 0 fills fills completed completed
+start_replay constants state block fills completed before valid =
+    (before, valid, λ final after tail_fills tail_done replay. (tail_fills, tail_done, replay, refl, refl))
+
+-- List lookup and the cursor's suffix describe the same request.
+drop_to_read : {A : Type 0} (block : List A) (index : ℕ) (found : A) →
+    get_elem? block index ≡ Some found → drop index block ≡ found ∷ drop (index + 1) block
+unfolding drop get_elem?
+drop_to_read [] index found read = absurd (grind_qf only (read))
+drop_to_read (first ∷ rest) zero found read = ap (λ item. item ∷ rest) (grind_qf only (read))
+drop_to_read (first ∷ rest) (suc index) found read =
+    let next : suc index + 1 ≡ suc (index + 1) = omega in
+    rw next (drop_to_read rest index found read)
+
+abbrev value_or_request : Option Request → Request → Request
+value_or_request None fallback = fallback
+value_or_request (Some value) fallback = value
+
+pub request_from_read : (block : List Request) (index : ℕ) (request : Request) →
+    index < length block → get_elem? block index ≡ Some request → request_at block index ≡ request
+request_from_read block index request inside read =
+    let matching = sym (get_elem?-eq-get_or block _ {n = index} inside) ∙ read in
+    ap (λ option. value_or_request option request) matching
+
+pub gateway_at_cursor : (old current : Fields) (block : List Request) (index : ℕ) (request : Request) →
+    ((position : ℕ) → position < length block → ValidRequest old (request_at block position)) →
+    current.instrument_count ≡ old.instrument_count →
+    index < length block → get_elem? block index ≡ Some request → ValidRequest current request
+gateway_at_cursor old current block index request gateway count_kept inside read =
+    let valid = gateway index inside in
+    let current_valid : ValidRequest current (request_at block index) =
+        (valid.0, (λ add_kind. rw count_kept (valid.1 add_kind)), valid.2) in
+    subst (ValidRequest current) (request_from_read block index request inside read) current_valid
+
+pub advance_replay : (constants : Constants) (old current next : Fields) (block : List Request)
+    (index : ℕ) (request : Request) (old_fills current_fills next_fills : List Fill)
+    (old_done current_done next_done : List Completion) →
+    get_elem? block index ≡ Some request →
+    ReplayPrefix constants old current block index old_fills current_fills old_done current_done →
+    Application constants current next request index current_fills next_fills current_done next_done →
+    ReplayPrefix constants old next block (index + 1) old_fills next_fills old_done next_done
+unfolding Processed
+advance_replay constants old current next block index request old_fills current_fills next_fills
+    old_done current_done next_done read prefix apply before valid =
+    let cursor = prefix before valid in
+    let step = apply cursor.0 cursor.1 in
+    let fills = step.3.0 in
+    let result = step.3.1 in
+    let completion = completion_of index (length current_fills + length fills) result in
+    let fill_count : length next_fills ≡ length current_fills + length fills =
+        ap length step.3.3 ∙ length-append current_fills fills in
+    ( step.0, step.1, λ final after tail_fills tail_done tail_replay.
+        let rest : Processed constants next step.0 final after (index + 1)
+              (length current_fills + length fills) (drop (index + 1) block) tail_fills tail_done =
+            subst (λ count. Processed constants next step.0 final after (index + 1) count
+                      (drop (index + 1) block) tail_fills tail_done) fill_count tail_replay in
+        let extended : Processed constants current cursor.0 final after index (length current_fills)
+                (drop index block) (fills ++ tail_fills) (completion ∷ tail_done) =
+            rw (drop_to_read block index request read)
+              (next, step.0, fills, tail_fills, result, tail_done, step.1, step.3.2, (rest, refl, refl)) in
+        let whole = cursor.2 final after (fills ++ tail_fills) (completion ∷ tail_done) extended in
+        ( whole.0, whole.1, whole.2,
+          ap (λ log. log ++ tail_done) step.3.4 ∙ append_assoc current_done [ completion ] tail_done ∙ whole.3,
+          ap (λ log. log ++ tail_fills) step.3.3 ∙ append_assoc current_fills fills tail_fills ∙ whole.4 ) )
+
+drop_at_end : {A : Type 0} (block : List A) → drop (length block) block ≡ []
+unfolding drop length
+drop_at_end [] = refl
+drop_at_end (first ∷ rest) = drop_at_end rest
+
+pub finish_replay : (constants : Constants) (old current : Fields) (block : List Request)
+    (index : ℕ) (old_fills current_fills : List Fill) (old_done current_done : List Completion) →
+    index ≡ length block → current.instrument_count ≡ old.instrument_count →
+    ReplayPrefix constants old current block index old_fills current_fills old_done current_done →
+    (before : Witness) → InvAs constants old no_ticket before →
+    (after : Witness) × InvAs constants current no_ticket after × (current.instrument_count ≡ old.instrument_count)
+    × ((fills : List Fill) × (completed : List Completion)
+       × Processed constants old before current after 0 (length old_fills) block fills completed
+       × (current_done ≡ old_done ++ completed) × (current_fills ≡ old_fills ++ fills))
+unfolding Processed
+finish_replay constants old current block index old_fills current_fills old_done current_done
+    at_end count_kept prefix before valid =
+    let cursor = prefix before valid in
+    let end : drop index block ≡ [] = ap (λ at. drop at block) at_end ∙ drop_at_end block in
+    let replay : Processed constants current cursor.0 current cursor.0 index (length current_fills) (drop index block) [] [] =
+        rw end (refl, (λ level. refl), refl, refl) in
+    let whole = cursor.2 current cursor.0 [] [] replay in
+    (cursor.0, cursor.1, count_kept, (whole.0, whole.1, whole.2,
+      sym (append-nil current_done) ∙ whole.3, sym (append-nil current_fills) ∙ whole.4))
+
+-- Look-ahead uses node zero when a level has no tail.
+last_in_pool : (nodes : List Node) (level previous first : ℕ) (rest : List ℕ) →
+    ChainLinks nodes level previous (first ∷ rest) → last_of first rest < length nodes
+unfolding ChainLinks last_of
+last_in_pool nodes level previous first [] links = links.0.0
+last_in_pool nodes level previous first (second ∷ rest) links =
+    last_in_pool nodes level first second rest links.4
+
+pub tail_in_pool : (nodes : List Node) (level head tail : ℕ) (chain : List ℕ) →
+    Ends head tail chain → ChainLinks nodes level nil chain → (tail ≡ nil) ⊎ (tail < length nodes)
+tail_in_pool nodes level head tail [] ends links = inl ends.1
+tail_in_pool nodes level head tail (first ∷ rest) ends links =
+    inr (rw ends.1 (last_in_pool nodes level nil first rest links))

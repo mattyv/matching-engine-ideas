@@ -1,0 +1,1848 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Shared_matching ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Prim.Native.Nat use bit_or
+from RattleGenerated.Prelude use eqb, ltb, leb, cond, not, ◌&&◌, ◌++◌, ◌⊎◌
+from Rattle.ticket.types use TicketEntry
+from Rattle.engine.specs.Effects use fill_lots, fully_filled, fills_at, sweep, lots_before, can_trade_level, ladder, queues_of,
+    emptied_at, emptied_prefix, pushed_by_match, maker_node, MatchStorage, MatchEffect, MergeScheduleKept
+from Rattle.ticket.specs use Tab, entry_at, released, Bounded, ChainOf, LiveTicket, Outside, FreeLocation, free_bit
+from Rattle.ticket.specs.Base use or_blank, member as ticket_member
+from Rattle.ticket.specs.Lemmas.Held use entry_at_set_other, released_chain_front, outside_after_released, or_free, chain_members_free
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_same
+from Rattle.level.specs use NotPlaced, Distinct, member, Order, Fill, order_at, slot_ticket, location_of, tickets_of, released_all, fills_of_trade, trade_front, whole_tickets
+from Rattle.level.specs.Lemmas.Placed use ticket_member_head, ticket_member_tail, map_map
+from RattleGenerated.Prelude use ℕ, List, [], Some, ⊤, length, ◌∷◌, ◌≡◌, ◌≢◌, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌, inl, inr, false, true, Bool, None, refl
+from std.Path use ap, ap₂, sym, ◌∙◌
+from std.List use map, append_assoc, append-nil, reverse, reverse-append, map-append
+from native.Nat use mul-le-mul_right, mul-lt-mul_of_pos_right, mod-add-div, mod-lt, mod-eq_of_lt, div-eq_of_lt, add-mul-div_left, add-mul-mod_self_left
+from native.List use get_or, get_or-map_of_lt, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or-set_same, get_or-set-ne, set, length-set, length-map, length-append
+from Rattle.level.types use LevelEntry
+from Rattle.level.types use IdRow, FreeNodes
+from Rattle.node.types use Node
+from Rattle.level.specs use OnlyAt, WholeAs, AllShaped, FreeChainOf, orders_of_node, orders_of_level, row_at, LevelShape, ChainLinks, SoundNode, node_at, or_blank as node_or_blank, node_last, level_at, blank_level, nil, chain_at, sum_last
+from Rattle.node.specs use iota, orders_of, Runs, tag_at, size_at, total_at, before_total
+from Rattle.engine.specs.Invariant use Constants, Fields, Witness, Inv, InvAs, count_nodes, count_orders, Generation, FreeTicketCoverage, ReuseWindow, sum_lots
+from Rattle.occupancy.specs use IsFirst, Model
+
+from RattleGenerated.Prelude use ◌/◌, ◌%◌, Option
+from Rattle.level.specs.Shape use first_or_nil
+from std.Path use subst
+from Rattle.engine.specs.Invariant use TicketRanges, NodeRanges, LevelRanges, U32, with_book
+from Rattle.engine.specs.Effects use EditLevel, orders_at, KeepsGenerations, push_nodes
+from Rattle.level.specs.Lemmas.Placed use whole_tickets_distinct, whole_tickets_live, whole_tickets_unplaced, trade_lengths
+
+pub book_base_fits : (levels book books : ℕ)
+    → 0 < levels → book < books → books * levels < 4294967296 → book * levels < 4294967296
+book_base_fits levels book books positive valid fits =
+    omega only (fits, mul-lt-mul_of_pos_right valid positive)
+
+pub book_level_inside : (levels book books ladder : ℕ)
+    → book < books → ladder < levels → book * levels + ladder < books * levels
+book_level_inside levels book books ladder valid position =
+    let next : (book + 1) * levels ≡ book * levels + levels = omega in
+    let step : book + 1 ≤ books = omega only (valid) in
+    omega only (next, position, mul-le-mul_right levels step)
+
+pub best_in_book : (levels book best : ℕ) → (occupied : ℕ → Bool)
+    → IsFirst levels book occupied best → best ≢ nil
+    → (ladder : ℕ) × (best ≡ book * levels + ladder) × (ladder < levels) × (occupied best ≡ true)
+best_in_book levels book best occupied first present =
+    elim first [
+      inl empty ↦ absurd (present empty.0)
+    | inr found ↦ (found.0, found.1, found.2, rw found.1 found.3) ]
+
+pub level_read : (levels : List LevelEntry) (level : ℕ) (entry : LevelEntry)
+    → level < length levels → get_elem? levels level ≡ Some entry → entry ≡ level_at levels level
+level_read levels level entry inside read =
+    ap (λ result. elim result [ Some value ↦ value | None ↦ blank_level ])
+       (sym read ∙ get_elem?-eq-get_or levels blank_level {n = level} inside)
+
+pub level_lots_bounded : (levels : List LevelEntry) (level : ℕ)
+    → (level_at levels level).total ≤ sum_lots levels
+unfolding sum_lots
+level_lots_bounded [] level = grind_qf
+level_lots_bounded (entry ∷ rest) zero = omega
+level_lots_bounded (entry ∷ rest) (suc level) = omega only (level_lots_bounded rest level)
+
+pub record MatchFront (fields : Fields) (shape : Witness) (level : ℕ) : Type 0 where
+    pub rest : List ℕ
+    pub chain : chain_at shape.chains level ≡ (level_at fields.levels level).head ∷ rest
+    pub sound : SoundNode fields.nodes (level_at fields.levels level).head
+    pub positive : 0 < node_last fields.nodes (level_at fields.levels level).head
+    pub held : node_last fields.nodes (level_at fields.levels level).head ≤ fields.total_lots
+
+pub matching_front : (constants : Constants) (fields : Fields) (exempt : ℕ) (shape : Witness)
+    → InvAs constants fields exempt shape → (level : ℕ) → level < length fields.levels
+    → (level_at fields.levels level).head ≢ nil → MatchFront fields shape level
+unfolding ChainLinks sum_last
+matching_front constants fields exempt shape invariant level inside present =
+    inspect (chain_at shape.chains level) refl (invariant.pool.1 level inside)
+  where
+    inspect : (chain : List ℕ) → chain_at shape.chains level ≡ chain
+        → LevelShape level fields.nodes (level_at fields.levels level).head (level_at fields.levels level).tail
+            (level_at fields.levels level).total (level_at fields.levels level).cache chain → MatchFront fields shape level
+    inspect [] same level_shape = absurd (present level_shape.0.0)
+    inspect (head ∷ rest) same level_shape =
+        let head_is = level_shape.0.0 in
+        let sound = level_shape.1.0 in
+        let last_inside : (node_at fields.nodes head).count - 1 < (node_at fields.nodes head).count =
+            omega only (sound.1.0) in
+        let rising = (sound.1.4 ((node_at fields.nodes head).count - 1) last_inside).0 in
+        let positive : 0 < node_last fields.nodes head = omega only (rising) in
+        let held : node_last fields.nodes head ≤ fields.total_lots =
+            omega only (level_shape.3, level_lots_bounded fields.levels level, invariant.lots) in
+        record { rest = rest; chain = same ∙ ap (λ first. first ∷ rest) (sym head_is)
+               ; sound = rw head_is sound; positive = rw head_is positive; held = rw head_is held }
+
+pub released_all_fresh : (tab : Tab) (tickets : List ℕ) → (released_all tab tickets).fresh ≡ tab.fresh
+unfolding released_all
+released_all_fresh tab [] = refl
+released_all_fresh tab (ticket ∷ rest) = released_all_fresh (released tab ticket) rest
+
+-- A release writes the free-list link and copies the generation in the same entry.
+generation_after_release : (tab : Tab) (ticket other : ℕ) → Generation (released tab ticket) other ≡ Generation tab other
+generation_after_release tab ticket other =
+    let written : TicketEntry = record { location = bit_or free_bit tab.free_head; generation = Generation tab ticket } in
+    let equality : (other ≡ ticket) ⊎ (other ≢ ticket) = grind_qf in
+    elim equality [
+      inl same ↦ rw same (
+          let bound : (ticket < length tab.entries) ⊎ (length tab.entries ≤ ticket) = omega in
+          elim bound [
+            inl inside ↦ ap (λ entry. (or_blank entry).generation) (at_set_same tab.entries ticket written inside)
+          | inr outside ↦
+              let length_is = length-set tab.entries ticket written in
+              let after_none : get_elem? (set tab.entries ticket written) ticket ≡ None =
+                  get_elem?-eq-none (set tab.entries ticket written) {n = ticket} (omega only (length_is, outside)) in
+              let before_none : get_elem? tab.entries ticket ≡ None = get_elem?-eq-none tab.entries {n = ticket} outside in
+              ap (λ entry. (or_blank entry).generation) (after_none ∙ sym before_none) ])
+    | inr different ↦ ap (λ entry. entry.generation) (entry_at_set_other tab.entries ticket other written different) ]
+
+pub generations_after_releases : (tab : Tab) (tickets : List ℕ) (other : ℕ) →
+    Generation (released_all tab tickets) other ≡ Generation tab other
+unfolding released_all
+generations_after_releases tab [] other = refl
+generations_after_releases tab (ticket ∷ rest) other =
+    generations_after_releases (released tab ticket) rest other ∙ generation_after_release tab ticket other
+
+pub reuse_after_match : (old new : Fields) (exempt reuse : ℕ)
+    → ReuseWindow old exempt reuse
+    → (NotPlaced old.nodes old.rows exempt → NotPlaced new.nodes new.rows exempt)
+    → (NotPlaced old.nodes old.rows exempt → entry_at new.tickets.entries exempt ≡ entry_at old.tickets.entries exempt)
+    → new.tickets.fresh ≡ old.tickets.fresh
+    → ReuseWindow new exempt reuse
+reuse_after_match old new exempt reuse window still_unplaced entry_kept fresh_kept =
+    (window.0,
+     λ positive.
+        let held = window.1 positive in
+        let entry_is = entry_kept held.2 in
+        let live : LiveTicket new.tickets exempt =
+            (omega only (held.1.0, fresh_kept), rw entry_is held.1.1) in
+        (held.0, live, still_unplaced held.2, rw entry_is held.3, rw entry_is held.4))
+
+unfoldable pub order_lots : List Order → ℕ
+order_lots [] = 0
+order_lots (order ∷ rest) = order.size + order_lots rest
+
+pub trade_accounting : (orders : List Order) (quantity price : ℕ)
+    → let fills = fills_of_trade orders quantity price in
+        (fill_lots fills ≤ quantity)
+        × (quantity ≤ order_lots orders → fill_lots fills ≡ quantity)
+        × (order_lots orders ≤ quantity → fill_lots fills ≡ order_lots orders)
+        × (fully_filled fills ≡ whole_tickets orders quantity)
+unfolding order_lots fill_lots fills_of_trade whole_tickets fully_filled
+trade_accounting [] quantity price = (omega, λ fits. omega only (fits), λ covers. refl, refl)
+trade_accounting (order ∷ rest) quantity price =
+    let zero_or_more : (quantity ≡ 0) ⊎ (0 < quantity) = omega in
+    elim zero_or_more [
+      inl zeroed ↦ rw zeroed (omega, λ fits. refl, λ covers. omega only (covers), refl)
+    | inr positive ↦
+        let fits_or_partial : (order.size ≤ quantity) ⊎ (quantity < order.size) = omega in
+        let nonzero : eqb quantity 0 ≡ false = grind_qf only (positive) in
+        elim fits_or_partial [
+          inl fits ↦
+            let whole : ltb quantity order.size ≡ false = grind_qf only (fits) in
+            let tail = trade_accounting rest (quantity - order.size) price in
+            rw (nonzero, whole)
+                ( omega only (tail.0, fits),
+                  λ covered. omega only (fits, tail.1 (omega only (covered))),
+                  λ covers. omega only (tail.2 (omega only (covers))),
+                  ap (λ tickets. order.ticket ∷ tickets) tail.3 )
+        | inr partial ↦
+            let leaves : eqb (order.size - quantity) 0 ≡ false = grind_qf only (partial) in
+            let part : ltb quantity order.size ≡ true = grind_qf only (partial) in
+            rw (nonzero, part, leaves)
+                (omega, λ covered. omega, λ covers. absurd (omega only (covers, partial)), refl) ] ]
+
+pub trade_at_zero : (orders : List Order) (price : ℕ)
+    → (trade_front orders 0 ≡ orders) × (fills_of_trade orders 0 price ≡ []) × (whole_tickets orders 0 ≡ [])
+unfolding trade_front fills_of_trade whole_tickets
+trade_at_zero [] price = (refl, refl, refl)
+trade_at_zero (order ∷ rest) price = (refl, refl, refl)
+
+-- A sweep visits each queue with the original budget when every queue gives no fill.
+pub idle_sweep : (levels book limit start quantity : ℕ) (queues : List (List Order))
+    → ((index : ℕ) → index < length queues →
+         fills_at levels book limit (start + index) quantity (get_or queues index []) ≡ [])
+    → sweep levels book limit start quantity queues ≡ []
+unfolding sweep fill_lots
+idle_sweep levels book limit start quantity [] idle = refl
+idle_sweep levels book limit start quantity (orders ∷ rest) idle =
+    let start_is : start + 0 ≡ start = omega in
+    let first : fills_at levels book limit start quantity orders ≡ [] = rw (← start_is) (idle 0 omega) in
+    let budget : quantity - 0 ≡ quantity = omega in
+    let later : (index : ℕ) → index < length rest →
+        fills_at levels book limit (start + 1 + index) quantity (get_or rest index []) ≡ [] =
+        λ index inside.
+            let next : start + 1 + index ≡ start + suc index = omega in
+            rw next (idle (suc index) (omega only (inside))) in
+    rw (first, budget) (idle_sweep levels book limit (start + 1) quantity rest later)
+
+pub idle_lots_before : (levels book limit start quantity index : ℕ) (queues : List (List Order))
+    → ((offset : ℕ) → offset < length queues →
+         fills_at levels book limit (start + offset) quantity (get_or queues offset []) ≡ [])
+    → lots_before levels book limit start quantity index queues ≡ 0
+unfolding lots_before fill_lots
+idle_lots_before levels book limit start quantity zero queues idle = refl
+idle_lots_before levels book limit start quantity (suc index) [] idle = refl
+idle_lots_before levels book limit start quantity (suc index) (orders ∷ rest) idle =
+    let start_is : start + 0 ≡ start = omega in
+    let first : fills_at levels book limit start quantity orders ≡ [] = rw (← start_is) (idle 0 omega) in
+    let budget : quantity - 0 ≡ quantity = omega in
+    let later : (offset : ℕ) → offset < length rest →
+        fills_at levels book limit (start + 1 + offset) quantity (get_or rest offset []) ≡ [] =
+        λ offset inside.
+            let next : start + 1 + offset ≡ start + suc offset = omega in
+            rw next (idle (suc offset) (omega only (inside))) in
+    rw (first, budget) (omega only (idle_lots_before levels book limit (start + 1) quantity index rest later))
+
+bounded_release : (tab : Tab) (ticket : ℕ) → Bounded tab → LiveTicket tab ticket → Bounded (released tab ticket)
+bounded_release tab ticket bounded live =
+    let same_length = length-set tab.entries ticket
+        (record { location = bit_or free_bit tab.free_head; generation = Generation tab ticket }) in
+    (omega only (bounded.0, same_length), omega only (bounded.1, same_length), omega only (live.0, bounded.0, bounded.1))
+
+other_after_release : (tab : Tab) (ticket other : ℕ) → other ≢ ticket
+    → entry_at (released tab ticket).entries other ≡ entry_at tab.entries other
+other_after_release tab ticket other different =
+    entry_at_set_other tab.entries ticket other
+        (record { location = bit_or free_bit tab.free_head; generation = Generation tab ticket }) different
+
+pub record ReleasedChain (old new : Tab) (chain tickets : List ℕ) : Type 0 where
+    pub current : List ℕ
+    pub sound : ChainOf new.entries new.fresh new.free_head current
+    pub length_is : length current ≡ length chain + length tickets
+    pub covers : (ticket : ℕ) → member ticket chain ≡ true → member ticket current ≡ true
+    pub released_here : (ticket : ℕ) → member ticket tickets ≡ true → member ticket current ≡ true
+    pub kept_entry : (ticket : ℕ) → member ticket tickets ≡ false → entry_at new.entries ticket ≡ entry_at old.entries ticket
+    pub outside : (ticket : ℕ) → member ticket tickets ≡ false → Outside old ticket → Outside new ticket
+
+pub release_into_chain : (tab : Tab) (chain tickets : List ℕ) → Bounded tab
+    → ChainOf tab.entries tab.fresh tab.free_head chain
+    → Distinct tickets → ((ticket : ℕ) → member ticket tickets ≡ true → LiveTicket tab ticket)
+    → ReleasedChain tab (released_all tab tickets) chain tickets
+unfolding Distinct member released_all
+release_into_chain tab chain [] bounded sound distinct live =
+    record { current = chain; sound = sound; length_is = omega
+           ; covers = λ ticket found. found
+           ; released_here = λ ticket found. absurd (grind_qf only (found))
+           ; kept_entry = λ ticket outside. refl
+           ; outside = λ ticket absent held. held }
+release_into_chain tab chain (ticket ∷ rest) bounded sound distinct live =
+    let taken = live ticket (ticket_member_head ticket rest) in
+    let head_sound = released_chain_front tab ticket chain bounded taken sound in
+    let next = release_into_chain (released tab ticket) (ticket ∷ chain) rest (bounded_release tab ticket bounded taken)
+        head_sound distinct.1
+        (λ other found.
+            let different : other ≢ ticket = λ equal. absurd (grind_qf only (equal, found, distinct.0)) in
+            let previous = live other (ticket_member_tail other ticket rest found) in
+            (previous.0, rw (other_after_release tab ticket other different) previous.1)) in
+    record {
+      current = next.current;
+      sound = next.sound;
+      length_is = omega only (next.length_is);
+      covers = λ other found. next.covers other (ticket_member_tail other ticket chain found);
+      released_here = λ other found.
+          let cases : (other ≡ ticket) ⊎ (other ≢ ticket) = grind_qf in
+          elim cases [
+            inl equal ↦ rw equal (next.covers ticket (ticket_member_head ticket chain))
+          | inr different ↦ next.released_here other (grind_qf only (different, found)) ];
+      kept_entry = λ other absent.
+          next.kept_entry other (grind_qf only (absent))
+          ∙ other_after_release tab ticket other (grind_qf only (absent));
+      outside = λ other absent held.
+          next.outside other (grind_qf only (absent))
+              (outside_after_released tab other ticket bounded taken held (grind_qf only (absent)));
+    }
+
+ticket_members_agree : (ticket : ℕ) (tickets : List ℕ) → ticket_member ticket tickets ≡ member ticket tickets
+unfolding ticket_member member
+ticket_members_agree ticket [] = refl
+ticket_members_agree ticket (other ∷ rest) = grind_qf only (ticket_members_agree ticket rest)
+
+pub coverage_after_release : (constants : Constants) (old new : Tab) (old_chain tickets : List ℕ) (exempt : ℕ)
+    → (released : ReleasedChain old new old_chain tickets)
+    → new.fresh ≡ old.fresh → FreeTicketCoverage constants old old_chain exempt
+    → FreeTicketCoverage constants new released.current exempt
+coverage_after_release constants old new old_chain tickets exempt released fresh old_coverage ticket inside free =
+    let cases : (member ticket tickets ≡ true) ⊎ (member ticket tickets ≡ false) = grind_qf in
+    elim cases [
+      inl taken ↦ inl (ticket_members_agree ticket released.current ∙ released.released_here ticket taken)
+    | inr absent ↦
+        let entry_kept = released.kept_entry ticket absent in
+        let was_free : FreeLocation (entry_at old.entries ticket).location = rw (← entry_kept) free in
+        let was_covered = old_coverage ticket (omega only (inside, fresh)) was_free in
+        elim was_covered [
+          inl found ↦
+            inl (ticket_members_agree ticket released.current
+                ∙ released.covers ticket (sym (ticket_members_agree ticket old_chain) ∙ found))
+        | inr (inl retired) ↦ inr (inl (rw entry_kept retired))
+        | inr (inr held) ↦ inr (inr held) ] ]
+
+pub chosen_level_inside : (constants : Constants) (fields : Fields) (exempt : ℕ) (shape : Witness)
+    → InvAs constants fields exempt shape
+    → (levels book best : ℕ) → constants.levels ≡ levels → book < fields.occ.book_count
+    → IsFirst levels book fields.occ.occupied best → best ≢ nil
+    → (best < length fields.levels) × ((level_at fields.levels best).head ≢ nil)
+chosen_level_inside constants fields exempt shape invariant levels book best levels_is book_inside first present =
+    let item = best_in_book levels book best fields.occ.occupied first present in
+    let inside_book = book_level_inside levels book fields.occ.book_count item.0 book_inside item.2 in
+    let count_is : length fields.levels ≡ fields.occ.book_count * levels =
+        rw (invariant.book_count, ← levels_is) invariant.level_count in
+    (omega only (item.1, count_is, inside_book),
+     grind_qf only (item.3, invariant.occupied best))
+
+-- All levels contribute to the engine's total, including those in other books.
+pub sum_lots_decreased : (old new : List LevelEntry) (changed amount : ℕ)
+    → changed < length old → OnlyAt old new (changed ∷ [])
+    → (level_at new changed).total + amount ≡ (level_at old changed).total
+    → sum_lots new + amount ≡ sum_lots old
+unfolding member sum_lots
+sum_lots_decreased [] new changed amount inside frame reduced = absurd (omega only (inside))
+sum_lots_decreased (old_head ∷ old_tail) [] changed amount inside frame reduced = absurd (omega only (frame.0))
+sum_lots_decreased (old_head ∷ old_tail) (new_head ∷ new_tail) zero amount inside frame reduced =
+    let tail_frame : OnlyAt old_tail new_tail [] =
+        (omega only (frame.0), λ index outside. frame.1 (suc index) (grind_qf)) in
+    let tail_is : new_tail ≡ old_tail = same_levels old_tail new_tail tail_frame in
+    rw tail_is (omega only (reduced))
+  where
+    same_levels : (old new : List LevelEntry) → OnlyAt old new [] → new ≡ old
+    same_levels [] [] frame = refl
+    same_levels [] (next ∷ rest) frame = absurd (omega only (frame.0))
+    same_levels (next ∷ rest) [] frame = absurd (omega only (frame.0))
+    same_levels (old_entry ∷ old_rest) (new_entry ∷ new_rest) frame =
+        let front_is = ap (λ result. elim result [ Some entry ↦ entry | None ↦ blank_level ]) (frame.1 0 refl) in
+        let rest_is = same_levels old_rest new_rest (omega only (frame.0), λ index absent. frame.1 (suc index) refl) in
+        rw (front_is, rest_is) refl
+sum_lots_decreased (old_head ∷ old_tail) (new_head ∷ new_tail) (suc changed) amount inside frame reduced =
+    let front_is = ap (λ result. elim result [ Some entry ↦ entry | None ↦ blank_level ]) (frame.1 0 (grind_qf)) in
+    let tail_frame : OnlyAt old_tail new_tail (changed ∷ []) =
+        (omega only (frame.0), λ index outside. frame.1 (suc index) (grind_qf only (outside))) in
+    let tail_reduced = sum_lots_decreased old_tail new_tail changed amount (omega only (inside)) tail_frame reduced in
+    omega only (ap (λ entry. entry.total) front_is, tail_reduced)
+
+iota_length : (start count : ℕ) → length (iota start count) ≡ count
+unfolding iota
+iota_length start zero = refl
+iota_length start (suc count) = ap suc (iota_length (start + 1) count)
+
+node_orders_length : (node : Node) (row : IdRow) → length (orders_of_node node row) ≡ node.count
+node_orders_length node row =
+    length-map (orders_of node.count node.totals node.tags) (order_at row)
+    ∙ length-map (iota 0 node.count) (λ slot. (tag_at node.tags slot, size_at node.totals slot))
+    ∙ iota_length 0 node.count
+
+live_nodes_hold_orders : (nodes : List Node) (rows : List IdRow) (level before : ℕ) (chain : List ℕ)
+    → ChainLinks nodes level before chain → length chain ≤ length (orders_of_level nodes rows chain)
+unfolding orders_of_level ChainLinks
+live_nodes_hold_orders nodes rows level before [] links = omega
+live_nodes_hold_orders nodes rows level before (head ∷ rest) links =
+    omega only (links.0.1.0, node_orders_length (node_at nodes head) (row_at rows head),
+        length-append (orders_of_node (node_at nodes head) (row_at rows head)) (orders_of_level nodes rows rest),
+        live_nodes_hold_orders nodes rows level head rest links.4)
+
+pool_orders_from_links : (nodes : List Node) (rows : List IdRow) (chains : List (List ℕ)) (start : ℕ)
+    → ((offset : ℕ) → offset < length chains → ChainLinks nodes (start + offset) nil (chain_at chains offset))
+    → count_nodes chains ≤ count_orders nodes rows chains
+unfolding count_nodes count_orders
+pool_orders_from_links nodes rows [] start shaped = omega
+pool_orders_from_links nodes rows (head ∷ rest) start shaped =
+    let head_orders = live_nodes_hold_orders nodes rows (start + 0) nil head (shaped 0 omega) in
+    let tail_shape : (offset : ℕ) → offset < length rest → ChainLinks nodes (start + 1 + offset) nil (chain_at rest offset) =
+        λ offset inside.
+            let next : start + 1 + offset ≡ start + suc offset = omega in
+            rw next (shaped (suc offset) (omega only (inside))) in
+    omega only (head_orders, pool_orders_from_links nodes rows rest (start + 1) tail_shape)
+
+pub live_pool_holds_orders : (nodes : List Node) (rows : List IdRow) (levels : List LevelEntry) (chains : List (List ℕ))
+    → length chains ≡ length levels → AllShaped nodes levels chains
+    → count_nodes chains ≤ count_orders nodes rows chains
+live_pool_holds_orders nodes rows levels chains same_length shaped =
+    pool_orders_from_links nodes rows chains 0
+        (λ offset inside.
+            let level : 0 + offset ≡ offset = omega in
+            rw level (shaped offset (omega only (inside, same_length))).1)
+
+unfoldable pub PositiveOrders : List Order → Type 0
+PositiveOrders [] = ⊤
+PositiveOrders (order ∷ rest) = (0 < order.size) × PositiveOrders rest
+
+abbrev slot_order : Node → IdRow → ℕ → Order
+slot_order node row slot = order_at row (tag_at node.tags slot, size_at node.totals slot)
+
+node_run_accounting : (node : Node) (row : IdRow) (start count : ℕ) → Runs node.count node.totals
+    → start + count ≤ node.count
+    → let orders = map (slot_order node row) (iota start count) in
+        PositiveOrders orders × (order_lots orders + before_total node.totals start ≡ before_total node.totals (start + count))
+unfolding iota order_lots PositiveOrders
+node_run_accounting node row start zero runs fits =
+    let same : start + 0 ≡ start = omega in
+    rw same (record {}, omega)
+node_run_accounting node row start (suc count) runs fits =
+    let head_rises = (runs start (omega only (fits))).0 in
+    let tail = node_run_accounting node row (start + 1) count runs (omega only (fits)) in
+    let next : before_total node.totals (start + 1) ≡ total_at node.totals start = grind_qf only (head_rises) in
+    let end_index : start + 1 + count ≡ start + suc count = omega in
+    let end_total = ap (λ slot. before_total node.totals slot) end_index in
+    ((omega only (head_rises), tail.0), omega only (head_rises, tail.1, next, end_total))
+
+pub node_orders_accounting : (node : Node) (row : IdRow)
+    → 0 < node.count → Runs node.count node.totals
+    → PositiveOrders (orders_of_node node row)
+      × (order_lots (orders_of_node node row) ≡ total_at node.totals (node.count - 1))
+node_orders_accounting node row positive runs =
+    let fact = node_run_accounting node row 0 node.count runs omega in
+    let flat = map_map (λ slot. (tag_at node.tags slot, size_at node.totals slot)) (order_at row) (iota 0 node.count) in
+    let final_slot : 0 + node.count ≡ node.count = omega in
+    let final_total : before_total node.totals node.count ≡ total_at node.totals (node.count - 1) = grind_qf only (positive) in
+    rw flat (fact.0, omega only (fact.1, ap (λ slot. before_total node.totals slot) final_slot, final_total))
+
+abbrev pub complete_fill : ℕ → Order → Fill
+complete_fill price order =
+    record { ticket = order.ticket; owner = order.owner; size = order.size; price = price; leaves = 0 }
+
+-- After the first node is filled whole, a sweep continues with exactly the remaining lots.
+pub fill_whole_prefix : (price : ℕ) (front rest : List Order) (quantity : ℕ) → PositiveOrders front
+    → let budget = order_lots front + quantity in
+        (trade_front (front ++ rest) budget ≡ trade_front rest quantity)
+        × (fills_of_trade (front ++ rest) budget price ≡ map (complete_fill price) front ++ fills_of_trade rest quantity price)
+        × (whole_tickets (front ++ rest) budget ≡ tickets_of front ++ whole_tickets rest quantity)
+unfolding order_lots PositiveOrders trade_front fills_of_trade whole_tickets
+fill_whole_prefix price [] rest quantity positive =
+    let same : 0 + quantity ≡ quantity = omega in
+    rw same (refl, refl, refl)
+fill_whole_prefix price (head ∷ tail) rest quantity positive =
+    let budget = head.size + order_lots tail + quantity in
+    let nonzero : eqb budget 0 ≡ false = grind_qf only (positive.0) in
+    let fits : ltb budget head.size ≡ false = grind_qf in
+    let left : budget - head.size ≡ order_lots tail + quantity = omega in
+    let step = fill_whole_prefix price tail rest quantity positive.1 in
+    rw (nonzero, fits, left)
+        (step.0, ap (λ fills. complete_fill price head ∷ fills) step.1, ap (λ tickets. head.ticket ∷ tickets) step.2)
+
+-- Sum the per-level order counts through the single queue edit.
+pub order_count_decreased : (old new : Fields) (old_chains new_chains : List (List ℕ)) (start changed removed : ℕ)
+    → length new_chains ≡ length old_chains
+    → ((offset : ℕ) → offset < length old_chains →
+        length (orders_of_level new.nodes new.rows (chain_at new_chains offset)) + cond (eqb (start + offset) changed) removed 0
+            ≡ length (orders_of_level old.nodes old.rows (chain_at old_chains offset)))
+    → count_orders new.nodes new.rows new_chains
+        + cond (leb start changed && ltb changed (start + length old_chains)) removed 0
+        ≡ count_orders old.nodes old.rows old_chains
+unfolding count_orders
+order_count_decreased old new [] [] start changed removed length_is same = grind_qf
+order_count_decreased old new [] (new_head ∷ new_rest) start changed removed length_is same = absurd (omega only (length_is))
+order_count_decreased old new (old_head ∷ old_rest) [] start changed removed length_is same = absurd (omega only (length_is))
+order_count_decreased old new (old_head ∷ old_rest) (new_head ∷ new_rest) start changed removed length_is same =
+    let here = same 0 omega in
+    let later = order_count_decreased old new old_rest new_rest (start + 1) changed removed (omega only (length_is))
+        (λ offset inside.
+            let next : start + 1 + offset ≡ start + suc offset = omega in
+            rw next (same (suc offset) (omega only (inside)))) in
+    grind_qf only (here, later)
+
+pub chain_count_after_drop : (chains : List (List ℕ)) (level node : ℕ) (rest : List ℕ)
+    → level < length chains → chain_at chains level ≡ node ∷ rest
+    → count_nodes (set chains level rest) + 1 ≡ count_nodes chains
+unfolding count_nodes
+chain_count_after_drop [] level node rest inside chain = absurd (omega only (inside))
+chain_count_after_drop (current ∷ later) zero node rest inside chain =
+    omega only (ap length chain)
+chain_count_after_drop (current ∷ later) (suc level) node rest inside chain =
+    omega only (chain_count_after_drop later level node rest (omega only (inside)) chain)
+
+unwrap_or : {Value : Type 0} → Value → Option Value → Value
+unwrap_or default None = default
+unwrap_or default (Some value) = value
+
+get_or_unwrap : {Value : Type 0} → (values : List Value) (index : ℕ) (default : Value)
+    → get_or values index default ≡ unwrap_or default (get_elem? values index)
+unfolding unwrap_or
+get_or_unwrap [] index default = refl
+get_or_unwrap (head ∷ tail) zero default = refl
+get_or_unwrap (head ∷ tail) (suc index) default = get_or_unwrap tail index default
+
+pub level_after_frame : (old new : List LevelEntry) (touched : List ℕ) (index : ℕ)
+    → OnlyAt old new touched → member index touched ≡ false → level_at new index ≡ level_at old index
+level_after_frame old new touched index frame absent =
+    get_or_unwrap new index blank_level ∙ ap (unwrap_or blank_level) (frame.1 index absent)
+        ∙ sym (get_or_unwrap old index blank_level)
+
+pub chain_outside : (chains : List (List ℕ)) (index : ℕ) → length chains ≤ index → chain_at chains index ≡ []
+unfolding unwrap_or
+chain_outside chains index outside =
+    get_or_unwrap chains index [] ∙ ap (unwrap_or []) (get_elem?-eq-none chains {n = index} outside)
+
+pub trade_edit : (old new : Fields) (before after : Witness) (level amount : ℕ)
+    → length after.chains ≡ length before.chains
+    → level < length before.chains
+    → orders_at new after level ≡ trade_front (orders_at old before level) amount
+    → ((other : ℕ) → other < length before.chains → other ≢ level → orders_at new after other ≡ orders_at old before other)
+    → EditLevel old before new after level (trade_front (orders_at old before level) amount)
+unfolding orders_of_level
+trade_edit old new before after level amount length_is inside traded others index =
+    let cases : (index ≡ level) ⊎ (index ≢ level) = grind_qf in
+    elim cases [
+      inl same ↦ rw same (let yes : eqb level level ≡ true = grind_qf in rw yes traded)
+    | inr different ↦
+        let different_bit : eqb index level ≡ false = grind_qf only (different) in
+        rw different_bit (
+          let bounds : (index < length before.chains) ⊎ (length before.chains ≤ index) = omega in
+          elim bounds [
+            inl indexed ↦ others index indexed different
+          | inr outside ↦ rw (chain_outside before.chains index outside,
+                               chain_outside after.chains index (omega only (length_is, outside))) refl ]) ]
+
+ticket_ranges_release : (tab : Tab) (ticket : ℕ) → Bounded tab → LiveTicket tab ticket → TicketRanges tab → TicketRanges (released tab ticket)
+ticket_ranges_release tab ticket bounded live ranges =
+    let write : TicketEntry = record { location = bit_or free_bit tab.free_head; generation = Generation tab ticket } in
+    let length_is = length-set tab.entries ticket write in
+    let inside : ticket < length tab.entries = omega only (bounded.0, live.0) in
+    (omega only (live.0, ranges.1), ranges.1, λ index after_inside.
+        let before_inside : index < length tab.entries = omega only (after_inside, length_is) in
+        let different_or_same : (index ≡ ticket) ⊎ (index ≢ ticket) = grind_qf in
+        elim different_or_same [
+          inl same ↦
+            let entry_is = ap or_blank (at_set_same tab.entries ticket write inside) in
+            let free_location = or_free tab.free_head (omega only (bounded.2)) in
+            rw (same, entry_is)
+                (omega only (free_location, bounded.2), (ranges.2 ticket inside).1)
+        | inr different ↦ rw (other_after_release tab ticket index different) (ranges.2 index before_inside) ])
+
+pub ticket_ranges_released : (tab : Tab) (tickets : List ℕ) → Bounded tab → TicketRanges tab → Distinct tickets
+    → ((ticket : ℕ) → member ticket tickets ≡ true → LiveTicket tab ticket)
+    → TicketRanges (released_all tab tickets)
+unfolding released_all Distinct member
+ticket_ranges_released tab [] bounded ranges distinct live = ranges
+ticket_ranges_released tab (ticket ∷ rest) bounded ranges distinct live =
+    let first = live ticket (ticket_member_head ticket rest) in
+    ticket_ranges_released (released tab ticket) rest (bounded_release tab ticket bounded first)
+        (ticket_ranges_release tab ticket bounded first ranges) distinct.1
+        (λ other found.
+            let different : other ≢ ticket = λ same. absurd (grind_qf only (same, found, distinct.0)) in
+            let previous = live other (ticket_member_tail other ticket rest found) in
+            (previous.0, rw (other_after_release tab ticket other different) previous.1))
+
+
+-- Isolate the invariant accounting from the whole and partial call branches.
+pub record TradeUpdate (old new : Fields) (before : Witness) (exempt level amount : ℕ)
+    (chains : List (List ℕ)) (free_chain : List ℕ) : Type 0 where
+    pub pool : WholeAs new.nodes new.rows new.tickets new.free new.levels exempt chains free_chain
+    pub edit : EditLevel old before new
+        (record { chains = chains; free_chain = free_chain; tchain = [] })
+        level (trade_front (orders_at old before level) amount)
+    pub released : new.tickets ≡ released_all old.tickets (whole_tickets (orders_at old before level) amount)
+    pub unplaced : NotPlaced old.nodes old.rows exempt → NotPlaced new.nodes new.rows exempt
+    pub entry_kept : NotPlaced old.nodes old.rows exempt → entry_at new.tickets.entries exempt ≡ entry_at old.tickets.entries exempt
+    pub ticket_bounds : Bounded new.tickets
+    pub ticket_capacity : length new.tickets.entries ≡ length old.tickets.entries
+    pub nodes_length : length new.nodes ≡ length old.nodes
+    pub levels_frame : OnlyAt old.levels new.levels (level ∷ [])
+    pub level_total : (level_at new.levels level).total + amount ≡ (level_at old.levels level).total
+    pub total : new.total_lots + amount ≡ old.total_lots
+    pub book_count : new.occ.book_count ≡ old.occ.book_count
+    pub occupied : (index : ℕ) → new.occ.occupied index ≡ not (eqb (level_at new.levels index).head nil)
+    pub node_count : new.free.count + count_nodes chains ≡ old.free.count + count_nodes before.chains
+    pub free_fresh : new.free.fresh ≡ old.free.fresh
+
+pub occupied_after_trade : (old new : Fields) (level : ℕ)
+    → ((index : ℕ) → old.occ.occupied index ≡ not (eqb (level_at old.levels index).head nil))
+    → OnlyAt old.levels new.levels (level ∷ [])
+    → new.occ.occupied level ≡ not (eqb (level_at new.levels level).head nil)
+    → ((other : ℕ) → other ≢ level → new.occ.occupied other ≡ old.occ.occupied other)
+    → (index : ℕ) → new.occ.occupied index ≡ not (eqb (level_at new.levels index).head nil)
+unfolding member
+occupied_after_trade old new level occupied frame changed kept index =
+    let cases : (index ≡ level) ⊎ (index ≢ level) = grind_qf in
+    elim cases [
+      inl same ↦ rw same changed
+    | inr apart ↦
+        let level_is = level_after_frame old.levels new.levels (level ∷ []) index frame (grind_qf only (apart)) in
+        rw level_is (kept index apart ∙ occupied index) ]
+
+pub trade_invariant : (constants : Constants) (frame old : Fields)
+    (nodes : List Node) (tab : Tab) (levels : List LevelEntry) (free : FreeNodes) (lots : ℕ)
+    (occ : Model)
+    (before : Witness) (exempt reuse level amount : ℕ)
+    (chains : List (List ℕ)) (free_chain : List ℕ)
+    → let new = with_book frame nodes old.rows tab levels occ free lots in
+      frame.instrument_count ≡ old.instrument_count → frame.pending ≡ old.pending
+      → InvAs constants old exempt before → ReuseWindow old exempt reuse
+      → level < length old.levels → TradeUpdate old new before exempt level amount chains free_chain
+      → ((index : ℕ) → index < length nodes → NodeRanges (node_at nodes index))
+      → ((index : ℕ) → index < length levels → LevelRanges (level_at levels index))
+      → U32 free.head × U32 free.count
+        × U32 free.fresh × (lots < 18446744073709551616)
+      → U32 frame.pending_cursor
+      → U32 frame.merged_before → U32 frame.merged_after
+      → (rebuilt : Inv constants new exempt) × ReuseWindow new exempt reuse × KeepsGenerations old.tickets tab
+        × (rebuilt.0.chains ≡ chains) × (rebuilt.0.free_chain ≡ free_chain)
+trade_invariant constants frame old nodes tab levels free lots occ before exempt reuse level amount chains free_chain
+    instrument pending inv window inside updated node_ranges level_ranges scalars cursor_range before_range after_range =
+    let new = with_book frame nodes old.rows tab levels occ free lots in
+    let taken = whole_tickets (orders_at old before level) amount in
+    let chain_distinct = (inv.pool.1 level inside).2 in
+    let distinct = whole_tickets_distinct old.nodes old.rows (chain_at before.chains level) amount chain_distinct inv.pool.3 in
+    let live : (ticket : ℕ) → member ticket taken ≡ true → LiveTicket old.tickets ticket = λ ticket found. whole_tickets_live old.nodes old.rows old.tickets exempt
+        (chain_at before.chains level) amount ticket inv.pool.2 found in
+    let released : ReleasedChain old.tickets tab before.tchain taken =
+        rw updated.released (release_into_chain old.tickets before.tchain taken inv.ticket_bounds inv.ticket_chain distinct live) in
+    let after : Witness = record { chains = chains; free_chain = free_chain; tchain = released.current } in
+    let length_is : length chains ≡ length before.chains =
+        updated.pool.0.4 ∙ updated.levels_frame.0 ∙ sym inv.pool.0.4 in
+    let order_count : count_orders nodes old.rows chains + length taken ≡ count_orders old.nodes old.rows before.chains =
+        let zero_index : (offset : ℕ) → 0 + offset ≡ offset = λ offset. omega in
+        let decrease = order_count_decreased old new before.chains chains 0 level (length taken) length_is
+            (λ index indexed.
+                let same : (index ≡ level) ⊎ (index ≢ level) = grind_qf in
+                let edited = updated.edit index in
+                rw (zero_index index) (elim same [
+                  inl equal ↦ rw equal (
+                      let yes : eqb level level ≡ true = grind_qf in
+                      let same_edit : orders_of_level nodes old.rows (chain_at chains level)
+                          ≡ cond (eqb level level) (trade_front (orders_at old before level) amount) (orders_at old before level) = subst (λ target. orders_of_level nodes old.rows (chain_at chains target) ≡
+                              cond (eqb target level) (trade_front (orders_at old before level) amount) (orders_at old before target)) equal edited
+                          in
+                      let orders : orders_of_level nodes old.rows (chain_at chains level) ≡ trade_front (orders_at old before level) amount = same_edit ∙ ap (λ flag. cond flag (trade_front (orders_at old before level) amount) (orders_at old before level)) yes in
+                      rw (yes, orders) (trade_lengths (orders_at old before level) amount))
+                | inr different ↦
+                    let no : eqb index level ≡ false = grind_qf only (different) in
+                    let orders : orders_of_level nodes old.rows (chain_at chains index) ≡ orders_at old before index =
+                        edited ∙ ap (λ flag. cond flag (trade_front (orders_at old before level) amount) (orders_at old before index)) no in
+                    rw (no, orders) omega ])) in
+        let in_chains : level < length before.chains = omega only (inside, inv.pool.0.4) in
+        grind_qf only (decrease, in_chains, zero_index (length before.chains)) in
+    let fresh : tab.fresh ≡ old.tickets.fresh = rw updated.released (released_all_fresh old.tickets taken) in
+    let generations : KeepsGenerations old.tickets tab =
+        λ ticket. rw updated.released (generations_after_releases old.tickets taken ticket) in
+    let rebuilt : InvAs constants new exempt after = record {
+        params = rw instrument inv.params;
+        node_capacity = updated.nodes_length ∙ inv.node_capacity;
+        level_count = rw instrument (updated.levels_frame.0 ∙ inv.level_count);
+        book_count = rw instrument (updated.book_count ∙ inv.book_count);
+        ring_size = rw pending inv.ring_size;
+        ranges = record {
+            nodes = node_ranges;
+            rows = inv.ranges.rows;
+            levels = level_ranges;
+            tickets = rw updated.released (ticket_ranges_released old.tickets taken inv.ticket_bounds inv.ranges.tickets distinct live);
+            pending = rw pending inv.ranges.pending;
+            scalars = (rw instrument inv.ranges.scalars.0, cursor_range, scalars.0, scalars.1, scalars.2, before_range, after_range, scalars.3);
+        };
+        pool = updated.pool;
+        held = λ different.
+            let held = inv.held different in
+            (released.outside exempt
+                (whole_tickets_unplaced old.nodes old.rows (chain_at before.chains level) amount exempt held.1) held.0,
+             updated.unplaced held.1);
+        ticket_capacity = updated.ticket_capacity ∙ inv.ticket_capacity;
+        ticket_bounds = updated.ticket_bounds;
+        generations = λ ticket indexed. rw (generations ticket) (inv.generations ticket (omega only (indexed, fresh)));
+        generation_bounds = λ ticket. rw (generations ticket, fresh) (inv.generation_bounds ticket);
+        ticket_chain = released.sound;
+        occupied = updated.occupied;
+        lots = omega only (updated.total, inv.lots, sum_lots_decreased old.levels levels level amount inside updated.levels_frame updated.level_total);
+        ticket_count = omega only (order_count, released.length_is, inv.ticket_count, fresh);
+        fresh_bound = omega only (fresh, inv.fresh_bound);
+        ticket_coverage = coverage_after_release constants old.tickets tab before.tchain taken exempt released fresh inv.ticket_coverage;
+        ring = rw pending inv.ring;
+        node_count = updated.node_count ∙ inv.node_count ∙ sym updated.free_fresh;
+        node_orders = live_pool_holds_orders nodes old.rows levels chains updated.pool.0.4 updated.pool.1;
+    } in
+    ((after, rebuilt), reuse_after_match old new exempt reuse window updated.unplaced updated.entry_kept fresh, generations, refl, refl)
+
+
+pub queue_after_whole : (old new : Fields) (before : Witness) (level node : ℕ) (rest : List ℕ) (amount : ℕ)
+    → level < length before.chains → chain_at before.chains level ≡ node ∷ rest
+    → orders_of_level new.nodes new.rows rest
+        ≡ trade_front (orders_of_level old.nodes old.rows (node ∷ rest)) amount
+    → ((other : ℕ) → other < length before.chains → other ≢ level →
+        orders_of_level new.nodes new.rows (chain_at before.chains other) ≡ orders_at old before other)
+    → EditLevel old before new
+        (record { chains = set before.chains level rest; free_chain = node ∷ before.free_chain; tchain = [] })
+        level (trade_front (orders_at old before level) amount)
+queue_after_whole old new before level node rest amount inside chain traded others =
+    trade_edit old new before (record { chains = set before.chains level rest; free_chain = node ∷ before.free_chain; tchain = [] })
+        level amount (length-set before.chains level rest) inside
+        (rw (get_or-set_same before.chains level rest [] inside, chain) traded)
+        (λ other indexed apart. rw (get_or-set-ne before.chains level other rest [] (λ same. apart (sym same))) (others other indexed apart))
+
+pub occupied_kept_level : (old new : Fields) (level : ℕ) (entry : LevelEntry)
+    → (index : ℕ) → get_elem? new.levels level ≡ Some entry
+    → level < length new.levels
+    → ((index : ℕ) → old.occ.occupied index ≡ not (eqb (level_at old.levels index).head nil))
+    → OnlyAt old.levels new.levels (level ∷ [])
+    → new.occ ≡ old.occ → entry.head ≢ nil → (level_at old.levels level).head ≢ nil
+    → new.occ.occupied index ≡ not (eqb (level_at new.levels index).head nil)
+occupied_kept_level old new level entry index read inside occupied frame occ present was_present =
+    let entry_is = level_read new.levels level entry inside read in
+    occupied_after_trade old new level occupied frame
+        (grind_qf only (ap (λ model. model.occupied level) occ, occupied level, ap (λ value. value.head) entry_is, present, was_present))
+        (λ other apart. ap (λ model. model.occupied other) occ) index
+
+pub occupied_cleared_level : (old new : Fields) (level : ℕ) (entry : LevelEntry)
+    → (index : ℕ) → get_elem? new.levels level ≡ Some entry
+    → level < length new.levels
+    → ((index : ℕ) → old.occ.occupied index ≡ not (eqb (level_at old.levels index).head nil))
+    → OnlyAt old.levels new.levels (level ∷ [])
+    → ((index : ℕ) → new.occ.occupied index ≡ cond (eqb index level) false (old.occ.occupied index))
+    → entry.head ≡ nil
+    → new.occ.occupied index ≡ not (eqb (level_at new.levels index).head nil)
+occupied_cleared_level old new level entry index read inside occupied frame cleared empty =
+    let entry_is = level_read new.levels level entry inside read in
+    occupied_after_trade old new level occupied frame
+        (grind_qf only (cleared level, ap (λ value. value.head) entry_is, empty))
+        (λ other apart. grind_qf only (cleared other, apart)) index
+
+
+pub front_lots_in_level : (fields : Fields) (shape : Witness) (level node : ℕ) (rest : List ℕ)
+    → LevelShape level fields.nodes (level_at fields.levels level).head (level_at fields.levels level).tail
+        (level_at fields.levels level).total (level_at fields.levels level).cache (chain_at shape.chains level)
+    → chain_at shape.chains level ≡ node ∷ rest
+    → node_last fields.nodes node ≤ (level_at fields.levels level).total
+unfolding sum_last
+front_lots_in_level fields shape level node rest level_shape chain =
+    let total : (level_at fields.levels level).total ≡ sum_last fields.nodes (node ∷ rest) =
+        level_shape.3 ∙ ap (sum_last fields.nodes) chain in
+    omega only (total)
+
+
+pub fill_lots_append : (first second : List Fill) → fill_lots (first ++ second) ≡ fill_lots first + fill_lots second
+unfolding fill_lots
+fill_lots_append [] second = omega
+fill_lots_append (fill ∷ rest) second = omega only (fill_lots_append rest second)
+
+pub fully_filled_append : (first second : List Fill) →
+    fully_filled (first ++ second) ≡ fully_filled first ++ fully_filled second
+unfolding fully_filled
+fully_filled_append [] second = refl
+fully_filled_append (fill ∷ rest) second =
+    let leaves : (eqb fill.leaves 0 ≡ true) ⊎ (eqb fill.leaves 0 ≡ false) = grind_qf in
+    elim leaves [
+      inl whole ↦ rw whole (ap (λ tickets. fill.ticket ∷ tickets) (fully_filled_append rest second))
+    | inr part ↦ rw part (fully_filled_append rest second) ]
+
+pub releases_append : (tab : Tab) (first second : List ℕ) →
+    released_all tab (first ++ second) ≡ released_all (released_all tab first) second
+unfolding released_all
+releases_append tab [] second = refl
+releases_append tab (ticket ∷ rest) second = releases_append (released tab ticket) rest second
+
+pub order_lots_append : (first second : List Order) →
+    order_lots (first ++ second) ≡ order_lots first + order_lots second
+unfolding order_lots
+order_lots_append [] second = omega
+order_lots_append (order ∷ rest) second = omega only (order_lots_append rest second)
+
+pub trade_zero : (orders : List Order) → trade_front orders 0 ≡ orders
+unfolding trade_front
+trade_zero [] = refl
+trade_zero (order ∷ rest) = refl
+
+abbrev pub queue_at : List (List Order) → ℕ → List Order
+queue_at queues index = get_or queues index []
+
+pub queue_at_orders : (fields : Fields) (shape : Witness) (index : ℕ) →
+    queue_at (queues_of fields shape) index ≡ orders_at fields shape index
+unfolding orders_of_level
+queue_at_orders fields shape index =
+    let cases : (index < length shape.chains) ⊎ (length shape.chains ≤ index) = omega in
+    elim cases [
+      inl inside ↦ get_or-map_of_lt shape.chains [] [] index (orders_of_level fields.nodes fields.rows) inside
+    | inr outside ↦
+        let bounds : length (queues_of fields shape) ≤ index = omega only (outside, length-map shape.chains (orders_of_level fields.nodes fields.rows)) in
+        let miss = get_elem?-eq-none (queues_of fields shape) {n = index} bounds in
+        rw (chain_outside shape.chains index outside)
+            (sym (get_or_option (queues_of fields shape) index) ∙
+             ap (λ found. elim found [ Some queue ↦ queue | None ↦ [] ]) miss)
+    ]
+  where
+    get_or_option : (queues : List (List Order)) (index : ℕ) →
+        (elim (get_elem? queues index) [ Some value ↦ value | None ↦ [] ]) ≡ queue_at queues index
+    get_or_option [] index = refl
+    get_or_option (head ∷ tail) zero = refl
+    get_or_option (head ∷ tail) (suc index) = get_or_option tail index
+
+abbrev pub scan_budget : (levels book limit start quantity : ℕ) → List (List Order) → ℕ → ℕ
+scan_budget levels book limit start quantity queues index =
+    quantity - lots_before levels book limit start quantity index queues
+
+abbrev pub scan_order : (levels book limit start quantity : ℕ) → List (List Order) → ℕ → List Order
+scan_order levels book limit start quantity queues index =
+    cond (can_trade_level levels book limit (start + index))
+        (trade_front (queue_at queues index) (scan_budget levels book limit start quantity queues index))
+        (queue_at queues index)
+
+pub idle_level : (levels book limit level : ℕ) (orders : List Order)
+    → (can_trade_level levels book limit level ≡ true → orders ≡ [])
+    → ((qty : ℕ) → fills_at levels book limit level qty orders ≡ [])
+      × ((qty : ℕ) → cond (can_trade_level levels book limit level) (trade_front orders qty) orders ≡ orders)
+unfolding fills_of_trade trade_front
+idle_level levels book limit level orders empty =
+    let cases : (can_trade_level levels book limit level ≡ true) ⊎ (can_trade_level levels book limit level ≡ false) = grind_qf in
+    elim cases [
+      inl active ↦ (λ qty. rw (active, empty active) refl, λ qty. rw (active, empty active) refl)
+    | inr inactive ↦ (λ qty. rw inactive refl, λ qty. rw inactive refl) ]
+
+pub idle_scan : (levels book limit start qty : ℕ) (queues : List (List Order))
+    → ((index : ℕ) → can_trade_level levels book limit (start + index) ≡ true → queue_at queues index ≡ [])
+    → (sweep levels book limit start qty queues ≡ [])
+      × ((index : ℕ) → scan_budget levels book limit start qty queues index ≡ qty)
+      × ((index : ℕ) → scan_order levels book limit start qty queues index ≡ queue_at queues index)
+unfolding sweep lots_before fill_lots trade_front
+idle_scan levels book limit start qty [] empty =
+    (refl, λ index. zero_budget index, λ index. grind_qf)
+  where
+    zero_budget : (index : ℕ) → scan_budget levels book limit start qty [] index ≡ qty
+    zero_budget zero = omega
+    zero_budget (suc index) = omega
+idle_scan levels book limit start qty (head ∷ tail) empty =
+    let here : start + 0 ≡ start = omega in
+    let quiet = idle_level levels book limit start head (λ active. empty 0 (rw here active)) in
+    let rest = idle_scan levels book limit (start + 1) qty tail (λ index active.
+        let next : start + suc index ≡ start + 1 + index = omega in
+        empty (suc index) (rw next active)) in
+    let no_spent : qty - 0 ≡ qty = omega in
+    let at_budget : (index : ℕ) → scan_budget levels book limit start qty (head ∷ tail) index ≡ qty =
+        λ index. elim index as (λ offset. scan_budget levels book limit start qty (head ∷ tail) offset ≡ qty) [
+          zero ↦ omega
+        | suc offset ↦
+            let no_added : 0 + lots_before levels book limit (start + 1) qty offset tail
+                ≡ lots_before levels book limit (start + 1) qty offset tail = omega in
+            rw (quiet.0 qty, no_spent, no_added) (rest.1 offset) ] in
+    (rw (quiet.0 qty, no_spent) rest.0, at_budget,
+     λ index. elim index as (λ offset. scan_order levels book limit start qty (head ∷ tail) offset ≡ queue_at (head ∷ tail) offset) [
+       zero ↦ rw here (quiet.1 (scan_budget levels book limit start qty (head ∷ tail) 0))
+     | suc offset ↦
+         let next : start + suc offset ≡ start + 1 + offset = omega in
+         let active = idle_level levels book limit (start + 1 + offset) (queue_at tail offset)
+             (λ present. empty (suc offset) (rw next present)) in
+         rw next (active.1 (scan_budget levels book limit start qty (head ∷ tail) (suc offset))) ])
+
+pub empty_queue_from_head : (constants : Constants) (fields : Fields) (exempt : ℕ) (shape : Witness) (index : ℕ)
+    → InvAs constants fields exempt shape → (level_at fields.levels index).head ≡ nil → orders_at fields shape index ≡ []
+unfolding orders_of_level ChainLinks
+empty_queue_from_head constants fields exempt shape index inv empty =
+    let bounds : (index < length fields.levels) ⊎ (length fields.levels ≤ index) = omega in
+    elim bounds [
+      inl inside ↦ inspect (chain_at shape.chains index) refl (inv.pool.1 index inside)
+    | inr outside ↦ rw (chain_outside shape.chains index (omega only (outside, inv.pool.0.4))) refl ]
+  where
+    inspect : (chain : List ℕ) → chain_at shape.chains index ≡ chain →
+        LevelShape index fields.nodes (level_at fields.levels index).head (level_at fields.levels index).tail
+            (level_at fields.levels index).total (level_at fields.levels index).cache chain → orders_at fields shape index ≡ []
+    inspect [] same level_shape = rw same refl
+    inspect (head ∷ rest) same level_shape =
+        absurd (omega only (level_shape.0.0, level_shape.1.0.0, inv.node_capacity, inv.params.7, empty))
+
+
+abbrev pub HeadTrade : (levels book limit level qty amount : ℕ) → List Order → List Fill → Type 0
+HeadTrade levels book limit level qty amount orders fills =
+    let price = ladder levels (book % 2) (level % levels) in
+    let later = trade_front orders amount in
+    (fills ≡ fills_of_trade orders amount price) × (fill_lots fills ≡ amount)
+    × (can_trade_level levels book limit level ≡ true)
+    × (fills_of_trade orders qty price ≡ fills ++ fills_of_trade later (qty - amount) price)
+    × (trade_front orders qty ≡ trade_front later (qty - amount))
+
+-- Completing the scan from either state gives the same final queues. Only the first active level spends the chunk.
+pub record ScanStep (levels book limit start qty amount chosen : ℕ)
+    (old new : List (List Order)) (fills : List Fill) : Type 0 where
+    pub sweep_is : sweep levels book limit start qty old ≡ fills ++ sweep levels book limit start (qty - amount) new
+    pub same_orders : (index : ℕ) →
+        scan_order levels book limit start qty old index ≡ scan_order levels book limit start (qty - amount) new index
+    pub before_budget : (index : ℕ) → index ≤ chosen →
+        (scan_budget levels book limit start qty old index ≡ qty)
+        × (scan_budget levels book limit start (qty - amount) new index ≡ qty - amount)
+    pub after_budget : (index : ℕ) → chosen < index →
+        scan_budget levels book limit start qty old index ≡ scan_budget levels book limit start (qty - amount) new index
+
+scan_budget_step : (levels book limit start qty index : ℕ) (head : List Order) (tail : List (List Order))
+    → scan_budget levels book limit start qty (head ∷ tail) (suc index)
+      ≡ scan_budget levels book limit (start + 1) (qty - fill_lots (fills_at levels book limit start qty head)) tail index
+unfolding lots_before
+scan_budget_step levels book limit start qty index head tail = omega
+
+scan_order_step : (levels book limit start qty index : ℕ) (head : List Order) (tail : List (List Order))
+    → scan_order levels book limit start qty (head ∷ tail) (suc index)
+      ≡ scan_order levels book limit (start + 1) (qty - fill_lots (fills_at levels book limit start qty head)) tail index
+scan_order_step levels book limit start qty index head tail =
+    let position : start + suc index ≡ start + 1 + index = omega in
+    rw (position, scan_budget_step levels book limit start qty index head tail) refl
+
+pub scan_trade : (levels book limit start qty amount : ℕ) (queues : List (List Order)) (chosen : ℕ) (fills : List Fill)
+    → chosen < length queues
+    → HeadTrade levels book limit (start + chosen) qty amount (queue_at queues chosen) fills
+    → ((index : ℕ) → index < chosen → can_trade_level levels book limit (start + index) ≡ true → queue_at queues index ≡ [])
+    → ScanStep levels book limit start qty amount chosen queues
+        (set queues chosen (trade_front (queue_at queues chosen) amount)) fills
+unfolding sweep lots_before fill_lots
+scan_trade levels book limit start qty amount [] chosen fills inside traded earlier = absurd (omega only (inside))
+scan_trade levels book limit start qty amount (head ∷ tail) zero fills inside traded earlier =
+    let here : start + 0 ≡ start = omega in
+    let later = trade_front head amount in
+    let price = ladder levels (book % 2) (start % levels) in
+    let left = qty - amount in
+    let active : can_trade_level levels book limit start ≡ true = rw (← here) traded.2 in
+    let head_split : fills_of_trade head qty price ≡ fills ++ fills_of_trade later left price =
+        rw (← here) traded.3 in
+    let trade_split : trade_front head qty ≡ trade_front later left = traded.4 in
+    let rest_budget : qty - fill_lots (fills_at levels book limit start qty head) ≡
+        left - fill_lots (fills_at levels book limit start left later) =
+        rw (active, head_split, fill_lots_append fills (fills_of_trade later left price), traded.1) omega in
+    record {
+        sweep_is = rw (rest_budget, active, head_split)
+            (append_assoc fills (fills_of_trade later left price)
+                (sweep levels book limit (start + 1) (left - fill_lots (fills_of_trade later left price)) tail));
+        same_orders = λ index. elim index as (λ offset. scan_order levels book limit start qty (head ∷ tail) offset
+            ≡ scan_order levels book limit start left (set (head ∷ tail) zero (trade_front (queue_at (head ∷ tail) zero) amount)) offset) [
+          zero ↦ rw (here, active) (rw (zero_delta qty, zero_delta left) trade_split)
+        | suc offset ↦ rw (scan_order_step levels book limit start qty offset head tail,
+                  scan_order_step levels book limit start left offset later tail, rest_budget) refl ];
+        before_budget = λ index bound.
+            let at_start : index ≡ 0 = omega only (bound) in
+            rw at_start (zero_delta qty, zero_delta left);
+        after_budget = λ index. elim index as (λ offset. zero < offset → scan_budget levels book limit start qty (head ∷ tail) offset
+            ≡ scan_budget levels book limit start left (set (head ∷ tail) zero (trade_front (queue_at (head ∷ tail) zero) amount)) offset) [
+          zero ↦ λ after. absurd (omega only (after))
+        | suc offset ↦ λ after. rw (scan_budget_step levels book limit start qty offset head tail,
+                  scan_budget_step levels book limit start left offset later tail, rest_budget) refl ];
+    }
+  where
+    zero_delta : (qty : ℕ) → qty - 0 ≡ qty
+    zero_delta qty = omega
+scan_trade levels book limit start qty amount (head ∷ tail) (suc chosen) fills inside traded earlier =
+    let here : start + 0 ≡ start = omega in
+    let moved : (index : ℕ) → start + suc index ≡ start + 1 + index = λ index. omega in
+    let left = qty - amount in
+    let quiet = idle_level levels book limit start head
+        (λ active. earlier 0 omega (rw here active)) in
+    let rest = scan_trade levels book limit (start + 1) qty amount tail chosen fills (omega only (inside))
+        (rw (← moved chosen) traded)
+        (λ index before active. earlier (suc index) (omega only (before)) (rw (moved index) active)) in
+    let after_head : (qty : ℕ) → qty - fill_lots (fills_at levels book limit start qty head) ≡ qty =
+        λ budget. rw (quiet.0 budget) omega in
+    let new_tail = set tail chosen (trade_front (queue_at tail chosen) amount) in
+    record {
+        sweep_is = rw (quiet.0 qty, quiet.0 left, zero_delta qty, zero_delta left) rest.sweep_is;
+        same_orders = λ index. elim index as (λ offset. scan_order levels book limit start qty (head ∷ tail) offset
+            ≡ scan_order levels book limit start left (set (head ∷ tail) (suc chosen) (trade_front (queue_at (head ∷ tail) (suc chosen)) amount)) offset) [
+          zero ↦ rw here (quiet.1 _ ∙ sym (quiet.1 _))
+        | suc offset ↦ rw (scan_order_step levels book limit start qty offset head tail,
+                  scan_order_step levels book limit start left offset head new_tail, after_head qty, after_head left)
+                (rest.same_orders offset) ];
+        before_budget = λ index. elim index as (λ offset. offset ≤ suc chosen →
+            (scan_budget levels book limit start qty (head ∷ tail) offset ≡ qty)
+            × (scan_budget levels book limit start left (head ∷ new_tail) offset ≡ left)) [
+          zero ↦ λ before. (zero_delta qty, zero_delta left)
+        | suc offset ↦ λ before. rw (scan_budget_step levels book limit start qty offset head tail,
+                  scan_budget_step levels book limit start left offset head new_tail, after_head qty, after_head left)
+                (rest.before_budget offset (omega only (before))) ];
+        after_budget = λ index. elim index as (λ offset. (suc chosen) < offset → scan_budget levels book limit start qty (head ∷ tail) offset
+            ≡ scan_budget levels book limit start left (set (head ∷ tail) (suc chosen) (trade_front (queue_at (head ∷ tail) (suc chosen)) amount)) offset) [
+          zero ↦ λ after. absurd (omega only (after))
+        | suc offset ↦ λ after. rw (scan_budget_step levels book limit start qty offset head tail,
+                  scan_budget_step levels book limit start left offset head new_tail, after_head qty, after_head left)
+                (rest.after_budget offset (omega only (after))) ];
+    }
+  where
+    zero_delta : (qty : ℕ) → qty - 0 ≡ qty
+    zero_delta qty = omega
+
+
+pub lists_from_index : {Value : Type 0} → (old new : List Value) (default : Value) → length new ≡ length old
+    → ((index : ℕ) → index < length old → get_or new index default ≡ get_or old index default)
+    → new ≡ old
+lists_from_index [] [] default length_is agree = refl
+lists_from_index [] (head ∷ tail) default length_is agree = absurd (omega only (length_is))
+lists_from_index (head ∷ tail) [] default length_is agree = absurd (omega only (length_is))
+lists_from_index (old_head ∷ old_tail) (new_head ∷ new_tail) default length_is agree =
+    let head_is = agree 0 omega in
+    let tail_is = lists_from_index old_tail new_tail default (omega only (length_is))
+        (λ index inside. agree (suc index) (omega only (inside))) in
+    rw (head_is, tail_is) refl
+
+pub queues_after_edit : (old new : Fields) (before after : Witness) (level amount : ℕ)
+    → length after.chains ≡ length before.chains → level < length before.chains
+    → EditLevel old before new after level (trade_front (orders_at old before level) amount)
+    → queues_of new after ≡ set (queues_of old before) level (trade_front (queue_at (queues_of old before) level) amount)
+queues_after_edit old new before after level amount length_is inside edit =
+    let previous = queues_of old before in
+    let current = queues_of new after in
+    let replacement = trade_front (queue_at previous level) amount in
+    let previous_len = length-map before.chains (orders_of_level old.nodes old.rows) in
+    let current_len = length-map after.chains (orders_of_level new.nodes new.rows) in
+    let set_len = length-set previous level replacement in
+    let selected : level < length previous = omega only (previous_len, inside) in
+    lists_from_index (set previous level replacement) current [] (omega only (previous_len, current_len, length_is, set_len))
+        (λ index indexed.
+            let equality : (index ≡ level) ⊎ (index ≢ level) = grind_qf in
+            elim equality [
+              inl same ↦
+                let active : eqb level level ≡ true = grind_qf in
+                rw same (rw (queue_at_orders new after level, get_or-set_same previous level replacement [] selected,
+                    queue_at_orders old before level) (edit level ∙ ap (λ flag. cond flag (trade_front (orders_at old before level) amount) (orders_at old before level)) active))
+            | inr apart ↦
+                let inactive : eqb index level ≡ false = grind_qf only (apart) in
+                rw (queue_at_orders new after index, get_or-set-ne previous level index replacement [] (λ same. apart (sym same)),
+                    queue_at_orders old before index) (edit index ∙ ap (λ flag. cond flag (trade_front (orders_at old before level) amount) (orders_at old before index)) inactive) ])
+
+pub selected_coordinates : (levels book level position : ℕ) → 0 < levels → position < levels
+    → level ≡ book * levels + position → (level / levels ≡ book) × (level % levels ≡ position)
+selected_coordinates levels book level position positive inside same =
+    let rearranged : level ≡ position + levels * book = omega only (same) in
+    rw rearranged
+        (add-mul-div_left position book positive ∙ ap (λ small. small + book) (div-eq_of_lt inside) ∙ (omega),
+         add-mul-mod_self_left position levels book ∙ mod-eq_of_lt inside)
+
+pub empty_before_best : (constants : Constants) (fields : Fields) (exempt : ℕ) (shape : Witness)
+    → InvAs constants fields exempt shape → (book limit best : ℕ)
+    → IsFirst constants.levels book fields.occ.occupied best → best ≢ nil
+    → (index : ℕ) → index < best → can_trade_level constants.levels book limit index ≡ true → orders_at fields shape index ≡ []
+empty_before_best constants fields exempt shape inv book limit best first present index earlier active =
+    elim first [
+      inl missing ↦ absurd (present missing.0)
+    | inr chosen ↦
+        let levels = constants.levels in
+        let in_book : index / levels ≡ book = grind_qf only (active) in
+        let local = index % levels in
+        let as_book : index ≡ book * levels + local = omega only (mod-add-div index levels, ap (λ q. levels * q) in_book) in
+        let empty = chosen.4 local (omega only (chosen.1, as_book, earlier)) in
+        empty_queue_from_head constants fields exempt shape index inv
+            (grind_qf only (ap fields.occ.occupied as_book, inv.occupied index, empty)) ]
+
+pub empty_after_stop : (constants : Constants) (fields : Fields) (exempt : ℕ) (shape : Witness)
+    → InvAs constants fields exempt shape → (book limit best : ℕ)
+    → book < fields.occ.book_count → IsFirst constants.levels book fields.occ.occupied best
+    → ((best ≡ nil) ⊎ (best ≢ nil × (limit < best - book * constants.levels)))
+    → (index : ℕ) → can_trade_level constants.levels book limit index ≡ true → queue_at (queues_of fields shape) index ≡ []
+empty_after_stop constants fields exempt shape inv book limit best book_inside first stop index active =
+    let levels = constants.levels in
+    let in_book : index / levels ≡ book = grind_qf only (active) in
+    let local = index % levels in
+    let local_inside = mod-lt index inv.params.0 in
+    let local_limit : local ≤ limit = grind_qf only (active) in
+    let as_book : index ≡ book * levels + local = omega only (mod-add-div index levels, ap (λ q. levels * q) in_book) in
+    let empty : fields.occ.occupied (book * levels + local) ≡ false =
+        elim first [
+          inl missing ↦ missing.1 local local_inside
+        | inr chosen ↦ elim stop [
+            inl nil_result ↦
+                let books_fit : fields.occ.book_count * levels < 4294967296 =
+                    rw inv.book_count inv.params.13 in
+                let size : book * levels + chosen.0 < length fields.levels =
+                    let count_is : length fields.levels ≡ fields.occ.book_count * levels = rw inv.book_count inv.level_count in
+                    omega only (count_is, book_level_inside levels book fields.occ.book_count chosen.0 book_inside chosen.2) in
+                absurd (omega only (nil_result, chosen.1, size, inv.level_count, inv.params.13))
+          | inr after ↦ chosen.4 local (omega only (local_limit, after.1, chosen.1)) ] ] in
+    queue_at_orders fields shape index ∙ empty_queue_from_head constants fields exempt shape index inv
+        (grind_qf only (ap fields.occ.occupied as_book, inv.occupied index, empty))
+
+pub whole_head_trade : (levels book limit level qty total : ℕ) (front rest : List Order)
+    → PositiveOrders front → total ≡ order_lots front → total ≤ qty
+    → can_trade_level levels book limit level ≡ true
+    → HeadTrade levels book limit level qty total (front ++ rest)
+        (fills_of_trade (front ++ rest) total (ladder levels (book % 2) (level % levels)))
+whole_head_trade levels book limit level qty total front rest positive summed fits active =
+    let price = ladder levels (book % 2) (level % levels) in
+    let at_full : order_lots front + (qty - total) ≡ qty = omega only (summed, fits) in
+    let at_front : order_lots front + 0 ≡ total = omega only (summed) in
+    let whole = fill_whole_prefix price front rest (qty - total) positive in
+    let front_only = fill_whole_prefix price front rest 0 positive in
+    let chunk : fills_of_trade (front ++ rest) total price ≡ map (complete_fill price) front =
+        rw (← at_front) (front_only.1 ∙ ap (λ tail. map (complete_fill price) front ++ tail) (trade_at_zero rest price).1
+            ∙ append-nil (map (complete_fill price) front)) in
+    let survives : trade_front (front ++ rest) total ≡ rest =
+        rw (← at_front) (front_only.0 ∙ trade_zero rest) in
+    let accounting = trade_accounting (front ++ rest) total price in
+    (refl, accounting.1 (omega only (summed, order_lots_append front rest)), active,
+     ap (λ budget. fills_of_trade (front ++ rest) budget price) (sym at_full)
+         ∙ whole.1 ∙ ap₂ (λ first later. first ++ fills_of_trade later (qty - total) price) (sym chunk) (sym survives),
+     ap (trade_front (front ++ rest)) (sym at_full) ∙ whole.0
+         ∙ ap (λ orders. trade_front orders (qty - total)) (sym survives))
+
+pub partial_head_trade : (levels book limit level qty : ℕ) (orders : List Order)
+    → qty ≤ order_lots orders → can_trade_level levels book limit level ≡ true
+    → HeadTrade levels book limit level qty qty orders
+        (fills_of_trade orders qty (ladder levels (book % 2) (level % levels)))
+partial_head_trade levels book limit level qty orders fits active =
+    let price = ladder levels (book % 2) (level % levels) in
+    let fills = fills_of_trade orders qty price in
+    let zeroed : qty - qty ≡ 0 = omega in
+    (refl, (trade_accounting orders qty price).1 fits, active,
+     rw (zeroed, (trade_at_zero (trade_front orders qty) price).1) (sym (append-nil fills)),
+     rw zeroed (sym (trade_zero (trade_front orders qty))))
+
+
+pub node_after_frame : (old new : List Node) (touched : List ℕ) (index : ℕ)
+    → OnlyAt old new touched → member index touched ≡ false → node_at new index ≡ node_at old index
+node_after_frame old new touched index frame absent =
+    ap node_or_blank (frame.1 index absent)
+
+pub node_lots_positive : (nodes : List Node) (node : ℕ) → SoundNode nodes node → 0 < node_last nodes node
+node_lots_positive nodes node sound =
+    let last = (node_at nodes node).count - 1 in
+    let inside : last < (node_at nodes node).count = omega only (sound.1.0) in
+    omega only ((sound.1.4 last inside).0)
+
+empty_prefix_zero : (nodes : List Node) (level previous : ℕ) (chain : List ℕ) → ChainLinks nodes level previous chain
+    → emptied_prefix nodes 0 chain ≡ []
+unfolding ChainLinks emptied_prefix
+empty_prefix_zero nodes level previous [] links = refl
+empty_prefix_zero nodes level previous (node ∷ rest) links =
+    grind_qf only (node_lots_positive nodes node links.0)
+
+prefix_totals_kept : (old new : List Node) (chain : List ℕ) (budget : ℕ)
+    → ((node : ℕ) → member node chain ≡ true → node_last new node ≡ node_last old node)
+    → emptied_prefix new budget chain ≡ emptied_prefix old budget chain
+unfolding emptied_prefix member
+prefix_totals_kept old new [] budget same = refl
+prefix_totals_kept old new (node ∷ rest) budget same =
+    let first = same node (ticket_member_head node rest) in
+    let tail = prefix_totals_kept old new rest (budget - node_last old node)
+        (λ other found. same other (ticket_member_tail other node rest found)) in
+    rw (first, tail) refl
+
+sum_totals_kept : (old new : List Node) (chain : List ℕ)
+    → ((node : ℕ) → member node chain ≡ true → node_last new node ≡ node_last old node)
+    → sum_last new chain ≡ sum_last old chain
+unfolding sum_last member
+sum_totals_kept old new [] kept = refl
+sum_totals_kept old new (node ∷ rest) kept =
+    rw (kept node (ticket_member_head node rest),
+        sum_totals_kept old new rest (λ other found. kept other (ticket_member_tail other node rest found))) refl
+
+pub chain_links_at : (constants : Constants) (fields : Fields) (exempt : ℕ) (shape : Witness)
+    → InvAs constants fields exempt shape → (level : ℕ) → ChainLinks fields.nodes level nil (chain_at shape.chains level)
+unfolding ChainLinks
+chain_links_at constants fields exempt shape inv level =
+    let cases : (level < length fields.levels) ⊎ (length fields.levels ≤ level) = omega in
+    elim cases [
+      inl inside ↦ (inv.pool.1 level inside).1
+    | inr outside ↦ rw (chain_outside shape.chains level (omega only (inv.pool.0.4, outside))) (record {}) ]
+
+pub empty_planned_if_idle : (constants : Constants) (fields : Fields) (exempt : ℕ) (shape : Witness)
+    → InvAs constants fields exempt shape → (book limit qty level : ℕ)
+    → (can_trade_level constants.levels book limit level ≡ true → orders_at fields shape level ≡ [])
+    → emptied_at constants fields shape (queues_of fields shape) book limit qty level ≡ []
+unfolding ChainLinks emptied_prefix orders_of_level
+empty_planned_if_idle constants fields exempt shape inv book limit qty level empty =
+    let cases : (can_trade_level constants.levels book limit level ≡ true) ⊎ (can_trade_level constants.levels book limit level ≡ false) = grind_qf in
+    elim cases [
+      inl active ↦
+        let links = chain_links_at constants fields exempt shape inv level in
+        rw active (inspect (chain_at shape.chains level) refl links (empty active))
+    | inr inactive ↦ rw inactive refl ]
+  where
+    inspect : (chain : List ℕ) → chain_at shape.chains level ≡ chain → ChainLinks fields.nodes level nil chain
+        → orders_of_level fields.nodes fields.rows chain ≡ []
+        → emptied_prefix fields.nodes (scan_budget constants.levels book limit 0 qty (queues_of fields shape) level) (chain_at shape.chains level) ≡ []
+    inspect [] chain links empty_orders = rw chain refl
+    inspect (node ∷ rest) chain links empty_orders =
+        let populated = node_orders_length (node_at fields.nodes node) (row_at fields.rows node) in
+        let length_is = length-append (orders_of_node (node_at fields.nodes node) (row_at fields.rows node))
+            (orders_of_level fields.nodes fields.rows rest) in
+        absurd (omega only (ap length empty_orders, populated, length_is, links.0.1.0))
+
+pub empty_planned_at_zero : (constants : Constants) (fields : Fields) (exempt : ℕ) (shape : Witness)
+    → InvAs constants fields exempt shape → (book limit qty level : ℕ)
+    → scan_budget constants.levels book limit 0 qty (queues_of fields shape) level ≡ 0
+    → emptied_at constants fields shape (queues_of fields shape) book limit qty level ≡ []
+empty_planned_at_zero constants fields exempt shape inv book limit qty level zero_budget =
+    rw (zero_budget, empty_prefix_zero fields.nodes level nil (chain_at shape.chains level)
+        (chain_links_at constants fields exempt shape inv level)) (grind_qf)
+
+pub whole_remaining_totals : (old new : Fields) (before : Witness) (level node : ℕ) (rest : List ℕ)
+    → (node_at old.nodes node).next ≡ first_or_nil rest
+    → Distinct (node ∷ rest)
+    → OnlyAt old.nodes new.nodes (node ∷ (node_at old.nodes node).next ∷ [])
+    → sum_last new.nodes rest ≡ sum_last old.nodes rest
+    → (other : ℕ) → member other rest ≡ true → node_last new.nodes other ≡ node_last old.nodes other
+unfolding member Distinct sum_last
+whole_remaining_totals old new before level node [] successor distinct frame sum other found = absurd (grind_qf only (found))
+whole_remaining_totals old new before level node (next ∷ rest) successor distinct frame sum other found =
+    let later : (tail : ℕ) → member tail rest ≡ true → node_last new.nodes tail ≡ node_last old.nodes tail =
+        λ tail in_rest.
+            let allowed : member tail (node ∷ (node_at old.nodes node).next ∷ []) ≡ false =
+                grind_qf only (successor, distinct.0, distinct.1.0, in_rest) in
+            ap (λ value. total_at value.totals (value.count - 1))
+                (node_after_frame old.nodes new.nodes (node ∷ (node_at old.nodes node).next ∷ []) tail frame allowed) in
+    let equality : (other ≡ next) ⊎ (other ≢ next) = grind_qf in
+    elim equality [
+      inl same ↦ rw same (omega only (sum, sum_totals_kept old.nodes new.nodes rest later))
+    | inr apart ↦ later other (grind_qf only (found, apart)) ]
+
+pub whole_other_totals : (constants : Constants) (old new : Fields) (exempt : ℕ) (before : Witness)
+    → InvAs constants old exempt before → (level node : ℕ) (rest : List ℕ)
+    → level < length old.levels → chain_at before.chains level ≡ node ∷ rest
+    → (node_at old.nodes node).next ≡ first_or_nil rest
+    → OnlyAt old.nodes new.nodes (node ∷ (node_at old.nodes node).next ∷ [])
+    → (other index : ℕ) → other ≢ level → member index (chain_at before.chains other) ≡ true
+    → node_last new.nodes index ≡ node_last old.nodes index
+unfolding member
+whole_other_totals constants old new exempt before inv level node rest inside chain successor frame other index apart found =
+    let bounds : (other < length old.levels) ⊎ (length old.levels ≤ other) = omega in
+    elim bounds [
+      inl other_inside ↦
+        let not_here = inv.pool.0.6 other level index other_inside inside apart found in
+        let indexed : index < length old.nodes = omega only ((inv.pool.0.5 other index other_inside found).0, inv.pool.0.0) in
+        let different : index ≢ nil = omega only (indexed, inv.node_capacity, inv.params.7) in
+        let absent = sym (ap (member index) chain) ∙ not_here in
+        let no : member index (node ∷ (node_at old.nodes node).next ∷ []) ≡ false =
+            rw successor (skip rest absent different) in
+        ap (λ value. total_at value.totals (value.count - 1))
+            (node_after_frame old.nodes new.nodes (node ∷ (node_at old.nodes node).next ∷ []) index frame no)
+    | inr outside ↦
+        let absent : chain_at before.chains other ≡ [] = chain_outside before.chains other (omega only (outside, inv.pool.0.4)) in
+        let impossible : member index [] ≡ true = sym (ap (member index) absent) ∙ found in
+        absurd (grind_qf only (impossible)) ]
+  where
+    skip : (rest : List ℕ) → member index (node ∷ rest) ≡ false → index ≢ nil
+        → member index (node ∷ first_or_nil rest ∷ []) ≡ false
+    skip [] absent different = grind_qf only (absent, different)
+    skip (next ∷ tail) absent different = grind_qf only (absent)
+
+
+abbrev pub planned_drops : (constants : Constants) → Fields → Witness → ℕ → ℕ → ℕ → ℕ → List ℕ
+planned_drops constants fields shape book limit qty level =
+    emptied_at constants fields shape (queues_of fields shape) book limit qty level
+
+abbrev pub planned_pushes : (constants : Constants) → Fields → Witness → ℕ → ℕ → ℕ → List ℕ
+planned_pushes constants fields shape book limit qty =
+    pushed_by_match (planned_drops constants fields shape book limit qty) 0 shape.chains []
+
+pub push_append : (free : FreeNodes) (first second : List ℕ)
+    → push_nodes (push_nodes free second) first ≡ push_nodes free (first ++ second)
+push_append free [] second =
+    let count_is : free.count + length second + 0 ≡ free.count + length second = omega in
+    rw count_is refl
+push_append free (node ∷ rest) second =
+    let count_is : free.count + length second + length (node ∷ rest) ≡ free.count + length ((node ∷ rest) ++ second) =
+        omega only (length-append (node ∷ rest) second) in
+    rw count_is refl
+
+pub pushes_none : (emptied : ℕ → List ℕ) (level : ℕ) (chains : List (List ℕ))
+    → ((index : ℕ) → emptied index ≡ []) → pushed_by_match emptied level chains [] ≡ []
+unfolding pushed_by_match reverse
+pushes_none emptied level [] empty = refl
+pushes_none emptied level (head ∷ tail) empty =
+    rw (empty level) (pushes_none emptied (level + 1) tail empty)
+
+pub pushes_after_front : (old new : ℕ → List ℕ) (start offset : ℕ) (old_chains new_chains : List (List ℕ)) (dropped : List ℕ)
+    → length new_chains ≡ length old_chains → offset < length old_chains
+    → ((index : ℕ) → index < start + offset → new index ≡ [])
+    → ((index : ℕ) → old index ≡ cond (eqb index (start + offset)) (dropped ++ new index) (new index))
+    → pushed_by_match old start old_chains [] ≡ pushed_by_match new start new_chains [] ++ reverse dropped
+unfolding pushed_by_match reverse
+pushes_after_front old new start offset [] new_chains dropped length_is inside quiet changed = absurd (omega only (inside))
+pushes_after_front old new start offset (head ∷ tail) [] dropped length_is inside quiet changed = absurd (omega only (length_is))
+pushes_after_front old new start zero (old_head ∷ old_tail) (new_head ∷ new_tail) dropped length_is inside quiet changed =
+    let at_start : start + 0 ≡ start = omega in
+    let equal : eqb start (start + 0) ≡ true = grind_qf only (at_start) in
+    let first : old start ≡ dropped ++ new start = changed start ∙ ap (λ flag. cond flag (dropped ++ new start) (new start)) equal in
+    let next = start + 1 in
+    let rest_same : (index : ℕ) → next ≤ index → old index ≡ new index =
+        λ index after.
+            let neq : eqb index (start + 0) ≡ false = grind_qf only (after, at_start) in
+            changed index ∙ ap (λ flag. cond flag (dropped ++ new index) (new index)) neq in
+    rw (first, reverse-append dropped (new start), append-nil (reverse (new start)), append-nil (reverse (new start) ++ reverse dropped))
+        (pushes_from next old_tail new_tail (reverse (new start)) (reverse dropped) (omega only (length_is))
+            (λ index after. rest_same index after))
+  where
+    pushes_from : (level : ℕ) (old_chains new_chains : List (List ℕ)) (current extra : List ℕ)
+        → length new_chains ≡ length old_chains
+        → ((index : ℕ) → level ≤ index → old index ≡ new index)
+        → pushed_by_match old level old_chains (current ++ extra)
+          ≡ pushed_by_match new level new_chains current ++ extra
+    pushes_from level [] [] current extra length_is agree = refl
+    pushes_from level [] (head ∷ rest) current extra length_is agree = absurd (omega only (length_is))
+    pushes_from level (head ∷ rest) [] current extra length_is agree = absurd (omega only (length_is))
+    pushes_from level (old_head ∷ old_tail) (new_head ∷ new_tail) current extra length_is agree =
+        rw (agree level omega, ← append_assoc (reverse (new level)) current extra)
+            (pushes_from (level + 1) old_tail new_tail (reverse (new level) ++ current) extra
+                (omega only (length_is)) (λ index since. agree index (omega only (since))))
+pushes_after_front old new start (suc offset) (old_head ∷ old_tail) (new_head ∷ new_tail) dropped length_is inside quiet changed =
+    let next : start + suc offset ≡ start + 1 + offset = omega in
+    let no : eqb start (start + suc offset) ≡ false = grind_qf in
+    let quiet_here = quiet start omega in
+    let old_quiet : old start ≡ [] = changed start ∙ ap (λ flag. cond flag (dropped ++ new start) (new start)) no ∙ quiet_here in
+    rw (old_quiet, quiet_here) (pushes_after_front old new (start + 1) offset old_tail new_tail dropped
+        (omega only (length_is)) (omega only (inside))
+        (λ index earlier. quiet index (omega only (next, earlier)))
+        (λ index. rw (← next) (changed index)))
+
+pub live_chain_unique : (nodes : List Node) (level prev head : ℕ) (first second : List ℕ)
+    → length nodes ≤ 134217728 → head ≡ first_or_nil first → head ≡ first_or_nil second
+    → ChainLinks nodes level prev first → ChainLinks nodes level prev second → first ≡ second
+unfolding ChainLinks
+live_chain_unique nodes level prev head [] [] room first_is second_is one two = refl
+live_chain_unique nodes level prev head [] (node ∷ rest) room first_is second_is one two =
+    absurd (omega only (room, first_is, second_is, two.0.0))
+live_chain_unique nodes level prev head (node ∷ rest) [] room first_is second_is one two =
+    absurd (omega only (room, first_is, second_is, one.0.0))
+live_chain_unique nodes level prev head (node ∷ rest) (other ∷ tail) room first_is second_is one two =
+    let same : other ≡ node = sym second_is ∙ first_is in
+    let next = (node_at nodes node).next in
+    let tail_is : rest ≡ tail = live_chain_unique nodes level node next rest tail room one.3
+        (rw (← same) two.3) one.4 (rw (← same) two.4) in
+    rw (same, tail_is) refl
+
+pub free_chain_unique : (nodes : List Node) (fresh head : ℕ) (first second : List ℕ)
+    → fresh ≤ 134217728 → FreeChainOf nodes fresh head first → FreeChainOf nodes fresh head second → first ≡ second
+unfolding FreeChainOf
+free_chain_unique nodes fresh head [] [] room one two = refl
+free_chain_unique nodes fresh head [] (node ∷ rest) room one two = absurd (omega only (room, one, two.0, two.1))
+free_chain_unique nodes fresh head (node ∷ rest) [] room one two = absurd (omega only (room, one.0, one.1, two))
+free_chain_unique nodes fresh head (node ∷ rest) (other ∷ tail) room one two =
+    let same : other ≡ node = sym two.0 ∙ one.0 in
+    let tail_is : rest ≡ tail = free_chain_unique nodes fresh (node_at nodes node).next rest tail room one.4 (rw (← same) two.4) in
+    rw (same, tail_is) refl
+
+level_head_is_first : (nodes : List Node) (level head tail total cache : ℕ) (chain : List ℕ)
+    → LevelShape level nodes head tail total cache chain → head ≡ first_or_nil chain
+level_head_is_first nodes level head tail total cache [] shape = shape.0.0
+level_head_is_first nodes level head tail total cache (node ∷ rest) shape = shape.0.0
+
+pub node_witness_unique : (constants : Constants) (fields : Fields) (exempt : ℕ) (first second : Witness)
+    → InvAs constants fields exempt first → InvAs constants fields exempt second
+    → (first.chains ≡ second.chains) × (first.free_chain ≡ second.free_chain)
+node_witness_unique constants fields exempt first second one two =
+    let room : length fields.nodes ≤ 134217728 = omega only (one.node_capacity, one.params.7) in
+    (lists_from_index second.chains first.chains [] (one.pool.0.4 ∙ sym two.pool.0.4)
+        (λ level indexed.
+            let inside : level < length fields.levels = omega only (indexed, two.pool.0.4) in
+            let first_shape = one.pool.1 level inside in
+            let second_shape = two.pool.1 level inside in
+            live_chain_unique fields.nodes level nil (level_at fields.levels level).head
+                (chain_at first.chains level) (chain_at second.chains level) room
+                (level_head_is_first fields.nodes level _ _ _ _ _ first_shape)
+                (level_head_is_first fields.nodes level _ _ _ _ _ second_shape)
+                first_shape.1 second_shape.1),
+     free_chain_unique fields.nodes fields.free.fresh fields.free.head first.free_chain second.free_chain
+        (omega only (one.pool.0.0, room)) one.pool.0.2 two.pool.0.2)
+
+
+pub scan_on_fields : (constants : Constants) (old new : Fields) (before after : Witness)
+    (book limit quantity amount level : ℕ) (fills : List Fill)
+    → length after.chains ≡ length before.chains → level < length before.chains
+    → EditLevel old before new after level (trade_front (orders_at old before level) amount)
+    → HeadTrade constants.levels book limit level quantity amount (orders_at old before level) fills
+    → ((index : ℕ) → index < level → can_trade_level constants.levels book limit index ≡ true → orders_at old before index ≡ [])
+    → ScanStep constants.levels book limit 0 quantity amount level (queues_of old before) (queues_of new after) fills
+scan_on_fields constants old new before after book limit quantity amount level fills length_is inside edit trade earlier =
+    let queues = queues_of old before in
+    let nr : level < length queues = omega only (inside, length-map before.chains (orders_of_level old.nodes old.rows)) in
+    let same : (index : ℕ) → 0 + index ≡ index = λ index. omega in
+    rw (queues_after_edit old new before after level amount length_is inside edit)
+        (scan_trade constants.levels book limit 0 quantity amount queues level fills nr
+            (rw (same level, queue_at_orders old before level) trade)
+            (λ index prior eligible. queue_at_orders old before index ∙ earlier index prior (rw (← same index) eligible)))
+
+-- Removing the first active node adds one push behind all pushes still to come.
+pub record DropStep (constants : Constants) (old new : Fields) (before after : Witness)
+    (book limit quantity amount level : ℕ) (taken : List ℕ) : Type 0 where
+    pub planned : (index : ℕ) →
+        planned_drops constants old before book limit quantity index
+        ≡ cond (eqb index level) (taken ++ planned_drops constants new after book limit (quantity - amount) index)
+            (planned_drops constants new after book limit (quantity - amount) index)
+    pub pushed : planned_pushes constants old before book limit quantity
+        ≡ planned_pushes constants new after book limit (quantity - amount) ++ reverse taken
+    pub chains : (index : ℕ) →
+        chain_at before.chains index ≡ cond (eqb index level)
+            (taken ++ chain_at after.chains index) (chain_at after.chains index)
+    pub free_chain : after.free_chain ≡ reverse taken ++ before.free_chain
+    pub free : new.free ≡ push_nodes old.free (reverse taken)
+
+pub whole_drop_step : (constants : Constants) (old new : Fields) (before after : Witness)
+    (exempt book limit quantity amount level node : ℕ) (rest : List ℕ) (fills : List Fill)
+    → InvAs constants old exempt before → InvAs constants new exempt after
+    → level < length old.levels → chain_at before.chains level ≡ node ∷ rest
+    → after.chains ≡ set before.chains level rest
+    → after.free_chain ≡ node ∷ before.free_chain → new.free ≡ push_nodes old.free (node ∷ [])
+    → OnlyAt old.nodes new.nodes (node ∷ (node_at old.nodes node).next ∷ [])
+    → amount ≡ node_last old.nodes node → amount ≤ quantity
+    → (level_at new.levels level).total + amount ≡ (level_at old.levels level).total
+    → can_trade_level constants.levels book limit level ≡ true
+    → ((index : ℕ) → index < level → can_trade_level constants.levels book limit index ≡ true → orders_at old before index ≡ [])
+    → EditLevel old before new after level (trade_front (orders_at old before level) amount)
+    → ScanStep constants.levels book limit 0 quantity amount level (queues_of old before) (queues_of new after) fills
+    → DropStep constants old new before after book limit quantity amount level (node ∷ [])
+unfolding ChainLinks emptied_prefix sum_last reverse
+whole_drop_step constants old new before after exempt book limit quantity amount level node rest fills
+    inv rebuilt inside chain chains_is free_chain_is free_is frame total_is fits level_reduced active earlier edit scan =
+    let smaller = quantity - amount in
+    let length_is = ap length chains_is ∙ length-set before.chains level rest in
+    let index_inside : level < length before.chains = omega only (inside, inv.pool.0.4) in
+    let survivors : chain_at after.chains level ≡ rest =
+        rw chains_is (get_or-set_same before.chains level rest [] index_inside) in
+    let other_chain : (index : ℕ) → index ≢ level → chain_at after.chains index ≡ chain_at before.chains index =
+        λ index apart. rw chains_is (get_or-set-ne before.chains level index rest [] (λ same. apart (sym same))) in
+    let old_shape = inv.pool.1 level inside in
+    let sound : ChainLinks old.nodes level nil (node ∷ rest) = subst (ChainLinks old.nodes level nil) chain old_shape.1 in
+    let distinct : Distinct (node ∷ rest) = subst Distinct chain old_shape.2 in
+    let old_sum : (level_at old.levels level).total ≡ node_last old.nodes node + sum_last old.nodes rest =
+        old_shape.3 ∙ ap (sum_last old.nodes) chain in
+    let new_inside : level < length new.levels = omega only (length_is, rebuilt.pool.0.4, index_inside) in
+    let new_sum : (level_at new.levels level).total ≡ sum_last new.nodes rest =
+        rw (← survivors) (rebuilt.pool.1 level new_inside).3 in
+    let same_sum : sum_last new.nodes rest ≡ sum_last old.nodes rest = omega only (old_sum, new_sum, total_is, level_reduced) in
+    let plans : (index : ℕ) →
+        planned_drops constants old before book limit quantity index ≡
+            cond (eqb index level) (node ∷ planned_drops constants new after book limit smaller index)
+                (planned_drops constants new after book limit smaller index) =
+        λ index.
+            let equality : (index ≡ level) ⊎ (index ≢ level) = grind_qf in
+            elim equality [
+              inl at_level ↦ rw at_level (
+                  let yes : eqb level level ≡ true = grind_qf in
+                  let whole : leb (node_last old.nodes node) quantity ≡ true = grind_qf only (total_is, fits) in
+                  let kept = whole_remaining_totals old new before level node rest sound.3 distinct frame same_sum in
+                  let budgets = scan.before_budget level omega in
+                  rw (yes, active, chain, survivors, budgets.0, budgets.1, whole, ← total_is)
+                      (ap (λ tail. node ∷ tail) (sym (prefix_totals_kept old.nodes new.nodes rest smaller kept))))
+            | inr apart ↦
+                let no : eqb index level ≡ false = grind_qf only (apart) in
+                let prior_or_later : (index < level) ⊎ (level < index) = omega only (apart) in
+                rw no (elim prior_or_later [
+                  inl prior ↦ empty_planned_if_idle constants old exempt before inv book limit quantity index (earlier index prior)
+                      ∙ sym (empty_planned_if_idle constants new exempt after rebuilt book limit smaller index
+                          (λ eligible. (edit index ∙ ap (λ flag. cond flag (trade_front (orders_at old before level) amount) (orders_at old before index)) no) ∙ earlier index prior eligible))
+                | inr later ↦
+                    let kept : (other : ℕ) → member other (chain_at before.chains index) ≡ true → node_last new.nodes other ≡ node_last old.nodes other =
+                        λ other found. whole_other_totals constants old new exempt before inv level node rest inside chain sound.3 frame index other apart found in
+                    rw (other_chain index apart, scan.after_budget index later)
+                        (ap (λ tail. cond (can_trade_level constants.levels book limit index) tail [])
+                            (sym (prefix_totals_kept old.nodes new.nodes (chain_at before.chains index)
+                                (scan_budget constants.levels book limit 0 smaller (queues_of new after) index) kept))) ]) ] in
+    let level_from_zero : 0 + level ≡ level = omega in
+    record {
+        planned = plans;
+        pushed = pushes_after_front (planned_drops constants old before book limit quantity)
+            (planned_drops constants new after book limit smaller) 0 level before.chains after.chains (node ∷ []) length_is index_inside
+            (λ index prior.
+                let prior_level : index < level = omega only (prior, level_from_zero) in
+                let apart : eqb index level ≡ false = grind_qf only (prior_level) in
+                empty_planned_if_idle constants new exempt after rebuilt book limit smaller index
+                    (λ eligible. (edit index ∙ ap (λ flag. cond flag (trade_front (orders_at old before level) amount) (orders_at old before index)) apart) ∙ earlier index prior_level eligible))
+            (λ index. rw level_from_zero (plans index));
+        chains = λ index.
+            let cases : (index ≡ level) ⊎ (index ≢ level) = grind_qf in
+            elim cases [
+              inl at_level ↦ rw at_level (let yes : eqb level level ≡ true = grind_qf in rw (yes, survivors) chain)
+            | inr apart ↦
+                let no : eqb index level ≡ false = grind_qf only (apart) in
+                rw no (sym (other_chain index apart)) ];
+        free_chain = free_chain_is;
+        free = free_is;
+    }
+
+pub partial_drop_step : (constants : Constants) (old new : Fields) (before after : Witness)
+    (exempt book limit quantity level node : ℕ) (rest : List ℕ) (fills : List Fill)
+    → InvAs constants old exempt before → InvAs constants new exempt after
+    → chain_at before.chains level ≡ node ∷ rest
+    → after.chains ≡ before.chains → after.free_chain ≡ before.free_chain → new.free ≡ old.free
+    → quantity < node_last old.nodes node
+    → ((index : ℕ) → index < level → can_trade_level constants.levels book limit index ≡ true → orders_at old before index ≡ [])
+    → ScanStep constants.levels book limit 0 quantity quantity level (queues_of old before) (queues_of new after) fills
+    → DropStep constants old new before after book limit quantity quantity level []
+unfolding emptied_prefix reverse
+partial_drop_step constants old new before after exempt book limit quantity level node rest fills
+    inv rebuilt chain chains_is free_chain_is free_is partial earlier scan =
+    let zeroed : quantity - quantity ≡ 0 = omega in
+    let zero_budget : (index : ℕ) → scan_budget constants.levels book limit 0 (quantity - quantity) (queues_of new after) index ≡ 0 =
+        λ index. omega only (zeroed) in
+    let old_empty : (index : ℕ) → planned_drops constants old before book limit quantity index ≡ [] =
+        λ index.
+            let cases : (index < level) ⊎ ((index ≡ level) ⊎ (level < index)) = omega in
+            elim cases [
+              inl prior ↦ empty_planned_if_idle constants old exempt before inv book limit quantity index (earlier index prior)
+            | inr (inl at_level) ↦ rw at_level (
+                let too_big : leb (node_last old.nodes node) quantity ≡ false = grind_qf only (partial) in
+                rw (chain, (scan.before_budget level omega).0, too_big) (grind_qf))
+            | inr (inr later) ↦ empty_planned_at_zero constants old exempt before inv book limit quantity index
+                (scan.after_budget index later ∙ zero_budget index) ] in
+    let new_empty : (index : ℕ) → planned_drops constants new after book limit (quantity - quantity) index ≡ [] = λ index. empty_planned_at_zero constants new exempt after rebuilt book limit (quantity - quantity) index (zero_budget index) in
+    let free_count : old.free.count + 0 ≡ old.free.count = omega in
+    record {
+        planned = λ index. rw (old_empty index, new_empty index) (grind_qf);
+        pushed = rw (pushes_none (planned_drops constants old before book limit quantity) 0 before.chains old_empty,
+                     pushes_none (planned_drops constants new after book limit (quantity - quantity)) 0 after.chains new_empty) refl;
+        chains = λ index. rw chains_is (grind_qf);
+        free_chain = free_chain_is;
+        free = rw free_count free_is;
+    }
+
+
+abbrev pub LiveEntriesKept : Tab → Tab → Type 0
+LiveEntriesKept old new = (ticket : ℕ) → LiveTicket new ticket
+    → LiveTicket old ticket × (entry_at new.entries ticket ≡ entry_at old.entries ticket)
+
+pub live_entries_after_trade : (constants : Constants) (old new : Fields) (before : Witness) (exempt level amount : ℕ)
+    → InvAs constants old exempt before → level < length old.levels
+    → new.tickets ≡ released_all old.tickets (whole_tickets (orders_at old before level) amount)
+    → LiveEntriesKept old.tickets new.tickets
+live_entries_after_trade constants old new before exempt level amount inv inside change ticket live =
+    let taken = whole_tickets (orders_at old before level) amount in
+    let distinct = whole_tickets_distinct old.nodes old.rows (chain_at before.chains level) amount
+        (inv.pool.1 level inside).2 inv.pool.3 in
+    let release : ReleasedChain old.tickets new.tickets before.tchain taken =
+        rw change (release_into_chain old.tickets before.tchain taken inv.ticket_bounds inv.ticket_chain distinct
+            (λ ticket found. whole_tickets_live old.nodes old.rows old.tickets exempt
+                (chain_at before.chains level) amount ticket inv.pool.2 found)) in
+    let membership : (member ticket taken ≡ true) ⊎ (member ticket taken ≡ false) = grind_qf in
+    elim membership [
+      inl taken_here ↦
+          let free = chain_members_free new.tickets.entries new.tickets.fresh new.tickets.free_head release.current
+              ticket release.sound (ticket_members_agree ticket release.current ∙ release.released_here ticket taken_here) in
+          absurd (omega only (free, live.1))
+    | inr kept ↦
+        let entry_is = release.kept_entry ticket kept in
+        let fresh : new.tickets.fresh ≡ old.tickets.fresh = rw change (released_all_fresh old.tickets taken) in
+        ((omega only (fresh, live.0), rw (← entry_is) live.1), entry_is) ]
+
+first_order : (node : Node) (row : IdRow) → 0 < node.count
+    → (tail : List Order) × (orders_of_node node row ≡ slot_order node row 0 ∷ tail)
+unfolding iota
+first_order node row positive = start node.count refl
+  where
+    start : (count : ℕ) → node.count ≡ count → (tail : List Order) × (orders_of_node node row ≡ slot_order node row 0 ∷ tail)
+    start zero count_is = absurd (omega only (count_is, positive))
+    start (suc rest) count_is =
+        (map (slot_order node row) (iota 1 rest),
+         map_map (λ slot. (tag_at node.tags slot, size_at node.totals slot)) (order_at row) (iota 0 node.count)
+          ∙ ap (λ count. map (slot_order node row) (iota 0 count)) count_is)
+
+abbrev matching_fill : ℕ → ℕ → Order → Fill
+matching_fill qty price order =
+    cond (ltb qty order.size)
+        (record { ticket = order.ticket; owner = order.owner; size = qty; price = price; leaves = order.size - qty })
+        (complete_fill price order)
+
+pub selected_fill : (constants : Constants) (old : Fields) (exempt : ℕ) (before : Witness)
+    → InvAs constants old exempt before → (level node amount price : ℕ) (rest : List ℕ)
+    → level < length old.levels → chain_at before.chains level ≡ node ∷ rest → 0 < amount
+    → let fills = fills_of_trade (orders_at old before level) amount price in
+        (fill : Fill) × (tail : List Fill) × (fills ≡ fill ∷ tail)
+        × LiveTicket old.tickets fill.ticket × (maker_node old fill ≡ node)
+unfolding ChainLinks orders_of_level fills_of_trade
+selected_fill constants old exempt before inv level node amount price rest inside chain positive =
+    let links : ChainLinks old.nodes level nil (node ∷ rest) =
+        subst (ChainLinks old.nodes level nil) chain (inv.pool.1 level inside).1 in
+    let sound = links.0 in
+    let front = first_order (node_at old.nodes node) (row_at old.rows node) sound.1.0 in
+    let start_order = slot_order (node_at old.nodes node) (row_at old.rows node) 0 in
+    let tail = front.0 ++ orders_of_level old.nodes old.rows rest in
+    let all_orders : orders_at old before level ≡ start_order ∷ tail =
+        ap (orders_of_level old.nodes old.rows) chain
+            ∙ ap (λ orders. orders ++ orders_of_level old.nodes old.rows rest) front.1 in
+    let fill = matching_fill amount price start_order in
+    let other_fills = cond (ltb amount start_order.size) [] (fills_of_trade tail (amount - start_order.size) price) in
+    let ticket_is : fill.ticket ≡ start_order.ticket = grind_qf in
+    let nonzero : eqb amount 0 ≡ false = grind_qf only (positive) in
+    let slot_inside : 0 < (node_at old.nodes node).count = sound.1.0 in
+    let located = inv.pool.2.0 node 0 slot_inside in
+    let tag = tag_at (node_at old.nodes node).tags 0 in
+    let quotient : (node * 16 + tag) / 16 ≡ node = grind_qf only (sound.1.5 0 slot_inside) in
+    let location : maker_node old fill ≡ node =
+        rw ticket_is (ap (λ loc. loc / 16) located.1 ∙ quotient) in
+    let cases : (ltb amount start_order.size ≡ true) ⊎ (ltb amount start_order.size ≡ false) = grind_qf in
+    (fill, other_fills, rw (all_orders, nonzero) (elim cases [
+        inl is_partial ↦ rw is_partial refl | inr is_whole ↦ rw is_whole refl ]),
+      rw ticket_is located.0, location)
+
+pub member_append : (needle : ℕ) (first second : List ℕ)
+    → member needle (first ++ second) ≡
+        cond (member needle first) true (member needle second)
+unfolding member
+member_append needle [] second = refl
+member_append needle (head ∷ tail) second = grind_qf only (member_append needle tail second)
+
+pub links_of_suffix : (nodes : List Node) (level previous : ℕ) (prefix suffix : List ℕ)
+    → ChainLinks nodes level previous (prefix ++ suffix) →
+        (last_previous : ℕ) × ChainLinks nodes level last_previous suffix
+unfolding ChainLinks
+links_of_suffix nodes level previous [] suffix shape = (previous, shape)
+links_of_suffix nodes level previous (node ∷ rest) suffix shape = links_of_suffix nodes level node rest suffix shape.4
+
+-- Relate the entry state to the live loop state and its residual sweep.
+pub record MatchProgress (constants : Constants) (old current : Fields) (before after : Witness)
+    (book limit quantity remaining : ℕ) (fills : List Fill) : Type 0 where
+    pub dropped : List ℕ
+    pub accounted : fill_lots fills + remaining ≡ quantity
+    pub sweep : sweep constants.levels book limit 0 quantity (queues_of old before)
+        ≡ fills ++ sweep constants.levels book limit 0 remaining (queues_of current after)
+    pub orders : (index : ℕ) →
+        scan_order constants.levels book limit 0 quantity (queues_of old before) index
+        ≡ scan_order constants.levels book limit 0 remaining (queues_of current after) index
+    pub chain_length : length after.chains ≡ length before.chains
+    pub chains : (index : ℕ) → (prefix : List ℕ)
+        × (chain_at before.chains index ≡ prefix ++ chain_at after.chains index)
+        × (planned_drops constants old before book limit quantity index
+             ≡ prefix ++ planned_drops constants current after book limit remaining index)
+    pub pushes : planned_pushes constants old before book limit quantity
+        ≡ planned_pushes constants current after book limit remaining ++ dropped
+    pub free_chain : after.free_chain ≡ dropped ++ before.free_chain
+    pub free : current.free ≡ push_nodes old.free dropped
+    pub storage : MatchStorage old current fills dropped
+    pub tickets : current.tickets ≡ released_all old.tickets (fully_filled fills)
+    pub lots : current.total_lots + fill_lots fills ≡ old.total_lots
+    pub live_entries : LiveEntriesKept old.tickets current.tickets
+
+pub progress_init : (constants : Constants) (old : Fields) (before : Witness) (book limit quantity : ℕ)
+    → (after : Witness) → (after.chains ≡ before.chains) → (after.free_chain ≡ before.free_chain)
+    → MatchProgress constants old old before after book limit quantity quantity []
+unfolding fully_filled fill_lots released_all
+progress_init constants old before book limit quantity after same_chains same_free = record {
+    dropped = [];
+    accounted = omega;
+    sweep = rw same_chains refl;
+    orders = λ index. rw same_chains refl;
+    chain_length = ap length same_chains;
+    chains = λ index. rw same_chains ([], refl, refl);
+    pushes = rw same_chains (sym (append-nil _));
+    free_chain = same_free;
+    free = let same : old.free.count + 0 ≡ old.free.count = omega in rw same refl;
+    storage = ((refl, λ index absent. refl), (refl, λ index absent. refl), λ empty. refl);
+    tickets = refl;
+    lots = omega;
+    live_entries = λ ticket live. (live, refl);
+}
+
+
+frame_compose : {Value : Type 0} → (old middle new : List Value) (first second combined : List ℕ)
+    → OnlyAt old middle first → OnlyAt middle new second
+    → ((index : ℕ) → member index combined ≡ false → (member index first ≡ false) × (member index second ≡ false))
+    → OnlyAt old new combined
+frame_compose old middle new first second combined left right absent =
+    (right.0 ∙ left.0,
+     λ index outside. let split = absent index outside in right.1 index split.1 ∙ left.1 index split.0)
+
+member_split : (index : ℕ) (first second : List ℕ) → member index (first ++ second) ≡ false
+    → (member index first ≡ false) × (member index second ≡ false)
+member_split index first second absent = grind_qf only (member_append index first second, absent)
+
+member_map_split : {Value : Type 0} → (index : ℕ) (label : Value → ℕ) (first second : List Value)
+    → member index (map label (first ++ second)) ≡ false
+    → (member index (map label first) ≡ false) × (member index (map label second) ≡ false)
+member_map_split index label first second absent =
+    member_split index (map label first) (map label second)
+        (sym (ap (member index) (map-append label first second)) ∙ absent)
+
+member_join : (index : ℕ) (first second : List ℕ) → member index first ≡ false → member index second ≡ false
+    → member index (first ++ second) ≡ false
+member_join index first second one two = grind_qf only (member_append index first second, one, two)
+
+-- The first maker justifies the head and level writes. The old chain suffix identifies the successor.
+pub progress_storage : (constants : Constants) (old current new : Fields) (before middle : Witness)
+    (exempt book limit quantity remaining level node : ℕ) (rest taken : List ℕ)
+    (past chunk : List Fill)
+    → (progress : MatchProgress constants old current before middle book limit quantity remaining past)
+    → InvAs constants old exempt before → InvAs constants current exempt middle
+    → level < length current.levels → chain_at middle.chains level ≡ node ∷ rest
+    → ((taken ≡ []) ⊎ (taken ≡ node ∷ []))
+    → OnlyAt current.nodes new.nodes (node ∷ map (λ index. (node_at current.nodes index).next) taken)
+    → OnlyAt current.levels new.levels (level ∷ [])
+    → ((fill : Fill) × (tail : List Fill) × (chunk ≡ fill ∷ tail)
+        × LiveTicket current.tickets fill.ticket × (maker_node current fill ≡ node))
+    → MatchStorage old new (past ++ chunk)
+        (reverse taken ++ progress.dropped)
+unfolding ChainLinks member reverse
+progress_storage constants old current new before middle exempt book limit quantity remaining level node rest taken
+    past chunk progress inv middle_inv inside chain shape nodes_frame levels_frame first =
+    let dropped = progress.dropped in
+    let previous = progress.chains level in
+    let old_chain : chain_at before.chains level ≡ previous.0 ++ node ∷ rest =
+        previous.1 ∙ ap (λ tail. previous.0 ++ tail) chain in
+    let links = chain_links_at constants old exempt before inv level in
+    let suffix = links_of_suffix old.nodes level nil previous.0 (node ∷ rest) (subst (ChainLinks old.nodes level nil) old_chain links) in
+    let current_links : ChainLinks current.nodes level nil (node ∷ rest) =
+        subst (ChainLinks current.nodes level nil) chain (middle_inv.pool.1 level inside).1 in
+    let current_next = current_links.3 in
+    let old_next : (node_at old.nodes node).next ≡ first_or_nil rest = suffix.1.3 in
+    let kept_next : (node_at current.nodes node).next ≡ (node_at old.nodes node).next = current_next ∙ sym old_next in
+    let maker : maker_node old first.0 ≡ node =
+        ap (λ entry. entry.location / 16) (sym (progress.live_entries first.0.ticket first.3).1) ∙ first.4 in
+    let maker_index = maker_node old in
+    let maker_level = λ (fill : Fill). (node_at old.nodes (maker_node old fill)).level in
+    let next_old = λ (index : ℕ). (node_at old.nodes index).next in
+    let next_current = λ (index : ℕ). (node_at current.nodes index).next in
+    let first_node : member node (map maker_index chunk) ≡ true =
+        rw (first.2, maker) (ticket_member_head node (map maker_index first.1)) in
+    let first_level : member level (map maker_level chunk) ≡ true =
+        rw (first.2, maker, suffix.1.2) (ticket_member_head level (map maker_level first.1)) in
+    let node_frame = frame_compose old.nodes current.nodes new.nodes
+        (map maker_index past ++ map next_old dropped)
+        (node ∷ map next_current taken)
+        (map maker_index (past ++ chunk) ++ map next_old (reverse taken ++ dropped))
+        progress.storage.0 nodes_frame
+        (λ index absent.
+            let all = member_split index (map maker_index (past ++ chunk)) (map next_old (reverse taken ++ dropped)) absent in
+            let makers = member_map_split index maker_index past chunk all.0 in
+            let successors = member_map_split index next_old (reverse taken) dropped all.1 in
+            let other_than_node : index ≢ node =
+                λ same. absurd (grind_qf only (same, first_node, makers.1)) in
+            let other_than_next : member index (map next_current taken) ≡ false =
+                elim shape [
+                  inl none ↦ rw none refl
+                | inr one ↦
+                    let not_next : member index (map next_old (reverse taken)) ≡ false = successors.0 in
+                    rw (one, kept_next) (subst (λ removed. member index (map next_old (reverse removed)) ≡ false) one not_next) ] in
+            (member_join index (map maker_index past) (map next_old dropped) makers.0 successors.1,
+             grind_qf only (other_than_node, other_than_next))) in
+    let level_frame = frame_compose old.levels current.levels new.levels (map maker_level past) (level ∷ [])
+        (map maker_level (past ++ chunk)) progress.storage.1 levels_frame
+        (λ index absent.
+            let makers = member_map_split index maker_level past chunk absent in
+            let apart : index ≢ level = λ same. absurd (grind_qf only (same, first_level, makers.1)) in
+            (makers.0, grind_qf only (apart))) in
+    (node_frame, level_frame,
+     λ empty. absurd (omega only (ap length empty, ap length first.2, length-append past chunk)))
+
+pub progress_step : (constants : Constants) (old current new : Fields) (before middle after : Witness)
+    (book limit quantity remaining amount level : ℕ) (taken : List ℕ) (past chunk : List Fill)
+    → (progress : MatchProgress constants old current before middle book limit quantity remaining past)
+    → fill_lots chunk ≡ amount → amount ≤ remaining → new.total_lots + amount ≡ current.total_lots
+    → new.tickets ≡ released_all current.tickets (fully_filled chunk) → LiveEntriesKept current.tickets new.tickets
+    → length after.chains ≡ length middle.chains
+    → ScanStep constants.levels book limit 0 remaining amount level (queues_of current middle) (queues_of new after) chunk
+    → DropStep constants current new middle after book limit remaining amount level taken
+    → MatchStorage old new (past ++ chunk) (reverse taken ++ progress.dropped)
+    → MatchProgress constants old new before after book limit quantity (remaining - amount) (past ++ chunk)
+progress_step constants old current new before middle after book limit quantity remaining amount level taken past chunk
+    progress matched fits total ticket_update live_entries length_is scan drop storage =
+    let removed_at = λ (index : ℕ). cond (eqb index level) taken [] in
+    let prefix_at : (index : ℕ) → (chain_at middle.chains index ≡ removed_at index ++ chain_at after.chains index)
+        × (planned_drops constants current middle book limit remaining index ≡
+            removed_at index ++ planned_drops constants new after book limit (remaining - amount) index) =
+        λ index.
+            let active : (eqb index level ≡ true) ⊎ (eqb index level ≡ false) = grind_qf in
+            elim active [
+              inl present ↦ rw present (pair_at index true present)
+            | inr absent ↦ rw absent (pair_at index false absent) ] in
+    record {
+        dropped = reverse taken ++ progress.dropped;
+        accounted = omega only (progress.accounted, matched, fits, fill_lots_append past chunk);
+        sweep = progress.sweep ∙ ap (λ tail. past ++ tail) scan.sweep_is ∙ sym (append_assoc past chunk _);
+        orders = λ index. progress.orders index ∙ scan.same_orders index;
+        chain_length = length_is ∙ progress.chain_length;
+        chains = λ index.
+            let previous = progress.chains index in
+            let delta = prefix_at index in
+            (previous.0 ++ removed_at index,
+             previous.1 ∙ ap (λ tail. previous.0 ++ tail) delta.0 ∙ sym (append_assoc previous.0 (removed_at index) _),
+             previous.2 ∙ ap (λ tail. previous.0 ++ tail) delta.1 ∙ sym (append_assoc previous.0 (removed_at index) _));
+        pushes = progress.pushes ∙ ap (λ tail. tail ++ progress.dropped) drop.pushed ∙ append_assoc (planned_pushes constants new after book limit (remaining - amount)) (reverse taken) progress.dropped;
+        free_chain = drop.free_chain ∙ ap (λ tail. reverse taken ++ tail) progress.free_chain ∙ sym (append_assoc (reverse taken) progress.dropped before.free_chain);
+        free = drop.free ∙ ap (λ free. push_nodes free (reverse taken)) progress.free ∙ push_append old.free (reverse taken) progress.dropped;
+        storage = storage;
+        tickets = ticket_update ∙ ap (λ tab. released_all tab (fully_filled chunk)) progress.tickets
+            ∙ sym (releases_append old.tickets (fully_filled past) (fully_filled chunk))
+            ∙ ap (released_all old.tickets) (sym (fully_filled_append past chunk));
+        lots = omega only (total, matched, progress.lots, fill_lots_append past chunk);
+        live_entries = λ ticket live.
+            let middle_entry = live_entries ticket live in
+            let old_entry = progress.live_entries ticket middle_entry.0 in
+            (old_entry.0, middle_entry.1 ∙ old_entry.1);
+    }
+  where
+    pair_at : (index : ℕ) (flag : Bool) → eqb index level ≡ flag →
+        (chain_at middle.chains index ≡ cond flag (taken ++ chain_at after.chains index) (chain_at after.chains index))
+        × (planned_drops constants current middle book limit remaining index ≡
+           cond flag (taken ++ planned_drops constants new after book limit (remaining - amount) index)
+                (planned_drops constants new after book limit (remaining - amount) index))
+    pair_at index flag flag_is =
+        (drop.chains index ∙ ap (λ flag. cond flag (taken ++ chain_at after.chains index) (chain_at after.chains index)) flag_is,
+         drop.planned index ∙ ap (λ flag.
+            let later = planned_drops constants new after book limit (remaining - amount) index in
+            cond flag (taken ++ later) later) flag_is)
+
+
+pub record MatchStopped (constants : Constants) (current : Fields) (shape : Witness) (book limit remaining : ℕ) : Type 0 where
+    pub no_fills : sweep constants.levels book limit 0 remaining (queues_of current shape) ≡ []
+    pub no_drops : (index : ℕ) → planned_drops constants current shape book limit remaining index ≡ []
+    pub no_edits : (index : ℕ) →
+        scan_order constants.levels book limit 0 remaining (queues_of current shape) index ≡ orders_at current shape index
+
+pub stopped_at_zero : (constants : Constants) (current : Fields) (exempt : ℕ) (shape : Witness)
+    → InvAs constants current exempt shape → (book limit : ℕ) → MatchStopped constants current shape book limit 0
+stopped_at_zero constants current exempt shape inv book limit =
+    let queues = queues_of current shape in
+    let idle : (index : ℕ) → index < length queues → fills_at constants.levels book limit (0 + index) 0 (queue_at queues index) ≡ [] =
+        λ index inside. rw (trade_at_zero (queue_at queues index) _).1 (grind_qf) in
+    record {
+        no_fills = idle_sweep constants.levels book limit 0 0 queues idle;
+        no_drops = λ index. empty_planned_at_zero constants current exempt shape inv book limit 0 index omega;
+        no_edits = λ index.
+            let budget : scan_budget constants.levels book limit 0 0 queues index ≡ 0 = omega in
+            rw (budget, trade_zero (queue_at queues index)) (grind_qf only (queue_at_orders current shape index));
+    }
+
+pub stopped_at_price : (constants : Constants) (current : Fields) (exempt : ℕ) (shape : Witness)
+    → InvAs constants current exempt shape → (book limit remaining best : ℕ)
+    → book < current.occ.book_count → IsFirst constants.levels book current.occ.occupied best
+    → (best ≡ nil) ⊎ (best ≢ nil × (limit < best - book * constants.levels))
+    → MatchStopped constants current shape book limit remaining
+stopped_at_price constants current exempt shape inv book limit remaining best book_inside first stop =
+    let empty = empty_after_stop constants current exempt shape inv book limit best book_inside first stop in
+    let zero_plus : (index : ℕ) → 0 + index ≡ index = λ index. omega in
+    let scan = idle_scan constants.levels book limit 0 remaining (queues_of current shape)
+        (λ index eligible. empty index (rw (← zero_plus index) eligible)) in
+    record {
+        no_fills = scan.0;
+        no_drops = λ index. empty_planned_if_idle constants current exempt shape inv book limit remaining index
+            (λ active. sym (queue_at_orders current shape index) ∙ empty index active);
+        no_edits = λ index. scan.2 index ∙ queue_at_orders current shape index;
+    }
+
+pub finish_matching : (constants : Constants) (old current : Fields) (before after : Witness)
+    (book limit qty remaining : ℕ) (fills : List Fill)
+    → MatchProgress constants old current before after book limit qty remaining fills
+    → MatchStopped constants current after book limit remaining
+    → current.rows ≡ old.rows → current.instrument_count ≡ old.instrument_count → MergeScheduleKept old current
+    → MatchEffect constants old before current after book limit qty fills (qty - remaining)
+finish_matching constants old current before after book limit qty remaining fills progress stop rows instruments schedule =
+    let pushed : planned_pushes constants old before book limit qty ≡ progress.dropped =
+        progress.pushes
+            ∙ ap (λ rest. rest ++ progress.dropped)
+                (pushes_none (planned_drops constants current after book limit remaining) 0 after.chains stop.no_drops) in
+    let sweep_is = progress.sweep ∙ ap (λ tail. fills ++ tail) stop.no_fills ∙ append-nil fills in
+    ( sym sweep_is, omega only (progress.accounted), omega,
+      (progress.chain_length,
+       (λ index.
+           let spent = progress.chains index in
+           let spent_is = spent.2 ∙ ap (λ later. spent.0 ++ later) (stop.no_drops index) ∙ append-nil spent.0 in
+           spent.1 ∙ ap (λ prefix. prefix ++ chain_at after.chains index) (sym spent_is)),
+       rw pushed progress.free_chain, rw pushed progress.free),
+      rw pushed progress.storage,
+      rows, instruments, schedule, progress.tickets, (omega only (progress.accounted, progress.lots)),
+      λ index.
+        let same : 0 + index ≡ index = omega in
+        let order_is = queue_at_orders old before index in
+        let planned : scan_order constants.levels book limit 0 qty (queues_of old before) index
+            ≡ cond (can_trade_level constants.levels book limit index)
+                (trade_front (orders_at old before index) (scan_budget constants.levels book limit 0 qty (queues_of old before) index))
+                (orders_at old before index) =
+            ap₂ (λ target queue. cond (can_trade_level constants.levels book limit target)
+                (trade_front queue (scan_budget constants.levels book limit 0 qty (queues_of old before) index)) queue) same order_is in
+        sym (progress.orders index ∙ stop.no_edits index) ∙ planned)

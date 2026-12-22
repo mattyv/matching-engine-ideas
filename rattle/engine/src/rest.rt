@@ -1,0 +1,119 @@
+//! Placement at the tail of a level.
+
+use crate::engine::{MAX_NODE_TOTAL, SLOTS};
+use level::{rest_in_new_node, rest_in_tail, FreeNodes, IdRow, LevelEntry};
+use node::Node;
+use occupancy::{Occupancy, NIL};
+use ticket::{generation_of, make_handle, ticket_of, TicketTable};
+
+ghost { from Rattle.level.specs use no_ticket };
+
+#[inline(always)]
+fn can_add_node<const NODE_CAPACITY: u32>(
+    free: &FreeNodes,
+) -> bool
+    ghost constants: { specs.Constants }
+    ghost frame: { specs.Fields }
+    ghost exempt: { ℕ }
+    requires inv { specs.Inv constants (specs.with_free frame free.now) exempt }
+    requires capacity { constants.node_capacity ≡ NODE_CAPACITY }
+    ensures { result ≡ specs.node_room NODE_CAPACITY free.now.head free.now.fresh }
+{
+    free.head != NIL || free.fresh < NODE_CAPACITY
+}
+
+/// Rests `qty` lots at the end of a level's queue, in the tail node if it has room (the tail cache says so
+/// without reading the node), else in a new node. Returns the order's handle, or 0 if there is no node or no
+/// ticket. A shortage of room leaves the state unchanged. A failed ticket allocation may unlink a retired
+/// prefix of the free-ticket chain. Nonzero `reuse` keeps that ticket and generation (an amended order).
+#[inline(always)]
+pub(crate) fn rest_order<const LEVELS: u32, const NODE_CAPACITY: u32, const MAX_LIVE: u32, const GENERATION_BITS: u32>(
+    nodes: &mut Vec<Node>,
+    rows: &mut Vec<IdRow>,
+    levels: &mut Vec<LevelEntry>,
+    free: &mut FreeNodes,
+    tickets: &mut TicketTable<MAX_LIVE, GENERATION_BITS>,
+    total_lots: &mut u64,
+    occ: &mut Occupancy<LEVELS>,
+    level_index: u32,
+    qty: u32,
+    owner: u32,
+    reuse: u64,
+) -> u64
+    ghost constants: { specs.Constants }
+    ghost frame: { specs.Fields }
+    ghost exempt: { ℕ }
+    requires inv { specs.Inv constants (specs.with_book frame nodes.old rows.old tickets.old levels.old (occ.old LEVELS) free.old total_lots.old) (exempt) }
+    requires input {
+        (constants.levels ≡ LEVELS) × (constants.max_live ≡ MAX_LIVE) × (constants.generation_bits ≡ GENERATION_BITS) × (constants.node_capacity ≡ NODE_CAPACITY) × (level_index < length levels.old) × (1 ≤ qty) × (qty < 4096)
+        × specs.ReuseWindow (specs.with_book frame nodes.old rows.old tickets.old levels.old (occ.old LEVELS) free.old total_lots.old) exempt reuse
+    }
+    ensures effects {
+        let old = specs.with_book frame nodes.old rows.old tickets.old levels.old (occ.old LEVELS) free.old total_lots.old in
+        let new = specs.with_book frame nodes.new rows.new tickets.new levels.new (occ.new LEVELS) free.new total_lots.new in
+        (before : specs.Witness) → specs.InvAs constants old (exempt) before →
+        (after : specs.Witness) × specs.InvAs constants new (cond (eqb result 0) exempt no_ticket) after
+        × specs.RestEffect constants old before new after level_index qty owner reuse result
+    }
+    ensures generations { specs.GenerationsExcept tickets.old tickets.new result }
+{
+    let tail_index = levels[level_index as usize].tail;
+    let mut count = 0u32;
+    let mut last_total = 0u32;
+    let mut free_tags = 0u32;
+    let mut fits_tail = false;
+    if tail_index != NIL {
+        let cache = levels[level_index as usize].cache;
+        free_tags = cache & 0xFFFF;
+        last_total = cache >> 16;
+        count = SLOTS - free_tags.count_ones();
+        fits_tail = count < SLOTS && qty <= MAX_NODE_TOTAL - last_total;
+    }
+    if !fits_tail && !can_add_node::<NODE_CAPACITY>(&*free) {
+        return 0;
+    }
+    let mut ticket = ticket_of(reuse);
+    let mut generation = generation_of(reuse);
+    if reuse == 0 {
+        let fresh_handle = tickets.alloc();
+        if fresh_handle == 0 {
+            return 0;
+        }
+        ticket = ticket_of(fresh_handle);
+        generation = generation_of(fresh_handle);
+    }
+    if fits_tail {
+        rest_in_tail(
+            &mut *nodes,
+            &mut *rows,
+            &mut *levels,
+            &*free,
+            &mut *tickets,
+            &mut *total_lots,
+            level_index,
+            tail_index,
+            count,
+            last_total,
+            free_tags,
+            qty,
+            owner,
+            ticket,
+        );
+        return make_handle(ticket, generation);
+    }
+    rest_in_new_node(
+        &mut *nodes,
+        &mut *rows,
+        &mut *levels,
+        &mut *free,
+        &mut *tickets,
+        &mut *total_lots,
+        level_index,
+        tail_index,
+        qty,
+        owner,
+        ticket,
+        &mut *occ,
+    );
+    make_handle(ticket, generation)
+}

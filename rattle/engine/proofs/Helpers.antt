@@ -1,0 +1,53 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Helpers ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use Some, None, Option, List, ℕ, length, [], ◌∷◌, ◌≡◌, ◌<◌, ◌++◌
+from Rattle.engine.crate.needs use
+    helpers-impl-RowPool-new-loop-at-preserved-goal, helpers-impl-RowPool-new-returns-goal,
+    helpers-impl-RowPool-get-returns-goal, helpers-impl-RowPool-get_mut-returns-goal, helpers-unpack_tag-returns-goal
+from Rattle.level.specs use blank_row, row_at
+from Rattle.level.types use IdRow
+from native.Bits use bit_and-two-pow-sub-one
+from native.List use get_elem?, get_elem?-eq-get_or, replicate, replicate-append-replicate
+from std.Path use ap, sym, ◌∙◌
+
+pub helpers-impl-RowPool-new-loop-at-preserved {𝓁} : helpers-impl-RowPool-new-loop-at-preserved-goal {𝓁}
+unfolding replicate
+helpers-impl-RowPool-new-loop-at-preserved known =
+    let before = known.loop-at.invariant in
+    ( known.push.ensures.value ∙ ap (λ rows. rows ++ [ blank_row ]) before.0
+        ∙ replicate-append-replicate known.loop-at.at 1 blank_row ∙ ap (λ at. replicate at blank_row) (sym known.at.is),
+      omega only (known.loop-at-test.is, known.at.is) )
+
+pub helpers-impl-RowPool-new-returns {𝓁} : helpers-impl-RowPool-new-returns-goal {𝓁}
+helpers-impl-RowPool-new-returns known =
+    let before = known.loop-at.invariant in
+    let filled : known.loop-at.at ≡ known.args.count = omega only (before.1, known.loop-at-test.is) in
+    before.0 ∙ ap (λ count. replicate count blank_row) filled
+
+unwrap_row : Option IdRow → IdRow
+unwrap_row None = blank_row
+unwrap_row (Some row) = row
+
+row_of_read : (rows : List IdRow) (index : ℕ) (found : IdRow) →
+    index < length rows → get_elem? rows index ≡ Some found → found ≡ row_at rows index
+unfolding unwrap_row
+row_of_read rows index found inside read =
+    ap unwrap_row (sym read ∙ get_elem?-eq-get_or rows blank_row {n = index} inside)
+
+pub helpers-impl-RowPool-get-returns {𝓁} : helpers-impl-RowPool-get-returns-goal {𝓁}
+helpers-impl-RowPool-get-returns known =
+    rw known.fields_of-self.is (rw (sym known.deref.ensures.value)
+        (row_of_read known.deref.result.now known.args.index known.element-value.value
+            (grind_qf only (known.requires, known.fields_of-self.is, known.deref.ensures.value))
+            known.element-value.is))
+
+pub helpers-impl-RowPool-get_mut-returns {𝓁} : helpers-impl-RowPool-get_mut-returns-goal {𝓁}
+helpers-impl-RowPool-get_mut-returns known =
+    rw known.fields_of-self.is (rw (sym known.deref_mut.ensures.before)
+        (row_of_read known.deref_mut.result.old known.args.index known.element-value.value
+            (grind_qf only (known.requires, known.fields_of-self.is, known.deref_mut.ensures.before))
+            known.element-value.is))
+
+pub helpers-unpack_tag-returns {𝓁} : helpers-unpack_tag-returns-goal {𝓁}
+helpers-unpack_tag-returns known = bit_and-two-pow-sub-one 4 known.args.packed

@@ -6,7 +6,8 @@ mod Drop ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌%◌, ◌^◌
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 from Rattle.node.crate.proofs.Lanes use get_or_iota, get_or_zip_with, length_iota
-from Rattle.node.crate.proofs.Lists use map_iota_ext, total_before
+from Rattle.node.specs.Totals use total_before
+from Rattle.node.crate.proofs.Lists use map_iota_ext
 from Rattle.node.specs use Runs, WholeFilled, after_trade, before_total, iota, orders_of, size_at, tag_at, total_at
 from native.Bool use leb, ltb
 from native.List use get_or, get_or-map_of_lt, get_or-replicate, length, length-replicate, length-zip_with, replicate

@@ -1,0 +1,1057 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Fold ⦃this_target : ThisTarget⦄ where
+
+-- The pure part of the two merge cases (fold a half-empty node into its previous or next neighbour): what the loops do to
+-- a node's rows and to the free tags, with lists only. Nothing here mentions the pool.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from RattleGenerated.Prelude use bit_and, List, ◌≢◌, ⊤, ◌⊎◌
+from Rattle.core.specs.Numbers.Bits use TrailingZeros
+from native.Bits use test_bit, test_bit-bit_and, test_bit-mod-two-pow, test_bit-mul-two-pow-add_of_lt, test_bit-mul-two-pow-add_of_le,
+    test_bit-two-pow-sub-one, test_bit_of_lt-two-pow, test_bit-suc, test_bit-zero, test_bit_def, two-pow-pos, zero-test_bit, bit_and-le_left, eq_of_test_bit-eq
+from native.Decide use dec_lt
+from native.Nat use div-add-mod, mul_comm
+from Rattle.level.specs use entry_of, Order, order_at
+from Rattle.level.crate.proofs.Trade use slot_order, run_of, run_split
+from Rattle.node.specs.Totals use total_before
+from Rattle.level.crate.proofs.Sums use sum_split, sum_congr
+from Rattle.level.crate.proofs.Shared use orders_concat
+from Rattle.level.specs use orders_of_level, orders_of_node, row_at
+from Rattle.level.specs use node_last, sum_last, member
+from Rattle.node.types use Node
+from Rattle.level.specs use slot_ticket, ticket_at, ticket_location, location_of, node_at, Located, TicketsDistinct
+from Rattle.ticket.specs use Tab, LiveTicket
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from Rattle.level.specs.Pooled use blank_entry
+from Rattle.level.types use IdRow
+from native.List use length, length-set, set, get_or-set_same, get_or-set-ne
+from Rattle.node.specs use is_free, tag_at, total_at, size_at, before_total, NodeSound, Runs
+from native.Bool use eqb, eqb-eq-true_iff, eqb-eq-false_iff, ltb
+from std.Bool use Bool, cond, false, true, not, ◌&&◌, ◌||◌
+from std.Logic use inl, inr
+from std.Path use ap, ap₂, refl, sym, subst, ◌∙◌, ◌≡◌
+
+pub bool_cases : (value : Bool) → (value ≡ true) ⊎ (value ≡ false)
+bool_cases true = inl refl
+bool_cases false = inr refl
+
+-- ---- pigeonhole
+
+-- The place of an earlier slot after the last slot's value is taken out of the way: a slot that held `top` takes the value the
+-- last slot held, the others keep theirs.
+pub moved_cases : (top count index : ℕ) (place : ℕ → ℕ)
+    → index < count → place index < suc top → place count < suc top
+    → ((first second : ℕ) → first < suc count → second < suc count → place first ≡ place second → first ≡ second)
+    → ((place index ≡ top) × (cond (eqb (place index) top) (place count) (place index) ≡ place count) × (place count < top))
+      ⊎ ((place index < top) × (cond (eqb (place index) top) (place count) (place index) ≡ place index))
+moved_cases top count index place inside below_index below_last apart =
+    elim (bool_cases (eqb (place index) top)) [
+      inl same ↦
+        let is_top : place index ≡ top = (eqb-eq-true_iff (place index) top).0 same in
+        let not_last : place count ≢ top =
+          λ equal. omega only (apart index count (omega only (inside)) (omega only (inside)) (is_top ∙ sym equal), inside) in
+        inl (is_top, rw same refl, omega only (below_last, not_last))
+    | inr other ↦
+        let differs : place index ≢ top = λ equal. grind_qf only (other, equal) in
+        inr (omega only (below_index, differs), rw other refl) ]
+
+-- Pigeonhole: `count` places that all hold different numbers below `bound` cannot be more than `bound`.
+pub pigeonhole : (bound count : ℕ) (place : ℕ → ℕ)
+    → ((index : ℕ) → index < count → place index < bound)
+    → ((first second : ℕ) → first < count → second < count → place first ≡ place second → first ≡ second)
+    → count ≤ bound
+pigeonhole bound zero place below apart = omega
+pigeonhole zero (suc count) place below apart = absurd (omega only (below count (omega)))
+pigeonhole (suc top) (suc count) place below apart =
+    let moved_below : (index : ℕ) → index < count → cond (eqb (place index) top) (place count) (place index) < top =
+      λ index inside.
+        elim (moved_cases top count index place inside (below index (omega only (inside))) (below count omega) apart) [
+          inl case ↦ rw case.1 (case.2)
+        | inr case ↦ rw case.1 (case.0) ] in
+    let moved_apart : (first second : ℕ) → first < count → second < count
+        → cond (eqb (place first) top) (place count) (place first) ≡ cond (eqb (place second) top) (place count) (place second)
+        → first ≡ second =
+      λ first second inside_first inside_second same.
+        elim (moved_cases top count first place inside_first (below first (omega only (inside_first))) (below count omega) apart) [
+          inl case_first ↦
+            elim (moved_cases top count second place inside_second (below second (omega only (inside_second))) (below count omega) apart) [
+              inl case_second ↦
+                apart first second (omega only (inside_first)) (omega only (inside_second)) (case_first.0 ∙ sym case_second.0)
+            | inr case_second ↦
+                absurd (omega only (apart count second omega (omega only (inside_second))
+                          (sym case_first.1 ∙ same ∙ case_second.1), inside_second)) ]
+        | inr case_first ↦
+            elim (moved_cases top count second place inside_second (below second (omega only (inside_second))) (below count omega) apart) [
+              inl case_second ↦
+                absurd (omega only (apart first count (omega only (inside_first)) omega
+                          (sym case_first.1 ∙ same ∙ case_second.1), inside_first))
+            | inr case_second ↦
+                apart first second (omega only (inside_first)) (omega only (inside_second))
+                  (sym case_first.1 ∙ same ∙ case_second.1) ] ] in
+    omega only (pigeonhole top count (λ index. cond (eqb (place index) top) (place count) (place index)) moved_below moved_apart)
+
+-- ---- a node with room has a free tag
+
+-- With every tag unused no one has a free tag: so a node whose orders all hold different tags below 16, and that covers every
+-- tag that is not free, has a free tag when it has fewer than 16 orders. `used index` is the tag of order `index`.
+pub free_tag_exists : (count : ℕ) (used : ℕ → ℕ) (free_tags : ℕ)
+    → count < 16
+    → ((first second : ℕ) → first < count → second < count → used first ≡ used second → first ≡ second)
+    → ((tag : ℕ) → tag < 16 → is_free free_tags tag ≡ false → (index : ℕ) × (index < count) × (used index ≡ tag))
+    → 0 < free_tags
+unfolding test_bit
+free_tag_exists count used free_tags room apart covered =
+    elim (bool_cases (ltb 0 free_tags)) [
+      inl positive ↦ grind_qf only (positive)
+    | inr zero_case ↦
+        let not_positive : free_tags ≤ 0 = grind_qf only (zero_case) in
+        let is_zero : free_tags ≡ 0 = omega only (not_positive) in
+        let slot_of : (tag : ℕ) → (index : ℕ) × (tag < 16 → (index < count) × (used index ≡ tag)) =
+          λ tag. elim (dec_lt tag 16) [
+            yes below ↦
+              let found = covered tag below (rw is_zero (zero-test_bit tag)) in
+              (found.0, λ small. (found.1, found.2))
+          | no above ↦ (0, λ small. absurd (omega only (small, above))) ] in
+        absurd (omega only (pigeonhole count 16 (λ tag. (slot_of tag).0)
+          (λ tag below. ((slot_of tag).1 below).0)
+          (λ first second below_first below_second same.
+             sym (((slot_of first).1 below_first).1) ∙ ap used same ∙ ((slot_of second).1 below_second).1), room)) ]
+
+-- ---- taking the lowest free tag
+
+-- What `trailing_zeros` of a nonzero word says: the count is a bit number, that bit is set and the ones below it are not.
+pub tz_facts : (free count : ℕ) → 0 < free → TrailingZeros 32 free count
+    → (count < 32) × (test_bit free count ≡ true) × ((index : ℕ) → index < count → test_bit free index ≡ false)
+tz_facts free count positive tz =
+    let one = tz.below_one positive in
+    let set : test_bit free count ≡ true = rw (test_bit_def free count, one.1) refl in
+    (one.0, set,
+     λ index below.
+       let masked : test_bit (free % 2 ^ count) index ≡ (ltb index count && test_bit free index) = test_bit-mod-two-pow count free index in
+       let zero : test_bit (free % 2 ^ count) index ≡ false = rw tz.zeros (zero-test_bit index) in
+       grind_qf (masked, zero))
+
+-- The word is an odd number of copies of 2^count: `free = (2 * half + 1) * 2^count`.
+pub odd_parts : (free power quotient : ℕ) → power * quotient + free % power ≡ free → free % power ≡ 0 → quotient % 2 ≡ 1
+    → free ≡ (2 * (quotient / 2) + 1) * power
+odd_parts free power quotient parts no_rest odd =
+    let odd_quotient : quotient ≡ 2 * (quotient / 2) + 1 = omega only (odd) in
+    let whole : power * quotient ≡ free = grind_qf only (parts, no_rest) in
+    sym whole ∙ mul_comm power quotient ∙ ap (λ number. number * power) odd_quotient
+
+pub lowest_parts : (free count : ℕ) → 0 < free → TrailingZeros 32 free count
+    → (half : ℕ) × (free ≡ (2 * half + 1) * 2 ^ count)
+lowest_parts free count positive tz =
+    let one = tz.below_one positive in
+    let parts : 2 ^ count * (free / 2 ^ count) + free % 2 ^ count ≡ free = div-add-mod free (2 ^ count) in
+    let quotient : free / 2 ^ count % 2 ≡ 1 = one.1 in
+    (free / 2 ^ count / 2, odd_parts free (2 ^ count) (free / 2 ^ count) parts tz.zeros quotient)
+
+-- The word less one: the lowest set bit becomes 0 and the zeros below it become 1s.
+pub lowest_minus_one : (free count half : ℕ) → free ≡ (2 * half + 1) * 2 ^ count → free - 1 ≡ (2 * half) * 2 ^ count + (2 ^ count - 1)
+lowest_minus_one free count half same =
+    let positive : 0 < 2 ^ count = two-pow-pos count in
+    let spread : (2 * half + 1) * 2 ^ count ≡ (2 * half) * 2 ^ count + 2 ^ count = grind_qf in
+    omega only (same, spread, positive)
+
+pub even_bit_zero : (half : ℕ) → test_bit (2 * half) 0 ≡ false
+even_bit_zero half =
+    let even : (2 * half) % 2 ≡ 0 = omega in
+    rw (test_bit-zero (2 * half), even) refl
+
+-- Above the lowest bit, the word and the word less one have the same bits.
+pub same_above : (half rest : ℕ) → test_bit (2 * half + 1) (suc rest) ≡ test_bit (2 * half) (suc rest)
+same_above half rest =
+    let up : (2 * half + 1) / 2 ≡ half = omega in
+    let down : (2 * half) / 2 ≡ half = omega in
+    test_bit-suc (2 * half + 1) rest ∙ ap (λ number. test_bit number rest) (up ∙ sym down) ∙ sym (test_bit-suc (2 * half) rest)
+
+-- Taking the lowest set bit off: `free & (free - 1)` has the bits of `free` except bit `count`.
+pub clear_lowest : (free count : ℕ) → 0 < free → TrailingZeros 32 free count → (index : ℕ)
+    → test_bit (bit_and free (free - 1)) index ≡ (test_bit free index && not (eqb index count))
+clear_lowest free count positive tz index =
+    let facts = tz_facts free count positive tz in
+    let parts = lowest_parts free count positive tz in
+    let minus = lowest_minus_one free count parts.0 parts.1 in
+    let positive_power : 0 < 2 ^ count = two-pow-pos count in
+    let both : test_bit (bit_and free (free - 1)) index ≡ (test_bit free index && test_bit (free - 1) index) = test_bit-bit_and free (free - 1) index in
+    elim (dec_lt index count) [
+      yes below ↦
+        let off : test_bit free index ≡ false = facts.2 index below in
+        rw (both, off) refl
+    | no not_below ↦
+        elim (dec_lt count index) [
+          yes above ↦
+            let rest : ℕ = index - count - 1 in
+            let diff : index - count ≡ suc rest = omega in
+            let fits : 2 ^ count - 1 < 2 ^ count = omega only (positive_power) in
+            let word_form : free ≡ (2 * parts.0 + 1) * 2 ^ count + 0 = omega only (parts.1) in
+            let low : test_bit ((2 * parts.0) * 2 ^ count + (2 ^ count - 1)) index ≡ test_bit (2 * parts.0) (index - count) =
+              test_bit-mul-two-pow-add_of_le count (2 * parts.0) (2 ^ count - 1) index fits (omega only (above)) in
+            let high : test_bit ((2 * parts.0 + 1) * 2 ^ count + 0) index ≡ test_bit (2 * parts.0 + 1) (index - count) =
+              test_bit-mul-two-pow-add_of_le count (2 * parts.0 + 1) 0 index positive_power (omega only (above)) in
+            let word_bit : test_bit free index ≡ test_bit (2 * parts.0 + 1) (index - count) = rw word_form high in
+            let minus_bit : test_bit (free - 1) index ≡ test_bit (2 * parts.0) (index - count) = rw minus low in
+            let aligned : test_bit (2 * parts.0 + 1) (index - count) ≡ test_bit (2 * parts.0) (index - count) =
+              rw diff (same_above parts.0 rest) in
+            let differs : eqb index count ≡ false = grind_qf only (above) in
+            grind_qf only (both, word_bit, minus_bit, aligned, differs)
+        | no not_above ↦
+            let same_place : index ≡ count = omega only (not_below, not_above) in
+            let fits : 2 ^ count - 1 < 2 ^ count = omega only (positive_power) in
+            let low : test_bit ((2 * parts.0) * 2 ^ count + (2 ^ count - 1)) index ≡ test_bit (2 * parts.0) (index - count) =
+              test_bit-mul-two-pow-add_of_le count (2 * parts.0) (2 ^ count - 1) index fits (omega only (not_below)) in
+            let zero_place : index - count ≡ 0 = omega only (same_place) in
+            let minus_bit : test_bit (free - 1) index ≡ false = rw (minus, low, zero_place) (even_bit_zero parts.0) in
+            let is_same : eqb index count ≡ true = (eqb-eq-true_iff index count).1 same_place in
+            rw (both, minus_bit, is_same) refl ] ]
+
+-- One allocation of a tag: the engine takes the lowest set bit of the free tags (`trailing_zeros`) and clears it
+-- (`free & (free - 1)`). The tag is a real tag that was free; the tags below it were already taken; the new free tags are the old
+-- ones less that tag.
+pub alloc_step : (free tag : ℕ) → 0 < free → free < 65536 → TrailingZeros 32 free tag
+    → (tag < 16) × (is_free free tag ≡ true) × (bit_and free (free - 1) < 65536)
+      × ((index : ℕ) → index < tag → is_free free index ≡ false)
+      × ((other : ℕ) → is_free (bit_and free (free - 1)) other ≡ (is_free free other && not (eqb other tag)))
+unfolding test_bit
+alloc_step free tag positive small tz =
+    let facts = tz_facts free tag positive tz in
+    let power : 2 ^ 16 ≡ 65536 = refl in
+    let room : tag < 16 =
+      elim (dec_lt tag 16) [
+        yes below ↦ below
+      | no above ↦
+          let high : test_bit free tag ≡ false = test_bit_of_lt-two-pow 16 free tag (rw power small) (omega only (above)) in
+          absurd (grind_qf only (high, facts.1)) ] in
+    (room, facts.1, omega only (bit_and-le_left free (free - 1), small), facts.2,
+     λ other. clear_lowest free tag positive tz other)
+
+-- ---- a run of allocations
+
+-- Whether one of the first `count` tags that were handed out (`handed j` is the tag of the jth) is `tag`.
+unfoldable pub tag_taken : (ℕ → ℕ) → ℕ → ℕ → Bool
+tag_taken handed zero tag = false
+tag_taken handed (suc count) tag = eqb tag (handed count) || tag_taken handed count tag
+
+pub taken_exists : (handed : ℕ → ℕ) (count tag : ℕ) → tag_taken handed count tag ≡ true
+    → (index : ℕ) × (index < count) × (handed index ≡ tag)
+unfolding tag_taken
+taken_exists handed zero tag taken = absurd (grind_qf only (taken))
+taken_exists handed (suc count) tag taken =
+    elim (bool_cases (eqb tag (handed count))) [
+      inl same ↦ (count, omega, sym ((eqb-eq-true_iff tag (handed count)).0 same))
+    | inr other ↦
+        let earlier = taken_exists handed count tag (grind_qf only (taken, other)) in
+        (earlier.0, omega only (earlier.1), earlier.2) ]
+
+pub taken_of : (handed : ℕ → ℕ) (count index : ℕ) → index < count → tag_taken handed count (handed index) ≡ true
+unfolding tag_taken
+taken_of handed zero index inside = absurd (omega only (inside))
+taken_of handed (suc count) index inside =
+    elim (bool_cases (eqb index count)) [
+      inl same ↦
+        let equal : index ≡ count = (eqb-eq-true_iff index count).0 same in
+        let is_same : eqb (handed index) (handed count) ≡ true = (eqb-eq-true_iff (handed index) (handed count)).1 (ap handed equal) in
+        grind_qf only (is_same)
+    | inr other ↦
+        let differs : index ≢ count = λ equal. grind_qf only (other, (eqb-eq-true_iff index count).1 equal) in
+        let earlier = taken_of handed count index (omega only (inside, differs)) in
+        grind_qf only (earlier) ]
+
+pub taken_congr : (handed handed_after : ℕ → ℕ) (count tag : ℕ)
+    → ((index : ℕ) → index < count → handed_after index ≡ handed index)
+    → tag_taken handed_after count tag ≡ tag_taken handed count tag
+unfolding tag_taken
+taken_congr handed handed_after zero tag same = refl
+taken_congr handed handed_after (suc count) tag same =
+    let here : handed_after count ≡ handed count = same count omega in
+    let earlier = taken_congr handed handed_after count tag (λ index inside. same index (omega only (inside))) in
+    rw (here, earlier) refl
+
+-- The state of a run of allocations after `count` of them, from the free tags `start` (`handed j` is the tag the jth took):
+-- each tag was free at the start and is the lowest that was still free then; no tag twice; the free tags now are the start's
+-- less the tags handed out.
+abbrev pub AllocRun : (start : ℕ) (handed : ℕ → ℕ) (count free_tags : ℕ) → Type 0
+AllocRun start handed count free_tags =
+    ((index : ℕ) → index < count → (handed index < 16) × (is_free start (handed index) ≡ true)
+        × ((tag : ℕ) → tag < handed index → is_free start tag ≡ true → (earlier : ℕ) × (earlier < index) × (handed earlier ≡ tag)))
+    × ((first second : ℕ) → first < count → second < count → handed first ≡ handed second → first ≡ second)
+    × ((tag : ℕ) → is_free free_tags tag ≡ (is_free start tag && not (tag_taken handed count tag)))
+    × (free_tags < 65536)
+
+-- No allocation made yet.
+pub alloc_run_start : (start : ℕ) (handed : ℕ → ℕ) → start < 65536 → AllocRun start handed 0 start
+unfolding tag_taken
+alloc_run_start start handed small =
+    ((λ index inside. absurd (omega only (inside))),
+     (λ first second inside_first inside_second same. absurd (omega only (inside_first))),
+     (λ tag. grind_qf), small)
+
+-- The tag of the `index`th order of a node that has `base_count` orders and then takes the handed-out tags as new orders.
+abbrev pub used_tag : (base_count : ℕ) (base_tags : List ℕ) (handed : ℕ → ℕ) (index : ℕ) → ℕ
+used_tag base_count base_tags handed index = cond (ltb index base_count) (tag_at base_tags index) (handed (index - base_count))
+
+pub used_old : (base_count : ℕ) (base_tags : List ℕ) (handed : ℕ → ℕ) (index : ℕ) → index < base_count
+    → used_tag base_count base_tags handed index ≡ tag_at base_tags index
+used_old base_count base_tags handed index inside =
+    let flag : ltb index base_count ≡ true = grind_qf only (inside) in
+    rw flag refl
+
+pub used_new : (base_count : ℕ) (base_tags : List ℕ) (handed : ℕ → ℕ) (index : ℕ) → base_count ≤ index
+    → used_tag base_count base_tags handed index ≡ handed (index - base_count)
+used_new base_count base_tags handed index outside =
+    let flag : ltb index base_count ≡ false = grind_qf only (outside) in
+    rw flag refl
+
+-- Item 4: with at most 15 orders in a node and fewer than 16 once the run is done, there is still a free tag for the next
+-- allocation, so `trailing_zeros` never sees 0. (`base_count + count < 16`: the node has `base_count` orders and `count` of the
+-- tags in use were handed out by the run.)
+pub alloc_run_room : (start : ℕ) (handed : ℕ → ℕ) (count free_tags base_count : ℕ) (base_totals base_tags : List ℕ)
+    → NodeSound base_count base_totals base_tags start → AllocRun start handed count free_tags → base_count + count < 16
+    → 0 < free_tags
+alloc_run_room start handed count free_tags base_count base_totals base_tags sound run room =
+    free_tag_exists (base_count + count) (used_tag base_count base_tags handed) free_tags room
+      (λ first second below_first below_second same.
+         elim (dec_lt first base_count) [
+           yes old_first ↦
+             elim (dec_lt second base_count) [
+               yes old_second ↦
+                 sound.6 first second old_first old_second
+                   (sym (used_old base_count base_tags handed first old_first) ∙ same ∙ used_old base_count base_tags handed second old_second)
+             | no new_second ↦
+                 let tag_same : tag_at base_tags first ≡ handed (second - base_count) =
+                   sym (used_old base_count base_tags handed first old_first) ∙ same ∙ used_new base_count base_tags handed second (omega only (new_second)) in
+                 let was_free = (run.0 (second - base_count) (omega only (below_second, new_second))).1 in
+                 let clash : is_free start (tag_at base_tags first) ≡ true = rw tag_same was_free in
+                 absurd (grind_qf only (clash, sound.8 first old_first)) ]
+         | no new_first ↦
+             elim (dec_lt second base_count) [
+               yes old_second ↦
+                 let tag_same : handed (first - base_count) ≡ tag_at base_tags second =
+                   sym (used_new base_count base_tags handed first (omega only (new_first))) ∙ same ∙ used_old base_count base_tags handed second old_second in
+                 let was_free = (run.0 (first - base_count) (omega only (below_first, new_first))).1 in
+                 let clash : is_free start (tag_at base_tags second) ≡ true = rw (← tag_same) was_free in
+                 absurd (grind_qf only (clash, sound.8 second old_second))
+             | no new_second ↦
+                 let equal = run.1 (first - base_count) (second - base_count) (omega only (below_first, new_first)) (omega only (below_second, new_second))
+                   (sym (used_new base_count base_tags handed first (omega only (new_first))) ∙ same ∙ used_new base_count base_tags handed second (omega only (new_second))) in
+                 omega only (equal, new_first, new_second) ] ])
+      (λ tag small unused.
+         let split : (is_free start tag ≡ false) ⊎ (tag_taken handed count tag ≡ true) =
+           elim (bool_cases (is_free start tag)) [
+             inl free_at_start ↦
+               let taken : tag_taken handed count tag ≡ true =
+                 elim (bool_cases (tag_taken handed count tag)) [
+                   inl yes_taken ↦ yes_taken
+                 | inr not_taken ↦ absurd (grind_qf only (run.2 tag, unused, free_at_start, not_taken)) ] in
+               inr taken
+           | inr not_free ↦ inl not_free ] in
+         elim split [
+           inl old_tag ↦
+             let found = sound.9 tag small old_tag in
+             (found.0, omega only (found.1), used_old base_count base_tags handed found.0 found.1 ∙ found.2)
+         | inr new_tag ↦
+             let found = taken_exists handed count tag new_tag in
+             let back : base_count + found.0 - base_count ≡ found.0 = omega in
+             (base_count + found.0, omega only (found.1),
+              used_new base_count base_tags handed (base_count + found.0) omega ∙ ap handed back ∙ found.2) ])
+
+-- One more allocation: the engine takes the lowest set bit of the free tags and clears it.
+pub alloc_run_step : (start : ℕ) (handed handed_after : ℕ → ℕ) (count free_tags tag : ℕ)
+    → AllocRun start handed count free_tags → 0 < free_tags → TrailingZeros 32 free_tags tag
+    → ((index : ℕ) → index < count → handed_after index ≡ handed index) → handed_after count ≡ tag
+    → AllocRun start handed_after (suc count) (bit_and free_tags (free_tags - 1))
+unfolding tag_taken
+alloc_run_step start handed handed_after count free_tags tag run positive tz same_before same_now =
+    let step = alloc_step free_tags tag positive run.3 tz in
+    let fresh_at_start : is_free start tag ≡ true = grind_qf only (step.1, run.2 tag) in
+    let not_taken : tag_taken handed count tag ≡ false = grind_qf only (step.1, run.2 tag) in
+    let taken_same : (tag' : ℕ) → tag_taken handed_after count tag' ≡ tag_taken handed count tag' =
+      λ tag'. taken_congr handed handed_after count tag' same_before in
+    ( (λ index inside.
+         elim (dec_lt index count) [
+           yes before ↦
+             let old = run.0 index before in
+             let value : handed_after index ≡ handed index = same_before index before in
+             let small : handed_after index < 16 = rw value old.0 in
+             let free_one : is_free start (handed_after index) ≡ true = rw value old.1 in
+             (small, free_one,
+              λ tag' below free_before.
+                let below_old : tag' < handed index = rw (← value) below in
+                let earlier = old.2 tag' below_old free_before in
+                (earlier.0, earlier.1, same_before earlier.0 (omega only (earlier.1, before)) ∙ earlier.2))
+         | no not_before ↦
+             let at_count : index ≡ count = omega only (inside, not_before) in
+             let value : handed_after index ≡ tag = rw at_count same_now in
+             let small : handed_after index < 16 = rw value step.0 in
+             let free_one : is_free start (handed_after index) ≡ true = rw value fresh_at_start in
+             (small, free_one,
+              λ tag' below free_before.
+                let below_tag : tag' < tag = rw (← value) below in
+                let lower_taken : is_free free_tags tag' ≡ false = step.3 tag' below_tag in
+                let taken : tag_taken handed count tag' ≡ true = grind_qf only (lower_taken, run.2 tag', free_before) in
+                let earlier = taken_exists handed count tag' taken in
+                (earlier.0, omega only (earlier.1, at_count), same_before earlier.0 earlier.1 ∙ earlier.2)) ]),
+      (λ first second below_first below_second same.
+         elim (dec_lt first count) [
+           yes old_first ↦
+             elim (dec_lt second count) [
+               yes old_second ↦
+                 run.1 first second old_first old_second
+                   (sym (same_before first old_first) ∙ same ∙ same_before second old_second)
+             | no new_second ↦
+                 let second_at : second ≡ count = omega only (below_second, new_second) in
+                 let clash : handed first ≡ tag = sym (same_before first old_first) ∙ same ∙ rw second_at same_now in
+                 let taken : tag_taken handed count tag ≡ true = rw (← clash) (taken_of handed count first old_first) in
+                 absurd (grind_qf only (taken, not_taken)) ]
+         | no new_first ↦
+             let first_at : first ≡ count = omega only (below_first, new_first) in
+             elim (dec_lt second count) [
+               yes old_second ↦
+                 let clash : tag ≡ handed second = sym (rw first_at same_now) ∙ same ∙ same_before second old_second in
+                 let taken : tag_taken handed count tag ≡ true = rw clash (taken_of handed count second old_second) in
+                 absurd (grind_qf only (taken, not_taken))
+             | no new_second ↦ omega only (first_at, below_second, new_second) ] ]),
+      (λ tag'.
+         let removed = step.4 tag' in
+         let before = run.2 tag' in
+         let now : handed_after count ≡ tag = same_now in
+         let split : tag_taken handed_after (suc count) tag' ≡ (eqb tag' (handed_after count) || tag_taken handed_after count tag') = refl in
+         let carried = taken_same tag' in
+         rw (split, now, carried) (grind_qf only (removed, before))),
+      step.2 )
+
+-- ---- fold into the previous node: the loop over the moving node's slots
+
+-- The previous node (`cp` orders, `pt` totals, `pg` tags, `pf` free tags, id row `prow`) after the loop has moved the first `s`
+-- orders of the moving node (`mt`, `mg`, `mrow`), whose running totals are raised by `last_p`, the lots the previous node
+-- held. The node as it is now is `ct`, `cg`, `cf` and `crow`. In words: the old orders have not moved; slot `cp + j` (j < s)
+-- holds the jth moving order's raised total, a tag from the free tags (lowest first, see `AllocRun`), and the id row at that
+-- tag holds the moving order's entry; every id row entry at a tag not handed out is still the old one.
+abbrev pub PrevLoop : (cp s last_p pf : ℕ) (pt pg mt mg : List ℕ) (prow mrow : IdRow) (ct cg : List ℕ) (cf : ℕ) (crow : IdRow) → Type 0
+PrevLoop cp s last_p pf pt pg mt mg prow mrow ct cg cf crow =
+    (length ct ≡ 16) × (length cg ≡ 16) × (length crow.entries ≡ 16)
+    × ((index : ℕ) → index < cp → (total_at ct index ≡ total_at pt index) × (tag_at cg index ≡ tag_at pg index))
+    × ((slot : ℕ) → slot < s → total_at ct (cp + slot) ≡ total_at mt slot + last_p)
+    × AllocRun pf (λ slot. tag_at cg (cp + slot)) s cf
+    × ((slot : ℕ) → slot < s → entry_of crow (tag_at cg (cp + slot)) ≡ entry_of mrow (tag_at mg slot))
+    × ((tag : ℕ) → tag_taken (λ slot. tag_at cg (cp + slot)) s tag ≡ false → entry_of crow tag ≡ entry_of prow tag)
+
+-- Before the loop.
+pub prev_loop_start : (cp last_p pf : ℕ) (pt pg mt mg : List ℕ) (prow mrow : IdRow)
+    → NodeSound cp pt pg pf → length prow.entries ≡ 16
+    → PrevLoop cp 0 last_p pf pt pg mt mg prow mrow pt pg pf prow
+unfolding tag_taken
+prev_loop_start cp last_p pf pt pg mt mg prow mrow sound entries_length =
+    ( sound.2, sound.3, entries_length,
+      (λ index inside. (refl, refl)),
+      (λ slot inside. absurd (omega only (inside))),
+      alloc_run_start pf (λ slot. tag_at pg (cp + slot)) sound.7,
+      (λ slot inside. absurd (omega only (inside))),
+      (λ tag untaken. refl) )
+
+-- One pass of the loop body: slot `s` of the moving node goes to slot `cp + s`, with the lowest free tag.
+pub prev_loop_step : (cp cm s last_p pf tag : ℕ) (pt pg mt mg : List ℕ) (prow mrow : IdRow) (ct cg : List ℕ) (cf : ℕ) (crow : IdRow)
+    → NodeSound cp pt pg pf → cp + cm ≤ 16 → s < cm → total_at mt s + last_p < 65536
+    → PrevLoop cp s last_p pf pt pg mt mg prow mrow ct cg cf crow
+    → TrailingZeros 32 cf tag
+    → PrevLoop cp (suc s) last_p pf pt pg mt mg prow mrow
+        (set ct (cp + s) (total_at mt s + last_p)) (set cg (cp + s) tag) (bit_and cf (cf - 1))
+        (record { entries = set crow.entries tag (entry_of mrow (tag_at mg s)) })
+unfolding tag_taken
+prev_loop_step cp cm s last_p pf tag pt pg mt mg prow mrow ct cg cf crow sound room below bound loop tz =
+    let handed : ℕ → ℕ = λ slot. tag_at cg (cp + slot) in
+    let new_tags : List ℕ = set cg (cp + s) tag in
+    let handed_after : ℕ → ℕ = λ slot. tag_at new_tags (cp + slot) in
+    let positive : 0 < cf = alloc_run_room pf handed s cf cp pt pg sound loop.5 (omega only (room, below)) in
+    let inside_cg : cp + s < length cg = omega only (loop.1, room, below) in
+    let same_before : (index : ℕ) → index < s → handed_after index ≡ handed index =
+      λ index inside. get_or-set-ne cg (cp + s) (cp + index) tag 0 (omega only (inside)) in
+    let same_now : handed_after s ≡ tag = get_or-set_same cg (cp + s) tag 0 inside_cg in
+    let run = alloc_run_step pf handed handed_after s cf tag loop.5 positive tz same_before same_now in
+    let small_handed : handed_after s < 16 = (run.0 s omega).0 in
+    let tag_small : tag < 16 = omega only (small_handed, same_now) in
+    let inside_entries : tag < length crow.entries = omega only (loop.2, tag_small) in
+    let new_entry = entry_of mrow (tag_at mg s) in
+    -- a tag handed out earlier is not the new tag
+    let fresh : (slot : ℕ) → slot < s → handed slot ≢ tag =
+      λ slot inside equal.
+        let taken : tag_taken handed s tag ≡ true = rw (← equal) (taken_of handed s slot inside) in
+        let step = alloc_step cf tag positive loop.5.3 tz in
+        absurd (grind_qf only (taken, loop.5.2 tag, step.1)) in
+    ( rw (length-set ct (cp + s) (total_at mt s + last_p)) loop.0,
+      rw (length-set cg (cp + s) tag) loop.1,
+      rw (length-set crow.entries tag new_entry) loop.2,
+      (λ index inside.
+         let apart : cp + s ≢ index = λ equal. omega only (equal, inside, below) in
+         ( get_or-set-ne ct (cp + s) index (total_at mt s + last_p) 0 apart ∙ (loop.3 index inside).0,
+           get_or-set-ne cg (cp + s) index tag 0 apart ∙ (loop.3 index inside).1 )),
+      (λ slot inside.
+         elim (dec_lt slot s) [
+           yes before ↦
+             get_or-set-ne ct (cp + s) (cp + slot) (total_at mt s + last_p) 0 (λ equal. omega only (equal, before)) ∙ loop.4 slot before
+         | no not_before ↦
+             let at_s : slot ≡ s = omega only (inside, not_before) in
+             rw at_s (get_or-set_same ct (cp + s) (total_at mt s + last_p) 0 (omega only (loop.0, room, below))) ]),
+      run,
+      (λ slot inside.
+         elim (dec_lt slot s) [
+           yes before ↦
+             let value : handed_after slot ≡ handed slot = same_before slot before in
+             let apart : tag ≢ handed slot = λ equal. fresh slot before (sym equal) in
+             let kept : entry_of (record { entries = set crow.entries tag new_entry }) (handed slot) ≡ entry_of crow (handed slot) =
+               get_or-set-ne crow.entries tag (handed slot) new_entry blank_entry apart in
+             rw value (kept ∙ loop.6 slot before)
+         | no not_before ↦
+             let at_s : slot ≡ s = omega only (inside, not_before) in
+             let here : entry_of (record { entries = set crow.entries tag new_entry }) tag ≡ new_entry =
+               get_or-set_same crow.entries tag new_entry blank_entry inside_entries in
+             rw (at_s, same_now) here ]),
+      (λ other untaken.
+         let split : tag_taken handed_after (suc s) other ≡ (eqb other (handed_after s) || tag_taken handed_after s other) = refl in
+         let carried : tag_taken handed_after s other ≡ tag_taken handed s other = taken_congr handed handed_after s other same_before in
+         let not_new : eqb other tag ≡ false = grind_qf only (split, same_now, untaken) in
+         let earlier : tag_taken handed s other ≡ false = grind_qf only (split, same_now, untaken, carried) in
+         let apart : tag ≢ other = λ equal. grind_qf only (not_new, (eqb-eq-true_iff other tag).1 (sym equal)) in
+         get_or-set-ne crow.entries tag other new_entry blank_entry apart ∙ loop.7 other earlier) )
+
+-- ---- the tags of a node after a run of allocations
+
+-- The part of `NodeSound` that is about tags: below 16, all different, the free tags small, none of the used ones free, every
+-- tag that is not free in use.
+abbrev pub TagsOk : (count : ℕ) (tags : List ℕ) (free_tags : ℕ) → Type 0
+TagsOk count tags free_tags =
+    ((slot : ℕ) → slot < count → tag_at tags slot < 16)
+    × ((first second : ℕ) → first < count → second < count → tag_at tags first ≡ tag_at tags second → first ≡ second)
+    × (free_tags < 65536)
+    × ((slot : ℕ) → slot < count → is_free free_tags (tag_at tags slot) ≡ false)
+    × ((tag : ℕ) → tag < 16 → is_free free_tags tag ≡ false → (slot : ℕ) × (slot < count) × (tag_at tags slot ≡ tag))
+
+-- A node that holds the old node's orders (the old order `i` is now in slot `old_slot i`) and, for each tag the run handed out,
+-- one new order (the jth in slot `new_slot j`), nothing else, has sound tags and free tags. Both loops use this, with the new
+-- orders last (fold into the previous node) or first (fold into the next).
+pub tags_sound : (start : ℕ) (handed : ℕ → ℕ) (added free_tags old_count count : ℕ) (base_totals base_tags final_tags : List ℕ)
+    (old_slot new_slot : ℕ → ℕ)
+    → NodeSound old_count base_totals base_tags start → AllocRun start handed added free_tags
+    → ((index : ℕ) → index < old_count → old_slot index < count)
+    → ((index : ℕ) → index < added → new_slot index < count)
+    → ((index : ℕ) → index < old_count → tag_at final_tags (old_slot index) ≡ tag_at base_tags index)
+    → ((index : ℕ) → index < added → tag_at final_tags (new_slot index) ≡ handed index)
+    → ((slot : ℕ) → slot < count → ((index : ℕ) × (index < old_count) × (old_slot index ≡ slot))
+                                    ⊎ ((index : ℕ) × (index < added) × (new_slot index ≡ slot)))
+    → TagsOk count final_tags free_tags
+tags_sound start handed added free_tags old_count count base_totals base_tags final_tags old_slot new_slot sound run
+    old_in new_in old_tags new_tags cover =
+    ( (λ slot inside.
+         elim (cover slot inside) [
+           inl old ↦
+             let here : tag_at final_tags slot ≡ tag_at base_tags old.0 = rw (← old.2) (old_tags old.0 old.1) in
+             omega only (here, sound.5 old.0 old.1)
+         | inr new ↦
+             let here : tag_at final_tags slot ≡ handed new.0 = rw (← new.2) (new_tags new.0 new.1) in
+             omega only (here, (run.0 new.0 new.1).0) ]),
+      (λ first second inside_first inside_second same.
+         elim (cover first inside_first) [
+           inl old_first ↦
+             elim (cover second inside_second) [
+               inl old_second ↦
+                 let tag_first : tag_at final_tags first ≡ tag_at base_tags old_first.0 = rw (← old_first.2) (old_tags old_first.0 old_first.1) in
+                 let tag_second : tag_at final_tags second ≡ tag_at base_tags old_second.0 = rw (← old_second.2) (old_tags old_second.0 old_second.1) in
+                 let same_index : old_first.0 ≡ old_second.0 =
+                   sound.6 old_first.0 old_second.0 old_first.1 old_second.1 (sym tag_first ∙ same ∙ tag_second) in
+                 sym old_first.2 ∙ ap old_slot same_index ∙ old_second.2
+             | inr new_second ↦
+                 let tag_first : tag_at final_tags first ≡ tag_at base_tags old_first.0 = rw (← old_first.2) (old_tags old_first.0 old_first.1) in
+                 let tag_second : tag_at final_tags second ≡ handed new_second.0 = rw (← new_second.2) (new_tags new_second.0 new_second.1) in
+                 let clash : is_free start (tag_at base_tags old_first.0) ≡ true =
+                   rw (sym tag_first ∙ same ∙ tag_second) (run.0 new_second.0 new_second.1).1 in
+                 absurd (grind_qf only (clash, sound.8 old_first.0 old_first.1)) ]
+         | inr new_first ↦
+             elim (cover second inside_second) [
+               inl old_second ↦
+                 let tag_first : tag_at final_tags first ≡ handed new_first.0 = rw (← new_first.2) (new_tags new_first.0 new_first.1) in
+                 let tag_second : tag_at final_tags second ≡ tag_at base_tags old_second.0 = rw (← old_second.2) (old_tags old_second.0 old_second.1) in
+                 let clash : is_free start (tag_at base_tags old_second.0) ≡ true =
+                   rw (sym tag_second ∙ sym same ∙ tag_first) (run.0 new_first.0 new_first.1).1 in
+                 absurd (grind_qf only (clash, sound.8 old_second.0 old_second.1))
+             | inr new_second ↦
+                 let tag_first : tag_at final_tags first ≡ handed new_first.0 = rw (← new_first.2) (new_tags new_first.0 new_first.1) in
+                 let tag_second : tag_at final_tags second ≡ handed new_second.0 = rw (← new_second.2) (new_tags new_second.0 new_second.1) in
+                 let same_index : new_first.0 ≡ new_second.0 =
+                   run.1 new_first.0 new_second.0 new_first.1 new_second.1 (sym tag_first ∙ same ∙ tag_second) in
+                 sym new_first.2 ∙ ap new_slot same_index ∙ new_second.2 ] ]),
+      run.3,
+      (λ slot inside.
+         elim (cover slot inside) [
+           inl old ↦
+             let tag_here : tag_at final_tags slot ≡ tag_at base_tags old.0 = rw (← old.2) (old_tags old.0 old.1) in
+             let start_used : is_free start (tag_at base_tags old.0) ≡ false = sound.8 old.0 old.1 in
+             rw tag_here (grind_qf only (run.2 (tag_at base_tags old.0), start_used))
+         | inr new ↦
+             let tag_here : tag_at final_tags slot ≡ handed new.0 = rw (← new.2) (new_tags new.0 new.1) in
+             let taken : tag_taken handed added (handed new.0) ≡ true = taken_of handed added new.0 new.1 in
+             rw tag_here (grind_qf only (run.2 (handed new.0), taken)) ]),
+      (λ tag small unused.
+         elim (bool_cases (tag_taken handed added tag)) [
+           inl taken ↦
+             let found = taken_exists handed added tag taken in
+             (new_slot found.0, new_in found.0 found.1, new_tags found.0 found.1 ∙ found.2)
+         | inr not_taken ↦
+             let used_at_start : is_free start tag ≡ false = grind_qf only (run.2 tag, unused, not_taken) in
+             let found = sound.9 tag small used_at_start in
+             (old_slot found.0, old_in found.0 found.1, old_tags found.0 found.1 ∙ found.2) ]) )
+
+-- ---- the orders of a node after the loop
+
+-- Two slots hold the same order when the id row entry at their tags and their sizes agree.
+pub slot_order_eq : (row row' : IdRow) (totals totals' tags tags' : List ℕ) (slot slot' : ℕ)
+    → entry_of row (tag_at tags slot) ≡ entry_of row' (tag_at tags' slot') → size_at totals slot ≡ size_at totals' slot'
+    → slot_order row totals tags slot ≡ slot_order row' totals' tags' slot'
+slot_order_eq row row' totals totals' tags tags' slot slot' entry size = rw (entry, size) refl
+
+-- Runs of slots whose orders agree one by one are equal.
+pub run_congr : (row row' : IdRow) (totals totals' tags tags' : List ℕ) (start start' count : ℕ)
+    → ((offset : ℕ) → offset < count → slot_order row totals tags (start + offset) ≡ slot_order row' totals' tags' (start' + offset))
+    → run_of row totals tags start count ≡ run_of row' totals' tags' start' count
+unfolding run_of
+run_congr row row' totals totals' tags tags' start start' zero same = refl
+run_congr row row' totals totals' tags tags' start start' (suc count) same =
+    let first_start : start + 0 ≡ start = omega in
+    let first_start' : start' + 0 ≡ start' = omega in
+    let head : slot_order row totals tags start ≡ slot_order row' totals' tags' start' =
+      rw (← first_start, ← first_start') (same 0 omega) in
+    let tail = run_congr row row' totals totals' tags tags' (start + 1) (start' + 1) count
+      (λ offset inside.
+         let left : start + 1 + offset ≡ start + suc offset = omega in
+         let right : start' + 1 + offset ≡ start' + suc offset = omega in
+         rw (left, right) (same (suc offset) (omega only (inside)))) in
+    ap₂ (λ first rest. first ∷ rest) head tail
+
+-- The running total before a slot reads only the totals of the slots below it.
+pub before_total_same : (totals totals' : List ℕ) (slot : ℕ)
+    → ((index : ℕ) → index < slot → total_at totals' index ≡ total_at totals index)
+    → before_total totals' slot ≡ before_total totals slot
+before_total_same totals totals' slot same =
+    elim (bool_cases (ltb 0 slot)) [
+      inl positive ↦
+        let inside : 0 < slot = grind_qf only (positive) in
+        rw positive (same (slot - 1) (omega only (inside)))
+    | inr zero_slot ↦ rw zero_slot refl ]
+
+-- The sizes of two nodes whose totals agree below a slot and at it agree at it.
+pub size_same : (totals totals' : List ℕ) (slot : ℕ)
+    → ((index : ℕ) → index < slot → total_at totals' index ≡ total_at totals index) → total_at totals' slot ≡ total_at totals slot
+    → size_at totals' slot ≡ size_at totals slot
+size_same totals totals' slot below here = rw (before_total_same totals totals' slot below, here) refl
+
+-- Totals that continue a node: the running total before slot `cp + j` is the moving node's before-total plus what the node held.
+pub before_shift : (cp last_p : ℕ) (pt mt ct : List ℕ) (slot : ℕ)
+    → 1 ≤ cp → last_p ≡ total_at pt (cp - 1) → total_at ct (cp - 1) ≡ total_at pt (cp - 1)
+    → ((index : ℕ) → index < slot → total_at ct (cp + index) ≡ total_at mt index + last_p)
+    → before_total ct (cp + slot) ≡ before_total mt slot + last_p
+before_shift cp last_p pt mt ct slot one_old last_is same_old new =
+    elim (bool_cases (ltb 0 slot)) [
+      inl positive ↦
+        let inside : 0 < slot = grind_qf only (positive) in
+        let enough : 0 < cp + slot = omega only (one_old) in
+        let index : cp + slot - 1 ≡ cp + (slot - 1) = omega only (inside) in
+        let below = new (slot - 1) (omega only (inside)) in
+        let flag : ltb 0 (cp + slot) ≡ true = grind_qf only (enough) in
+        rw (positive, flag, index) below
+    | inr zero_slot ↦
+        let not_positive : slot ≤ 0 = grind_qf only (zero_slot) in
+        let at_zero : slot ≡ 0 = omega only (not_positive) in
+        let flag : ltb 0 (cp + slot) ≡ true = grind_qf only (one_old, at_zero) in
+        let before_old : cp + slot - 1 ≡ cp - 1 = omega only (at_zero) in
+        let value : total_at ct (cp - 1) ≡ 0 + last_p = omega only (same_old, last_is) in
+        rw (zero_slot, flag, before_old) value ]
+
+-- The running totals of the node after the fold into the previous node rise by 1 to 4,095 a slot.
+pub runs_prev : (cp cm last_p : ℕ) (pt mt ct : List ℕ)
+    → 1 ≤ cp → Runs cp pt → Runs cm mt → last_p ≡ total_at pt (cp - 1)
+    → ((index : ℕ) → index < cp → total_at ct index ≡ total_at pt index)
+    → ((index : ℕ) → index < cm → total_at ct (cp + index) ≡ total_at mt index + last_p)
+    → Runs (cp + cm) ct
+runs_prev cp cm last_p pt mt ct one_old runs_old runs_new last_is same_old new =
+    λ slot inside.
+      elim (dec_lt slot cp) [
+        yes old ↦
+          let below : (index : ℕ) → index < slot → total_at ct index ≡ total_at pt index = λ index lower. same_old index (omega only (lower, old)) in
+          let here = same_old slot old in
+          let before = before_total_same pt ct slot below in
+          let size = size_same pt ct slot below here in
+          ( rw (before, here) (runs_old slot old).0, rw size (runs_old slot old).1 )
+      | no not_old ↦
+          let offset : ℕ = slot - cp in
+          let at_slot : slot ≡ cp + offset = omega only (not_old) in
+          let before = before_shift cp last_p pt mt ct offset one_old last_is (same_old (cp - 1) (omega only (one_old))) (λ index lower. new index (omega only (lower, inside, at_slot))) in
+          let here = new offset (omega only (inside, at_slot, not_old)) in
+          let facts = runs_new offset (omega only (inside, at_slot, not_old)) in
+          let rising : before_total ct (cp + offset) < total_at ct (cp + offset) = omega only (before, here, facts.0) in
+          let size : size_at ct (cp + offset) ≤ 4095 = omega only (before, here, facts.1) in
+          ( rw at_slot rising, rw at_slot size ) ]
+
+-- A tag that was in use before the run was not handed out by it.
+pub old_untaken : (start cf : ℕ) (handed : ℕ → ℕ) (count tag : ℕ)
+    → AllocRun start handed count cf → is_free start tag ≡ false → tag_taken handed count tag ≡ false
+old_untaken start cf handed count tag run used =
+    elim (bool_cases (tag_taken handed count tag)) [
+      inl taken ↦
+        let found = taken_exists handed count tag taken in
+        let was_free : is_free start tag ≡ true = rw (← found.2) (run.0 found.0 found.1).1 in
+        absurd (grind_qf only (was_free, used))
+    | inr untaken ↦ untaken ]
+
+-- Item 1. After the loop, the previous node holds its old orders and then the moving node's, with tickets, owners and sizes
+-- unchanged, and is a sound node of `cp + cm` orders; its free tags are the old ones less the tags taken (`AllocRun`, in the
+-- loop invariant); its last total is the moving node's last total plus what it held.
+pub prev_fold_done : (cp cm last_p pf mf : ℕ) (pt pg mt mg : List ℕ) (prow mrow : IdRow) (ct cg : List ℕ) (cf : ℕ) (crow : IdRow)
+    → NodeSound cp pt pg pf → NodeSound cm mt mg mf → cp + cm ≤ 16 → last_p ≡ total_at pt (cp - 1)
+    → PrevLoop cp cm last_p pf pt pg mt mg prow mrow ct cg cf crow
+    → NodeSound (cp + cm) ct cg cf
+      × (run_of crow ct cg 0 (cp + cm) ≡ run_of prow pt pg 0 cp ++ run_of mrow mt mg 0 cm)
+      × (total_at ct (cp + cm - 1) ≡ total_at mt (cm - 1) + last_p)
+prev_fold_done cp cm last_p pf mf pt pg mt mg prow mrow ct cg cf crow sound_old sound_moving room last_is loop =
+    let handed : ℕ → ℕ = λ slot. tag_at cg (cp + slot) in
+    let tags = tags_sound pf handed cm cf cp (cp + cm) pt pg cg (λ index. index) (λ index. cp + index) sound_old loop.5
+      (λ index inside. omega only (inside)) (λ index inside. omega only (inside))
+      (λ index inside. (loop.3 index inside).1) (λ index inside. refl)
+      (λ slot inside.
+         elim (dec_lt slot cp) [
+           yes old ↦ inl (slot, old, refl)
+         | no new ↦
+             let back : cp + (slot - cp) ≡ slot = omega only (new) in
+             inr (slot - cp, omega only (inside, new), back) ]) in
+    let runs = runs_prev cp cm last_p pt mt ct sound_old.0 sound_old.4 sound_moving.4 last_is (λ index inside. (loop.3 index inside).0) loop.4 in
+    let last_index : cp + cm - 1 ≡ cp + (cm - 1) = omega only (sound_moving.0) in
+    let old_total = (loop.3 (cp - 1) (omega only (sound_old.0))).0 in
+    let sizes : (offset : ℕ) → offset < cm → size_at ct (cp + offset) ≡ size_at mt offset =
+      λ offset inside.
+        let before = before_shift cp last_p pt mt ct offset sound_old.0 last_is old_total (λ index lower. loop.4 index (omega only (lower, inside))) in
+        let here = loop.4 offset inside in
+        omega only (before, here) in
+    let old_orders = run_congr crow prow ct pt cg pg 0 0 cp
+      (λ offset inside.
+         let at_offset : 0 + offset ≡ offset = omega in
+         let tag_same : tag_at cg offset ≡ tag_at pg offset = (loop.3 offset inside).1 in
+         let untaken = old_untaken pf cf handed cm (tag_at pg offset) loop.5 (sound_old.8 offset inside) in
+         let entry : entry_of crow (tag_at cg offset) ≡ entry_of prow (tag_at pg offset) = rw tag_same (loop.7 (tag_at pg offset) untaken) in
+         let below : (index : ℕ) → index < offset → total_at ct index ≡ total_at pt index = λ index lower. (loop.3 index (omega only (lower, inside))).0 in
+         let size = size_same pt ct offset below (loop.3 offset inside).0 in
+         rw at_offset (slot_order_eq crow prow ct pt cg pg offset offset entry size)) in
+    let new_orders = run_congr crow mrow ct mt cg mg (0 + cp) 0 cm
+      (λ offset inside.
+         let at_offset : 0 + cp + offset ≡ cp + offset = omega in
+         let at_zero : 0 + offset ≡ offset = omega in
+         let entry : entry_of crow (tag_at cg (cp + offset)) ≡ entry_of mrow (tag_at mg offset) = loop.6 offset inside in
+         rw (at_offset, at_zero) (slot_order_eq crow mrow ct mt cg mg (cp + offset) offset entry (sizes offset inside))) in
+    let split = run_split crow ct cg 0 cp cm in
+    ( ( omega only (sound_old.0), room, loop.0, loop.1, runs, tags.0, tags.1, tags.2, tags.3, tags.4 ),
+      split ∙ ap₂ (λ first second. first ++ second) old_orders new_orders,
+      rw last_index (loop.4 (cm - 1) (omega only (sound_moving.0))) )
+
+-- ---- fold into the next node: the slide-up loop
+
+-- The next node (`cn` orders, totals `nt`, tags `ng`) while its orders slide up by `cm` places, from the top slot down, with their
+-- totals raised by `last_m` (the moving node's lots). `s` slots from the bottom have not moved yet; the node as it is now is
+-- `ct`, `cg`. The point of the order: every place below `s + cm` still holds what it held at the start (nothing has been written
+-- there), so the slot read next (slot `s - 1`) is still the old one, and the place written (`s - 1 + cm`) is one whose old content
+-- either moved already (it is an old slot of `s` or above) or never held an order (`cn` or above).
+abbrev pub SlideLoop : (cm cn last_m s : ℕ) (nt ng ct cg : List ℕ) → Type 0
+SlideLoop cm cn last_m s nt ng ct cg =
+    (length ct ≡ 16) × (length cg ≡ 16)
+    × ((place : ℕ) → place < s + cm → (total_at ct place ≡ total_at nt place) × (tag_at cg place ≡ tag_at ng place))
+    × ((slot : ℕ) → s ≤ slot → slot < cn → (total_at ct (slot + cm) ≡ total_at nt slot + last_m) × (tag_at cg (slot + cm) ≡ tag_at ng slot))
+
+pub slide_loop_start : (cm cn last_m : ℕ) (nt ng : List ℕ) → length nt ≡ 16 → length ng ≡ 16 → SlideLoop cm cn last_m cn nt ng nt ng
+slide_loop_start cm cn last_m nt ng total_length tag_length =
+    ( total_length, tag_length, (λ place inside. (refl, refl)), (λ slot above inside. absurd (omega only (above, inside))) )
+
+-- One pass: slot `s - 1` moves up to `s - 1 + cm` (the code writes `slot -= 1` first; `slot` here is that slot).
+pub slide_loop_step : (cm cn last_m slot : ℕ) (nt ng ct cg : List ℕ)
+    → cn + cm ≤ 16 → slot < cn → total_at nt slot + last_m < 65536
+    → SlideLoop cm cn last_m (suc slot) nt ng ct cg
+    → SlideLoop cm cn last_m slot nt ng
+        (set ct (slot + cm) (total_at ct slot + last_m)) (set cg (slot + cm) (tag_at cg slot))
+slide_loop_step cm cn last_m slot nt ng ct cg room below bound loop =
+    let source_total : total_at ct slot ≡ total_at nt slot = (loop.2 slot (omega only (below))).0 in
+    ( rw (length-set ct (slot + cm) (total_at ct slot + last_m)) loop.0,
+      rw (length-set cg (slot + cm) (tag_at cg slot)) loop.1,
+      (λ place inside.
+         let apart : slot + cm ≢ place = λ equal. omega only (equal, inside) in
+         ( get_or-set-ne ct (slot + cm) place (total_at ct slot + last_m) 0 apart ∙ (loop.2 place (omega only (inside))).0,
+           get_or-set-ne cg (slot + cm) place (tag_at cg slot) 0 apart ∙ (loop.2 place (omega only (inside))).1 )),
+      (λ other above inside.
+         elim (dec_lt slot other) [
+           yes later ↦
+             let apart : slot + cm ≢ other + cm = λ equal. omega only (equal, later) in
+             ( get_or-set-ne ct (slot + cm) (other + cm) (total_at ct slot + last_m) 0 apart ∙ (loop.3 other (omega only (later)) inside).0,
+               get_or-set-ne cg (slot + cm) (other + cm) (tag_at cg slot) 0 apart ∙ (loop.3 other (omega only (later)) inside).1 )
+         | no not_later ↦
+             let same_slot : other ≡ slot = omega only (above, not_later) in
+             let inside_length : slot + cm < length ct = omega only (loop.0, room, below) in
+             let inside_length_tags : slot + cm < length cg = omega only (loop.1, room, below) in
+             ( rw same_slot (get_or-set_same ct (slot + cm) (total_at ct slot + last_m) 0 inside_length ∙ ap (λ total. total + last_m) source_total),
+               rw same_slot (get_or-set_same cg (slot + cm) (tag_at cg slot) 0 inside_length_tags ∙ (loop.2 slot (omega only (below))).1) ) ]) )
+
+-- ---- fold into the next node: the loop that puts the moving orders first
+
+-- After the slide, `s` of the moving node's orders have gone into slots 0.. with the lowest free tags. The node as it is now:
+-- the old orders stay in slots `cm`.., slot `j` (j < s) holds the jth moving order's total, a tag handed out by the run, and the
+-- id row at that tag holds the moving order's entry; every entry at a tag not handed out is still the old one.
+abbrev pub FillLoop : (cm cn last_m s nf : ℕ) (nt ng mt mg : List ℕ) (nrow mrow : IdRow) (ct cg : List ℕ) (cf : ℕ) (crow : IdRow) → Type 0
+FillLoop cm cn last_m s nf nt ng mt mg nrow mrow ct cg cf crow =
+    (length ct ≡ 16) × (length cg ≡ 16) × (length crow.entries ≡ 16)
+    × ((index : ℕ) → index < cn → (total_at ct (index + cm) ≡ total_at nt index + last_m) × (tag_at cg (index + cm) ≡ tag_at ng index))
+    × ((slot : ℕ) → slot < s → total_at ct slot ≡ total_at mt slot)
+    × AllocRun nf (λ slot. tag_at cg slot) s cf
+    × ((slot : ℕ) → slot < s → entry_of crow (tag_at cg slot) ≡ entry_of mrow (tag_at mg slot))
+    × ((tag : ℕ) → tag_taken (λ slot. tag_at cg slot) s tag ≡ false → entry_of crow tag ≡ entry_of nrow tag)
+
+pub fill_loop_start : (cm cn last_m nf : ℕ) (nt ng mt mg ct cg : List ℕ) (nrow mrow : IdRow)
+    → nf < 65536 → length nrow.entries ≡ 16 → SlideLoop cm cn last_m 0 nt ng ct cg
+    → FillLoop cm cn last_m 0 nf nt ng mt mg nrow mrow ct cg nf nrow
+unfolding tag_taken
+fill_loop_start cm cn last_m nf nt ng mt mg ct cg nrow mrow small entries_length slid =
+    ( slid.0, slid.1, entries_length,
+      (λ index inside. slid.3 index (omega only (inside)) inside),
+      (λ slot inside. absurd (omega only (inside))),
+      alloc_run_start nf (λ slot. tag_at cg slot) small,
+      (λ slot inside. absurd (omega only (inside))),
+      (λ tag untaken. refl) )
+
+-- One pass: moving slot `s` goes into slot `s` with the lowest free tag.
+pub fill_loop_step : (cm cn last_m s nf tag : ℕ) (nt ng mt mg : List ℕ) (nrow mrow : IdRow) (ct cg : List ℕ) (cf : ℕ) (crow : IdRow)
+    → NodeSound cn nt ng nf → cn + cm ≤ 16 → s < cm
+    → FillLoop cm cn last_m s nf nt ng mt mg nrow mrow ct cg cf crow
+    → TrailingZeros 32 cf tag
+    → FillLoop cm cn last_m (suc s) nf nt ng mt mg nrow mrow
+        (set ct s (total_at mt s)) (set cg s tag) (bit_and cf (cf - 1))
+        (record { entries = set crow.entries tag (entry_of mrow (tag_at mg s)) })
+unfolding tag_taken
+fill_loop_step cm cn last_m s nf tag nt ng mt mg nrow mrow ct cg cf crow sound room below loop tz =
+    let handed : ℕ → ℕ = λ slot. tag_at cg slot in
+    let new_tags : List ℕ = set cg s tag in
+    let handed_after : ℕ → ℕ = λ slot. tag_at new_tags slot in
+    let positive : 0 < cf = alloc_run_room nf handed s cf cn nt ng sound loop.5 (omega only (room, below)) in
+    let inside_cg : s < length cg = omega only (loop.1, room, below, sound.1) in
+    let same_before : (index : ℕ) → index < s → handed_after index ≡ handed index =
+      λ index inside. get_or-set-ne cg s index tag 0 (omega only (inside)) in
+    let same_now : handed_after s ≡ tag = get_or-set_same cg s tag 0 inside_cg in
+    let run = alloc_run_step nf handed handed_after s cf tag loop.5 positive tz same_before same_now in
+    let small_handed : handed_after s < 16 = (run.0 s omega).0 in
+    let tag_small : tag < 16 = omega only (small_handed, same_now) in
+    let inside_entries : tag < length crow.entries = omega only (loop.2, tag_small) in
+    let new_entry = entry_of mrow (tag_at mg s) in
+    let fresh : (slot : ℕ) → slot < s → handed slot ≢ tag =
+      λ slot inside equal.
+        let taken : tag_taken handed s tag ≡ true = rw (← equal) (taken_of handed s slot inside) in
+        let step = alloc_step cf tag positive loop.5.3 tz in
+        absurd (grind_qf only (taken, loop.5.2 tag, step.1)) in
+    ( rw (length-set ct s (total_at mt s)) loop.0,
+      rw (length-set cg s tag) loop.1,
+      rw (length-set crow.entries tag new_entry) loop.2,
+      (λ index inside.
+         let apart : s ≢ index + cm = λ equal. omega only (equal, below) in
+         ( get_or-set-ne ct s (index + cm) (total_at mt s) 0 apart ∙ (loop.3 index inside).0,
+           get_or-set-ne cg s (index + cm) tag 0 apart ∙ (loop.3 index inside).1 )),
+      (λ slot inside.
+         elim (dec_lt slot s) [
+           yes before ↦
+             get_or-set-ne ct s slot (total_at mt s) 0 (λ equal. omega only (equal, before)) ∙ loop.4 slot before
+         | no not_before ↦
+             let at_s : slot ≡ s = omega only (inside, not_before) in
+             rw at_s (get_or-set_same ct s (total_at mt s) 0 (omega only (loop.0, room, below, sound.1))) ]),
+      run,
+      (λ slot inside.
+         elim (dec_lt slot s) [
+           yes before ↦
+             let value : handed_after slot ≡ handed slot = same_before slot before in
+             let apart : tag ≢ handed slot = λ equal. fresh slot before (sym equal) in
+             let kept : entry_of (record { entries = set crow.entries tag new_entry }) (handed slot) ≡ entry_of crow (handed slot) =
+               get_or-set-ne crow.entries tag (handed slot) new_entry blank_entry apart in
+             rw value (kept ∙ loop.6 slot before)
+         | no not_before ↦
+             let at_s : slot ≡ s = omega only (inside, not_before) in
+             let here : entry_of (record { entries = set crow.entries tag new_entry }) tag ≡ new_entry =
+               get_or-set_same crow.entries tag new_entry blank_entry inside_entries in
+             rw (at_s, same_now) here ]),
+      (λ other untaken.
+         let split : tag_taken handed_after (suc s) other ≡ (eqb other (handed_after s) || tag_taken handed_after s other) = refl in
+         let carried : tag_taken handed_after s other ≡ tag_taken handed s other = taken_congr handed handed_after s other same_before in
+         let not_new : eqb other tag ≡ false = grind_qf only (split, same_now, untaken) in
+         let earlier : tag_taken handed s other ≡ false = grind_qf only (split, same_now, untaken, carried) in
+         let apart : tag ≢ other = λ equal. grind_qf only (not_new, (eqb-eq-true_iff other tag).1 (sym equal)) in
+         get_or-set-ne crow.entries tag other new_entry blank_entry apart ∙ loop.7 other earlier) )
+
+-- Item 2. After both loops, the next node holds the moving node's orders and then its own old orders, with tickets, owners and
+-- sizes unchanged, and is a sound node of `cm + cn` orders. Its old orders keep their tags (the id row entries at those tags are
+-- untouched); only the tags handed out (`AllocRun`) have new entries.
+pub next_fold_done : (cm cn last_m nf mf : ℕ) (nt ng mt mg : List ℕ) (nrow mrow : IdRow) (ct cg : List ℕ) (cf : ℕ) (crow : IdRow)
+    → NodeSound cn nt ng nf → NodeSound cm mt mg mf → cm + cn ≤ 16 → last_m ≡ total_at mt (cm - 1)
+    → FillLoop cm cn last_m cm nf nt ng mt mg nrow mrow ct cg cf crow
+    → NodeSound (cm + cn) ct cg cf
+      × (run_of crow ct cg 0 (cm + cn) ≡ run_of mrow mt mg 0 cm ++ run_of nrow nt ng 0 cn)
+      × (total_at ct (cm + cn - 1) ≡ total_at nt (cn - 1) + last_m)
+next_fold_done cm cn last_m nf mf nt ng mt mg nrow mrow ct cg cf crow sound_next sound_moving room last_is loop =
+    let handed : ℕ → ℕ = λ slot. tag_at cg slot in
+    let shifted_total : (index : ℕ) → index < cn → total_at ct (cm + index) ≡ total_at nt index + last_m =
+      λ index inside.
+        let swap : cm + index ≡ index + cm = omega in
+        rw swap (loop.3 index inside).0 in
+    let shifted_tag : (index : ℕ) → index < cn → tag_at cg (cm + index) ≡ tag_at ng index =
+      λ index inside.
+        let swap : cm + index ≡ index + cm = omega in
+        rw swap (loop.3 index inside).1 in
+    let tags = tags_sound nf handed cm cf cn (cm + cn) nt ng cg (λ index. cm + index) (λ index. index) sound_next loop.5
+      (λ index inside. omega only (inside)) (λ index inside. omega only (inside))
+      shifted_tag (λ index inside. refl)
+      (λ slot inside.
+         elim (dec_lt slot cm) [
+           yes new ↦ inr (slot, new, refl)
+         | no old ↦
+             let back : cm + (slot - cm) ≡ slot = omega only (old) in
+             inl (slot - cm, omega only (inside, old), back) ]) in
+    let runs = runs_prev cm cn last_m mt nt ct sound_moving.0 sound_moving.4 sound_next.4 last_is loop.4 shifted_total in
+    let old_total = loop.4 (cm - 1) (omega only (sound_moving.0)) in
+    let sizes : (offset : ℕ) → offset < cn → size_at ct (cm + offset) ≡ size_at nt offset =
+      λ offset inside.
+        let before = before_shift cm last_m mt nt ct offset sound_moving.0 last_is old_total
+          (λ index lower. shifted_total index (omega only (lower, inside))) in
+        let here = shifted_total offset inside in
+        omega only (before, here) in
+    let new_orders = run_congr crow mrow ct mt cg mg 0 0 cm
+      (λ offset inside.
+         let at_offset : 0 + offset ≡ offset = omega in
+         let entry : entry_of crow (tag_at cg offset) ≡ entry_of mrow (tag_at mg offset) = loop.6 offset inside in
+         let size = size_same mt ct offset (λ index lower. loop.4 index (omega only (lower, inside))) (loop.4 offset inside) in
+         rw at_offset (slot_order_eq crow mrow ct mt cg mg offset offset entry size)) in
+    let old_orders = run_congr crow nrow ct nt cg ng (0 + cm) 0 cn
+      (λ offset inside.
+         let at_offset : 0 + cm + offset ≡ cm + offset = omega in
+         let at_zero : 0 + offset ≡ offset = omega in
+         let untaken = old_untaken nf cf handed cm (tag_at ng offset) loop.5 (sound_next.8 offset inside) in
+         let entry : entry_of crow (tag_at cg (cm + offset)) ≡ entry_of nrow (tag_at ng offset) =
+           rw (shifted_tag offset inside) (loop.7 (tag_at ng offset) untaken) in
+         rw (at_offset, at_zero) (slot_order_eq crow nrow ct nt cg ng (cm + offset) offset entry (sizes offset inside))) in
+    let split = run_split crow ct cg 0 cm cn in
+    let last_index : cm + cn - 1 ≡ cn - 1 + cm = omega only (sound_next.0) in
+    ( ( omega only (sound_moving.0), room, loop.0, loop.1, runs, tags.0, tags.1, tags.2, tags.3, tags.4 ),
+      split ∙ ap₂ (λ first second. first ++ second) new_orders old_orders,
+      rw last_index (loop.3 (cn - 1) (omega only (sound_next.0))).0 )
+
+-- ---- item 3: the lots of the chain
+
+-- Folding the moving node into the previous one: the previous node's last total becomes the sum of the two (this is what the
+-- loop gave, `prev_fold_done`, third part) and the moving node leaves the chain; the lots of the chain are the same as before.
+-- The engine's own test (`last_moving <= MAX_NODE_TOTAL - last_prev`) is what keeps that sum in 16 bits.
+pub sum_fold_prev : (nodes nodes' : List Node) (before after : List ℕ) (prev moving : ℕ)
+    → node_last nodes' prev ≡ node_last nodes prev + node_last nodes moving
+    → ((other : ℕ) → member other before ≡ true → node_last nodes' other ≡ node_last nodes other)
+    → ((other : ℕ) → member other after ≡ true → node_last nodes' other ≡ node_last nodes other)
+    → sum_last nodes' (before ++ prev ∷ after) ≡ sum_last nodes (before ++ prev ∷ moving ∷ after)
+unfolding sum_last
+sum_fold_prev nodes nodes' before after prev moving grown same_before same_after =
+    let after_split = sum_split nodes' before prev after in
+    let before_split = sum_split nodes before prev (moving ∷ after) in
+    let sum_before = sum_congr nodes nodes' before same_before in
+    let sum_after = sum_congr nodes nodes' after same_after in
+    omega only (after_split, before_split, sum_before, sum_after, grown)
+
+-- Folding the moving node into the next one: the same, with the moving node in front of the next.
+pub sum_fold_next : (nodes nodes' : List Node) (before after : List ℕ) (moving next : ℕ)
+    → node_last nodes' next ≡ node_last nodes next + node_last nodes moving
+    → ((other : ℕ) → member other before ≡ true → node_last nodes' other ≡ node_last nodes other)
+    → ((other : ℕ) → member other after ≡ true → node_last nodes' other ≡ node_last nodes other)
+    → sum_last nodes' (before ++ next ∷ after) ≡ sum_last nodes (before ++ moving ∷ next ∷ after)
+unfolding sum_last
+sum_fold_next nodes nodes' before after moving next grown same_before same_after =
+    let after_split = sum_split nodes' before next after in
+    let before_split = sum_split nodes before moving (next ∷ after) in
+    let sum_before = sum_congr nodes nodes' before same_before in
+    let sum_after = sum_congr nodes nodes' after same_after in
+    omega only (after_split, before_split, sum_before, sum_after, grown)
+
+-- During the next fold's slide, a tag can appear at two slots below the old
+-- count. The fill loop tracks the row and table through FoldRows and FoldTab.
+-- When the target's count grows, both nodes briefly contain the moved tickets.
+-- BeforeDrop accounts for the surviving nodes' lots and does not inspect tickets.
+-- Its slots clause lets fold_done restore Located and TicketsDistinct after unlinking.
+
+-- Mid-loop, after `s` passes. `nodes`, `rows` and `tab` are the pool as it is then (counts as at the start, the target's tags and
+-- row written at the new tags, the first `s` tickets relocated). The target's new tag for the jth moved order is the tag of slot
+-- `count + j` of the target (into the previous node) -- for the next node the new tags sit in slots 0.. instead, so the
+-- statement is given for any function `new_tag` that says where the new tags are.
+abbrev pub FoldMidLocated : (nodes : List Node) (rows : List IdRow) (tab : Tab) (exempt moving target s : ℕ) (new_tag : ℕ → ℕ) → Type 0
+FoldMidLocated nodes rows tab exempt moving target s new_tag =
+    -- every order below a count, except the first `s` of the moving node, is as `Located` says
+    ((node slot : ℕ) → slot < (node_at nodes node).count → ((node ≡ moving) → s ≤ slot)
+        → LiveTicket tab (slot_ticket nodes rows node slot)
+          × (ticket_location tab (slot_ticket nodes rows node slot) ≡ location_of node (tag_at (node_at nodes node).tags slot)))
+    -- the first `s` moving orders: live, located at the target's new tag, and the target's id row holds their ticket there
+    × ((slot : ℕ) → slot < s
+        → LiveTicket tab (slot_ticket nodes rows moving slot)
+          × (ticket_location tab (slot_ticket nodes rows moving slot) ≡ location_of target (new_tag slot))
+          × (ticket_at rows target (new_tag slot) ≡ slot_ticket nodes rows moving slot))
+    -- every other live ticket is found where its location says
+    × ((ticket : ℕ) → ticket ≢ exempt → LiveTicket tab ticket
+        → ((slot : ℕ) → slot < s → slot_ticket nodes rows moving slot ≢ ticket)
+        → (slot : ℕ) × (slot < (node_at nodes (ticket_location tab ticket / 16)).count)
+          × (tag_at (node_at nodes (ticket_location tab ticket / 16)).tags slot ≡ ticket_location tab ticket % 16)
+          × (ticket_at rows (ticket_location tab ticket / 16) (ticket_location tab ticket % 16) ≡ ticket))
+
+-- The pool after the fold: the target's `count` is the sum, the moving node's is 0, and both pool properties hold again.
+abbrev pub FoldDone : (nodes : List Node) (rows : List IdRow) (tab : Tab) (exempt : ℕ) → Type 0
+FoldDone nodes rows tab exempt = Located nodes rows tab exempt × TicketsDistinct nodes rows
+
+-- ---- the claim that matters: a merge changes no level's list of orders
+
+-- Two pools that give each node of a chain the same orders give the chain the same orders.
+pub orders_level_congr : (nodes nodes' : List Node) (rows rows' : List IdRow) (chain : List ℕ)
+    → ((other : ℕ) → member other chain ≡ true
+        → orders_of_node (node_at nodes' other) (row_at rows' other) ≡ orders_of_node (node_at nodes other) (row_at rows other))
+    → orders_of_level nodes' rows' chain ≡ orders_of_level nodes rows chain
+unfolding orders_of_level member
+orders_level_congr nodes nodes' rows rows' [] same = refl
+orders_level_congr nodes nodes' rows rows' (head ∷ rest) same =
+    let here = same head grind_qf in
+    let later = orders_level_congr nodes nodes' rows rows' rest (λ other found. same other (grind_qf only (found))) in
+    ap₂ (λ first second. first ++ second) here later
+
+-- Fold into the previous node: the chain `before ++ prev ∷ moving ∷ after` has, afterwards (without `moving`), the same orders.
+-- `prev_fold_done` (second part) gives the hypothesis about `prev`.
+pub level_orders_fold_prev : (nodes nodes' : List Node) (rows rows' : List IdRow) (before after : List ℕ) (prev moving : ℕ)
+    → orders_of_node (node_at nodes' prev) (row_at rows' prev)
+        ≡ orders_of_node (node_at nodes prev) (row_at rows prev) ++ orders_of_node (node_at nodes moving) (row_at rows moving)
+    → ((other : ℕ) → member other before ≡ true
+        → orders_of_node (node_at nodes' other) (row_at rows' other) ≡ orders_of_node (node_at nodes other) (row_at rows other))
+    → ((other : ℕ) → member other after ≡ true
+        → orders_of_node (node_at nodes' other) (row_at rows' other) ≡ orders_of_node (node_at nodes other) (row_at rows other))
+    → orders_of_level nodes' rows' (before ++ prev ∷ after) ≡ orders_of_level nodes rows (before ++ prev ∷ moving ∷ after)
+unfolding orders_of_level
+level_orders_fold_prev nodes nodes' rows rows' before after prev moving grown same_before same_after =
+    let front = orders_level_congr nodes nodes' rows rows' before same_before in
+    let back = orders_level_congr nodes nodes' rows rows' after same_after in
+    orders_concat nodes' rows' before (prev ∷ after)
+    ∙ ap₂ (λ first second. first ++ second) front
+        (ap₂ (λ first second. first ++ second) grown back ∙ append_assoc (orders_of_node (node_at nodes prev) (row_at rows prev)) (orders_of_node (node_at nodes moving) (row_at rows moving)) (orders_of_level nodes rows after))
+    ∙ sym (orders_concat nodes rows before (prev ∷ moving ∷ after))
+
+-- Fold into the next node: the chain `before ++ moving ∷ next ∷ after`.
+pub level_orders_fold_next : (nodes nodes' : List Node) (rows rows' : List IdRow) (before after : List ℕ) (moving next : ℕ)
+    → orders_of_node (node_at nodes' next) (row_at rows' next)
+        ≡ orders_of_node (node_at nodes moving) (row_at rows moving) ++ orders_of_node (node_at nodes next) (row_at rows next)
+    → ((other : ℕ) → member other before ≡ true
+        → orders_of_node (node_at nodes' other) (row_at rows' other) ≡ orders_of_node (node_at nodes other) (row_at rows other))
+    → ((other : ℕ) → member other after ≡ true
+        → orders_of_node (node_at nodes' other) (row_at rows' other) ≡ orders_of_node (node_at nodes other) (row_at rows other))
+    → orders_of_level nodes' rows' (before ++ next ∷ after) ≡ orders_of_level nodes rows (before ++ moving ∷ next ∷ after)
+unfolding orders_of_level
+level_orders_fold_next nodes nodes' rows rows' before after moving next grown same_before same_after =
+    let front = orders_level_congr nodes nodes' rows rows' before same_before in
+    let back = orders_level_congr nodes nodes' rows rows' after same_after in
+    orders_concat nodes' rows' before (next ∷ after)
+    ∙ ap₂ (λ first second. first ++ second) front
+        (ap₂ (λ first second. first ++ second) grown back ∙ append_assoc (orders_of_node (node_at nodes moving) (row_at rows moving)) (orders_of_node (node_at nodes next) (row_at rows next)) (orders_of_level nodes rows after))
+    ∙ sym (orders_concat nodes rows before (moving ∷ next ∷ after))

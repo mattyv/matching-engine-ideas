@@ -1,0 +1,741 @@
+from RattleGenerated.Prelude use ThisTarget
+from Prim.Native.Nat use zero, suc, bit_and
+mod Cancel ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use ℕ, List, Bool, Option, Some, true, false, eqb, ltb, cond, not, length, [], ◌∷◌, ◌++◌, ◌≡◌, ◌≢◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌/◌, ◌&&◌, ◌⊎◌, inl, inr
+from native.List use set, get_elem?, get_elem?-eq-get_or, get_or, get_or-eq_default, get_or-set_same, get_or-set-ne, length-set
+from native.Bool use eqb-eq-true_iff, eqb-eq-false_iff
+from std.Path use refl, sym, ap, subst, ◌∙◌
+from Rattle.engine.specs use Constants, Fields, Witness, FieldsInRange, NodeRanges, LevelRanges, LanesInRange, U32, InvAs, AtTag, OrderAt, EditLevel, RemoveLocated, reserved, ring_slot, count_orders, count_nodes, sum_lots, orders_at
+from Rattle.engine.specs.Effects use delete_ticket, DropFromLevel, SameNodePool
+from Rattle.level.specs use Order, WholeAs, NotPlaced, nil, no_ticket, node_at, level_at, chain_at, orders_of_level, orders_of_node, tag_at, size_at, order_at, row_at, ticket_at, slot_ticket, location_of, remove_at, member, OnlyAt, tickets_of
+from Rattle.level.specs.Lemmas.Placed use placed_bool_cases, level_tickets_distinct, ticket_member_head, ticket_member_tail
+from Rattle.ticket.specs use LiveTicket, gen_max, member as ticket_member, FreeLocation, entry_at
+from Rattle.engine.specs.Invariant use with_book, with_ring, Generation
+from Rattle.level.types use LevelEntry, FreeNodes
+from Rattle.level.specs.Pooled use blank_level
+from Rattle.alloc.specs.Vec use All
+from Rattle.node.types use Node
+from Rattle.occupancy.specs use Model
+from Rattle.ticket.specs.Lemmas.Held use live_is_outside
+from Rattle.engine.crate.proofs.Shared_cancel use CancelInput, locate_input, remove_read_order, RemovedFrom, node_count_after_drop, order_count_after_removal, lots_after_removal, shaped_orders_cover_nodes, level_outside_write, nonempty_level_head, remaining_node_count
+from Rattle.engine.crate.proofs.Shared_cancel use ring_slot_inside, ring_update_at, cancel_size_covered, node_read, level_read, chain_neighbours
+
+from Rattle.occupancy.contracts use Occupancy-read-Hidden
+from Rattle.ticket.contracts use TicketTable-read-Hidden
+from Rattle.engine.crate.needs use
+    cancel-cancel_located-cancel_located_core-dropped-requires-clause-whole-goal,
+    cancel-cancel_located-cancel_located_core-dropped-requires-clause-held-goal,
+    cancel-cancel_located-in_bounds-value-3-goal,
+    cancel-cancel_located-clear-requires-goal,
+    cancel-cancel_located-in_bounds-value-6-goal,
+    cancel-cancel_located-in_bounds-value-7-goal,
+    cancel-cancel_located-returns-then-dropped-clause-window-goal,
+    cancel-cancel_located-returns-clause-window-goal,
+    cancel-cancel_located-returns-clause-effects-goal,
+    cancel-cancel_located-returns-then-dropped-clause-effects-goal
+
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- Normalize the two outcomes of the level call before checking the engine's
+-- accounting. Both outcomes remove the same order. Only a drop changes the
+-- chains and the free list.
+record CoreRemoval (old new : Fields) (before after : Witness) (node : ℕ) (order : Order) : Type 0 where
+    pub pool : WholeAs new.nodes new.rows new.tickets new.free new.levels order.ticket after.chains after.free_chain
+    pub unplaced : NotPlaced new.nodes new.rows order.ticket
+    pub order_position : OrderAt old before (node_at old.nodes node).level order.ticket order
+    pub node_frame : OnlyAt old.nodes new.nodes (node ∷ (node_at old.nodes node).prev ∷ (node_at old.nodes node).next ∷ [])
+    pub level_frame : OnlyAt old.levels new.levels ((node_at old.nodes node).level ∷ [])
+    pub edited : EditLevel old before new after (node_at old.nodes node).level
+        (delete_ticket order.ticket (orders_at old before (node_at old.nodes node).level))
+    pub one_fewer : length (orders_at new after (node_at old.nodes node).level) + 1
+        ≡ length (orders_at old before (node_at old.nodes node).level)
+    pub total_lots : new.total_lots + order.size ≡ old.total_lots
+    pub level_lots : (level_at new.levels (node_at old.nodes node).level).total + order.size
+        ≡ (level_at old.levels (node_at old.nodes node).level).total
+    pub free_fresh : new.free.fresh ≡ old.free.fresh
+    pub node_count : new.free.count + count_nodes after.chains ≡ new.free.fresh
+    pub branch : (((node_at old.nodes node).count ≡ 1) × DropFromLevel old before new after node)
+        ⊎ ((2 ≤ (node_at old.nodes node).count) × SameNodePool old before new after
+            × ((node_at new.nodes node).count ≡ (node_at old.nodes node).count - 1))
+
+abbrev cancelled_order : (old : Fields) (node tag slot : ℕ) → Order
+cancelled_order old node tag slot = order_at (row_at old.rows node) (tag, size_at (node_at old.nodes node).totals slot)
+
+removed_order_for_slot : (constants : Constants) (old : Fields) (before : Witness) (node tag slot : ℕ)
+    → (located : CancelInput old before node) → InvAs constants old no_ticket before
+    → get_elem? (orders_of_level old.nodes old.rows (located.prefix ++ node ∷ located.suffix))
+        (length (orders_of_level old.nodes old.rows located.prefix) + slot) ≡ Some (cancelled_order old node tag slot)
+    → RemovedFrom (orders_at old before (node_at old.nodes node).level)
+        (length (orders_of_level old.nodes old.rows located.prefix) + slot) (cancelled_order old node tag slot)
+removed_order_for_slot constants old before node tag slot located inv read =
+    let level = (node_at old.nodes node).level in
+    let shape = inv.pool.1 level located.level_inside in
+    remove_read_order (orders_at old before level) _ (cancelled_order old node tag slot)
+        (rw located.split read) (level_tickets_distinct old.nodes old.rows (chain_at before.chains level) shape.2 inv.pool.3)
+
+edit_order_list : (old new : Fields) (before after : Witness) (level : ℕ) (order : Order)
+    → length after.chains ≡ length before.chains
+    → (orders_at new after level ≡ delete_ticket order.ticket (orders_at old before level))
+    → ((index : ℕ) → index < length before.chains → index ≢ level → orders_at new after index ≡ orders_at old before index)
+    → EditLevel old before new after level (delete_ticket order.ticket (orders_at old before level))
+unfolding orders_of_level
+edit_order_list old new before after level order geometry updated untouched index =
+    choose (placed_bool_cases (eqb index level))
+  where
+    outside : (index : ℕ) → length before.chains ≤ index → orders_at new after index ≡ orders_at old before index
+    outside index beyond =
+        let old_empty : chain_at before.chains index ≡ [] = get_or-eq_default before.chains [] {n = index} beyond in
+        let new_empty : chain_at after.chains index ≡ [] = get_or-eq_default after.chains [] {n = index} (omega only (beyond, geometry)) in
+        ap (orders_of_level new.nodes new.rows) new_empty ∙ sym (ap (orders_of_level old.nodes old.rows) old_empty)
+    unchanged : (index : ℕ) → index ≢ level → orders_at new after index ≡ orders_at old before index
+    unchanged index apart = choose_index (placed_bool_cases (ltb index (length before.chains)))
+      where
+        choose_index : (ltb index (length before.chains) ≡ true)
+            ⊎ (ltb index (length before.chains) ≡ false)
+            → orders_at new after index ≡ orders_at old before index
+        choose_index (inl below) = untouched index (grind_qf only (below)) apart
+        choose_index (inr beyond) = outside index (grind_qf only (beyond))
+    choose : (eqb index level ≡ true) ⊎ (eqb index level ≡ false)
+        → orders_at new after index ≡ cond (eqb index level) (delete_ticket order.ticket (orders_at old before level)) (orders_at old before index)
+    choose (inl here) = rw (here, (eqb-eq-true_iff index level).0 here) updated
+    choose (inr away) = rw away (unchanged index ((eqb-eq-false_iff index level).0 away))
+
+occ_after_cancel : (constants : Constants) (old new : Fields) (before after : Witness) (node : ℕ) (order : Order)
+    → InvAs constants old no_ticket before → CancelInput old before node → CoreRemoval old new before after node order
+    → ((other : ℕ) → new.occ.occupied other ≡
+        cond (eqb (node_at old.nodes node).count 1 && eqb (level_at new.levels (node_at old.nodes node).level).head nil
+            && eqb other (node_at old.nodes node).level) false (old.occ.occupied other))
+    → (other : ℕ) → new.occ.occupied other ≡ not (eqb (level_at new.levels other).head nil)
+occ_after_cancel constants old new before after node order inv located core changed other =
+    let level = (node_at old.nodes node).level in
+    choose (placed_bool_cases (eqb other level))
+  where
+    at_level : (node_at old.nodes node).level < length new.levels
+    at_level = omega only (located.level_inside, core.level_frame.0)
+    head_before : (level_at old.levels (node_at old.nodes node).level).head ≢ nil
+    head_before =
+        let level = (node_at old.nodes node).level in
+        let shaped = inv.pool.1 level located.level_inside in
+        nonempty_level_head old.nodes level (level_at old.levels level).head (level_at old.levels level).tail located.prefix located.suffix node
+            (omega only (inv.node_capacity, inv.params.7)) (rw (sym located.split) shaped.0) (rw (sym located.split) shaped.1)
+    at_changed : (level : ℕ) → level ≡ (node_at old.nodes node).level → old.occ.occupied level ≡ true
+        → (((node_at old.nodes node).count ≡ 1) × DropFromLevel old before new after node)
+            ⊎ ((2 ≤ (node_at old.nodes node).count) × SameNodePool old before new after
+               × ((node_at new.nodes node).count ≡ (node_at old.nodes node).count - 1))
+        → new.occ.occupied level ≡ not (eqb (level_at new.levels level).head nil)
+    at_changed level same old_bit (inl dropped) = grind_qf only (changed level, same, dropped.0, old_bit)
+    at_changed level same old_bit (inr kept) =
+        let shaped = core.pool.1 (node_at old.nodes node).level at_level in
+        let chain_is = ap (λ chains. chain_at chains (node_at old.nodes node).level) kept.1.1 ∙ located.split in
+        let still_has_head = let level = (node_at old.nodes node).level in
+            nonempty_level_head new.nodes level (level_at new.levels level).head (level_at new.levels level).tail located.prefix located.suffix node
+            (omega only (core.node_frame.0, inv.node_capacity, inv.params.7)) (rw (sym chain_is) shaped.0) (rw (sym chain_is) shaped.1) in
+        let not_nil = (eqb-eq-false_iff (level_at new.levels (node_at old.nodes node).level).head nil).1
+            still_has_head in
+        grind_qf only (changed level, same, kept.0, old_bit, not_nil)
+    choose : (eqb other (node_at old.nodes node).level ≡ true) ⊎ (eqb other (node_at old.nodes node).level ≡ false)
+          → new.occ.occupied other ≡ not (eqb (level_at new.levels other).head nil)
+    choose (inr away) =
+        let same = level_outside_write old.levels new.levels (node_at old.nodes node).level other core.level_frame
+            ((eqb-eq-false_iff other (node_at old.nodes node).level).0 away) in
+        grind_qf only (changed other, inv.occupied other, away, ap (λ entry. entry.head) same)
+    choose (inl here) =
+        let level = (node_at old.nodes node).level in
+        let same = (eqb-eq-true_iff other level).0 here in
+        let old_bit : old.occ.occupied level ≡ true =
+            grind_qf only (inv.occupied level, (eqb-eq-false_iff (level_at old.levels level).head nil).1 head_before) in
+        rw same (at_changed level refl old_bit core.branch)
+
+abbrev after_fields : Fields → List Node → List LevelEntry → FreeNodes → ℕ → Model → List ℕ → ℕ → Fields
+after_fields old nodes levels free total occ pending cursor =
+    with_ring (with_book old nodes old.rows old.tickets levels occ free total) pending cursor
+
+keep_ring : (constants : Constants) (old : Fields) (before : Witness) (node : ℕ)
+    → InvAs constants old no_ticket before → node < length old.nodes
+    → (pending : List ℕ) → pending ≡ cond (eqb (node_at old.nodes node).count 9)
+        (set old.pending (ring_slot constants old.pending_cursor) node) old.pending
+    → (length pending ≡ constants.delay) × ((slot : ℕ) → slot < length pending →
+        (get_or pending slot nil ≡ nil) ⊎ (get_or pending slot nil < constants.node_capacity))
+keep_ring constants old before node inv inside pending pending_is =
+    choose (placed_bool_cases (eqb (node_at old.nodes node).count 9))
+  where
+    choose : (eqb (node_at old.nodes node).count 9 ≡ true) ⊎ (eqb (node_at old.nodes node).count 9 ≡ false)
+        → (length pending ≡ constants.delay) × ((slot : ℕ) → slot < length pending →
+            (get_or pending slot nil ≡ nil) ⊎ (get_or pending slot nil < constants.node_capacity))
+    choose (inr away) =
+        let unchanged : pending ≡ old.pending = pending_is ∙ ap (λ trigger. cond trigger (set old.pending (ring_slot constants old.pending_cursor) node) old.pending) away in
+        rw unchanged (inv.ring_size, inv.ring)
+    choose (inl trigger) =
+        let index = ring_slot constants old.pending_cursor in
+        let written : pending ≡ set old.pending index node = pending_is ∙ ap (λ flag. cond flag (set old.pending index node) old.pending) trigger in
+        let size = length-set old.pending index node in
+        rw written (size ∙ inv.ring_size,
+            λ slot below. ring_update_at constants old before node index slot inv inside
+                (ring_slot_inside constants old before inv) (omega only (below, size)))
+
+finish_removal : (constants : Constants) (old : Fields) (before after : Witness) (node tag : ℕ)
+    (nodes : List Node) (levels : List LevelEntry) (free : FreeNodes) (total : ℕ) (occ : Model) (pending : List ℕ) (cursor : ℕ)
+    → let new = after_fields old nodes levels free total occ pending cursor in
+      (input : AtTag old node tag) → InvAs constants old no_ticket before
+      → (order : Order) → order ≡ cancelled_order old node tag input.2.0
+      → CoreRemoval old new before after node order
+      → after.tchain ≡ before.tchain
+      → FieldsInRange new
+      → (occ.book_count ≡ old.occ.book_count)
+      → ((other : ℕ) → occ.occupied other ≡
+           cond (eqb (node_at old.nodes node).count 1 && eqb (level_at levels (node_at old.nodes node).level).head nil
+               && eqb other (node_at old.nodes node).level) false (old.occ.occupied other))
+      → (cursor ≡ (old.pending_cursor + 1) % 4294967296)
+      → (pending ≡ cond (eqb (node_at old.nodes node).count 9)
+           (set old.pending (ring_slot constants old.pending_cursor) node) old.pending)
+      → InvAs constants new (ticket_at old.rows node tag) after
+        × ((order : Order) × RemoveLocated constants old before new after node tag order)
+unfolding member
+finish_removal constants old before after node tag nodes levels free total occ pending cursor input inv order order_is core chain_kept ranges books occupied cursor_is pending_is =
+    let new = after_fields old nodes levels free total occ pending cursor in
+    let entry = node_at old.nodes node in
+    let level = entry.level in
+    let located = locate_input constants old before node tag inv input in
+    let ticket_is : order.ticket ≡ ticket_at old.rows node tag = ap (λ order. order.ticket) order_is in
+    let slot_ticket_is : slot_ticket old.nodes old.rows node input.2.0 ≡ order.ticket =
+        ap (ticket_at old.rows node) input.2.2 ∙ sym ticket_is in
+    let live_at = inv.pool.2.0 node input.2.0 input.2.1 in
+    let live : LiveTicket old.tickets order.ticket = rw (sym slot_ticket_is) live_at.0 in
+    let location : (entry_at old.tickets.entries order.ticket).location ≡ location_of node tag = rw (sym slot_ticket_is, sym input.2.2) live_at.1 in
+    let unreserved : order.ticket ≢ no_ticket = λ equal. absurd (omega only (equal, live.0, inv.fresh_bound, inv.params.9)) in
+    let reserved_one : reserved order.ticket ≡ 1 =
+        grind_qf only ((eqb-eq-false_iff order.ticket no_ticket).1 unreserved) in
+    let reserved_none : reserved no_ticket ≡ 0 = refl in
+    let geometry : length after.chains ≡ length before.chains =
+        core.pool.0.4 ∙ core.level_frame.0 ∙ sym inv.pool.0.4 in
+    let in_chains : level < length before.chains = omega only (inv.pool.0.4, located.level_inside) in
+    let count_after = order_count_after_removal old new before after level geometry in_chains core.one_fewer
+        (λ other inside apart. rw (core.edited other, (eqb-eq-false_iff other level).1 (λ same. apart same)) refl) in
+    let lots_after = lots_after_removal old.levels levels level order.size core.level_frame.0 located.level_inside core.level_lots
+        (λ other apart. level_outside_write old.levels levels level other core.level_frame apart) in
+    let pending_frame = keep_ring constants old before node inv input.0 pending pending_is in
+    let invariant : InvAs constants new order.ticket after =
+        record
+          { params = inv.params
+          ; node_capacity = core.node_frame.0 ∙ inv.node_capacity
+          ; level_count = core.level_frame.0 ∙ inv.level_count
+          ; book_count = books ∙ inv.book_count
+          ; ring_size = pending_frame.0
+          ; ranges = ranges
+          ; pool = core.pool
+          ; held = λ different. (live_is_outside old.tickets order.ticket live, core.unplaced)
+          ; ticket_capacity = inv.ticket_capacity
+          ; ticket_bounds = inv.ticket_bounds
+          ; generations = inv.generations
+          ; generation_bounds = inv.generation_bounds
+          ; ticket_chain = rw chain_kept inv.ticket_chain
+          ; occupied = occ_after_cancel constants old new before after node order inv located core occupied
+          ; lots = omega only (inv.lots, lots_after, core.total_lots)
+          ; ticket_count = omega only (inv.ticket_count, count_after, ap length chain_kept, reserved_one, reserved_none)
+          ; fresh_bound = inv.fresh_bound
+          ; ticket_coverage = λ ticket issued free_mark. rw chain_kept (preserve_coverage ticket issued (inv.ticket_coverage ticket issued free_mark))
+          ; ring = pending_frame.1
+          ; node_count = core.node_count
+          ; node_orders = shaped_orders_cover_nodes new after.chains core.pool.0.4 core.pool.1
+          } in
+    let effect : RemoveLocated constants old before new after node tag order =
+        ((core.order_position.0, core.order_position.1, core.order_position.2, ticket_is),
+         (input.2.0, input.2.1, input.2.2, order_is), location, core.edited,
+         omega only (core.total_lots), refl, refl, refl, (refl, refl), cursor_is, pending_is,
+         core.node_frame, core.level_frame, books, occupied, core.free_fresh, core.branch) in
+    (rw (sym ticket_is) invariant, (order, effect))
+  where
+    preserve_coverage : (ticket : ℕ) → ticket < old.tickets.fresh → (ticket_member ticket before.tchain ≡ true)
+        ⊎ (gen_max constants.generation_bits ≤ Generation old.tickets ticket) ⊎ (ticket ≡ no_ticket)
+        → (ticket_member ticket before.tchain ≡ true)
+          ⊎ (gen_max constants.generation_bits ≤ Generation old.tickets ticket) ⊎ (ticket ≡ order.ticket)
+    preserve_coverage ticket issued (inl free) = inl free
+    preserve_coverage ticket issued (inr (inl retired)) = inr (inl retired)
+    preserve_coverage ticket issued (inr (inr impossible)) =
+        absurd (omega only (impossible, issued, inv.fresh_bound, inv.params.9))
+
+removed_common : (constants : Constants) (old new : Fields) (before after : Witness) (node tag slot : ℕ)
+    → let level = (node_at old.nodes node).level in
+      let order = cancelled_order old node tag slot in
+      (located : CancelInput old before node) → InvAs constants old no_ticket before
+      → (read : get_elem? (orders_of_level old.nodes old.rows (located.prefix ++ node ∷ located.suffix))
+               (length (orders_of_level old.nodes old.rows located.prefix) + slot) ≡ Some order)
+      → WholeAs new.nodes new.rows new.tickets new.free new.levels order.ticket after.chains after.free_chain
+      → NotPlaced new.nodes new.rows order.ticket
+      → OnlyAt old.nodes new.nodes (node ∷ (node_at old.nodes node).prev ∷ (node_at old.nodes node).next ∷ [])
+      → OnlyAt old.levels new.levels (level ∷ [])
+      → (orders_at new after level ≡ remove_at (length (orders_of_level old.nodes old.rows located.prefix) + slot) (orders_at old before level))
+      → ((other : ℕ) → other < length old.levels → other ≢ level → orders_at new after other ≡ orders_at old before other)
+      → (new.total_lots + order.size ≡ old.total_lots)
+      → ((level_at new.levels level).total + order.size ≡ (level_at old.levels level).total)
+      → (new.free.fresh ≡ old.free.fresh)
+      → (new.free.count + count_nodes after.chains ≡ new.free.fresh)
+      → (((node_at old.nodes node).count ≡ 1) × DropFromLevel old before new after node)
+           ⊎ ((2 ≤ (node_at old.nodes node).count) × SameNodePool old before new after
+               × ((node_at new.nodes node).count ≡ (node_at old.nodes node).count - 1))
+      → CoreRemoval old new before after node order
+removed_common constants old new before after node tag slot located inv read pool not_placed nodes levels removed others total_lots level_lots free_fresh node_count branch =
+    let order = cancelled_order old node tag slot in
+    let level = (node_at old.nodes node).level in
+    let cut = removed_order_for_slot constants old before node tag slot located inv read in
+    let geometry = pool.0.4 ∙ levels.0 ∙ sym inv.pool.0.4 in
+    record
+      { pool = pool
+      ; unplaced = not_placed
+      ; order_position = (cut.prefix, cut.suffix, cut.split, refl)
+      ; node_frame = nodes
+      ; level_frame = levels
+      ; edited = edit_order_list old new before after level order geometry (removed ∙ cut.removed)
+          (λ other inside apart. others other (omega only (inside, inv.pool.0.4)) apart)
+      ; one_fewer = ap (λ orders. length orders + 1) removed ∙ cut.shorter
+      ; total_lots = total_lots
+      ; level_lots = level_lots
+      ; free_fresh = free_fresh
+      ; node_count = node_count
+      ; branch = branch
+      }
+
+chain_has_node : (prefix suffix : List ℕ) (node : ℕ) → member node (prefix ++ node ∷ suffix) ≡ true
+chain_has_node [] suffix node = ticket_member_head node suffix
+chain_has_node (head ∷ rest) suffix node = ticket_member_tail node head (rest ++ node ∷ suffix) (chain_has_node rest suffix node)
+
+survivor_count : (constants : Constants) (old new : Fields) (before : Witness) (node tag slot : ℕ)
+    → let entry = node_at old.nodes node in
+      let level = entry.level in
+      let order = cancelled_order old node tag slot in
+      (located : CancelInput old before node) → InvAs constants old no_ticket before
+      → slot < entry.count → tag_at entry.tags slot ≡ tag → tag < 16
+      → get_elem? (orders_of_level old.nodes old.rows (located.prefix ++ node ∷ located.suffix))
+         (length (orders_of_level old.nodes old.rows located.prefix) + slot) ≡ Some order
+      → WholeAs new.nodes new.rows old.tickets new.free new.levels order.ticket before.chains before.free_chain
+      → length new.levels ≡ length old.levels
+      → (orders_of_level new.nodes new.rows (located.prefix ++ node ∷ located.suffix)
+         ≡ remove_at (length (orders_of_level old.nodes old.rows located.prefix) + slot)
+              (orders_of_level old.nodes old.rows (located.prefix ++ node ∷ located.suffix)))
+      → (node_at new.nodes node).count ≡ entry.count - 1
+survivor_count constants old new before node tag slot located inv inside tagged tag_bound read pool length_levels edit =
+    let entry = node_at old.nodes node in
+    let level = entry.level in
+    let order = cancelled_order old node tag slot in
+    let chain = chain_at before.chains level in
+    let old_shape = inv.pool.1 level located.level_inside in
+    let new_shape = pool.1 level (omega only (located.level_inside, length_levels)) in
+    let occupies : member node chain ≡ true = rw located.split (chain_has_node located.prefix located.suffix node) in
+    let from_slot = (inv.pool.2.0 node slot inside).1 in
+    let home : (entry_at old.tickets.entries order.ticket).location / 16 ≡ node =
+        rw (sym (ap (ticket_at old.rows node) tagged)) (omega only (from_slot, tagged, tag_bound)) in
+    let cut = removed_order_for_slot constants old before node tag slot located inv read in
+    let edited : orders_of_level new.nodes new.rows chain ≡ cut.prefix ++ cut.suffix =
+        ap (orders_of_level new.nodes new.rows) located.split ∙ edit
+        ∙ sym (ap (remove_at (length (orders_of_level old.nodes old.rows located.prefix) + slot))
+            (ap (orders_of_level old.nodes old.rows) located.split)) ∙ cut.remainder in
+    remaining_node_count old new node level chain order old_shape.1 new_shape.1 old_shape.2 inv.pool.2 pool.2 occupies home cut.prefix cut.suffix cut.split edited
+
+abbrev book_witness : Witness → List (List ℕ) → List ℕ → Witness
+book_witness before chains free_chain = record { chains = chains; free_chain = free_chain; tchain = before.tchain }
+
+drop_result : (constants : Constants) (old new : Fields) (before : Witness) (node tag slot : ℕ)
+    → let level = (node_at old.nodes node).level in
+      let order = cancelled_order old node tag slot in
+      (located : CancelInput old before node)
+      → let trimmed = set before.chains level (located.prefix ++ located.suffix) in
+        let after = book_witness before trimmed (node ∷ before.free_chain) in
+        InvAs constants old no_ticket before
+      → get_elem? (orders_of_level old.nodes old.rows (located.prefix ++ node ∷ located.suffix))
+           (length (orders_of_level old.nodes old.rows located.prefix) + slot) ≡ Some order
+      → (node_at old.nodes node).count ≡ 1
+      → (new.free ≡ record { head = node; count = old.free.count + 1; fresh = old.free.fresh })
+      → WholeAs new.nodes new.rows new.tickets new.free new.levels order.ticket after.chains after.free_chain
+      → NotPlaced new.nodes new.rows order.ticket
+      → OnlyAt old.nodes new.nodes (node ∷ (node_at old.nodes node).prev ∷ (node_at old.nodes node).next ∷ [])
+      → OnlyAt old.levels new.levels (level ∷ [])
+      → (orders_of_level new.nodes new.rows (located.prefix ++ located.suffix)
+         ≡ remove_at (length (orders_of_level old.nodes old.rows located.prefix) + slot)
+              (orders_of_level old.nodes old.rows (located.prefix ++ node ∷ located.suffix)))
+      → ((other : ℕ) → other < length old.levels → other ≢ level →
+         orders_of_level new.nodes new.rows (chain_at before.chains other) ≡ orders_at old before other)
+      → (new.total_lots + order.size ≡ old.total_lots)
+      → ((level_at new.levels level).total + order.size ≡ (level_at old.levels level).total)
+      → CoreRemoval old new before after node order
+drop_result constants old new before node tag slot located inv read one free pool unplaced nodes levels removed others total level_lots =
+    let level = (node_at old.nodes node).level in
+    let shorter = located.prefix ++ located.suffix in
+    let after = book_witness before (set before.chains level shorter) (node ∷ before.free_chain) in
+    let slot_inside : level < length before.chains = omega only (inv.pool.0.4, located.level_inside) in
+    let changed_chain = get_or-set_same before.chains level shorter [] slot_inside in
+    let edit = ap (orders_of_level new.nodes new.rows) changed_chain ∙ removed
+        ∙ sym (ap (remove_at (length (orders_of_level old.nodes old.rows located.prefix) + slot))
+            (ap (orders_of_level old.nodes old.rows) located.split)) in
+    let still_others : (other : ℕ) → other < length old.levels → other ≢ level
+        → orders_at new after other ≡ orders_at old before other = λ other inside apart.
+        ap (orders_of_level new.nodes new.rows) (get_or-set-ne before.chains level other shorter [] (λ same. apart (sym same)))
+        ∙ others other inside apart in
+    let fresh = ap (λ free. free.fresh) free in
+    let count = ap (λ free. free.count) free in
+    let chain_count = node_count_after_drop before.chains level node located.prefix located.suffix slot_inside located.split in
+    removed_common constants old new before after node tag slot located inv read pool unplaced nodes levels edit still_others
+        total level_lots fresh (omega only (count, chain_count, inv.node_count, fresh))
+        (inl (one, (located.prefix, located.suffix, located.split, refl, refl, free)))
+
+keep_result : (constants : Constants) (old new : Fields) (before : Witness) (node tag slot : ℕ)
+    → let level = (node_at old.nodes node).level in
+      let order = cancelled_order old node tag slot in
+      (located : CancelInput old before node) → InvAs constants old no_ticket before
+      → slot < (node_at old.nodes node).count → tag_at (node_at old.nodes node).tags slot ≡ tag → tag < 16
+      → get_elem? (orders_of_level old.nodes old.rows (located.prefix ++ node ∷ located.suffix))
+           (length (orders_of_level old.nodes old.rows located.prefix) + slot) ≡ Some order
+      → 2 ≤ (node_at old.nodes node).count
+      → (new.free ≡ old.free)
+      → (new.tickets ≡ old.tickets)
+      → WholeAs new.nodes new.rows new.tickets new.free new.levels order.ticket before.chains before.free_chain
+      → NotPlaced new.nodes new.rows order.ticket
+      → OnlyAt old.nodes new.nodes (node ∷ (node_at old.nodes node).prev ∷ (node_at old.nodes node).next ∷ [])
+      → OnlyAt old.levels new.levels (level ∷ [])
+      → (orders_of_level new.nodes new.rows (located.prefix ++ node ∷ located.suffix)
+         ≡ remove_at (length (orders_of_level old.nodes old.rows located.prefix) + slot)
+              (orders_of_level old.nodes old.rows (located.prefix ++ node ∷ located.suffix)))
+      → ((other : ℕ) → other < length old.levels → other ≢ level → orders_at new before other ≡ orders_at old before other)
+      → (new.total_lots + order.size ≡ old.total_lots)
+      → ((level_at new.levels level).total + order.size ≡ (level_at old.levels level).total)
+      → CoreRemoval old new before before node order
+keep_result constants old new before node tag slot located inv inside tagged tag_bound read many free tickets pool unplaced nodes levels removed others total level_lots =
+    let edit = ap (orders_of_level new.nodes new.rows) located.split ∙ removed
+        ∙ sym (ap (remove_at (length (orders_of_level old.nodes old.rows located.prefix) + slot))
+            (ap (orders_of_level old.nodes old.rows) located.split)) in
+    let survives = survivor_count constants old new before node tag slot located inv inside tagged tag_bound read
+        (rw (sym tickets) pool) levels.0 removed in
+    removed_common constants old new before before node tag slot located inv read pool unplaced nodes levels edit others
+        total level_lots (ap (λ free. free.fresh) free) (rw free inv.node_count)
+        (inr (many, (free, refl, refl), survives))
+
+-- Translate returned machine range facts into the engine invariant.
+abbrev lane_items : (lanes : List ℕ) → ℕ → Type 0
+lane_items lanes bound = (index lane : ℕ) → get_elem? lanes index ≡ Some lane → lane < bound
+
+abbrev machine_node : Node → Type 0
+machine_node node = U32 node.next × (U32 node.prev × (U32 node.level × ((node.free_tags < 65536)
+    × ((node.count < 256) × ((node.wide < 256)
+    × ((length node.totals ≡ 16) × (lane_items node.totals 65536
+    × ((length node.tags ≡ 16) × lane_items node.tags 256))))))))
+
+node_item : (nodes : List Node) (index : ℕ) → index < length nodes → get_elem? nodes index ≡ Some (node_at nodes index)
+node_item [] index inside = absurd (omega only (inside))
+node_item (node ∷ rest) zero inside = refl
+node_item (node ∷ rest) (suc index) inside = node_item rest index (omega only (inside))
+
+lane_ranges : (lanes : List ℕ) (bound : ℕ) → length lanes ≡ 16 → lane_items lanes bound → LanesInRange lanes bound
+lane_ranges lanes bound width items =
+    (width, λ slot inside. items slot (get_or lanes slot 0)
+        (get_elem?-eq-get_or lanes 0 {n = slot} (omega only (inside, width))))
+
+node_ranges : (nodes : List Node) → All nodes machine_node → (index : ℕ) → index < length nodes → NodeRanges (node_at nodes index)
+node_ranges nodes each index inside =
+    let node = node_at nodes index in
+    let facts = each index node (node_item nodes index inside) in
+    let lanes = facts.1.1.1.1.1.1 in
+    (facts.0, facts.1.0, facts.1.1.0, facts.1.1.1.0, facts.1.1.1.1.0, facts.1.1.1.1.1.0,
+     lane_ranges node.totals 65536 lanes.0 lanes.1.0,
+     lane_ranges node.tags 256 lanes.1.1.0 lanes.1.1.1)
+
+abbrev machine_level : LevelEntry → Type 0
+machine_level entry = U32 entry.head × (U32 entry.tail × (U32 entry.total × U32 entry.cache))
+
+level_ranges : (levels : List LevelEntry) → All levels machine_level → (index : ℕ) → index < length levels → LevelRanges (level_at levels index)
+level_ranges levels each index inside =
+    let facts = each index (level_at levels index) (get_elem?-eq-get_or levels blank_level {n = index} inside) in
+    (facts.0, facts.1.0, facts.1.1.0, facts.1.1.1)
+
+after_ranges : (constants : Constants) (old : Fields) (before after : Witness) (node : ℕ) (order : Order)
+    (nodes : List Node) (levels : List LevelEntry) (free : FreeNodes) (total : ℕ) (occ : Model) (pending : List ℕ) (cursor : ℕ)
+    → let new = after_fields old nodes levels free total occ pending cursor in
+      InvAs constants old no_ticket before → node < length old.nodes
+      → CoreRemoval old new before after node order
+      → All nodes machine_node → All levels machine_level → U32 cursor
+      → (pending ≡ cond (eqb (node_at old.nodes node).count 9)
+           (set old.pending (ring_slot constants old.pending_cursor) node) old.pending)
+      → FieldsInRange new
+after_ranges constants old before after node order nodes levels free total occ pending cursor inv inside core all_nodes all_levels cursor_small pending_is =
+    let new = after_fields old nodes levels free total occ pending cursor in
+    let free_head = head_range core.branch in
+    let known_ranges = inv.ranges in
+    let ring = keep_ring constants old before node inv inside pending pending_is in
+    let node_bound : length old.nodes ≤ 134217728 = omega only (inv.node_capacity, inv.params.7) in
+    record
+      { nodes = node_ranges nodes all_nodes
+      ; rows = inv.ranges.rows
+      ; levels = level_ranges levels all_levels
+      ; tickets = inv.ranges.tickets
+      ; pending = λ slot below. ring_range slot (ring.1 slot below)
+      ; scalars = (known_ranges.scalars.0, cursor_small, free_head,
+          omega only (core.pool.0.0, core.node_count, core.node_frame.0, node_bound),
+          omega only (core.pool.0.0, core.node_frame.0, node_bound),
+          known_ranges.scalars.5, known_ranges.scalars.6, omega only (known_ranges.scalars.7, core.total_lots))
+      }
+  where
+    head_range : (((node_at old.nodes node).count ≡ 1)
+        × DropFromLevel old before (after_fields old nodes levels free total occ pending cursor) after node)
+        ⊎ ((2 ≤ (node_at old.nodes node).count)
+          × SameNodePool old before (after_fields old nodes levels free total occ pending cursor) after
+          × ((node_at nodes node).count ≡ (node_at old.nodes node).count - 1))
+        → U32 free.head
+    head_range (inl dropped) =
+        omega only (ap (λ free. free.head) dropped.1.5, inside, inv.node_capacity, inv.params.7)
+    head_range (inr kept) =
+        omega only (ap (λ free. free.head) kept.1.0, inv.ranges.scalars.2)
+    ring_range : (slot : ℕ) → (get_or pending slot nil ≡ nil) ⊎ (get_or pending slot nil < constants.node_capacity)
+        → U32 (get_or pending slot nil)
+    ring_range slot (inl empty) = omega only (empty)
+    ring_range slot (inr used) = omega only (used, inv.params.7)
+
+pub cancel-cancel_located-cancel_located_core-dropped-requires-clause-whole {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → cancel-cancel_located-cancel_located_core-dropped-requires-clause-whole-goal {𝓁}
+cancel-cancel_located-cancel_located_core-dropped-requires-clause-whole generics ghosts known =
+    let args = known.args in
+    let constants = ghosts.constants in
+    let old = with_ring (with_book ghosts.frame args.nodes.old args.rows.now args.tickets.now args.levels.old (args.occ.old generics.LEVELS) args.free.old args.total_lots.old) args.pending.old args.pending_cursor.old in
+    let witness = known.requires.inv.0 in
+    let inv = known.requires.inv.1 in
+    let input = known.requires.input.4 in
+    let located = locate_input constants old witness args.node_index args.tag inv input in
+    (witness.chains, witness.free_chain, located.prefix, located.suffix, inv.pool, located.split)
+
+pub cancel-cancel_located-cancel_located_core-dropped-requires-clause-held {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → cancel-cancel_located-cancel_located_core-dropped-requires-clause-held-goal {𝓁}
+cancel-cancel_located-cancel_located_core-dropped-requires-clause-held generics ghosts known =
+    let args = known.args in
+    let constants = ghosts.constants in
+    let old = with_ring (with_book ghosts.frame args.nodes.old args.rows.now args.tickets.now args.levels.old (args.occ.old generics.LEVELS) args.free.old args.total_lots.old) args.pending.old args.pending_cursor.old in
+    let witness = known.requires.inv.0 in
+    let inv = known.requires.inv.1 in
+    let input = known.requires.input.4 in
+    let located = locate_input constants old witness args.node_index args.tag inv input in
+    λ slot inside tagged. cancel_size_covered constants old witness args.node_index slot inv located inside
+
+pub cancel-cancel_located-in_bounds-value-3 {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → cancel-cancel_located-in_bounds-value-3-goal {𝓁}
+cancel-cancel_located-in_bounds-value-3 generics ghosts known =
+    let args = known.args in
+    let constants = ghosts.constants in
+    let old = with_ring (with_book ghosts.frame args.nodes.old args.rows.now args.tickets.now args.levels.old (args.occ.old generics.LEVELS) args.free.old args.total_lots.old) args.pending.old args.pending_cursor.old in
+    let witness = known.requires.inv.0 in
+    let inv = known.requires.inv.1 in
+    let input = known.requires.input.4 in
+    let located = locate_input constants old witness args.node_index args.tag inv input in
+    let read_node = node_read args.nodes.old known.deref-level_index.result.now args.node_index known.element-value.value
+        known.deref-level_index.ensures.value known.element-value.is in
+    let level_is = ap (λ entry. entry.level) read_node in
+    let levels_frame = known.cancel_located_core-dropped.ensures.frame.1 in
+    omega only (level_is, located.level_inside, levels_frame.0, ap length known.deref-then-dropped.ensures.value)
+
+pub cancel-cancel_located-clear-requires {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → cancel-cancel_located-clear-requires-goal {𝓁}
+cancel-cancel_located-clear-requires generics ghosts known =
+    let args = known.args in
+    let constants = ghosts.constants in
+    let old = with_ring (with_book ghosts.frame args.nodes.old args.rows.now args.tickets.now args.levels.old (args.occ.old generics.LEVELS) args.free.old args.total_lots.old) args.pending.old args.pending_cursor.old in
+    let witness = known.requires.inv.0 in
+    let inv = known.requires.inv.1 in
+    let input = known.requires.input.4 in
+    let located = locate_input constants old witness args.node_index args.tag inv input in
+    let read_node = node_read args.nodes.old known.deref-level_index.result.now args.node_index known.element-value.value
+        known.deref-level_index.ensures.value known.element-value.is in
+    let level_is = ap (λ entry. entry.level) read_node in
+    grind_qf only (level_is, located.level_inside, inv.level_count, inv.book_count, known.requires.input.0)
+
+pub cancel-cancel_located-in_bounds-value-6 {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → cancel-cancel_located-in_bounds-value-6-goal {𝓁}
+cancel-cancel_located-in_bounds-value-6 generics ghosts known =
+    let args = known.args in
+    let constants = ghosts.constants in
+    let old = with_ring (with_book ghosts.frame args.nodes.old args.rows.now args.tickets.now args.levels.old (args.occ.old generics.LEVELS) args.free.old args.total_lots.old) args.pending.old args.pending_cursor.old in
+    let witness = known.requires.inv.0 in
+    let inv = known.requires.inv.1 in
+    let input = known.requires.input.4 in
+    let located = locate_input constants old witness args.node_index args.tag inv input in
+    let slot = input.2 in
+    let effect = known.cancel_located_core-dropped.ensures.effect witness.chains witness.free_chain located.prefix located.suffix inv.pool located.split slot.0 slot.1 slot.2 in
+    elim effect.1 [
+      inl dropped ↦ absurd (grind_qf only (known.if-dropped.is, dropped.0))
+    | inr kept ↦
+        let level = (node_at args.nodes.old args.node_index).level in
+        let levels_frame = known.cancel_located_core-dropped.ensures.frame.1 in
+        let shape = kept.3.1 level (omega only (located.level_inside, levels_frame.0)) in
+        let linked = chain_neighbours known.borrow-cancel_located_core.new level nil args.node_index located.prefix located.suffix
+            (inl refl) (rw (sym located.split) shape.1) in
+        let read_node = node_read known.borrow-cancel_located_core.new known.deref-next.result.now args.node_index known.element-value-3.value
+            known.deref-next.ensures.value known.element-value-3.is in
+        let link_is = ap (λ entry. entry.next) read_node in
+        let inside = linked.1 (λ nil_link. known.if-next-ne4294967295.is (link_is ∙ nil_link)) in
+        omega only (inside, link_is, ap length known.deref-then-next-ne4294967295.ensures.value) ]
+
+pub cancel-cancel_located-in_bounds-value-7 {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → cancel-cancel_located-in_bounds-value-7-goal {𝓁}
+cancel-cancel_located-in_bounds-value-7 generics ghosts known =
+    let args = known.args in
+    let constants = ghosts.constants in
+    let old = with_ring (with_book ghosts.frame args.nodes.old args.rows.now args.tickets.now args.levels.old (args.occ.old generics.LEVELS) args.free.old args.total_lots.old) args.pending.old args.pending_cursor.old in
+    let witness = known.requires.inv.0 in
+    let inv = known.requires.inv.1 in
+    let input = known.requires.input.4 in
+    let located = locate_input constants old witness args.node_index args.tag inv input in
+    let slot = input.2 in
+    let effect = known.cancel_located_core-dropped.ensures.effect witness.chains witness.free_chain located.prefix located.suffix inv.pool located.split slot.0 slot.1 slot.2 in
+    elim effect.1 [
+      inl dropped ↦ absurd (grind_qf only (known.if-dropped.is, dropped.0))
+    | inr kept ↦
+        let level = (node_at args.nodes.old args.node_index).level in
+        let levels_frame = known.cancel_located_core-dropped.ensures.frame.1 in
+        let shape = kept.3.1 level (omega only (located.level_inside, levels_frame.0)) in
+        let linked = chain_neighbours known.borrow-cancel_located_core.new level nil args.node_index located.prefix located.suffix
+            (inl refl) (rw (sym located.split) shape.1) in
+        let read_node = node_read known.borrow-cancel_located_core.new known.deref-prev.result.now args.node_index known.element-value-4.value
+            known.deref-prev.ensures.value known.element-value-4.is in
+        let link_is = ap (λ entry. entry.prev) read_node in
+        let inside = linked.0 (λ nil_link. known.if-prev-ne4294967295.is (link_is ∙ nil_link)) in
+        omega only (inside, link_is, ap length known.deref-then-prev-ne4294967295.ensures.value) ]
+
+pub cancel-cancel_located-returns-then-dropped-clause-window {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → cancel-cancel_located-returns-then-dropped-clause-window-goal {𝓁}
+cancel-cancel_located-returns-then-dropped-clause-window generics ghosts known =
+    let args = known.args in
+    let constants = ghosts.constants in
+    let old = with_ring (with_book ghosts.frame args.nodes.old args.rows.now args.tickets.now args.levels.old (args.occ.old generics.LEVELS) args.free.old args.total_lots.old) args.pending.old args.pending_cursor.old in
+    let witness = known.requires.inv.0 in
+    let inv = known.requires.inv.1 in
+    let input = known.requires.input.4 in
+    let located = locate_input constants old witness args.node_index args.tag inv input in
+    let slot = input.2 in
+    let effect = known.cancel_located_core-dropped.ensures.effect witness.chains witness.free_chain located.prefix located.suffix inv.pool located.split slot.0 slot.1 slot.2 in
+    let live = (inv.pool.2.0 args.node_index slot.0 slot.1).0 in
+    (rw (sym slot.2) live,
+        elim effect.1 [
+          inl dropped ↦ rw known.end-nodes dropped.4
+        | inr kept ↦ rw known.end-nodes kept.4 ])
+
+pub cancel-cancel_located-returns-clause-window {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → cancel-cancel_located-returns-clause-window-goal {𝓁}
+cancel-cancel_located-returns-clause-window generics ghosts known =
+    let args = known.args in
+    let constants = ghosts.constants in
+    let old = with_ring (with_book ghosts.frame args.nodes.old args.rows.now args.tickets.now args.levels.old (args.occ.old generics.LEVELS) args.free.old args.total_lots.old) args.pending.old args.pending_cursor.old in
+    let witness = known.requires.inv.0 in
+    let inv = known.requires.inv.1 in
+    let input = known.requires.input.4 in
+    let located = locate_input constants old witness args.node_index args.tag inv input in
+    let slot = input.2 in
+    let effect = known.cancel_located_core-dropped.ensures.effect witness.chains witness.free_chain located.prefix located.suffix inv.pool located.split slot.0 slot.1 slot.2 in
+    let live = (inv.pool.2.0 args.node_index slot.0 slot.1).0 in
+    (rw (sym slot.2) live,
+        elim effect.1 [
+          inl dropped ↦ rw known.end-nodes dropped.4
+        | inr kept ↦ rw known.end-nodes kept.4 ])
+
+pub cancel-cancel_located-returns-then-dropped-clause-effects {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄
+    → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄
+    → cancel-cancel_located-returns-then-dropped-clause-effects-goal {𝓁}
+cancel-cancel_located-returns-then-dropped-clause-effects generics ghosts known =
+    λ before inv.
+    let args = known.args in
+    let constants = ghosts.constants in
+    let old = with_ring (with_book ghosts.frame args.nodes.old args.rows.now args.tickets.now args.levels.old (args.occ.old generics.LEVELS) args.free.old args.total_lots.old) args.pending.old args.pending_cursor.old in
+    let node = args.node_index in
+    let tag = args.tag in
+    let input = known.requires.input.4 in
+    let slot = input.2 in
+    let located = locate_input constants old before node tag inv input in
+    let entry = node_at old.nodes node in
+    let level = entry.level in
+    let order = cancelled_order old node tag slot.0 in
+    let nodes = known.borrow-cancel_located_core.new in
+    let levels = known.borrow-cancel_located_core-2.new in
+    let free = args.free.new in
+    let occ = (args.occ.new generics.LEVELS) in
+    let pending = args.pending.new in
+    let cursor = args.pending_cursor.new in
+    let new = after_fields old nodes levels free args.total_lots.new occ pending cursor in
+    let frame = known.cancel_located_core-dropped.ensures.frame in
+    let lots = known.cancel_located_core-dropped.ensures.lots slot.0 slot.1 slot.2 in
+    let effect = known.cancel_located_core-dropped.ensures.effect before.chains before.free_chain located.prefix located.suffix inv.pool located.split slot.0 slot.1 slot.2 in
+    let read_node = node_read args.nodes.old known.deref-level_index.result.now node known.element-value.value
+        known.deref-level_index.ensures.value known.element-value.is in
+    let level_is = ap (λ node. node.level) read_node in
+    let read_level = level_read levels known.deref-then-dropped.result.now known.element-value.value.level known.element-value-3.value
+        known.deref-then-dropped.ensures.value (omega only (level_is, located.level_inside, frame.1.0)) known.element-value-3.is in
+    let head_is = ap (λ entry. entry.head) (read_level ∙ ap (level_at levels) level_is) in
+    elim effect.1 [
+      inr kept ↦ absurd (grind_qf only (kept.0, known.if-dropped.is))
+    | inl dropped ↦
+        let after = book_witness before (set before.chains level (located.prefix ++ located.suffix)) (node ∷ before.free_chain) in
+        let core = drop_result constants old new before node tag slot.0 located inv effect.0 dropped.1 dropped.2 dropped.3 dropped.4 frame.0 frame.1 dropped.5 effect.2 lots.0 lots.1 in
+        let bit_change : (occ.book_count ≡ old.occ.book_count)
+            × ((other : ℕ) → occ.occupied other ≡
+               cond (eqb entry.count 1 && eqb (level_at levels level).head nil && eqb other level) false (old.occ.occupied other)) =
+            elim known.if-head-eq4294967295.branch [
+              inl way ↦ (way.clear.ensures.books, λ other.
+                grind_qf only (way.clear.ensures.occupied other, way.if-head-eq4294967295.is, head_is, level_is, dropped.1))
+            | inr way ↦ (ap (λ model. (model generics.LEVELS).book_count) way.end-occ, λ other.
+                grind_qf only (ap (λ model. (model generics.LEVELS).occupied other) way.end-occ, way.if-head-eq4294967295.is, head_is, dropped.1)) ] in
+        let pending_is : pending ≡ cond (eqb entry.count 9) (set old.pending (ring_slot constants old.pending_cursor) node) old.pending =
+            known.end-pending ∙ sym (ap (λ count. cond (eqb count 9) (set old.pending (ring_slot constants old.pending_cursor) node) old.pending) dropped.1) in
+        let ranged = after_ranges constants old before after node order nodes levels free args.total_lots.new occ pending cursor
+            inv input.0 core known.ranges-returned-nodes.nodes-facts.1 known.ranges-returned-levels.levels-facts.1
+            (omega only (known.end-pending_cursor, known.wrapping_add-pending_cursor.range)) pending_is in
+        let cursor_is = known.end-pending_cursor ∙ known.wrapping_add-pending_cursor.ensures.value in
+        let finished = finish_removal constants old before after node tag nodes levels free args.total_lots.new occ pending cursor input inv order refl
+            core refl ranged bit_change.0 bit_change.1 cursor_is pending_is in
+        rw (known.end-nodes, known.end-levels) (after, finished.0, finished.1) ]
+
+pub cancel-cancel_located-returns-clause-effects {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄
+    → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄
+    → cancel-cancel_located-returns-clause-effects-goal {𝓁}
+cancel-cancel_located-returns-clause-effects generics ghosts known =
+    λ before inv.
+    let args = known.args in
+    let constants = ghosts.constants in
+    let old = with_ring (with_book ghosts.frame args.nodes.old args.rows.now args.tickets.now args.levels.old (args.occ.old generics.LEVELS) args.free.old args.total_lots.old) args.pending.old args.pending_cursor.old in
+    let node = args.node_index in
+    let tag = args.tag in
+    let input = known.requires.input.4 in
+    let slot = input.2 in
+    let located = locate_input constants old before node tag inv input in
+    let entry = node_at old.nodes node in
+    let level = entry.level in
+    let order = cancelled_order old node tag slot.0 in
+    let nodes = known.borrow-cancel_located_core.new in
+    let levels = known.borrow-cancel_located_core-2.new in
+    let free = args.free.new in
+    let occ = (args.occ.new generics.LEVELS) in
+    let pending = args.pending.new in
+    let cursor = args.pending_cursor.new in
+    let new = after_fields old nodes levels free args.total_lots.new occ pending cursor in
+    let frame = known.cancel_located_core-dropped.ensures.frame in
+    let lots = known.cancel_located_core-dropped.ensures.lots slot.0 slot.1 slot.2 in
+    let effect = known.cancel_located_core-dropped.ensures.effect before.chains before.free_chain located.prefix located.suffix inv.pool located.split slot.0 slot.1 slot.2 in
+    let read_node = node_read args.nodes.old known.deref.result.now node known.element-value-2.value
+        known.deref.ensures.value known.element-value-2.is in
+    let count_is = known.count.is ∙ ap (λ entry. entry.count) read_node in
+    let delay : constants.delay ≡ generics.MERGE_DELAY % 4294967296 =
+        omega only (known.requires.input.3, known.ranges.generics-MERGE_DELAY) in
+    let slot_is = ap (λ delay. bit_and old.pending_cursor (delay - 1)) delay in
+    let pending_is : pending ≡ cond (eqb entry.count 9) (set old.pending (ring_slot constants old.pending_cursor) node) old.pending =
+        elim known.if-count-eq8.branch [
+          inl way ↦
+            let write_at = sym way.deref_mut.ensures.after ∙ way.end-value
+                ∙ ap (λ before. set before (bit_and old.pending_cursor ((generics.MERGE_DELAY % 4294967296) - 1)) node) way.deref_mut.ensures.before
+                ∙ ap (λ index. set old.pending index node) (sym slot_is) in
+            let trigger : eqb entry.count 9 ≡ true = grind_qf only (count_is, way.if-count-eq8.is) in
+            rw trigger write_at
+        | inr way ↦
+            let trigger : eqb entry.count 9 ≡ false = grind_qf only (count_is, way.if-count-eq8.is) in
+            rw trigger way.end-pending ] in
+    elim effect.1 [
+      inl dropped ↦ absurd (grind_qf only (dropped.0, known.if-dropped.is))
+    | inr kept ↦
+        let core = keep_result constants old new before node tag slot.0 located inv slot.1 slot.2 input.1 effect.0
+            kept.1 kept.2 refl kept.3 kept.4 frame.0 frame.1 kept.5 effect.2 lots.0 lots.1 in
+        let occupied : (other : ℕ) → occ.occupied other ≡
+            cond (eqb entry.count 1 && eqb (level_at levels level).head nil && eqb other level) false (old.occ.occupied other) =
+            λ other. grind_qf only (ap (λ model. (model generics.LEVELS).occupied other) known.end-occ, kept.1) in
+        let ranged = after_ranges constants old before before node order nodes levels free args.total_lots.new occ pending cursor
+            inv input.0 core known.ranges-returned-nodes.nodes-facts.1 known.ranges-returned-levels.levels-facts.1
+            (omega only (known.end-pending_cursor, known.wrapping_add-pending_cursor-2.range)) pending_is in
+        let cursor_is = known.end-pending_cursor ∙ known.wrapping_add-pending_cursor-2.ensures.value in
+        let finished = finish_removal constants old before before node tag nodes levels free args.total_lots.new occ pending cursor input inv order refl
+            core refl ranged (ap (λ model. (model generics.LEVELS).book_count) known.end-occ) occupied cursor_is pending_is in
+        rw (known.end-nodes, known.end-levels) (before, finished.0, finished.1) ]

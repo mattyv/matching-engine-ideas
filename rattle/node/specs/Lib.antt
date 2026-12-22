@@ -1,6 +1,8 @@
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌%◌, ◌/◌, ◌^◌
+pub mod Totals
+pub mod Sound
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌%◌, ◌/◌, ◌^◌
 from native.Bool use eqb, leb, ltb
-from native.List use get_or, length
+from native.List use get_or, length, replicate
 from std.Bool use Bool, cond, false
 from std.Path use ◌≡◌
 from std.List use List, [], map, ◌++◌, ◌∷◌
@@ -117,3 +119,12 @@ slide_by by row = map (λ lane. get_or row (lane + by) 0) (iota 0 (length row))
 abbrev pub after_trade : (count : ℕ) (totals tags : List ℕ) (k qty : ℕ) → List (ℕ × ℕ)
 after_trade count totals tags k qty =
     map (λ at. (tag_at tags (at + k), size_at totals (at + k) - cond (ltb 0 at) 0 (qty - before_total totals k))) (iota 0 (count - k))
+
+-- A row of 16 zeros: what a fresh node holds in both rows.
+abbrev pub zero_row : List ℕ
+zero_row = replicate 16 0
+
+-- The free tags after the first `k` orders of a node have left: each one's bit is set, in turn.
+unfoldable pub set_free : (free_tags : ℕ) (tags : List ℕ) (k : ℕ) → ℕ
+set_free free_tags tags zero = free_tags
+set_free free_tags tags (suc k) = bit_or (set_free free_tags tags k) (2 ^ tag_at tags k)

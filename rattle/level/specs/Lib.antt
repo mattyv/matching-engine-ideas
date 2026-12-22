@@ -1,0 +1,23 @@
+pub mod Ranges
+pub mod Shape
+pub mod Pooled
+pub mod Effects
+pub mod Fold
+pub mod Lemmas
+pub from Ranges use U32, NodeRanges, RowRanges, LevelRanges, TicketRanges, NodesInRange, RowsInRange, LevelsInRange, FreeNodesInRange, LotsInRange
+from Rattle.core.specs.Numbers.Bits use TrailingZeros
+from RattleGenerated.Prelude use ℕ, ◌<◌
+pub from Fold use node_orders, FoldSurvivors
+pub from Rattle.node.specs use NodeSound, size_at, total_at, tag_at, orders_of, Runs, is_free
+unfoldable pub from Rattle.node.specs use remove_at
+pub from Rattle.level.specs.Shape use blank_node, or_blank, node_at, nil, first_or_nil, SoundNode, Ends, node_last, CacheOk, LevelShape, packed
+unfoldable pub from Rattle.level.specs.Shape use last_of, member, Distinct, ChainLinks, sum_last
+pub from Rattle.level.specs.Pooled use Order, Fill, Completion, no_ticket, blank_row, blank_level, row_at, entry_of, ticket_at, slot_ticket, order_at, orders_of_node, location_of, level_at, chain_at, ticket_location, PoolFrame, LevelsShaped, AllShaped, Located, TicketsDistinct, NotPlaced, WholeAs, Whole
+pub from Rattle.level.specs.Effects use OnlyAt, tickets_of, DropShape, Popped, BeforeDrop, AfterDrop
+unfoldable pub from Rattle.level.specs.Effects use shrink_at, trade_front, fills_of_trade, whole_tickets, released_all, ChainLinksSkip
+unfoldable pub from Rattle.level.specs.Pooled use orders_of_level, FreeChainOf
+pub from Rattle.level.specs.Fold use FoldTab, FoldRows, can_fold_prev, can_fold_next, MergeKept
+
+-- A tag in the node whose bit is set and below which every bit is zero.
+abbrev pub LeastFreeTag : ℕ → ℕ → Type 0
+LeastFreeTag mask tag = (tag < 16) × TrailingZeros 32 mask tag

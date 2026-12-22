@@ -1,0 +1,22 @@
+//! Initialization of the node pool.
+
+use super::NodePool;
+use node::Node;
+
+ghost { from Rattle.level.specs use node_at, NodesInRange };
+
+impl NodePool {
+    pub fn new(count: u32) -> NodePool
+        ensures { length result ≡ count }
+        ensures ranges { NodesInRange result }
+        ensures empty { (index : ℕ) → index < count → (node_at result index).count ≡ 0 }
+    {
+        let mut nodes = Vec::with_capacity(count as usize);
+        let mut at = 0;
+        while at < count {
+            nodes.push(Node::empty());
+            at += 1;
+        }
+        NodePool { nodes }
+    }
+}

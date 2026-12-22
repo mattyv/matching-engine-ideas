@@ -1,0 +1,162 @@
+from RattleGenerated.Prelude use ℕ, List, Bool, [], ◌∷◌, ◌≡◌, ◌≢◌, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌, ◌^◌, ◌%◌, ◌⊎◌, length, eqb, not, cond, true
+from native.List use get_or
+from Rattle.node.types use Node
+from Rattle.level.types use IdRow, LevelEntry, FreeNodes
+from Rattle.level.specs use WholeAs, NotPlaced, nil, no_ticket, level_at, chain_at, orders_of_level, node_at
+pub from Rattle.level.specs.Ranges use U32, LanesInRange, NodeRanges, RowRanges, LevelRanges, TicketRanges, NodesInRange, RowsInRange, LevelsInRange, LotsInRange
+from Rattle.ticket.specs use Tab, Bounded, ChainOf, Generations, gen_max, member, entry_at, FreeLocation, Outside, LiveTicket, make_handle
+from Rattle.occupancy.specs use Model, empty_model
+from Prim.Native.Nat use bit_and
+
+pub record Constants : Type 0 where
+  pub levels : ℕ
+  pub delay : ℕ
+  pub table_ahead : ℕ
+  pub node_ahead : ℕ
+  pub node_capacity : ℕ
+  pub max_live : ℕ
+  pub generation_bits : ℕ
+
+abbrev pub constants_of : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Constants
+constants_of levels delay table_ahead node_ahead node_capacity max_live generation_bits =
+    record { levels = levels; delay = delay; table_ahead = table_ahead; node_ahead = node_ahead
+           ; node_capacity = node_capacity; max_live = max_live; generation_bits = generation_bits }
+
+pub record Fields : Type 0 where
+  pub nodes : List Node
+  pub rows : List IdRow
+  pub tickets : Tab
+  pub levels : List LevelEntry
+  pub occ : Model
+  pub instrument_count : ℕ
+  pub pending : List ℕ
+  pub pending_cursor : ℕ
+  pub free : FreeNodes
+  pub total_lots : ℕ
+  pub merged_before : ℕ
+  pub merged_after : ℕ
+
+abbrev pub fields_of : List Node → List IdRow → Tab → List LevelEntry → Model → ℕ → List ℕ → ℕ → FreeNodes → ℕ → ℕ → ℕ → Fields
+fields_of nodes rows tickets levels occ instrument_count pending pending_cursor free total_lots merged_before merged_after =
+    record { nodes = nodes; rows = rows; tickets = tickets; levels = levels; occ = occ; instrument_count = instrument_count
+           ; pending = pending; pending_cursor = pending_cursor; free = free; total_lots = total_lots
+           ; merged_before = merged_before; merged_after = merged_after }
+
+-- Free functions borrow only the fields they use. The caller supplies the rest as a ghost frame.
+abbrev pub with_book : Fields → List Node → List IdRow → Tab → List LevelEntry → Model → FreeNodes → ℕ → Fields
+with_book frame nodes rows tickets levels occ free total_lots =
+    fields_of nodes rows tickets levels occ frame.instrument_count frame.pending frame.pending_cursor free total_lots frame.merged_before frame.merged_after
+
+abbrev pub with_ticket_check : Fields → List Node → List IdRow → Tab → List LevelEntry → Fields
+with_ticket_check frame nodes rows tickets levels = with_book frame nodes rows tickets levels frame.occ frame.free frame.total_lots
+
+abbrev pub with_ring : Fields → List ℕ → ℕ → Fields
+with_ring frame pending cursor =
+    fields_of frame.nodes frame.rows frame.tickets frame.levels frame.occ frame.instrument_count pending cursor frame.free
+      frame.total_lots frame.merged_before frame.merged_after
+
+abbrev pub with_free : Fields → FreeNodes → Fields
+with_free frame free = with_book frame frame.nodes frame.rows frame.tickets frame.levels frame.occ free frame.total_lots
+
+abbrev pub Params : Constants → ℕ → Type 0
+Params constants instrument_count =
+    (0 < constants.levels) × (constants.levels + 63 < 2 ^ 32)
+    × (0 < constants.delay) × (bit_and constants.delay (constants.delay - 1) ≡ 0)
+    × (0 < constants.node_ahead) × (constants.node_ahead < constants.table_ahead)
+    × (0 < constants.node_capacity) × (constants.node_capacity ≤ 2 ^ 27)
+    × (0 < constants.max_live) × (constants.max_live ≤ 2 ^ 20)
+    × (1 ≤ constants.generation_bits) × (constants.generation_bits ≤ 32)
+    × (0 < instrument_count) × (instrument_count * 2 * constants.levels < 2 ^ 32)
+
+unfoldable pub sum_lots : List LevelEntry → ℕ
+sum_lots [] = 0
+sum_lots (level ∷ rest) = level.total + sum_lots rest
+
+unfoldable pub count_nodes : List (List ℕ) → ℕ
+count_nodes [] = 0
+count_nodes (chain ∷ rest) = length chain + count_nodes rest
+
+unfoldable pub count_orders : List Node → List IdRow → List (List ℕ) → ℕ
+count_orders nodes rows [] = 0
+count_orders nodes rows (chain ∷ rest) = length (orders_of_level nodes rows chain) + count_orders nodes rows rest
+
+abbrev pub reserved : ℕ → ℕ
+reserved exempt = cond (eqb exempt no_ticket) 0 1
+
+abbrev pub Generation : Tab → ℕ → ℕ
+Generation tab ticket = (entry_at tab.entries ticket).generation
+
+abbrev pub HeldAside : Fields → ℕ → Type 0
+HeldAside fields exempt = exempt ≢ no_ticket → Outside fields.tickets exempt × NotPlaced fields.nodes fields.rows exempt
+
+abbrev pub FreeTicketCoverage : Constants → Tab → List ℕ → ℕ → Type 0
+FreeTicketCoverage constants tab tchain exempt =
+    (ticket : ℕ) → ticket < tab.fresh → FreeLocation (entry_at tab.entries ticket).location →
+      (member ticket tchain ≡ true) ⊎ (gen_max constants.generation_bits ≤ Generation tab ticket) ⊎ (ticket ≡ exempt)
+
+abbrev pub ReuseWindow : Fields → ℕ → ℕ → Type 0
+ReuseWindow fields exempt reuse =
+    ((reuse ≡ 0 → exempt ≡ no_ticket) × (exempt ≡ no_ticket → reuse ≡ 0))
+    × (reuse ≢ 0 → (exempt ≡ reuse % (2 ^ 32)) × LiveTicket fields.tickets exempt
+        × NotPlaced fields.nodes fields.rows exempt
+        × (reuse ≡ make_handle exempt (Generation fields.tickets exempt))
+        × (1 ≤ Generation fields.tickets exempt))
+
+pub record Witness : Type 0 where
+  pub chains : List (List ℕ)
+  pub free_chain : List ℕ
+  pub tchain : List ℕ
+
+-- Fields are synthetic natural-number records in replay. Include the machine type
+-- bounds even on unused nodes, row cells, and ticket entries.
+pub record FieldsInRange (fields : Fields) : Type 0 where
+  pub nodes : NodesInRange fields.nodes
+  pub rows : RowsInRange fields.rows
+  pub levels : LevelsInRange fields.levels
+  pub tickets : TicketRanges fields.tickets
+  pub pending : (slot : ℕ) → slot < length fields.pending → U32 (get_or fields.pending slot nil)
+  pub scalars : U32 fields.instrument_count × U32 fields.pending_cursor
+      × U32 fields.free.head × U32 fields.free.count × U32 fields.free.fresh
+      × U32 fields.merged_before × U32 fields.merged_after × LotsInRange fields.total_lots
+
+pub record InvAs (constants : Constants) (fields : Fields) (exempt : ℕ) (witness : Witness) : Type 0 where
+  -- C0 and C1: engine parameters and storage geometry.
+  pub params : Params constants fields.instrument_count
+  pub node_capacity : length fields.nodes ≡ constants.node_capacity
+  pub level_count : length fields.levels ≡ fields.instrument_count * 2 * constants.levels
+  pub book_count : fields.occ.book_count ≡ fields.instrument_count * 2
+  pub ring_size : length fields.pending ≡ constants.delay
+  pub ranges : FieldsInRange fields
+  -- C2: pool, level chains, id rows, and ticket locations agree.
+  pub pool : WholeAs fields.nodes fields.rows fields.tickets fields.free fields.levels exempt witness.chains witness.free_chain
+  pub held : HeldAside fields exempt
+  -- C3: ticket geometry, generations and the free chain shared by C6.
+  pub ticket_capacity : length fields.tickets.entries ≡ constants.max_live
+  pub ticket_bounds : Bounded fields.tickets
+  pub generations : Generations fields.tickets.entries fields.tickets.fresh
+  pub generation_bounds : (ticket : ℕ) →
+      (ticket < fields.tickets.fresh → Generation fields.tickets ticket ≤ gen_max constants.generation_bits)
+      × (fields.tickets.fresh ≤ ticket → Generation fields.tickets ticket ≡ 0)
+  pub ticket_chain : ChainOf fields.tickets.entries fields.tickets.fresh fields.tickets.free_head witness.tchain
+  -- C4 and C5: occupancy and total lots.
+  -- Outside the level array, level_at has a nil head.
+  pub occupied : (level : ℕ) →
+      fields.occ.occupied level ≡ not (eqb (level_at fields.levels level).head nil)
+  pub lots : fields.total_lots ≡ sum_lots fields.levels
+  -- C6: order and free-ticket accounting, including the ticket temporarily in hand.
+  pub ticket_count : count_orders fields.nodes fields.rows witness.chains + length witness.tchain + reserved exempt ≤ fields.tickets.fresh
+  pub fresh_bound : fields.tickets.fresh ≤ constants.max_live
+  pub ticket_coverage : FreeTicketCoverage constants fields.tickets witness.tchain exempt
+  -- C7: every nonempty ring entry is in the node pool.
+  pub ring : (slot : ℕ) → slot < length fields.pending →
+      (get_or fields.pending slot nil ≡ nil) ⊎ (get_or fields.pending slot nil < constants.node_capacity)
+  -- C8: all used nodes are accounted for, and each resting node holds an order.
+  pub node_count : fields.free.count + count_nodes witness.chains ≡ fields.free.fresh
+  pub node_orders : count_nodes witness.chains ≤ count_orders fields.nodes fields.rows witness.chains
+
+abbrev pub Inv : Constants → Fields → ℕ → Type 0
+Inv constants fields exempt = (witness : Witness) × InvAs constants fields exempt witness
+
+abbrev pub any_fields : Fields
+any_fields = fields_of [] [] (record { entries = []; fresh = 0; free_head = 2147483647 })
+    [] (empty_model 0) 0 [] 0 (record { head = nil; count = 0; fresh = 0 }) 0 0 0

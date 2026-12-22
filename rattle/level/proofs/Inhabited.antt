@@ -1,0 +1,141 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Inhabited ⦃this_target : ThisTarget⦄ where
+
+-- The invariant is not empty: the engine with nothing in it satisfies it, and so does a small state with literal values.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.node.specs use NodeSound, is_free
+from Rattle.level.specs use LevelShape, last_of, FreeChainOf, member, sum_last, ChainLinks, Distinct, no_ticket, WholeAs, blank_level, level_at, chain_at, nil, node_at
+from Rattle.level.types use FreeNodes, IdRow, LevelEntry
+from Rattle.node.types use Node
+from Rattle.ticket.specs use empty_tab, Tab
+from native.List use get_or, length, length-replicate, replicate
+from RattleGenerated.Prelude use ◌≢◌
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Reading any level of a list of blank levels gives a blank level.
+pub blank_levels_at : (count index : ℕ) → level_at (replicate count blank_level) index ≡ blank_level
+unfolding replicate
+blank_levels_at zero index = refl
+blank_levels_at (suc count) zero = refl
+blank_levels_at (suc count) (suc index) = blank_levels_at count index
+
+pub blank_chains_at : (count index : ℕ) → chain_at (replicate count []) index ≡ []
+unfolding replicate
+blank_chains_at zero index = refl
+blank_chains_at (suc count) zero = refl
+blank_chains_at (suc count) (suc index) = blank_chains_at count index
+
+-- The empty engine: no nodes, no rows, no tickets handed out, nothing on the free list, `levels` blank levels.
+pub empty_whole : (levels : ℕ) → WholeAs [] [] empty_tab (record { head = nil; count = 0; fresh = 0 }) (replicate levels blank_level) no_ticket (replicate levels []) []
+unfolding FreeChainOf member sum_last ChainLinks Distinct
+empty_whole count =
+    let chain_empty : (level : ℕ) → chain_at (replicate count []) level ≡ [] = λ level. blank_chains_at count level in
+    let level_blank : (level : ℕ) → level_at (replicate count blank_level) level ≡ blank_level = λ level. blank_levels_at count level in
+    let lengths : length (replicate count []) ≡ length (replicate count blank_level) =
+        length-replicate count [] ∙ sym (length-replicate count blank_level) in
+    ( ( grind_qf, refl, refl, (λ node above. refl), lengths,
+        (λ level node inside found. absurd (grind_qf only (found, chain_empty level))),
+        (λ first second node first_in second_in apart found. grind_qf only (chain_empty second)),
+        (λ node below. absurd (grind_qf only (below))) ),
+      (λ level inside. rw (level_blank level, chain_empty level) grind_qf),
+      ( (λ node slot below. absurd (grind_qf only (below))),
+        (λ ticket different live. absurd (grind_qf only (live))) ),
+      (λ first_node first_slot second_node second_slot first_in second_in equal. absurd (grind_qf only (first_in))),
+      refl )
+
+-- ---- A small state with literal values: two levels, level 0 with two nodes (orders of 5 and 3 lots, tickets 0 and 1),
+-- level 1 with one node (an order of 4 lots, ticket 2). Nodes 0, 1, 2; every node has its tag 0 used and the other tags free.
+
+-- With every tag free but the first, the one used tag is 0.
+pub only_tag_zero : (tag : ℕ) → tag < 16 → is_free 65534 tag ≡ false → tag ≡ 0
+unfolding is_free
+only_tag_zero zero below free = refl
+only_tag_zero (suc zero) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc zero)) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc (suc zero))) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc (suc (suc zero)))) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc (suc (suc (suc zero))))) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc (suc (suc (suc (suc zero)))))) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc (suc (suc (suc (suc (suc zero))))))) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc rest)))))))))))))))) below free = absurd (grind_qf only (below))
+
+-- A node of one order of `size` lots, tag 0, is sound.
+pub small_sound : (size : ℕ) → 1 ≤ size → size ≤ 4095 → NodeSound 1 (size ∷ replicate 15 0) (replicate 16 0) 65534
+unfolding replicate is_free
+small_sound size lower upper =
+    ( grind_qf, grind_qf, grind_qf, grind_qf,
+      (λ slot below. grind_qf only (below, lower, upper)),
+      (λ slot below. grind_qf only (below)),
+      (λ first second first_in second_in same. grind_qf only (first_in, second_in)),
+      grind_qf,
+      (λ slot below. grind_qf only (below)),
+      (λ tag below free. (0, grind_qf, grind_qf only (only_tag_zero tag below free))) )
+
+
+abbrev pub small_node : ℕ → ℕ → ℕ → ℕ → Node
+small_node next prev level size =
+    record { next = next; prev = prev; level = level; free_tags = 65534; count = 1; wide = 0;
+             totals = size ∷ replicate 15 0; tags = replicate 16 0 }
+
+abbrev pub small_nodes : List Node
+small_nodes = small_node 1 nil 0 5 ∷ small_node nil 0 0 3 ∷ small_node nil nil 1 4 ∷ []
+
+abbrev pub small_row : ℕ → ℕ → IdRow
+small_row ticket owner = record { entries = (record { ticket = ticket; owner = owner }) ∷ [] }
+
+abbrev pub small_rows : List IdRow
+small_rows = small_row 0 7 ∷ small_row 1 8 ∷ small_row 2 9 ∷ []
+
+abbrev pub small_levels : List LevelEntry
+small_levels =
+    (record { head = 0; tail = 1; total = 8; cache = 3 * 65536 + 65534 }) ∷ (record { head = 2; tail = 2; total = 4; cache = 4 * 65536 + 65534 }) ∷ []
+
+abbrev pub small_chains : List (List ℕ)
+small_chains = (0 ∷ 1 ∷ []) ∷ (2 ∷ []) ∷ []
+
+-- Three tickets handed out, none free: location = node * 16 + tag.
+abbrev pub small_tab : Tab
+small_tab = record { entries = (record { location = 0; generation = 1 }) ∷ (record { location = 16; generation = 1 }) ∷ (record { location = 32; generation = 1 }) ∷ [];
+                     free_head = 2147483647; fresh = 3 }
+
+abbrev pub small_free : FreeNodes
+small_free = record { head = nil; count = 0; fresh = 3 }
+
+-- Each of the two levels has the shape of its chain.
+pub small_shape : (level : ℕ) → level < 2
+    → LevelShape level small_nodes (level_at small_levels level).head (level_at small_levels level).tail (level_at small_levels level).total
+        (level_at small_levels level).cache (chain_at small_chains level)
+unfolding ChainLinks Distinct sum_last last_of member
+small_shape zero below =
+    ( grind_qf, ((grind_qf, small_sound 5 grind_qf grind_qf), grind_qf, grind_qf, grind_qf,
+                 ((grind_qf, small_sound 3 grind_qf grind_qf), grind_qf, grind_qf, grind_qf, grind_qf)),
+      grind_qf, grind_qf, grind_qf, grind_qf )
+small_shape (suc zero) below =
+    ( grind_qf, ((grind_qf, small_sound 4 grind_qf grind_qf), grind_qf, grind_qf, grind_qf, grind_qf),
+      grind_qf, grind_qf, grind_qf, grind_qf )
+small_shape (suc (suc level)) below = absurd (grind_qf only (below))
+
+pub small_whole : WholeAs small_nodes small_rows small_tab small_free small_levels no_ticket small_chains []
+unfolding FreeChainOf member sum_last ChainLinks Distinct replicate last_of
+small_whole =
+    ( ( grind_qf, refl, refl, (λ node above. grind_qf only (above)), refl,
+        (λ level node inside found. grind_qf only (inside, found)),
+        (λ first second node first_in second_in apart found. grind_qf only (first_in, second_in, apart, found)),
+        (λ node below. grind_qf only (below)) ),
+      (λ level inside. small_shape level inside),
+      ( (λ node slot below. grind_qf only (below)),
+        (λ ticket different live. (0, grind_qf only (live), grind_qf only (live), grind_qf only (live))) ),
+      (λ first_node first_slot second_node second_slot first_in second_in equal. grind_qf only (first_in, second_in, equal)),
+      refl )

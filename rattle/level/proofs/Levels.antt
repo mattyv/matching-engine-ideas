@@ -1,0 +1,127 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Levels ⦃this_target : ThisTarget⦄ where
+
+-- The shape of every level of the pool, after one level's chain changed and every other chain's nodes did not.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.crate.proofs.Chain use member_middle
+from Rattle.level.crate.proofs.Reduce use reduce_bounds, reshape
+from Rattle.level.crate.proofs.Links use kept_same, links_transfer
+from Rattle.level.crate.proofs.Sums use sum_congr
+from Rattle.node.specs use size_at, total_at
+from Rattle.level.specs use SoundNode, blank_level, AllShaped, Ends, LevelShape, chain_at, last_of, level_at, member, nil, node_at, node_last
+from Rattle.level.types use LevelEntry
+from Rattle.node.types use Node
+from native.Bool use eqb, eqb-eq-true_iff
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, get_or-set-ne, get_or-set_same, length, length-set, set
+from RattleGenerated.Prelude use Option, None, Some
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from RattleGenerated.Prelude use ◌≢◌
+
+-- The last node of a chain is in it.
+pub last_member : (first : ℕ) (rest : List ℕ) → member (last_of first rest) (first ∷ rest) ≡ true
+unfolding last_of member
+last_member first [] = grind_qf
+last_member first (second ∷ rest) = grind_qf only (last_member second rest)
+
+-- A level that has a tail has a chain with that tail in it.
+pub tail_member : (head tail : ℕ) (chain : List ℕ) → Ends head tail chain → tail ≢ nil → member tail chain ≡ true
+tail_member head tail [] ends not_nil = absurd (not_nil ends.1)
+tail_member head tail (first ∷ rest) ends not_nil = rw ends.1 (last_member first rest)
+
+-- A level whose nodes did not change keeps its shape.
+pub shape_other : (nodes nodes' : List Node) (level head tail total cache : ℕ) (chain : List ℕ)
+    → length nodes' ≡ length nodes → ((m : ℕ) → member m chain ≡ true → node_at nodes' m ≡ node_at nodes m)
+    → LevelShape level nodes head tail total cache chain → LevelShape level nodes' head tail total cache chain
+shape_other nodes nodes' level head tail total cache chain lengths same shape =
+    let sums = sum_congr nodes nodes' chain (λ m found. ap (λ node. total_at node.totals (node.count - 1)) (same m found)) in
+    ( shape.0,
+      links_transfer nodes nodes' level nil chain (λ m found. kept_same nodes nodes' m lengths (same m found)) shape.1,
+      shape.2, shape.3 ∙ sym sums, shape.4,
+      (λ not_nil.
+        let at = tail_member head tail chain shape.0 not_nil in
+        let old = shape.5 not_nil in
+        (old.0 ∙ sym (ap (λ node. total_at node.totals (node.count - 1)) (same tail at)), old.1 ∙ sym (ap (λ node. node.free_tags) (same tail at)))) )
+
+-- A node of a list that does not hold `n` is not `n`.
+pub apart_node : (b : List ℕ) (m n : ℕ) → member n b ≡ false → member m b ≡ true → eqb m n ≡ false
+apart_node b m n n_not_b m_in_b = go (eqb m n) refl
+  where
+    go : (flag : Bool) → eqb m n ≡ flag → flag ≡ false
+    go true is =
+        let same : m ≡ n = (eqb-eq-true_iff m n).0 is in
+        let in_b : member n b ≡ true = rw (sym same) m_in_b in
+        absurd (grind_qf only (n_not_b, in_b))
+    go false is = refl
+
+-- Every level has the shape of its chain after the chain of `level` (which holds node `n`) is reshaped by hand, and no
+-- other node changes. The level entries of other levels are as they were. Nodes of another level's chain are not `n`, since
+-- no node is in two chains.
+pub all_shaped_after : (nodes nodes' : List Node) (levels levels' : List LevelEntry) (chains : List (List ℕ)) (level n : ℕ)
+    → length nodes' ≡ length nodes → AllShaped nodes levels chains
+    → ((first second node : ℕ) → first < length levels → second < length levels → first ≢ second
+        → member node (chain_at chains first) ≡ true → member node (chain_at chains second) ≡ false)
+    → level < length levels → member n (chain_at chains level) ≡ true
+    → ((m : ℕ) → eqb m n ≡ false → node_at nodes' m ≡ node_at nodes m)
+    → LevelShape level nodes' (level_at levels' level).head (level_at levels' level).tail (level_at levels' level).total
+        (level_at levels' level).cache (chain_at chains level)
+    → ((other : ℕ) → other < length levels → other ≢ level → level_at levels' other ≡ level_at levels other)
+    → length levels' ≡ length levels
+    → AllShaped nodes' levels' chains
+all_shaped_after nodes nodes' levels levels' chains level n lengths shaped apart inside n_in others_same own entries_same levels_length =
+    λ other below.
+      go other (eqb other level) refl below
+  where
+    go : (other : ℕ) → (flag : Bool) → eqb other level ≡ flag → other < length levels' →
+        LevelShape other nodes' (level_at levels' other).head (level_at levels' other).tail (level_at levels' other).total
+          (level_at levels' other).cache (chain_at chains other)
+    go other true is below =
+        let same : other ≡ level = (eqb-eq-true_iff other level).0 is in
+        rw same own
+    go other false is below =
+        let different : other ≢ level = λ same. absurd (grind_qf only (same, is)) in
+        let below_old : other < length levels = rw (sym levels_length) below in
+        let old = shaped other below_old in
+        let nodes_same : (m : ℕ) → member m (chain_at chains other) ≡ true → node_at nodes' m ≡ node_at nodes m =
+            λ m found. others_same m (apart_node (chain_at chains other) m n (apart level other n inside below_old (λ same. different (sym same)) n_in) found) in
+        rw (entries_same other below_old different) (shape_other nodes nodes' other _ _ _ _ (chain_at chains other) lengths nodes_same old)
+
+-- The default of an option.
+abbrev pub unwrap : {A : Type 0} → Option A → A → A
+unwrap None default = default
+unwrap (Some value) default = value
+
+-- A level entry read out of the vector is the entry the pool has there.
+pub level_at_of_elem : (levels : List LevelEntry) (index : ℕ) (found : LevelEntry) → index < length levels
+    → get_elem? levels index ≡ Some found → level_at levels index ≡ found
+level_at_of_elem levels index found inside is =
+    ap (λ option. unwrap option found)
+      (sym (get_elem?-eq-get_or levels blank_level {n = index} inside) ∙ is)
+
+-- Two writes to one level entry: that entry is the second one written, the others are as they were, the length is the same.
+pub levels_after : (levels first second : List LevelEntry) (index : ℕ) (one two : LevelEntry) → index < length levels
+    → first ≡ set levels index one → second ≡ set first index two
+    → (level_at second index ≡ two) × ((other : ℕ) → other ≢ index → level_at second other ≡ level_at levels other)
+      × (length second ≡ length levels)
+levels_after levels first second index one two inside is_first is_second =
+    let first_length : length first ≡ length levels = ap length is_first ∙ length-set levels index one in
+    let second_length : length second ≡ length levels = ap length is_second ∙ length-set first index two ∙ first_length in
+    ( ap (λ list. get_or list index blank_level) is_second ∙ get_or-set_same first index two blank_level (omega only (inside, first_length)),
+      (λ other different.
+        ap (λ list. get_or list other blank_level) is_second
+        ∙ get_or-set-ne first index other two blank_level (λ same. different (sym same))
+        ∙ ap (λ list. get_or list other blank_level) is_first
+        ∙ get_or-set-ne levels index other one blank_level (λ same. different (sym same))),
+      second_length )
+
+-- What the placed order needs of its level: the node is sound, the amount is at most the node's lots, and those are at most the level's.
+pub placed_bounds : (nodes : List Node) (levels : List LevelEntry) (chains : List (List ℕ)) (level n slot diff : ℕ) (before after : List ℕ)
+    → AllShaped nodes levels chains → level < length levels → chain_at chains level ≡ before ++ n ∷ after
+    → slot < (node_at nodes n).count → diff < size_at (node_at nodes n).totals slot
+    → SoundNode nodes n × (diff ≤ node_last nodes n) × (node_last nodes n ≤ (level_at levels level).total)
+placed_bounds nodes levels chains level n slot diff before after shaped inside split in_node small =
+    let shape = reshape _ _ _ _ _ nodes (chain_at chains level) (before ++ n ∷ after) split (shaped level inside) in
+    reduce_bounds level _ _ _ _ n slot diff nodes before after shape in_node small

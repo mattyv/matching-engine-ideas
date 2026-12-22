@@ -1,0 +1,274 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+pub mod Chain
+pub mod Sums
+pub mod Links
+pub mod Cache
+pub mod Pool
+pub mod Reduce
+pub mod Location
+pub mod Pooled
+pub mod Orders
+pub mod Levels
+pub mod Reduced
+pub mod Whole
+pub mod Entries
+pub mod Inhabited
+pub mod Shared
+pub mod RestNode
+pub mod RestShape
+pub mod Rest
+pub mod Removal
+pub mod Cancelled
+pub mod Surgery
+pub mod Dropped
+pub mod Cancel
+pub mod Trade
+pub mod Front
+pub mod Trim
+pub mod Part
+pub mod Match
+pub mod Kept
+pub mod NewNode
+pub mod Fold
+pub mod FoldTickets
+pub mod FoldLoops
+pub mod Merge
+pub mod FoldNext
+pub mod MergeShape
+pub mod Ranges
+pub mod RangeAnswers
+pub from Rattle.level.crate.proofs.NewNode use rest-alloc_node-in_bounds-value, rest-alloc_node-overflow_sub-count, rest-alloc_node-returns-then-head-ne4294967295-clause-popped, rest-alloc_node-returns-clause-popped, rest-rest_in_new_node-overflow_add-total, rest-rest_in_new_node-in_bounds-value-2, rest-rest_in_new_node-in_bounds-value-3, rest-rest_in_new_node-in_bounds-value-6, rest-rest_in_new_node-pack_location-requires, rest-rest_in_new_node-set_location-requires-clause-fits, rest-rest_in_new_node-returns-clause-frame, rest-rest_in_new_node-returns-clause-entry, rest-rest_in_new_node-returns-clause-effect
+
+from Rattle.level.crate.needs use pack_location-returns-goal, reduce_in_place-returns-clause-effect-goal, reduce_in_place-returns-clause-frame-goal, reduce_in_place-returns-clause-entry-goal, reduce_in_place-overflow_sub-total-goal, reduce_in_place-reduce_totals_slot-requires-goal
+from Rattle.level.crate.proofs.Levels use level_at_of_elem, placed_bounds
+from Rattle.level.crate.proofs.Entries use entry_final, level_steps, only_at_set
+from Rattle.level.crate.proofs.Reduce use reshape
+from Rattle.level.specs use chain_at, nil, node_last, packed
+from native.Bool use eqb-eq-false_iff, eqb-eq-true_iff
+from native.Bool use eqb
+from Rattle.level.crate.proofs.Pool use elem_set_same, node_at_set_same
+from Rattle.level.crate.proofs.Reduced use nodes_after
+from Rattle.level.crate.proofs.Whole use reduce_effect
+from Rattle.level.specs use or_blank, total_at
+from Rattle.node.specs use orders_of, shrunk
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, length-set, set
+from RattleGenerated.Prelude use Bool, cond, Some, true, false, ◌<◌, ◌-◌, ◌/◌, ◌≢◌, ◌++◌, ◌∷◌, inl, inr
+from Rattle.level.crate.proofs.Location use location_parts
+from Rattle.level.crate.proofs.Reduce use node_at_of_elem
+from Rattle.ticket.contracts use TicketTable-read-Hidden
+from native.List use length
+from Rattle.level.specs use level_at, node_at
+from RattleGenerated.Prelude use ℕ, ◌≤◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+pub pack_location-returns {𝓁} : pack_location-returns-goal {𝓁}
+pack_location-returns known = location_parts _ _ known.requires.unnamed-1 known.requires.unnamed-2
+
+-- The level entry the code reads is the pool's.
+pub reduce_in_place-overflow_sub-total {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → reduce_in_place-overflow_sub-total-goal {𝓁}
+reduce_in_place-overflow_sub-total generics known =
+    let placed = known.requires.placed in
+    let bounds = placed_bounds known.args.nodes.old known.args.levels.old placed.0 known.args.level_index known.args.node_index known.args.slot known.args.diff
+        placed.2 placed.3 placed.4.1 known.requires.in_pool placed.5 known.requires.inside known.requires.smaller in
+    let value_is = level_at_of_elem known.deref_mut.result.old known.args.level_index known.element-value.value
+        (rw known.deref_mut.ensures.before known.requires.in_pool) known.element-value.is in
+    let total_is : (level_at known.args.levels.old known.args.level_index).total ≡ known.element-value.value.total =
+        ap (λ entry. entry.total) (sym (ap (λ list. level_at list known.args.level_index) known.deref_mut.ensures.before) ∙ value_is) in
+    omega only (bounds.1, bounds.2, total_is)
+
+pub reduce_in_place-reduce_totals_slot-requires {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → reduce_in_place-reduce_totals_slot-requires-goal {𝓁}
+reduce_in_place-reduce_totals_slot-requires generics known =
+    let placed = known.requires.placed in
+    let bounds = placed_bounds known.args.nodes.old known.args.levels.old placed.0 known.args.level_index known.args.node_index known.args.slot known.args.diff
+        placed.2 placed.3 placed.4.1 known.requires.in_pool placed.5 known.requires.inside known.requires.smaller in
+    let value_is = sym (node_at_of_elem known.deref_mut-2.result.old known.args.node_index known.element-value-2.value known.element-value-2.is)
+        ∙ ap (λ list. node_at list known.args.node_index) known.deref_mut-2.ensures.before in
+    record { unnamed-1 = rw value_is known.requires.inside; unnamed-2 = rw value_is bounds.0.1.1; unnamed-3 = rw value_is bounds.0.1.4; unnamed-4 = rw value_is known.requires.smaller }
+
+pub reduce_in_place-returns-clause-effect {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → reduce_in_place-returns-clause-effect-goal {𝓁}
+reduce_in_place-returns-clause-effect generics known =
+    λ chains free_chain before after whole split.
+      let bounds = placed_bounds known.args.nodes.old known.args.levels.old chains known.args.level_index known.args.node_index known.args.slot known.args.diff
+          before after whole.1 known.requires.in_pool split known.requires.inside known.requires.smaller in
+      let in_range : known.args.node_index < length known.args.nodes.old = bounds.0.0 in
+      let facts = known.reduce_totals_slot.ensures in
+      let value_is = sym (node_at_of_elem known.deref_mut-2.result.old known.args.node_index known.element-value-2.value known.element-value-2.is)
+          ∙ ap (λ list. node_at list known.args.node_index) known.deref_mut-2.ensures.before in
+      let pool_new : known.args.nodes.new ≡ set known.args.nodes.old known.args.node_index known.borrow-reduce_totals_slot.new =
+          known.end-nodes ∙ sym known.deref_mut-2.ensures.after ∙ known.end-value-2
+          ∙ ap (λ list. set list known.args.node_index known.borrow-reduce_totals_slot.new) known.deref_mut-2.ensures.before in
+      let new_is : node_at known.args.nodes.new known.args.node_index ≡ known.borrow-reduce_totals_slot.new =
+          ap (λ list. node_at list known.args.node_index) pool_new
+          ∙ node_at_set_same known.args.nodes.old known.args.node_index known.borrow-reduce_totals_slot.new in_range in
+      let now_is : known.deref.result.now ≡ set known.args.nodes.old known.args.node_index known.borrow-reduce_totals_slot.new =
+          known.deref.ensures.value ∙ sym known.deref_mut-2.ensures.after ∙ known.end-value-2
+          ∙ ap (λ list. set list known.args.node_index known.borrow-reduce_totals_slot.new) known.deref_mut-2.ensures.before in
+      let elem_new : get_elem? known.deref.result.now known.args.node_index ≡ Some known.borrow-reduce_totals_slot.new =
+          ap (λ list. get_elem? list known.args.node_index) now_is
+          ∙ elem_set_same known.args.nodes.old known.args.node_index known.borrow-reduce_totals_slot.new in_range in
+      let new_length = known.deref.range-items-totals-length known.args.node_index known.borrow-reduce_totals_slot.new elem_new in
+      let red = nodes_after known.args.nodes.old known.args.nodes.new known.args.node_index known.args.slot known.args.diff
+          known.element-value-2.value known.borrow-reduce_totals_slot.new value_is in_range pool_new new_length
+          facts.value facts.unnamed-3 facts.unnamed-4.0 facts.unnamed-4.1 facts.unnamed-4.2 facts.unnamed-4.3 facts.unnamed-4.4 facts.unnamed-5 in
+      let orders : orders_of (node_at known.args.nodes.old known.args.node_index).count (node_at known.args.nodes.new known.args.node_index).totals
+              (node_at known.args.nodes.old known.args.node_index).tags
+            ≡ shrunk (node_at known.args.nodes.old known.args.node_index).count (node_at known.args.nodes.old known.args.node_index).totals
+              (node_at known.args.nodes.old known.args.node_index).tags known.args.slot known.args.diff =
+          rw (new_is, sym value_is) facts.unnamed-2 in
+      let items = known.deref_mut-2.range-items-totals-items known.args.node_index known.element-value-2.value known.element-value-2.is in
+      let lengthv = known.deref_mut-2.range-items-totals-length known.args.node_index known.element-value-2.value known.element-value-2.is in
+      let count_small : known.element-value-2.value.count ≤ 16 = rw value_is bounds.0.1.1 in
+      let small = items (known.element-value-2.value.count - 1) (get_or known.element-value-2.value.totals (known.element-value-2.value.count - 1) 0)
+          (get_elem?-eq-get_or known.element-value-2.value.totals 0 (omega only (lengthv, count_small))) in
+      let small_old : get_or known.element-value-2.value.totals (known.element-value-2.value.count - 1) 0 < 65536 = small in
+      let last_small : total_at (node_at known.args.nodes.old known.args.node_index).totals ((node_at known.args.nodes.old known.args.node_index).count - 1) < 65536 =
+          rw (sym value_is) small_old in
+      let element_is : known.element-value-3.value ≡ known.borrow-reduce_totals_slot.new = ap or_blank (sym known.element-value-3.is ∙ elem_new) in
+      let free_is : known.free_tags.result ≡ (node_at known.args.nodes.new known.args.node_index).free_tags =
+          known.free_tags.is ∙ ap (λ node. node.free_tags) element_is ∙ sym (ap (λ node. node.free_tags) new_is) in
+      let steps = level_steps known.args.levels.old known.deref_mut.result.old known.deref_mut.result.new known.borrow-deref_mut.new
+          known.deref_mut-level.result.old known.deref_mut-level.result.new known.args.levels.new known.args.level_index known.args.diff
+          known.if-tail-node_index.value known.element-value.value known.element-value-4.value known.borrow-level.new known.requires.in_pool
+          known.deref_mut.ensures.before known.deref_mut.ensures.after known.end-value known.element-value.is
+          known.deref_mut-level.ensures.before known.deref_mut-level.ensures.after known.element-value-4.is known.end-value-3 known.end-level in
+      let listed_shape = reshape _ _ _ _ _ known.args.nodes.old (chain_at chains known.args.level_index) (before ++ known.args.node_index ∷ after) split
+          (whole.1 known.args.level_index known.requires.in_pool) in
+      let free_is : known.free_tags.result ≡ (node_at known.args.nodes.new known.args.node_index).free_tags =
+          known.free_tags.is ∙ ap (λ node. node.free_tags) element_is ∙ sym (ap (λ node. node.free_tags) new_is) in
+      let cache_tail : eqb (level_at known.args.levels.old known.args.level_index).tail known.args.node_index ≡ true
+          → (level_at known.args.levels.new known.args.level_index).cache
+            ≡ packed ((level_at known.args.levels.old known.args.level_index).cache / 65536 - known.args.diff) (node_at known.args.nodes.new known.args.node_index).free_tags =
+          λ is_true.
+            let same : (level_at known.args.levels.old known.args.level_index).tail ≡ known.args.node_index =
+                (eqb-eq-true_iff (level_at known.args.levels.old known.args.level_index).tail known.args.node_index).0 is_true in
+            let not_nil : (level_at known.args.levels.old known.args.level_index).tail ≢ nil =
+                λ at_nil. absurd (omega only (same, at_nil, known.requires.named)) in
+            let old = listed_shape.5 not_nil in
+            let e_last : node_last known.args.nodes.old (level_at known.args.levels.old known.args.level_index).tail ≡ node_last known.args.nodes.old known.args.node_index =
+                ap (λ index. node_last known.args.nodes.old index) same in
+            let diff_ok : known.args.diff ≤ known.element-value-4.value.cache / 65536 = omega only (old.0, e_last, bounds.1, steps.3.1) in
+            elim known.if-tail-node_index.branch [
+              inl way ↦
+                ap (λ entry. entry.cache) steps.0 ∙ way.value-is
+                ∙ known.pack_tail_cache-updated.ensures.value
+                ∙ ap₂ packed (known.wrapping_sub.ensures.exact diff_ok) free_is
+                ∙ ap (λ cache. packed (cache / 65536 - known.args.diff) (node_at known.args.nodes.new known.args.node_index).free_tags) steps.3.1
+            | inr way ↦ absurd (way.if-tail-node_index.is (steps.3.0 ∙ same)) ] in
+      let cache_other : eqb (level_at known.args.levels.old known.args.level_index).tail known.args.node_index ≡ false
+          → (level_at known.args.levels.new known.args.level_index).cache ≡ (level_at known.args.levels.old known.args.level_index).cache =
+          λ is_false.
+            elim known.if-tail-node_index.branch [
+              inl way ↦ absurd ((eqb-eq-false_iff (level_at known.args.levels.old known.args.level_index).tail known.args.node_index).0 is_false
+                                  (sym steps.3.0 ∙ way.if-tail-node_index.is))
+            | inr way ↦ ap (λ entry. entry.cache) steps.0 ∙ way.value-is ∙ steps.3.1 ] in
+      let entries_same : (other : ℕ) → other < length known.args.levels.old → other ≢ known.args.level_index
+              → level_at known.args.levels.new other ≡ level_at known.args.levels.old other =
+          λ other below different. steps.1 other different in
+      reduce_effect known.args.nodes.old known.args.nodes.new known.args.rows.now known.args.tickets.now known.args.free.now
+          known.args.levels.old known.args.levels.new chains free_chain before after known.args.level_index known.args.node_index
+          known.args.slot known.args.diff whole split known.requires.in_pool known.requires.inside known.requires.smaller red orders last_small
+          (steps.2) entries_same
+          (ap (λ entry. entry.head) steps.0) (ap (λ entry. entry.tail) steps.0) (ap (λ entry. entry.total) steps.0)
+          cache_tail cache_other
+
+pub reduce_in_place-returns-clause-frame {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → reduce_in_place-returns-clause-frame-goal {𝓁}
+reduce_in_place-returns-clause-frame generics known =
+    let bounds = placed_bounds known.args.nodes.old known.args.levels.old known.requires.placed.0 known.args.level_index known.args.node_index known.args.slot known.args.diff
+        known.requires.placed.2 known.requires.placed.3 known.requires.placed.4.1 known.requires.in_pool known.requires.placed.5 known.requires.inside known.requires.smaller in
+      let in_range : known.args.node_index < length known.args.nodes.old = bounds.0.0 in
+      let facts = known.reduce_totals_slot.ensures in
+      let value_is = sym (node_at_of_elem known.deref_mut-2.result.old known.args.node_index known.element-value-2.value known.element-value-2.is)
+          ∙ ap (λ list. node_at list known.args.node_index) known.deref_mut-2.ensures.before in
+      let pool_new : known.args.nodes.new ≡ set known.args.nodes.old known.args.node_index known.borrow-reduce_totals_slot.new =
+          known.end-nodes ∙ sym known.deref_mut-2.ensures.after ∙ known.end-value-2
+          ∙ ap (λ list. set list known.args.node_index known.borrow-reduce_totals_slot.new) known.deref_mut-2.ensures.before in
+      let new_is : node_at known.args.nodes.new known.args.node_index ≡ known.borrow-reduce_totals_slot.new =
+          ap (λ list. node_at list known.args.node_index) pool_new
+          ∙ node_at_set_same known.args.nodes.old known.args.node_index known.borrow-reduce_totals_slot.new in_range in
+      let now_is : known.deref.result.now ≡ set known.args.nodes.old known.args.node_index known.borrow-reduce_totals_slot.new =
+          known.deref.ensures.value ∙ sym known.deref_mut-2.ensures.after ∙ known.end-value-2
+          ∙ ap (λ list. set list known.args.node_index known.borrow-reduce_totals_slot.new) known.deref_mut-2.ensures.before in
+      let elem_new : get_elem? known.deref.result.now known.args.node_index ≡ Some known.borrow-reduce_totals_slot.new =
+          ap (λ list. get_elem? list known.args.node_index) now_is
+          ∙ elem_set_same known.args.nodes.old known.args.node_index known.borrow-reduce_totals_slot.new in_range in
+      let new_length = known.deref.range-items-totals-length known.args.node_index known.borrow-reduce_totals_slot.new elem_new in
+      let red = nodes_after known.args.nodes.old known.args.nodes.new known.args.node_index known.args.slot known.args.diff
+          known.element-value-2.value known.borrow-reduce_totals_slot.new value_is in_range pool_new new_length
+          facts.value facts.unnamed-3 facts.unnamed-4.0 facts.unnamed-4.1 facts.unnamed-4.2 facts.unnamed-4.3 facts.unnamed-4.4 facts.unnamed-5 in
+      let steps = level_steps known.args.levels.old known.deref_mut.result.old known.deref_mut.result.new known.borrow-deref_mut.new
+          known.deref_mut-level.result.old known.deref_mut-level.result.new known.args.levels.new known.args.level_index known.args.diff
+          known.if-tail-node_index.value known.element-value.value known.element-value-4.value known.borrow-level.new known.requires.in_pool
+          known.deref_mut.ensures.before known.deref_mut.ensures.after known.end-value known.element-value.is
+          known.deref_mut-level.ensures.before known.deref_mut-level.ensures.after known.element-value-4.is known.end-value-3 known.end-level in
+      ( only_at_set known.args.nodes.old known.args.nodes.new known.args.node_index known.borrow-reduce_totals_slot.new pool_new,
+        steps.4,
+        red.3,
+        red.2 )
+
+pub reduce_in_place-returns-clause-entry {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → reduce_in_place-returns-clause-entry-goal {𝓁}
+reduce_in_place-returns-clause-entry generics known =
+    let bounds = placed_bounds known.args.nodes.old known.args.levels.old known.requires.placed.0 known.args.level_index known.args.node_index known.args.slot known.args.diff
+        known.requires.placed.2 known.requires.placed.3 known.requires.placed.4.1 known.requires.in_pool known.requires.placed.5 known.requires.inside known.requires.smaller in
+      let in_range : known.args.node_index < length known.args.nodes.old = bounds.0.0 in
+      let facts = known.reduce_totals_slot.ensures in
+      let value_is = sym (node_at_of_elem known.deref_mut-2.result.old known.args.node_index known.element-value-2.value known.element-value-2.is)
+          ∙ ap (λ list. node_at list known.args.node_index) known.deref_mut-2.ensures.before in
+      let pool_new : known.args.nodes.new ≡ set known.args.nodes.old known.args.node_index known.borrow-reduce_totals_slot.new =
+          known.end-nodes ∙ sym known.deref_mut-2.ensures.after ∙ known.end-value-2
+          ∙ ap (λ list. set list known.args.node_index known.borrow-reduce_totals_slot.new) known.deref_mut-2.ensures.before in
+      let new_is : node_at known.args.nodes.new known.args.node_index ≡ known.borrow-reduce_totals_slot.new =
+          ap (λ list. node_at list known.args.node_index) pool_new
+          ∙ node_at_set_same known.args.nodes.old known.args.node_index known.borrow-reduce_totals_slot.new in_range in
+      let now_is : known.deref.result.now ≡ set known.args.nodes.old known.args.node_index known.borrow-reduce_totals_slot.new =
+          known.deref.ensures.value ∙ sym known.deref_mut-2.ensures.after ∙ known.end-value-2
+          ∙ ap (λ list. set list known.args.node_index known.borrow-reduce_totals_slot.new) known.deref_mut-2.ensures.before in
+      let elem_new : get_elem? known.deref.result.now known.args.node_index ≡ Some known.borrow-reduce_totals_slot.new =
+          ap (λ list. get_elem? list known.args.node_index) now_is
+          ∙ elem_set_same known.args.nodes.old known.args.node_index known.borrow-reduce_totals_slot.new in_range in
+      let new_length = known.deref.range-items-totals-length known.args.node_index known.borrow-reduce_totals_slot.new elem_new in
+      let red = nodes_after known.args.nodes.old known.args.nodes.new known.args.node_index known.args.slot known.args.diff
+          known.element-value-2.value known.borrow-reduce_totals_slot.new value_is in_range pool_new new_length
+          facts.value facts.unnamed-3 facts.unnamed-4.0 facts.unnamed-4.1 facts.unnamed-4.2 facts.unnamed-4.3 facts.unnamed-4.4 facts.unnamed-5 in
+      let element_is : known.element-value-3.value ≡ known.borrow-reduce_totals_slot.new = ap or_blank (sym known.element-value-3.is ∙ elem_new) in
+      let steps = level_steps known.args.levels.old known.deref_mut.result.old known.deref_mut.result.new known.borrow-deref_mut.new
+          known.deref_mut-level.result.old known.deref_mut-level.result.new known.args.levels.new known.args.level_index known.args.diff
+          known.if-tail-node_index.value known.element-value.value known.element-value-4.value known.borrow-level.new known.requires.in_pool
+          known.deref_mut.ensures.before known.deref_mut.ensures.after known.end-value known.element-value.is
+          known.deref_mut-level.ensures.before known.deref_mut-level.ensures.after known.element-value-4.is known.end-value-3 known.end-level in
+      let listed_shape = reshape _ _ _ _ _ known.args.nodes.old (chain_at known.requires.placed.0 known.args.level_index) (known.requires.placed.2 ++ known.args.node_index ∷ known.requires.placed.3) known.requires.placed.5
+          (known.requires.placed.4.1 known.args.level_index known.requires.in_pool) in
+      let free_is : known.free_tags.result ≡ (node_at known.args.nodes.new known.args.node_index).free_tags =
+          known.free_tags.is ∙ ap (λ node. node.free_tags) element_is ∙ sym (ap (λ node. node.free_tags) new_is) in
+      let cache_tail : eqb (level_at known.args.levels.old known.args.level_index).tail known.args.node_index ≡ true
+          → (level_at known.args.levels.new known.args.level_index).cache
+            ≡ packed ((level_at known.args.levels.old known.args.level_index).cache / 65536 - known.args.diff) (node_at known.args.nodes.new known.args.node_index).free_tags =
+          λ is_true.
+            let same : (level_at known.args.levels.old known.args.level_index).tail ≡ known.args.node_index =
+                (eqb-eq-true_iff (level_at known.args.levels.old known.args.level_index).tail known.args.node_index).0 is_true in
+            let not_nil : (level_at known.args.levels.old known.args.level_index).tail ≢ nil =
+                λ at_nil. absurd (omega only (same, at_nil, known.requires.named)) in
+            let old = listed_shape.5 not_nil in
+            let e_last : node_last known.args.nodes.old (level_at known.args.levels.old known.args.level_index).tail ≡ node_last known.args.nodes.old known.args.node_index =
+                ap (λ index. node_last known.args.nodes.old index) same in
+            let diff_ok : known.args.diff ≤ known.element-value-4.value.cache / 65536 = omega only (old.0, e_last, bounds.1, steps.3.1) in
+            elim known.if-tail-node_index.branch [
+              inl way ↦
+                ap (λ entry. entry.cache) steps.0 ∙ way.value-is
+                ∙ known.pack_tail_cache-updated.ensures.value
+                ∙ ap₂ packed (known.wrapping_sub.ensures.exact diff_ok) free_is
+                ∙ ap (λ cache. packed (cache / 65536 - known.args.diff) (node_at known.args.nodes.new known.args.node_index).free_tags) steps.3.1
+            | inr way ↦ absurd (way.if-tail-node_index.is (steps.3.0 ∙ same)) ] in
+      let cache_other : eqb (level_at known.args.levels.old known.args.level_index).tail known.args.node_index ≡ false
+          → (level_at known.args.levels.new known.args.level_index).cache ≡ (level_at known.args.levels.old known.args.level_index).cache =
+          λ is_false.
+            elim known.if-tail-node_index.branch [
+              inl way ↦ absurd ((eqb-eq-false_iff (level_at known.args.levels.old known.args.level_index).tail known.args.node_index).0 is_false
+                                  (sym steps.3.0 ∙ way.if-tail-node_index.is))
+            | inr way ↦ ap (λ entry. entry.cache) steps.0 ∙ way.value-is ∙ steps.3.1 ] in
+      entry_final (level_at known.args.levels.new known.args.level_index) (level_at known.args.levels.old known.args.level_index) known.args.diff
+          known.if-tail-node_index.value
+          (packed ((level_at known.args.levels.old known.args.level_index).cache / 65536 - known.args.diff) (node_at known.args.nodes.new known.args.node_index).free_tags)
+          (eqb (level_at known.args.levels.old known.args.level_index).tail known.args.node_index)
+          steps.0 (λ is. sym (ap (λ entry. entry.cache) steps.0) ∙ cache_tail is) (λ is. sym (ap (λ entry. entry.cache) steps.0) ∙ cache_other is)

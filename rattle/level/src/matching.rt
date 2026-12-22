@@ -1,0 +1,196 @@
+//! The front node of a match (engine.rt `match_orders`): the two cases of one pass of its loop, the node traded whole and
+//! the node traded in part. The loop, `remaining`, the occupancy bit and the choice between the cases stay in the
+//! engine; `total_lots` is a parameter so that its update stays in place, and the caller takes `total` off `remaining`
+//! (whole case) or sets it to 0 (part case) after the call.
+
+use node::Node;
+use ticket::TicketTable;
+use crate::{pack_tail_cache, drop_node, FillSink, FreeNodes, IdRow, LevelEntry};
+
+ghost { from Rattle.ticket.specs use Tab, released, Bounded, entry_at };
+ghost { from native.List use set };
+
+/// The first node of the level, holding `count` orders and `total` lots, is traded whole. Every order in it is filled and
+/// its ticket freed, then the node goes. Example: node of orders 5, 3, 4 (totals 5 8 12) and a trade of 20: three fills (5,
+/// 3 and 4 lots, no leaves), three tickets released, the node dropped, the level's total down by 12.
+#[inline(always)]
+pub fn match_whole_node<const MAX_LIVE: u32, const GENERATION_BITS: u32, S: FillSink>(
+    nodes: &mut Vec<Node>,
+    rows: &Vec<IdRow>,
+    levels: &mut Vec<LevelEntry>,
+    free: &mut FreeNodes,
+    tickets: &mut TicketTable<MAX_LIVE, GENERATION_BITS>,
+    total_lots: &mut u64,
+    sink: &mut S,
+    level_index: u32,
+    node_index: u32,
+    count: u32,
+    total: u32,
+    price: u32,
+)
+    requires whole {
+        (chains : List (List ℕ)) × (free_chain : List ℕ) × (rest : List ℕ) × (exempt : ℕ)
+        × specs.WholeAs nodes.old rows.now tickets.old free.old levels.old exempt chains free_chain
+        × (specs.chain_at chains level_index ≡ node_index ∷ rest)
+    }
+    requires count_is { count ≡ (specs.node_at nodes.old node_index).count }
+    requires total_is { total ≡ specs.node_last nodes.old node_index }
+    requires named { node_index < specs.nil }
+    requires counted { free.old.count < 4294967295 }
+    requires small { length nodes.old ≤ 134217728 }
+    requires bounded { Bounded tickets.old }
+    requires held { total ≤ total_lots.old }
+    ensures freed {
+        free.new ≡ record { head = node_index; count = free.old.count + 1; fresh = free.old.fresh }
+    }
+    ensures effect {
+        (chains : List (List ℕ)) → (free_chain rest : List ℕ) → (exempt : ℕ)
+        → specs.WholeAs nodes.old rows.now tickets.old free.old levels.old exempt chains free_chain
+        → (specs.chain_at chains level_index ≡ node_index ∷ rest)
+        → specs.WholeAs nodes.new rows.now tickets.new free.new levels.new exempt
+            (set chains level_index rest) (node_index ∷ free_chain)
+          × (specs.orders_of_level nodes.new rows.now rest
+               ≡ specs.trade_front (specs.orders_of_level nodes.old rows.now (node_index ∷ rest)) total)
+          × (S-FillSink.fills sink.new ≡ S-FillSink.fills sink.old ++ specs.fills_of_trade (specs.orders_of_level nodes.old rows.now (node_index ∷ rest)) total price)
+          × (tickets.new ≡ specs.released_all tickets.old
+               (specs.whole_tickets (specs.orders_of_level nodes.old rows.now (node_index ∷ rest)) total))
+          × ((other : ℕ) → other < length levels.old → other ≢ level_index
+               → specs.orders_of_level nodes.new rows.now (specs.chain_at chains other)
+                   ≡ specs.orders_of_level nodes.old rows.now (specs.chain_at chains other))
+    }
+    ensures unplaced { (ticket : ℕ) → specs.NotPlaced nodes.old rows.now ticket → specs.NotPlaced nodes.new rows.now ticket }
+    ensures kept {
+        ((ticket : ℕ) → specs.NotPlaced nodes.old rows.now ticket → entry_at tickets.new.entries ticket ≡ entry_at tickets.old.entries ticket)
+        × Bounded tickets.new × (length tickets.new.entries ≡ length tickets.old.entries)
+    }
+    ensures frame {
+        specs.OnlyAt nodes.old nodes.new
+          (node_index ∷ (specs.node_at nodes.old node_index).next ∷ [])
+        × specs.OnlyAt levels.old levels.new (level_index ∷ [])
+        × ((specs.level_at levels.new level_index).total + total ≡ (specs.level_at levels.old level_index).total)
+        × (total_lots.new + total ≡ total_lots.old)
+    }
+    ensures completions_kept { S-FillSink.completed sink.new ≡ S-FillSink.completed sink.old }
+    ensures nodes_range { specs.NodesInRange nodes.new }
+    ensures levels_range { specs.LevelsInRange levels.new }
+    ensures free_range { specs.FreeNodesInRange free.new }
+    ensures tickets_range { specs.TicketRanges tickets.old → specs.TicketRanges tickets.new }
+    ensures total_lots_range { specs.LotsInRange total_lots.new }
+{
+    let mut previous = 0u32;
+    let mut slot = 0u32;
+    while slot < count {
+        let node = &nodes[node_index as usize];
+        let running_total = node.totals[slot as usize] as u32;
+        let tag = node.tags[slot as usize] as usize;
+        let entry = rows[node_index as usize].entries[tag];
+        sink.fill(entry.ticket, entry.owner, running_total - previous, price, 0);
+        tickets.release(entry.ticket);
+        previous = running_total;
+        slot += 1;
+    }
+    levels[level_index as usize].total -= total;
+    *total_lots -= total as u64;
+    drop_node(nodes, rows, levels, free, node_index);
+}
+
+/// The first node of the level is traded in part: `remaining` lots, fewer than the node's `total`. The first orders that
+/// fit are filled whole and their tickets freed; the next, if any lots are left for it, is filled in part and reports
+/// what it has left. The node keeps the rest. Example: orders 5, 3, 4 (totals 5 8 12), trade of 7: fill 5 whole; fill
+/// 2 of the 3, leaves 1; the node now holds orders 1 and 4 (totals 1 5); the level's total and tail cache follow.
+#[inline(always)]
+pub fn match_part_node<const MAX_LIVE: u32, const GENERATION_BITS: u32, S: FillSink>(
+    nodes: &mut Vec<Node>,
+    rows: &Vec<IdRow>,
+    levels: &mut Vec<LevelEntry>,
+    tickets: &mut TicketTable<MAX_LIVE, GENERATION_BITS>,
+    total_lots: &mut u64,
+    sink: &mut S,
+    free: &FreeNodes,
+    level_index: u32,
+    node_index: u32,
+    count: u32,
+    total: u32,
+    remaining: u32,
+    price: u32,
+)
+    requires whole {
+        (chains : List (List ℕ)) × (free_chain : List ℕ) × (rest : List ℕ) × (exempt : ℕ)
+        × specs.WholeAs nodes.old rows.now tickets.old free.now levels.old exempt chains free_chain
+        × (specs.chain_at chains level_index ≡ node_index ∷ rest)
+    }
+    requires count_is { count ≡ (specs.node_at nodes.old node_index).count }
+    requires total_is { total ≡ specs.node_last nodes.old node_index }
+    requires less { (1 ≤ remaining) × (remaining < total) }
+    requires held { remaining ≤ total_lots.old }
+    requires bounded { Bounded tickets.old }
+    ensures effect {
+        (chains : List (List ℕ)) → (free_chain rest : List ℕ) → (exempt : ℕ)
+        → specs.WholeAs nodes.old rows.now tickets.old free.now levels.old exempt chains free_chain
+        → (specs.chain_at chains level_index ≡ node_index ∷ rest)
+        → specs.WholeAs nodes.new rows.now tickets.new free.now levels.new exempt chains free_chain
+          × (specs.orders_of_level nodes.new rows.now (node_index ∷ rest)
+               ≡ specs.trade_front (specs.orders_of_level nodes.old rows.now (node_index ∷ rest)) remaining)
+          × (S-FillSink.fills sink.new ≡ S-FillSink.fills sink.old ++ specs.fills_of_trade (specs.orders_of_level nodes.old rows.now (node_index ∷ rest)) remaining price)
+          × (tickets.new ≡ specs.released_all tickets.old
+               (specs.whole_tickets (specs.orders_of_level nodes.old rows.now (node_index ∷ rest)) remaining))
+          × ((other : ℕ) → other < length levels.old → other ≢ level_index
+               → specs.orders_of_level nodes.new rows.now (specs.chain_at chains other)
+                   ≡ specs.orders_of_level nodes.old rows.now (specs.chain_at chains other))
+    }
+    ensures unplaced { (ticket : ℕ) → specs.NotPlaced nodes.old rows.now ticket → specs.NotPlaced nodes.new rows.now ticket }
+    ensures kept {
+        ((ticket : ℕ) → specs.NotPlaced nodes.old rows.now ticket → entry_at tickets.new.entries ticket ≡ entry_at tickets.old.entries ticket)
+        × Bounded tickets.new × (length tickets.new.entries ≡ length tickets.old.entries)
+    }
+    ensures frame {
+        specs.OnlyAt nodes.old nodes.new (node_index ∷ []) × specs.OnlyAt levels.old levels.new (level_index ∷ [])
+        × (specs.level_at levels.new level_index
+             ≡ record { head = (specs.level_at levels.old level_index).head; tail = (specs.level_at levels.old level_index).tail;
+                        total = (specs.level_at levels.old level_index).total - remaining;
+                        cache = cond (eqb (specs.level_at levels.old level_index).tail node_index)
+                                  (specs.packed (total - remaining) (specs.node_at nodes.new node_index).free_tags)
+                                  (specs.level_at levels.old level_index).cache })
+        × (total_lots.new + remaining ≡ total_lots.old)
+    }
+    ensures completions_kept { S-FillSink.completed sink.new ≡ S-FillSink.completed sink.old }
+    ensures nodes_range { specs.NodesInRange nodes.new }
+    ensures levels_range { specs.LevelsInRange levels.new }
+    ensures tickets_range { specs.TicketRanges tickets.old → specs.TicketRanges tickets.new }
+    ensures total_lots_range { specs.LotsInRange total_lots.new }
+{
+    let whole_slots = nodes[node_index as usize].count_at_or_below(remaining);
+    let mut previous = 0u32;
+    let mut slot = 0u32;
+    while slot < whole_slots {
+        let node = &mut nodes[node_index as usize];
+        let running_total = node.totals[slot as usize] as u32;
+        let tag = node.tags[slot as usize] as usize;
+        node.free_tags |= 1u16 << tag;
+        let entry = rows[node_index as usize].entries[tag];
+        sink.fill(entry.ticket, entry.owner, running_total - previous, price, 0);
+        tickets.release(entry.ticket);
+        previous = running_total;
+        slot += 1;
+    }
+    let partial_qty = remaining - previous;
+    if partial_qty != 0 {
+        let node = &nodes[node_index as usize];
+        let tag = node.tags[whole_slots as usize] as usize;
+        let leaves = (node.totals[whole_slots as usize] as u32 - previous) - partial_qty;
+        let entry = rows[node_index as usize].entries[tag];
+        sink.fill(entry.ticket, entry.owner, partial_qty, price, leaves);
+    }
+    let node = &mut nodes[node_index as usize];
+    node.drop_first_k_slots(whole_slots, remaining);
+    if whole_slots != 0 {
+        node.count = (count - whole_slots) as u8;
+    }
+    let free_tags = node.free_tags as u32;
+    let level = &mut levels[level_index as usize];
+    if level.tail == node_index {
+        level.cache = pack_tail_cache(total - remaining, free_tags);
+    }
+    level.total -= remaining;
+    *total_lots -= remaining as u64;
+}

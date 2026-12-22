@@ -1,0 +1,33 @@
+from RattleGenerated.Prelude use ThisTarget
+mod MatchingInvariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.engine.crate.given use matching-match_orders-given
+from Rattle.engine.specs.Invariant use Inv, InvAs, Witness, ReuseWindow, with_book
+from Rattle.engine.specs.Effects use KeepsGenerations
+from Rattle.ticket.contracts use TicketTable-read-Hidden
+from Rattle.occupancy.contracts use Occupancy-read-Hidden
+from RattleGenerated.Prelude use ◌≡◌, ◌≤◌, ◌++◌, List
+from Rattle.engine.crate.proofs.Shared_matching use MatchProgress
+from Rattle.level.specs use Fill
+
+abbrev pub matching-match_orders {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    (generics ghosts : _) → matching-match_orders-given {𝓁, _} generics ghosts
+matching-match_orders generics ghosts = record {
+    loop-remaining = λ now.
+        let current = with_book ghosts.frame now.nodes.old now.rows.now now.tickets.old
+            now.levels.old (now.occ.old generics.LEVELS) now.free.old now.total_lots.old in
+        let initial = with_book ghosts.frame now.args.nodes.old now.rows.now now.args.tickets.old
+            now.args.levels.old (now.args.occ.old generics.LEVELS) now.args.free.old now.args.total_lots.old in
+        (state : Inv ghosts.constants current ghosts.exempt)
+        × (now.remaining ≤ now.args.qty)
+        × (current.occ.book_count ≡ (now.args.occ.old generics.LEVELS).book_count)
+        × ReuseWindow current ghosts.exempt ghosts.reuse
+        × KeepsGenerations now.args.tickets.old current.tickets
+        × (generics.S-FillSink.completed now.sink.old ≡ generics.S-FillSink.completed now.args.sink.old)
+        × ((before : Witness) → InvAs ghosts.constants initial ghosts.exempt before →
+            (fills : List Fill)
+            × MatchProgress ghosts.constants initial current before state.0 now.args.book now.args.limit_ladder now.args.qty now.remaining fills
+            × (generics.S-FillSink.fills now.sink.old ≡ generics.S-FillSink.fills now.args.sink.old ++ fills));
+}

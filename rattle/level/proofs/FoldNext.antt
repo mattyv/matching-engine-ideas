@@ -1,0 +1,503 @@
+from RattleGenerated.Prelude use ThisTarget
+mod FoldNext ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.crate.needs use merge-fold_into_next-returns-clause-tickets_range-goal
+from Rattle.level.crate.proofs.Ranges use folded_tickets_in_range
+from Rattle.level.crate.needs use merge-fold_into_next-last_total-last_moving-requires-goal, merge-fold_into_next-loop-slot-init-goal, merge-fold_into_next-loop-slot-preserved-goal, merge-fold_into_next-loop-slot-2-init-goal, merge-fold_into_next-loop-slot-2-preserved-goal, merge-fold_into_next-returns-clause-grown-goal, merge-fold_into_next-returns-clause-slid-goal, merge-fold_into_next-returns-clause-frame-goal, merge-fold_into_next-returns-clause-moved-goal, merge-fold_into_next-overflow_sub-free_tags-goal, merge-fold_into_next-in_bounds-value-entries-2-goal, merge-fold_into_next-pack_location-requires-goal, merge-fold_into_next-set_location-requires-clause-fits-goal, merge-fold_into_next-in_bounds-value-entries-goal, merge-fold_into_next-set_location-requires-clause-unnamed-1-goal, merge-fold_into_next-cast-totals-2-goal
+from Rattle.level.crate.needs use merge-fold_into_next-in_bounds-value-goal, merge-fold_into_next-in_bounds-next_node-totals-goal, merge-fold_into_next-overflow_add-slot-goal, merge-fold_into_next-overflow_add-slot-2-goal, merge-fold_into_next-in_bounds-next_node-totals-2-goal, merge-fold_into_next-in_bounds-value-2-goal, merge-fold_into_next-in_bounds-value-3-goal, merge-fold_into_next-in_bounds-value-4-goal, merge-fold_into_next-in_bounds-value-5-goal
+from Rattle.level.crate.proofs.FoldLoops use SlidePass, FillPass, slide_pass_start, slide_pass_step, fill_pass_start, slide_node, step_node, grown_node, fill_pass_step, next_final, value_of_elem, row_of_elem, entry_of_elem, prev_bound, next_free_tag, fold_pending_ticket
+from Rattle.core.specs.Numbers.Bits use TrailingZeros
+from Rattle.level.crate.proofs.Reduce use node_at_of_elem
+from Rattle.level.specs use node_at, node_last, row_at, entry_of, location_of, slot_ticket
+from Rattle.level.specs.Pooled use blank_row
+from Rattle.node.specs use NodeSound, tag_at, total_at
+from Rattle.ticket.contracts use TicketTable-read-Hidden
+from Rattle.ticket.specs use located, Outside
+from native.List use get_elem?, get_elem?-eq-get_or, length, set
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub merge-fold_into_next-last_total-last_moving-requires {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_next-last_total-last_moving-requires-goal {𝓁}
+merge-fold_into_next-last_total-last_moving-requires generics known =
+    let counted = ap (λ node. node.count) known.requires.copied in
+    record { unnamed-1 = rw counted known.requires.sound_moving.0; unnamed-2 = rw counted known.requires.sound_moving.1 }
+
+pub merge-fold_into_next-loop-slot-init {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_next-loop-slot-init-goal {𝓁}
+merge-fold_into_next-loop-slot-init generics known =
+    ( omega,
+      slide_pass_start known.args.nodes.old known.args.node_index known.args.next_index known.args.count_next
+        (node_last known.args.nodes.old known.args.node_index) known.requires.sound_next.2 known.requires.sound_next.3 )
+
+pub merge-fold_into_next-loop-slot-preserved {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_next-loop-slot-preserved-goal {𝓁}
+merge-fold_into_next-loop-slot-preserved generics known =
+    let original = known.args.nodes.old in
+    let nodes = known.loop-slot.nodes in
+    let target = known.args.next_index in
+    let moving = known.args.node_index in
+    let target_count = known.args.count_next in
+    let moving_count = (node_at original moving).count in
+    let moving_total = node_last original moving in
+    let slot = known.slot.result in
+    let current = node_at nodes target in
+    let previous : known.loop-slot.slot ≡ suc slot = omega only (known.slot.is, known.loop-slot-test.is) in
+    let slide = subst (λ count. SlidePass original nodes moving target target_count moving_total count) previous known.loop-slot.invariant.1 in
+    let below : slot < target_count = omega only (known.loop-slot.invariant.0, previous) in
+    let counted : known.count_moving.result ≡ moving_count =
+        known.count_moving.is ∙ ap (λ node. node.count) known.requires.copied in
+    let total_is : known.last_total-last_moving.result ≡ moving_total =
+        known.last_total-last_moving.ensures.value ∙ ap (λ node. total_at node.totals (node.count - 1)) known.requires.copied in
+    let node_read : current ≡ known.element-value.value =
+        node_at_of_elem nodes target known.element-value.value
+          (sym (ap (λ view. get_elem? view target) known.deref_mut-next_node.ensures.before) ∙ known.element-value.is) in
+    let source_total : total_at current.totals slot ≡ known.element-next_node-totals.value =
+        value_of_elem current.totals slot known.element-next_node-totals.value (omega only (slide.7.0, below, known.requires.fits_count))
+          (rw (ap (λ node. node.totals) node_read) known.element-next_node-totals.is) in
+    let source_tag : tag_at current.tags slot ≡ known.element-next_node-tags.value =
+        value_of_elem current.tags slot known.element-next_node-tags.value (omega only (slide.7.1, below, known.requires.fits_count))
+          (rw (ap (λ node. node.tags) node_read) known.element-next_node-tags.is) in
+    let bound : total_at (node_at original target).totals slot + moving_total < 65536 =
+        prev_bound original target target_count slot moving_total known.requires.sound_next (sym known.requires.counted) below
+          (omega only (known.requires.fits_lots)) in
+    let written : known.borrow-deref_mut.new ≡ set nodes target
+          (slide_node known.element-value.value (slot + moving_count) (known.element-next_node-totals.value + moving_total) known.element-next_node-tags.value) =
+        sym known.deref_mut-next_node.ensures.after ∙ known.end-value
+        ∙ ap (λ view. set view target known.borrow-next_node.new) known.deref_mut-next_node.ensures.before
+        ∙ ap (λ node. set nodes target node) known.end-next_node
+        ∙ ap₂ (λ count amount. set nodes target (slide_node known.element-value.value (slot + count)
+               (known.element-next_node-totals.value + amount) known.element-next_node-tags.value)) counted total_is in
+    ( omega only (below),
+      slide_pass_step original nodes known.borrow-deref_mut.new moving target target_count moving_total slot
+        known.element-value.value known.element-next_node-totals.value known.element-next_node-tags.value slide known.requires.fits_count below
+        known.requires.pooled.0 bound (sym node_read) (sym source_total) (sym source_tag) written )
+
+pub merge-fold_into_next-loop-slot-2-init {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_next-loop-slot-2-init-goal {𝓁}
+merge-fold_into_next-loop-slot-2-init generics known =
+    let rows = known.args.rows.old in
+    let target = known.args.next_index in
+    let original = known.args.nodes.old in
+    let moving = known.args.node_index in
+    let total = node_last original moving in
+    let finished : known.loop-slot.slot ≡ 0 = omega only (known.loop-slot-test.is) in
+    let slid = subst (λ remaining. SlidePass original known.loop-slot.nodes moving target known.args.count_next total remaining)
+        finished known.loop-slot.invariant.1 in
+    let inside : target < length rows = omega only (known.requires.pooled.0, known.requires.pooled.2) in
+    let row_length : length (row_at rows target).entries ≡ 16 =
+        (known.ranges.rows-facts.1 target (row_at rows target) (get_elem?-eq-get_or rows blank_row {n = target} inside)).0 in
+    ( omega only (known.count_moving.range),
+      fill_pass_start original known.loop-slot.nodes rows known.args.tickets.old moving target known.args.count_next total slid known.requires.sound_next.7 row_length )
+
+pub merge-fold_into_next-loop-slot-2-preserved {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_next-loop-slot-2-preserved-goal {𝓁}
+merge-fold_into_next-loop-slot-2-preserved generics known =
+    let original = known.args.nodes.old in
+    let nodes = known.loop-slot-2.nodes in
+    let original_rows = known.args.rows.old in
+    let rows = known.loop-slot-2.rows in
+    let table = known.loop-slot-2.tickets in
+    let target = known.args.next_index in
+    let moving = known.args.node_index in
+    let moved = known.loop-slot-2.slot in
+    let tag = known.trailing_zeros-new_tag.result in
+    let current = node_at nodes target in
+    let moving_node = node_at original moving in
+    let moving_total = node_last original moving in
+    let pass = known.loop-slot-2.invariant.1 in
+    let counted : known.count_moving.result ≡ moving_node.count =
+        known.count_moving.is ∙ ap (λ node. node.count) known.requires.copied in
+    let below : moved < moving_node.count = omega only (counted, known.loop-slot-2-test.is) in
+    let room = known.requires.fits_count in
+    let target_inside : target < length nodes = omega only (known.requires.pooled.0, pass.0.0) in
+    let target_row_inside : target < length rows = omega only (known.requires.pooled.0, known.requires.pooled.2, pass.6.0) in
+    let moving_row_inside : moving < length rows = omega only (known.requires.pooled.1, known.requires.pooled.2, pass.6.0) in
+    let target_read : current ≡ known.element-value.value =
+        node_at_of_elem nodes target known.element-value.value
+          (sym (ap (λ list. get_elem? list target) known.deref_mut-next_node-2.ensures.before) ∙ known.element-value.is) in
+    let free_read : known.free_tags.result ≡ current.free_tags =
+        known.free_tags.is ∙ ap (λ node. node.free_tags) (sym target_read) in
+    let trailing : TrailingZeros 32 current.free_tags tag =
+        subst (λ free. TrailingZeros 32 free tag) free_read known.trailing_zeros-new_tag.ensures.value in
+    let total_read : total_at moving_node.totals moved ≡ known.element-moving-totals.value =
+        value_of_elem moving_node.totals moved known.element-moving-totals.value
+          (omega only (below, known.requires.sound_moving.1, known.requires.sound_moving.2))
+          (rw (ap (λ node. node.totals) (sym known.requires.copied)) known.element-moving-totals.is) in
+    let tag_read : tag_at moving_node.tags moved ≡ known.element-moving-tags.value =
+        value_of_elem moving_node.tags moved known.element-moving-tags.value
+          (omega only (below, known.requires.sound_moving.1, known.requires.sound_moving.3))
+          (rw (ap (λ node. node.tags) (sym known.requires.copied)) known.element-moving-tags.is) in
+    let moving_row : row_at rows moving ≡ known.element-value-2.value =
+        row_of_elem rows moving known.element-value-2.value moving_row_inside
+          (sym (ap (λ list. get_elem? list moving) known.deref.ensures.value) ∙ known.element-value-2.is) in
+    let target_row : known.element-value-3.value ≡ row_at rows target =
+        sym (row_of_elem rows target known.element-value-3.value target_row_inside
+          (sym (ap (λ list. get_elem? list target) known.deref_mut.ensures.before) ∙ known.element-value-3.is)) in
+    let entry = known.element-value-entries.value in
+    let entry_read : entry ≡ entry_of (row_at rows moving) (tag_at moving_node.tags moved) =
+        sym (entry_of_elem known.element-value-2.value known.element-moving-tags.value entry
+             (omega only (known.ranges-value-entries.value-length, known.requires.sound_moving.5 moved below, tag_read))
+             known.element-value-entries.is)
+        ∙ ap₂ entry_of (sym moving_row) (sym tag_read) in
+    let nodes_written : known.borrow-deref_mut-2.new ≡ set nodes target (step_node current current.free_tags moved (total_at moving_node.totals moved) tag) =
+        sym known.deref_mut-next_node-2.ensures.after ∙ known.end-value
+        ∙ ap (λ list. set list target known.borrow-next_node-2.new) known.deref_mut-next_node-2.ensures.before
+        ∙ ap (λ node. set nodes target node) known.end-next_node
+        ∙ ap₂ (λ node total. set nodes target (step_node node known.free_tags.result moved total tag)) (sym target_read) (sym total_read)
+        ∙ ap (λ free. set nodes target (step_node current free moved (total_at moving_node.totals moved) tag)) free_read in
+    let rows_written : known.borrow-deref_mut-3.new ≡ set rows target (record { entries = set (row_at rows target).entries tag entry }) =
+        sym known.deref_mut.ensures.after ∙ known.end-value-2
+        ∙ ap₂ (λ list row. set list target (record { entries = set row.entries tag entry })) known.deref_mut.ensures.before target_row in
+    let table_written : known.borrow-set_location.new ≡ located table entry.ticket (location_of target tag) =
+        known.set_location.ensures.value ∙ ap (λ place. located table entry.ticket place) known.pack_location.ensures.value in
+    let next_pass = fill_pass_step original nodes known.borrow-deref_mut-2.new original_rows rows known.borrow-deref_mut-3.new
+        known.args.tickets.old table known.borrow-set_location.new moving target known.args.count_next moving_total moved tag entry
+        pass known.requires.sound_next room below target_inside target_row_inside (λ same. known.requires.apart (sym same))
+        known.requires.table (known.requires.live moved below) known.requires.distinct trailing nodes_written entry_read rows_written table_written in
+    ( omega only (known.loop-slot-2-test.is, known.slot.is),
+      subst (λ completed. FillPass original known.borrow-deref_mut-2.new original_rows known.borrow-deref_mut-3.new known.args.tickets.old
+           known.borrow-set_location.new moving target known.args.count_next moving_total completed)
+        (sym known.slot.is) next_pass )
+
+pub merge-fold_into_next-returns-clause-grown {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_next-returns-clause-grown-goal {𝓁}
+merge-fold_into_next-returns-clause-grown generics known =
+    let original = known.args.nodes.old in
+    let nodes = known.loop-slot-2.nodes in
+    let target = known.args.next_index in
+    let moving = known.args.node_index in
+    let target_count = known.args.count_next in
+    let moving_count = (node_at original moving).count in
+    let moving_total = node_last original moving in
+    let counted : known.count_moving.result ≡ moving_count =
+        known.count_moving.is ∙ ap (λ node. node.count) known.requires.copied in
+    let done : known.loop-slot-2.slot ≡ moving_count =
+        omega only (known.loop-slot-2.invariant.0, known.loop-slot-2-test.is, counted) in
+    let pass = subst (λ moved. FillPass original nodes known.args.rows.old known.loop-slot-2.rows known.args.tickets.old
+        known.loop-slot-2.tickets moving target target_count moving_total moved) done known.loop-slot-2.invariant.1 in
+    let read : node_at nodes target ≡ known.element-value.value =
+        node_at_of_elem nodes target known.element-value.value
+          (sym (ap (λ list. get_elem? list target) known.deref_mut-2.ensures.before) ∙ known.element-value.is) in
+    let nodes_written : known.args.nodes.new ≡ set nodes target (grown_node (node_at nodes target) (target_count + moving_count)) =
+        sym known.deref_mut-2.ensures.after ∙ known.end-value
+        ∙ ap (λ list. set list target (grown_node known.element-value.value (target_count + known.count_moving.result))) known.deref_mut-2.ensures.before
+        ∙ ap₂ (λ node count. set nodes target (grown_node node (target_count + count))) (sym read) counted in
+    let finished = next_final original nodes known.args.nodes.new known.args.rows.old known.loop-slot-2.rows known.args.tickets.old known.loop-slot-2.tickets
+        moving target target_count pass known.requires.counted known.requires.fits_count known.requires.sound_next known.requires.sound_moving
+        known.requires.pooled.0 known.requires.table nodes_written in
+    rw known.end-rows finished.0
+
+pub merge-fold_into_next-returns-clause-slid {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_next-returns-clause-slid-goal {𝓁}
+merge-fold_into_next-returns-clause-slid generics known =
+    let original = known.args.nodes.old in
+    let nodes = known.loop-slot-2.nodes in
+    let target = known.args.next_index in
+    let moving = known.args.node_index in
+    let target_count = known.args.count_next in
+    let moving_count = (node_at original moving).count in
+    let moving_total = node_last original moving in
+    let counted : known.count_moving.result ≡ moving_count =
+        known.count_moving.is ∙ ap (λ node. node.count) known.requires.copied in
+    let done : known.loop-slot-2.slot ≡ moving_count =
+        omega only (known.loop-slot-2.invariant.0, known.loop-slot-2-test.is, counted) in
+    let pass = subst (λ moved. FillPass original nodes known.args.rows.old known.loop-slot-2.rows known.args.tickets.old
+        known.loop-slot-2.tickets moving target target_count moving_total moved) done known.loop-slot-2.invariant.1 in
+    let read : node_at nodes target ≡ known.element-value.value =
+        node_at_of_elem nodes target known.element-value.value
+          (sym (ap (λ list. get_elem? list target) known.deref_mut-2.ensures.before) ∙ known.element-value.is) in
+    let nodes_written : known.args.nodes.new ≡ set nodes target (grown_node (node_at nodes target) (target_count + moving_count)) =
+        sym known.deref_mut-2.ensures.after ∙ known.end-value
+        ∙ ap (λ list. set list target (grown_node known.element-value.value (target_count + known.count_moving.result))) known.deref_mut-2.ensures.before
+        ∙ ap₂ (λ node count. set nodes target (grown_node node (target_count + count))) (sym read) counted in
+    let finished = next_final original nodes known.args.nodes.new known.args.rows.old known.loop-slot-2.rows known.args.tickets.old known.loop-slot-2.tickets
+        moving target target_count pass known.requires.counted known.requires.fits_count known.requires.sound_next known.requires.sound_moving
+        known.requires.pooled.0 known.requires.table nodes_written in
+    finished.1
+
+pub merge-fold_into_next-returns-clause-frame {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_next-returns-clause-frame-goal {𝓁}
+merge-fold_into_next-returns-clause-frame generics known =
+    let original = known.args.nodes.old in
+    let nodes = known.loop-slot-2.nodes in
+    let target = known.args.next_index in
+    let moving = known.args.node_index in
+    let target_count = known.args.count_next in
+    let moving_count = (node_at original moving).count in
+    let moving_total = node_last original moving in
+    let counted : known.count_moving.result ≡ moving_count =
+        known.count_moving.is ∙ ap (λ node. node.count) known.requires.copied in
+    let done : known.loop-slot-2.slot ≡ moving_count =
+        omega only (known.loop-slot-2.invariant.0, known.loop-slot-2-test.is, counted) in
+    let pass = subst (λ moved. FillPass original nodes known.args.rows.old known.loop-slot-2.rows known.args.tickets.old
+        known.loop-slot-2.tickets moving target target_count moving_total moved) done known.loop-slot-2.invariant.1 in
+    let read : node_at nodes target ≡ known.element-value.value =
+        node_at_of_elem nodes target known.element-value.value
+          (sym (ap (λ list. get_elem? list target) known.deref_mut-2.ensures.before) ∙ known.element-value.is) in
+    let nodes_written : known.args.nodes.new ≡ set nodes target (grown_node (node_at nodes target) (target_count + moving_count)) =
+        sym known.deref_mut-2.ensures.after ∙ known.end-value
+        ∙ ap (λ list. set list target (grown_node known.element-value.value (target_count + known.count_moving.result))) known.deref_mut-2.ensures.before
+        ∙ ap₂ (λ node count. set nodes target (grown_node node (target_count + count))) (sym read) counted in
+    let finished = next_final original nodes known.args.nodes.new known.args.rows.old known.loop-slot-2.rows known.args.tickets.old known.loop-slot-2.tickets
+        moving target target_count pass known.requires.counted known.requires.fits_count known.requires.sound_next known.requires.sound_moving
+        known.requires.pooled.0 known.requires.table nodes_written in
+    rw known.end-rows finished.2
+
+pub merge-fold_into_next-returns-clause-moved {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_next-returns-clause-moved-goal {𝓁}
+merge-fold_into_next-returns-clause-moved generics known =
+    let original = known.args.nodes.old in
+    let nodes = known.loop-slot-2.nodes in
+    let target = known.args.next_index in
+    let moving = known.args.node_index in
+    let target_count = known.args.count_next in
+    let moving_count = (node_at original moving).count in
+    let moving_total = node_last original moving in
+    let counted : known.count_moving.result ≡ moving_count =
+        known.count_moving.is ∙ ap (λ node. node.count) known.requires.copied in
+    let done : known.loop-slot-2.slot ≡ moving_count =
+        omega only (known.loop-slot-2.invariant.0, known.loop-slot-2-test.is, counted) in
+    let pass = subst (λ moved. FillPass original nodes known.args.rows.old known.loop-slot-2.rows known.args.tickets.old
+        known.loop-slot-2.tickets moving target target_count moving_total moved) done known.loop-slot-2.invariant.1 in
+    let read : node_at nodes target ≡ known.element-value.value =
+        node_at_of_elem nodes target known.element-value.value
+          (sym (ap (λ list. get_elem? list target) known.deref_mut-2.ensures.before) ∙ known.element-value.is) in
+    let nodes_written : known.args.nodes.new ≡ set nodes target (grown_node (node_at nodes target) (target_count + moving_count)) =
+        sym known.deref_mut-2.ensures.after ∙ known.end-value
+        ∙ ap (λ list. set list target (grown_node known.element-value.value (target_count + known.count_moving.result))) known.deref_mut-2.ensures.before
+        ∙ ap₂ (λ node count. set nodes target (grown_node node (target_count + count))) (sym read) counted in
+    let finished = next_final original nodes known.args.nodes.new known.args.rows.old known.loop-slot-2.rows known.args.tickets.old known.loop-slot-2.tickets
+        moving target target_count pass known.requires.counted known.requires.fits_count known.requires.sound_next known.requires.sound_moving
+        known.requires.pooled.0 known.requires.table nodes_written in
+    rw (known.end-rows, known.end-tickets) finished.3
+
+pub merge-fold_into_next-overflow_sub-free_tags {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_next-overflow_sub-free_tags-goal {𝓁}
+merge-fold_into_next-overflow_sub-free_tags generics known =
+    let original = known.args.nodes.old in
+    let nodes = known.loop-slot-2.nodes in
+    let target = known.args.next_index in
+    let moving = known.args.node_index in
+    let moved = known.loop-slot-2.slot in
+    let tag = known.trailing_zeros-new_tag.result in
+    let current = node_at nodes target in
+    let target_read : current ≡ known.element-value.value =
+        node_at_of_elem nodes target known.element-value.value
+          (sym (ap (λ list. get_elem? list target) known.deref_mut-next_node-2.ensures.before) ∙ known.element-value.is) in
+    let free_read : known.free_tags.result ≡ current.free_tags =
+        known.free_tags.is ∙ ap (λ node. node.free_tags) (sym target_read) in
+    let trailing : TrailingZeros 32 current.free_tags tag =
+        subst (λ free. TrailingZeros 32 free tag) free_read known.trailing_zeros-new_tag.ensures.value in
+    let counted : known.count_moving.result ≡ (node_at original moving).count =
+        known.count_moving.is ∙ ap (λ node. node.count) known.requires.copied in
+    let facts = next_free_tag original nodes known.args.rows.old known.loop-slot-2.rows known.args.tickets.old known.loop-slot-2.tickets
+        moving target known.args.count_next (node_last original moving) moved tag known.loop-slot-2.invariant.1 known.requires.sound_next
+        (omega only (known.requires.fits_count, counted, known.loop-slot-2-test.is)) trailing in
+    omega only (facts.0, free_read)
+
+pub merge-fold_into_next-in_bounds-value-entries-2 {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_next-in_bounds-value-entries-2-goal {𝓁}
+merge-fold_into_next-in_bounds-value-entries-2 generics known =
+    let original = known.args.nodes.old in
+    let nodes = known.loop-slot-2.nodes in
+    let target = known.args.next_index in
+    let moving = known.args.node_index in
+    let moved = known.loop-slot-2.slot in
+    let tag = known.trailing_zeros-new_tag.result in
+    let current = node_at nodes target in
+    let target_read : current ≡ known.element-value.value =
+        node_at_of_elem nodes target known.element-value.value
+          (sym (ap (λ list. get_elem? list target) known.deref_mut-next_node-2.ensures.before) ∙ known.element-value.is) in
+    let free_read : known.free_tags.result ≡ current.free_tags =
+        known.free_tags.is ∙ ap (λ node. node.free_tags) (sym target_read) in
+    let trailing : TrailingZeros 32 current.free_tags tag =
+        subst (λ free. TrailingZeros 32 free tag) free_read known.trailing_zeros-new_tag.ensures.value in
+    let counted : known.count_moving.result ≡ (node_at original moving).count =
+        known.count_moving.is ∙ ap (λ node. node.count) known.requires.copied in
+    let facts = next_free_tag original nodes known.args.rows.old known.loop-slot-2.rows known.args.tickets.old known.loop-slot-2.tickets
+        moving target known.args.count_next (node_last original moving) moved tag known.loop-slot-2.invariant.1 known.requires.sound_next
+        (omega only (known.requires.fits_count, counted, known.loop-slot-2-test.is)) trailing in
+    facts.1
+
+pub merge-fold_into_next-pack_location-requires {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_next-pack_location-requires-goal {𝓁}
+merge-fold_into_next-pack_location-requires generics known =
+    let original = known.args.nodes.old in
+    let nodes = known.loop-slot-2.nodes in
+    let target = known.args.next_index in
+    let moving = known.args.node_index in
+    let moved = known.loop-slot-2.slot in
+    let tag = known.trailing_zeros-new_tag.result in
+    let current = node_at nodes target in
+    let target_read : current ≡ known.element-value.value =
+        node_at_of_elem nodes target known.element-value.value
+          (sym (ap (λ list. get_elem? list target) known.deref_mut-next_node-2.ensures.before) ∙ known.element-value.is) in
+    let free_read : known.free_tags.result ≡ current.free_tags =
+        known.free_tags.is ∙ ap (λ node. node.free_tags) (sym target_read) in
+    let trailing : TrailingZeros 32 current.free_tags tag =
+        subst (λ free. TrailingZeros 32 free tag) free_read known.trailing_zeros-new_tag.ensures.value in
+    let counted : known.count_moving.result ≡ (node_at original moving).count =
+        known.count_moving.is ∙ ap (λ node. node.count) known.requires.copied in
+    let facts = next_free_tag original nodes known.args.rows.old known.loop-slot-2.rows known.args.tickets.old known.loop-slot-2.tickets
+        moving target known.args.count_next (node_last original moving) moved tag known.loop-slot-2.invariant.1 known.requires.sound_next
+        (omega only (known.requires.fits_count, counted, known.loop-slot-2-test.is)) trailing in
+    record { unnamed-1 = known.requires.small; unnamed-2 = facts.1 }
+
+pub merge-fold_into_next-set_location-requires-clause-fits {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_next-set_location-requires-clause-fits-goal {𝓁}
+merge-fold_into_next-set_location-requires-clause-fits generics known =
+    let original = known.args.nodes.old in
+    let nodes = known.loop-slot-2.nodes in
+    let target = known.args.next_index in
+    let moving = known.args.node_index in
+    let moved = known.loop-slot-2.slot in
+    let tag = known.trailing_zeros-new_tag.result in
+    let current = node_at nodes target in
+    let target_read : current ≡ known.element-value.value =
+        node_at_of_elem nodes target known.element-value.value
+          (sym (ap (λ list. get_elem? list target) known.deref_mut-next_node-2.ensures.before) ∙ known.element-value.is) in
+    let free_read : known.free_tags.result ≡ current.free_tags =
+        known.free_tags.is ∙ ap (λ node. node.free_tags) (sym target_read) in
+    let trailing : TrailingZeros 32 current.free_tags tag =
+        subst (λ free. TrailingZeros 32 free tag) free_read known.trailing_zeros-new_tag.ensures.value in
+    let counted : known.count_moving.result ≡ (node_at original moving).count =
+        known.count_moving.is ∙ ap (λ node. node.count) known.requires.copied in
+    let facts = next_free_tag original nodes known.args.rows.old known.loop-slot-2.rows known.args.tickets.old known.loop-slot-2.tickets
+        moving target known.args.count_next (node_last original moving) moved tag known.loop-slot-2.invariant.1 known.requires.sound_next
+        (omega only (known.requires.fits_count, counted, known.loop-slot-2-test.is)) trailing in
+    omega only (known.pack_location.ensures.value, known.requires.small, facts.1)
+
+pub merge-fold_into_next-in_bounds-value-entries {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_next-in_bounds-value-entries-goal {𝓁}
+merge-fold_into_next-in_bounds-value-entries generics known =
+    let original = known.args.nodes.old in
+    let moving = known.args.node_index in
+    let moved = known.loop-slot-2.slot in
+    let moving_node = node_at original moving in
+    let counted : known.count_moving.result ≡ moving_node.count =
+        known.count_moving.is ∙ ap (λ node. node.count) known.requires.copied in
+    let below : moved < moving_node.count = omega only (counted, known.loop-slot-2-test.is) in
+    let tag_read : tag_at moving_node.tags moved ≡ known.element-moving-tags.value =
+        value_of_elem moving_node.tags moved known.element-moving-tags.value
+          (omega only (below, known.requires.sound_moving.1, known.requires.sound_moving.3))
+          (rw (ap (λ node. node.tags) (sym known.requires.copied)) known.element-moving-tags.is) in
+    omega only (known.requires.sound_moving.5 moved below, tag_read)
+
+pub merge-fold_into_next-set_location-requires-clause-unnamed-1 {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_next-set_location-requires-clause-unnamed-1-goal {𝓁}
+merge-fold_into_next-set_location-requires-clause-unnamed-1 generics known =
+    let original = known.args.nodes.old in
+    let moving = known.args.node_index in
+    let moved = known.loop-slot-2.slot in
+    let moving_node = node_at original moving in
+    let counted : known.count_moving.result ≡ moving_node.count =
+        known.count_moving.is ∙ ap (λ node. node.count) known.requires.copied in
+    let below : moved < moving_node.count = omega only (counted, known.loop-slot-2-test.is) in
+    let tag_read : tag_at moving_node.tags moved ≡ known.element-moving-tags.value =
+        value_of_elem moving_node.tags moved known.element-moving-tags.value
+          (omega only (below, known.requires.sound_moving.1, known.requires.sound_moving.3))
+          (rw (ap (λ node. node.tags) (sym known.requires.copied)) known.element-moving-tags.is) in
+    let rows = known.loop-slot-2.rows in
+    let target = known.args.next_index in
+    let table = known.loop-slot-2.tickets in
+    let pass = known.loop-slot-2.invariant.1 in
+    let moving_row : row_at rows moving ≡ known.element-value-2.value =
+        row_of_elem rows moving known.element-value-2.value (omega only (known.requires.pooled.1, known.requires.pooled.2, pass.6.0))
+          (sym (ap (λ list. get_elem? list moving) known.deref.ensures.value) ∙ known.element-value-2.is) in
+    let entry = known.element-value-entries.value in
+    let entry_read : entry ≡ entry_of (row_at rows moving) (tag_at moving_node.tags moved) =
+        sym (entry_of_elem known.element-value-2.value known.element-moving-tags.value entry
+             (omega only (known.ranges-value-entries.value-length, known.requires.sound_moving.5 moved below, tag_read))
+             known.element-value-entries.is)
+        ∙ ap₂ entry_of (sym moving_row) (sym tag_read) in
+    let ticket_read : entry.ticket ≡ slot_ticket original known.args.rows.old moving moved =
+        ap (λ found. found.ticket) entry_read
+        ∙ ap (λ row. (entry_of row (tag_at moving_node.tags moved)).ticket) (pass.7.2 moving (λ same. known.requires.apart (sym same))) in
+    let outside = fold_pending_ticket original known.args.rows.old known.args.tickets.old table moving target moved
+        (tag_at (node_at known.loop-slot-2.nodes target).tags) below known.requires.live known.requires.distinct pass.8 in
+    subst (λ ticket. Outside table ticket) (sym ticket_read) outside
+
+pub merge-fold_into_next-cast-totals-2 {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_next-cast-totals-2-goal {𝓁}
+merge-fold_into_next-cast-totals-2 generics known =
+    let original = known.args.nodes.old in
+    let target = known.args.next_index in
+    let moving = known.args.node_index in
+    let current = node_at known.loop-slot.nodes target in
+    let slot = known.slot.result in
+    let last_moving = node_last original moving in
+    let slide = known.loop-slot.invariant.1 in
+    let inside : slot < known.args.count_next = omega only (known.loop-slot.invariant.0, known.loop-slot-test.is, known.slot.is) in
+    let total_is : known.last_total-last_moving.result ≡ last_moving =
+        known.last_total-last_moving.ensures.value ∙ ap (λ node. total_at node.totals (node.count - 1)) known.requires.copied in
+    let target_read : current ≡ known.element-value.value =
+        node_at_of_elem known.loop-slot.nodes target known.element-value.value
+          (sym (ap (λ list. get_elem? list target) known.deref_mut-next_node.ensures.before) ∙ known.element-value.is) in
+    let total_read : total_at current.totals slot ≡ known.element-next_node-totals.value =
+        value_of_elem current.totals slot known.element-next_node-totals.value (omega only (inside, slide.7.0, known.requires.fits_count))
+          (rw (ap (λ node. node.totals) target_read) known.element-next_node-totals.is) in
+    let unchanged = (slide.7.2 slot (omega only (known.slot.is, known.loop-slot-test.is))).0 in
+    let bound = prev_bound original target known.args.count_next slot last_moving known.requires.sound_next
+        (sym known.requires.counted) inside (omega only (known.requires.fits_lots)) in
+    omega only (total_is, total_read, unchanged, bound)
+
+pub merge-fold_into_next-in_bounds-value {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_next-in_bounds-value-goal {𝓁}
+merge-fold_into_next-in_bounds-value generics known =
+    rw known.deref_mut-next_node.ensures.before (omega only (known.loop-slot.invariant.1.0.0, known.requires.pooled.0))
+
+pub merge-fold_into_next-in_bounds-next_node-totals {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_next-in_bounds-next_node-totals-goal {𝓁}
+merge-fold_into_next-in_bounds-next_node-totals generics known =
+    omega only (known.loop-slot.invariant.0, known.loop-slot-test.is, known.slot.is, known.requires.fits_count)
+
+pub merge-fold_into_next-overflow_add-slot {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_next-overflow_add-slot-goal {𝓁}
+merge-fold_into_next-overflow_add-slot generics known =
+    omega only (known.loop-slot.invariant.0, known.loop-slot-test.is, known.slot.is, known.requires.fits_count, known.count_moving.is, ap (λ node. node.count) known.requires.copied)
+
+pub merge-fold_into_next-overflow_add-slot-2 {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_next-overflow_add-slot-2-goal {𝓁}
+merge-fold_into_next-overflow_add-slot-2 generics known =
+    omega only (known.loop-slot.invariant.0, known.loop-slot-test.is, known.slot.is, known.requires.fits_count, known.count_moving.is, ap (λ node. node.count) known.requires.copied)
+
+pub merge-fold_into_next-in_bounds-next_node-totals-2 {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_next-in_bounds-next_node-totals-2-goal {𝓁}
+merge-fold_into_next-in_bounds-next_node-totals-2 generics known =
+    omega only (known.loop-slot.invariant.0, known.loop-slot-test.is, known.slot.is, known.requires.fits_count, known.count_moving.is, ap (λ node. node.count) known.requires.copied)
+
+pub merge-fold_into_next-in_bounds-value-2 {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_next-in_bounds-value-2-goal {𝓁}
+merge-fold_into_next-in_bounds-value-2 generics known =
+    rw known.deref_mut-next_node-2.ensures.before (omega only (known.loop-slot-2.invariant.1.0.0, known.requires.pooled.0))
+
+pub merge-fold_into_next-in_bounds-value-3 {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_next-in_bounds-value-3-goal {𝓁}
+merge-fold_into_next-in_bounds-value-3 generics known =
+    rw known.deref.ensures.value (omega only (known.loop-slot-2.invariant.1.6.0, known.requires.pooled.1, known.requires.pooled.2))
+
+pub merge-fold_into_next-in_bounds-value-4 {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_next-in_bounds-value-4-goal {𝓁}
+merge-fold_into_next-in_bounds-value-4 generics known =
+    rw known.deref_mut.ensures.before (omega only (known.loop-slot-2.invariant.1.6.0, known.requires.pooled.0, known.requires.pooled.2))
+
+pub merge-fold_into_next-in_bounds-value-5 {𝓁} :
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_next-in_bounds-value-5-goal {𝓁}
+merge-fold_into_next-in_bounds-value-5 generics known =
+    rw known.deref_mut-2.ensures.before (omega only (known.loop-slot-2.invariant.1.0.0, known.requires.pooled.0))
+
+pub merge-fold_into_next-returns-clause-tickets_range {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → merge-fold_into_next-returns-clause-tickets_range-goal {𝓁}
+merge-fold_into_next-returns-clause-tickets_range generics known =
+    let original = known.args.nodes.old in
+    let moving = known.args.node_index in
+    let target = known.args.next_index in
+    let count = (node_at original moving).count in
+    let tags = (node_at known.args.nodes.new target).tags in
+    let sound = (merge-fold_into_next-returns-clause-grown generics known).0 in
+    let moved = (merge-fold_into_next-returns-clause-moved generics known).1 in
+    folded_tickets_in_range known.args.tickets.old known.args.tickets.new
+      (slot_ticket original known.args.rows.old moving)
+      (λ slot. location_of target (tag_at tags (slot))) count moved
+      (λ slot inside. omega only (known.requires.small, sound.5 (slot) (omega only (inside))))

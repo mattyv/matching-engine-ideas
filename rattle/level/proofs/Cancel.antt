@@ -1,0 +1,962 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Cancel ⦃this_target : ThisTarget⦄ where
+
+-- The goals of `cancel_located_core`, answered one by one. The facts they share are in `Removal` (the node) and `Cancelled` (the pool).
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.crate.proofs.Cancelled use node_read, level_inside, cancel_bounds, node_write, level_write, only_at_widen, narrow_to_one, only_at_relist, only_at_compose, before_drop_cancel, size_when_alone
+from Rattle.level.crate.proofs.Removal use removed_node
+from native.List use get_or, get_elem?-eq-get_or
+from Rattle.level.specs use remove_at
+from Rattle.node.specs use tags_of, total_at
+from std.Path use subst
+from RattleGenerated.Prelude use true, false, ◌/◌
+from Rattle.level.crate.proofs.Cancelled use all_shaped_cancel, orders_after_cancel, orders_other_levels, whole_relist, slots_all, located_by_slots, distinct_by_slots, notplaced_by_slots, pool_frame_after_cancel, order_at_slot, orders_after_drop
+from Rattle.level.crate.proofs.Chain use distinct_split, member_middle
+from Rattle.level.crate.proofs.Removal use Removed
+from Rattle.level.specs use AfterDrop, WholeAs
+from native.List use set
+from Rattle.level.crate.proofs.Shared use located_removed, distinct_removed, same_slots_of_equal, SameSlots
+from Rattle.level.crate.proofs.Reduce use reshape
+from Rattle.node.specs.Sound use eqb_false
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from Rattle.level.specs use Located, NotPlaced, slot_ticket, ticket_at, chain_at, row_at, member, nil, packed, orders_of_level
+from Rattle.level.crate.needs use cancel-cancel_located_core-returns-clause-effect-goal, cancel-cancel_located_core-returns-then-count-eq1-clause-effect-goal
+from Rattle.level.specs use BeforeDrop
+from RattleGenerated.Prelude use inl, inr
+from Rattle.level.crate.needs use cancel-cancel_located_core-drop_node-requires-clause-ready-goal
+from Rattle.node.specs use size_at
+from std.List use List, [], ◌∷◌
+from Rattle.level.crate.needs use cancel-cancel_located_core-returns-clause-frame-goal, cancel-cancel_located_core-returns-then-count-eq1-clause-frame-goal, cancel-cancel_located_core-returns-clause-lots-goal, cancel-cancel_located_core-returns-then-count-eq1-clause-lots-goal
+from Rattle.level.crate.proofs.Levels use level_at_of_elem
+from Rattle.level.specs use node_at, level_at, node_last, tag_at, OnlyAt
+
+from Rattle.level.crate.needs use cancel-cancel_located_core-find_tag_slot-slot-requires-goal, cancel-cancel_located_core-slot_qty-qty-requires-goal, cancel-cancel_located_core-remove_totals_slot-requires-goal, cancel-cancel_located_core-remove_tag_slot-requires-goal, cancel-cancel_located_core-in_bounds-value-6-goal, cancel-cancel_located_core-overflow_sub-total-goal
+from Rattle.ticket.contracts use TicketTable-read-Hidden
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+from native.List use length
+from RattleGenerated.Prelude use ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌≢◌, ◌++◌, ◌∷◌, ℕ
+
+-- ---- The facts every goal wants first -----------------------------------------------------------------------------------------
+
+-- The pool's node of the code's reading and the sound node and bounds it has: `node_of`, `sound`, `bounds`.
+
+pub cancel-cancel_located_core-find_tag_slot-slot-requires {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → cancel-cancel_located_core-find_tag_slot-slot-requires-goal {𝓁}
+cancel-cancel_located_core-find_tag_slot-slot-requires generics known =
+    let whole = known.requires.whole in
+    let level_lt = level_inside known.args.nodes.old known.args.free.old known.args.levels.old whole.0 whole.1 whole.2 whole.3
+        (node_at known.args.nodes.old known.args.node_index).level known.args.node_index whole.4.0 whole.5 in
+    let bounds = cancel_bounds known.args.nodes.old known.args.levels.old whole.0 (node_at known.args.nodes.old known.args.node_index).level
+        known.args.node_index known.requires.found.0 whole.2 whole.3 whole.4.1 level_lt whole.5 known.requires.found.1 in
+    let value_is = node_read known.args.nodes.old known.deref-2.result.now known.args.node_index known.element-value-3.value
+        known.deref-2.ensures.value known.element-value-3.is in
+    record { unnamed-1 = rw value_is bounds.0.1.1; unnamed-2 = known.requires.tagged; unnamed-3 = rw value_is known.requires.found }
+
+pub cancel-cancel_located_core-slot_qty-qty-requires {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → cancel-cancel_located_core-slot_qty-qty-requires-goal {𝓁}
+cancel-cancel_located_core-slot_qty-qty-requires generics known =
+    let whole = known.requires.whole in
+    let level_lt = level_inside known.args.nodes.old known.args.free.old known.args.levels.old whole.0 whole.1 whole.2 whole.3
+        (node_at known.args.nodes.old known.args.node_index).level known.args.node_index whole.4.0 whole.5 in
+    let bounds = cancel_bounds known.args.nodes.old known.args.levels.old whole.0 (node_at known.args.nodes.old known.args.node_index).level
+        known.args.node_index known.requires.found.0 whole.2 whole.3 whole.4.1 level_lt whole.5 known.requires.found.1 in
+    let value_is = node_read known.args.nodes.old known.deref-3.result.now known.args.node_index known.element-value-4.value
+        known.deref-3.ensures.value known.element-value-4.is in
+    let three_is = node_read known.args.nodes.old known.deref-2.result.now known.args.node_index known.element-value-3.value
+        known.deref-2.ensures.value known.element-value-3.is in
+    let found = known.find_tag_slot-slot.ensures.value in
+    record { unnamed-1 = omega only (found.0, ap (λ node. node.count) three_is, ap (λ node. node.count) value_is); unnamed-2 = rw value_is bounds.0.1.1; unnamed-3 = rw value_is bounds.0.1.4 }
+
+pub cancel-cancel_located_core-remove_totals_slot-requires {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → cancel-cancel_located_core-remove_totals_slot-requires-goal {𝓁}
+cancel-cancel_located_core-remove_totals_slot-requires generics known =
+    let whole = known.requires.whole in
+    let level_lt = level_inside known.args.nodes.old known.args.free.old known.args.levels.old whole.0 whole.1 whole.2 whole.3
+        (node_at known.args.nodes.old known.args.node_index).level known.args.node_index whole.4.0 whole.5 in
+    let bounds = cancel_bounds known.args.nodes.old known.args.levels.old whole.0 (node_at known.args.nodes.old known.args.node_index).level
+        known.args.node_index known.requires.found.0 whole.2 whole.3 whole.4.1 level_lt whole.5 known.requires.found.1 in
+    let three_is = node_read known.args.nodes.old known.deref-2.result.now known.args.node_index known.element-value-3.value
+        known.deref-2.ensures.value known.element-value-3.is in
+    let four_is = node_read known.args.nodes.old known.deref-3.result.now known.args.node_index known.element-value-4.value
+        known.deref-3.ensures.value known.element-value-4.is in
+    let five_is = node_read known.args.nodes.old known.deref_mut-node.result.old known.args.node_index known.element-value-5.value
+        known.deref_mut-node.ensures.before known.element-value-5.is in
+    let found = known.find_tag_slot-slot.ensures.value in
+    let qty_is : known.slot_qty-qty.result ≡ size_at (node_at known.args.nodes.old known.args.node_index).totals known.find_tag_slot-slot.result =
+        known.slot_qty-qty.ensures.value ∙ ap (λ node. size_at node.totals known.find_tag_slot-slot.result) four_is in
+    record { unnamed-1 = omega only (found.0, ap (λ node. node.count) three_is, ap (λ node. node.count) five_is);
+             unnamed-2 = rw five_is bounds.0.1.1; unnamed-3 = rw five_is bounds.0.1.4;
+             unnamed-4 = qty_is ∙ sym (ap (λ node. size_at node.totals known.find_tag_slot-slot.result) five_is) }
+
+pub cancel-cancel_located_core-remove_tag_slot-requires {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → cancel-cancel_located_core-remove_tag_slot-requires-goal {𝓁}
+cancel-cancel_located_core-remove_tag_slot-requires generics known =
+    let whole = known.requires.whole in
+    let level_lt = level_inside known.args.nodes.old known.args.free.old known.args.levels.old whole.0 whole.1 whole.2 whole.3
+        (node_at known.args.nodes.old known.args.node_index).level known.args.node_index whole.4.0 whole.5 in
+    let bounds = cancel_bounds known.args.nodes.old known.args.levels.old whole.0 (node_at known.args.nodes.old known.args.node_index).level
+        known.args.node_index known.requires.found.0 whole.2 whole.3 whole.4.1 level_lt whole.5 known.requires.found.1 in
+    let three_is = node_read known.args.nodes.old known.deref-2.result.now known.args.node_index known.element-value-3.value
+        known.deref-2.ensures.value known.element-value-3.is in
+    let five_is = node_read known.args.nodes.old known.deref_mut-node.result.old known.args.node_index known.element-value-5.value
+        known.deref_mut-node.ensures.before known.element-value-5.is in
+    let found = known.find_tag_slot-slot.ensures.value in
+    let frame = known.remove_totals_slot.ensures.unnamed-5 in
+    record { unnamed-1 = omega only (found.0, ap (λ node. node.count) three_is, ap (λ node. node.count) five_is, frame.4);
+             unnamed-2 = omega only (frame.4, ap (λ node. node.count) five_is, bounds.0.1.1, ap (λ node. node.count) (sym five_is)) }
+
+pub cancel-cancel_located_core-in_bounds-value-6 {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → cancel-cancel_located_core-in_bounds-value-6-goal {𝓁}
+cancel-cancel_located_core-in_bounds-value-6 generics known =
+    let whole = known.requires.whole in
+    let level_lt = level_inside known.args.nodes.old known.args.free.old known.args.levels.old whole.0 whole.1 whole.2 whole.3
+        (node_at known.args.nodes.old known.args.node_index).level known.args.node_index whole.4.0 whole.5 in
+    let one_is = node_read known.args.nodes.old known.deref-level_index.result.now known.args.node_index known.element-value.value
+        known.deref-level_index.ensures.value known.element-value.is in
+    omega only (ap (λ node. node.level) one_is, ap length known.deref_mut-level.ensures.before, level_lt)
+
+pub cancel-cancel_located_core-overflow_sub-total {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → cancel-cancel_located_core-overflow_sub-total-goal {𝓁}
+cancel-cancel_located_core-overflow_sub-total generics known =
+    let whole = known.requires.whole in
+    let level_lt = level_inside known.args.nodes.old known.args.free.old known.args.levels.old whole.0 whole.1 whole.2 whole.3
+        (node_at known.args.nodes.old known.args.node_index).level known.args.node_index whole.4.0 whole.5 in
+    let bounds = cancel_bounds known.args.nodes.old known.args.levels.old whole.0 (node_at known.args.nodes.old known.args.node_index).level
+        known.args.node_index known.requires.found.0 whole.2 whole.3 whole.4.1 level_lt whole.5 known.requires.found.1 in
+    let one_is = node_read known.args.nodes.old known.deref-level_index.result.now known.args.node_index known.element-value.value
+        known.deref-level_index.ensures.value known.element-value.is in
+    let four_is = node_read known.args.nodes.old known.deref-3.result.now known.args.node_index known.element-value-4.value
+        known.deref-3.ensures.value known.element-value-4.is in
+    let qty_is : known.slot_qty-qty.result ≡ size_at (node_at known.args.nodes.old known.args.node_index).totals known.find_tag_slot-slot.result =
+        known.slot_qty-qty.ensures.value ∙ ap (λ node. size_at node.totals known.find_tag_slot-slot.result) four_is in
+    let level_is : known.element-value.value.level ≡ (node_at known.args.nodes.old known.args.node_index).level = ap (λ node. node.level) one_is in
+    let inside_old : known.element-value.value.level < length known.args.levels.old = omega only (level_is, level_lt) in
+    let value_is = level_at_of_elem known.deref_mut-level.result.old known.element-value.value.level known.element-value-6.value
+        (rw known.deref_mut-level.ensures.before inside_old) known.element-value-6.is in
+    let total_is : (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).total ≡ known.element-value-6.value.total =
+        ap (λ entry. entry.total)
+          (sym (ap (λ list. level_at list (node_at known.args.nodes.old known.args.node_index).level) known.deref_mut-level.ensures.before)
+           ∙ sym (ap (λ spot. level_at known.deref_mut-level.result.old spot) level_is) ∙ value_is) in
+    let found = known.find_tag_slot-slot.ensures.value in
+    let bounds_slot = cancel_bounds known.args.nodes.old known.args.levels.old whole.0 (node_at known.args.nodes.old known.args.node_index).level
+        known.args.node_index known.find_tag_slot-slot.result whole.2 whole.3 whole.4.1 level_lt whole.5
+        (omega only (found.0, ap (λ node. node.count) (node_read known.args.nodes.old known.deref-2.result.now known.args.node_index known.element-value-3.value
+            known.deref-2.ensures.value known.element-value-3.is))) in
+    omega only (qty_is, bounds_slot.1, bounds_slot.2, total_is)
+
+pub cancel-cancel_located_core-returns-clause-frame {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → cancel-cancel_located_core-returns-clause-frame-goal {𝓁}
+cancel-cancel_located_core-returns-clause-frame generics known =
+    let whole = known.requires.whole in
+    let level_lt = level_inside known.args.nodes.old known.args.free.old known.args.levels.old whole.0 whole.1 whole.2 whole.3
+        (node_at known.args.nodes.old known.args.node_index).level known.args.node_index whole.4.0 whole.5 in
+    let found = known.find_tag_slot-slot.ensures.value in
+    let three_is = node_read known.args.nodes.old known.deref-2.result.now known.args.node_index known.element-value-3.value
+        known.deref-2.ensures.value known.element-value-3.is in
+    let four_is = node_read known.args.nodes.old known.deref-3.result.now known.args.node_index known.element-value-4.value
+        known.deref-3.ensures.value known.element-value-4.is in
+    let five_is = node_read known.args.nodes.old known.deref_mut-node.result.old known.args.node_index known.element-value-5.value
+        known.deref_mut-node.ensures.before known.element-value-5.is in
+    let two_is = node_read known.args.nodes.old known.deref.result.now known.args.node_index known.element-value-2.value
+        known.deref.ensures.value known.element-value-2.is in
+    let one_is = node_read known.args.nodes.old known.deref-level_index.result.now known.args.node_index known.element-value.value
+        known.deref-level_index.ensures.value known.element-value.is in
+    let slot_inside : known.find_tag_slot-slot.result < (node_at known.args.nodes.old known.args.node_index).count =
+        omega only (found.0, ap (λ node. node.count) three_is) in
+    let bounds = cancel_bounds known.args.nodes.old known.args.levels.old whole.0 (node_at known.args.nodes.old known.args.node_index).level
+        known.args.node_index known.find_tag_slot-slot.result whole.2 whole.3 whole.4.1 level_lt whole.5 slot_inside in
+    let qty_is : known.slot_qty-qty.result ≡ size_at (node_at known.args.nodes.old known.args.node_index).totals known.find_tag_slot-slot.result =
+        known.slot_qty-qty.ensures.value ∙ ap (λ node. size_at node.totals known.find_tag_slot-slot.result) four_is in
+    let level_is : known.element-value.value.level ≡ (node_at known.args.nodes.old known.args.node_index).level = ap (λ node. node.level) one_is in
+    let inside_old : known.element-value.value.level < length known.args.levels.old = omega only (level_is, level_lt) in
+    let slot_is : (slot : ℕ) → slot < (node_at known.args.nodes.old known.args.node_index).count
+        → tag_at (node_at known.args.nodes.old known.args.node_index).tags slot ≡ known.args.tag → slot ≡ known.find_tag_slot-slot.result =
+        λ slot below tagged_slot.
+          bounds.0.1.6 slot known.find_tag_slot-slot.result below slot_inside
+            (tagged_slot ∙ sym (ap (λ node. tag_at node.tags known.find_tag_slot-slot.result) (sym three_is) ∙ found.1)) in
+    let qty_slot : (slot : ℕ) → slot < (node_at known.args.nodes.old known.args.node_index).count
+        → tag_at (node_at known.args.nodes.old known.args.node_index).tags slot ≡ known.args.tag
+        → known.slot_qty-qty.result ≡ size_at (node_at known.args.nodes.old known.args.node_index).totals slot =
+        λ slot below tagged_slot.
+          qty_is ∙ ap (λ spot. size_at (node_at known.args.nodes.old known.args.node_index).totals spot) (sym (slot_is slot below tagged_slot)) in
+    let qty_le_total : known.slot_qty-qty.result ≤ (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).total =
+        omega only (qty_is, bounds.1, bounds.2) in
+    let written = node_write known.args.nodes.old known.deref_mut-node.result.old known.deref_mut-node.result.new known.borrow-deref_mut.new
+        known.args.node_index known.borrow-node.new bounds.0.0 known.deref_mut-node.ensures.before known.deref_mut-node.ensures.after known.end-value in
+    let value_is = level_at_of_elem known.deref_mut-level.result.old known.element-value.value.level known.element-value-6.value
+        (rw known.deref_mut-level.ensures.before inside_old) known.element-value-6.is in
+    let value_old : known.element-value-6.value ≡ level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level =
+        sym value_is ∙ ap (λ list. level_at list known.element-value.value.level) known.deref_mut-level.ensures.before
+        ∙ ap (λ spot. level_at known.args.levels.old spot) level_is in
+    let leveled = level_write known.args.levels.old known.deref_mut-level.result.old known.deref_mut-level.result.new known.borrow-deref_mut-2.new
+        known.element-value.value.level known.borrow-level.new inside_old known.deref_mut-level.ensures.before known.deref_mut-level.ensures.after known.end-value-2 in
+    let mid_total : (level_at known.borrow-deref_mut-2.new (node_at known.args.nodes.old known.args.node_index).level).total
+        ≡ (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).total - known.slot_qty-qty.result =
+        ap (λ spot. (level_at known.borrow-deref_mut-2.new spot).total) (sym level_is) ∙ ap (λ entry. entry.total) leveled.0
+        ∙ ap (λ entry. entry.total) known.end-level
+        ∙ ap (λ value. value - known.slot_qty-qty.result) (ap (λ entry. entry.total) value_old) in
+    let lots_new : (slot : ℕ) → slot < (node_at known.args.nodes.old known.args.node_index).count
+        → tag_at (node_at known.args.nodes.old known.args.node_index).tags slot ≡ known.args.tag
+        → known.args.total_lots.new + size_at (node_at known.args.nodes.old known.args.node_index).totals slot ≡ known.args.total_lots.old =
+        λ slot below tagged_slot.
+          let same : known.slot_qty-qty.result ≡ size_at (node_at known.args.nodes.old known.args.node_index).totals slot = qty_slot slot below tagged_slot in
+          omega only (known.end-total_lots, same, known.requires.held slot below tagged_slot) in
+    ( subst (λ list. OnlyAt known.args.nodes.old list (known.args.node_index ∷ (node_at known.args.nodes.old known.args.node_index).prev ∷ (node_at known.args.nodes.old known.args.node_index).next ∷ []))
+        (sym known.end-nodes) (only_at_widen known.args.nodes.old known.borrow-deref_mut.new (known.args.node_index ∷ [])
+        (known.args.node_index ∷ (node_at known.args.nodes.old known.args.node_index).prev ∷ (node_at known.args.nodes.old known.args.node_index).next ∷ [])
+        written.3 (λ index outside. narrow_to_one index known.args.node_index (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next outside)),
+      subst (λ list. OnlyAt known.args.levels.old list ((node_at known.args.nodes.old known.args.node_index).level ∷ []))
+        (sym known.end-levels) (subst (λ spot. OnlyAt known.args.levels.old known.borrow-deref_mut-2.new (spot ∷ [])) level_is leveled.3) )
+
+pub cancel-cancel_located_core-returns-clause-lots {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → cancel-cancel_located_core-returns-clause-lots-goal {𝓁}
+cancel-cancel_located_core-returns-clause-lots generics known =
+    let whole = known.requires.whole in
+    let level_lt = level_inside known.args.nodes.old known.args.free.old known.args.levels.old whole.0 whole.1 whole.2 whole.3
+        (node_at known.args.nodes.old known.args.node_index).level known.args.node_index whole.4.0 whole.5 in
+    let found = known.find_tag_slot-slot.ensures.value in
+    let three_is = node_read known.args.nodes.old known.deref-2.result.now known.args.node_index known.element-value-3.value
+        known.deref-2.ensures.value known.element-value-3.is in
+    let four_is = node_read known.args.nodes.old known.deref-3.result.now known.args.node_index known.element-value-4.value
+        known.deref-3.ensures.value known.element-value-4.is in
+    let five_is = node_read known.args.nodes.old known.deref_mut-node.result.old known.args.node_index known.element-value-5.value
+        known.deref_mut-node.ensures.before known.element-value-5.is in
+    let two_is = node_read known.args.nodes.old known.deref.result.now known.args.node_index known.element-value-2.value
+        known.deref.ensures.value known.element-value-2.is in
+    let one_is = node_read known.args.nodes.old known.deref-level_index.result.now known.args.node_index known.element-value.value
+        known.deref-level_index.ensures.value known.element-value.is in
+    let slot_inside : known.find_tag_slot-slot.result < (node_at known.args.nodes.old known.args.node_index).count =
+        omega only (found.0, ap (λ node. node.count) three_is) in
+    let bounds = cancel_bounds known.args.nodes.old known.args.levels.old whole.0 (node_at known.args.nodes.old known.args.node_index).level
+        known.args.node_index known.find_tag_slot-slot.result whole.2 whole.3 whole.4.1 level_lt whole.5 slot_inside in
+    let qty_is : known.slot_qty-qty.result ≡ size_at (node_at known.args.nodes.old known.args.node_index).totals known.find_tag_slot-slot.result =
+        known.slot_qty-qty.ensures.value ∙ ap (λ node. size_at node.totals known.find_tag_slot-slot.result) four_is in
+    let level_is : known.element-value.value.level ≡ (node_at known.args.nodes.old known.args.node_index).level = ap (λ node. node.level) one_is in
+    let inside_old : known.element-value.value.level < length known.args.levels.old = omega only (level_is, level_lt) in
+    let slot_is : (slot : ℕ) → slot < (node_at known.args.nodes.old known.args.node_index).count
+        → tag_at (node_at known.args.nodes.old known.args.node_index).tags slot ≡ known.args.tag → slot ≡ known.find_tag_slot-slot.result =
+        λ slot below tagged_slot.
+          bounds.0.1.6 slot known.find_tag_slot-slot.result below slot_inside
+            (tagged_slot ∙ sym (ap (λ node. tag_at node.tags known.find_tag_slot-slot.result) (sym three_is) ∙ found.1)) in
+    let qty_slot : (slot : ℕ) → slot < (node_at known.args.nodes.old known.args.node_index).count
+        → tag_at (node_at known.args.nodes.old known.args.node_index).tags slot ≡ known.args.tag
+        → known.slot_qty-qty.result ≡ size_at (node_at known.args.nodes.old known.args.node_index).totals slot =
+        λ slot below tagged_slot.
+          qty_is ∙ ap (λ spot. size_at (node_at known.args.nodes.old known.args.node_index).totals spot) (sym (slot_is slot below tagged_slot)) in
+    let qty_le_total : known.slot_qty-qty.result ≤ (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).total =
+        omega only (qty_is, bounds.1, bounds.2) in
+    let written = node_write known.args.nodes.old known.deref_mut-node.result.old known.deref_mut-node.result.new known.borrow-deref_mut.new
+        known.args.node_index known.borrow-node.new bounds.0.0 known.deref_mut-node.ensures.before known.deref_mut-node.ensures.after known.end-value in
+    let value_is = level_at_of_elem known.deref_mut-level.result.old known.element-value.value.level known.element-value-6.value
+        (rw known.deref_mut-level.ensures.before inside_old) known.element-value-6.is in
+    let value_old : known.element-value-6.value ≡ level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level =
+        sym value_is ∙ ap (λ list. level_at list known.element-value.value.level) known.deref_mut-level.ensures.before
+        ∙ ap (λ spot. level_at known.args.levels.old spot) level_is in
+    let leveled = level_write known.args.levels.old known.deref_mut-level.result.old known.deref_mut-level.result.new known.borrow-deref_mut-2.new
+        known.element-value.value.level known.borrow-level.new inside_old known.deref_mut-level.ensures.before known.deref_mut-level.ensures.after known.end-value-2 in
+    let mid_total : (level_at known.borrow-deref_mut-2.new (node_at known.args.nodes.old known.args.node_index).level).total
+        ≡ (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).total - known.slot_qty-qty.result =
+        ap (λ spot. (level_at known.borrow-deref_mut-2.new spot).total) (sym level_is) ∙ ap (λ entry. entry.total) leveled.0
+        ∙ ap (λ entry. entry.total) known.end-level
+        ∙ ap (λ value. value - known.slot_qty-qty.result) (ap (λ entry. entry.total) value_old) in
+    let lots_new : (slot : ℕ) → slot < (node_at known.args.nodes.old known.args.node_index).count
+        → tag_at (node_at known.args.nodes.old known.args.node_index).tags slot ≡ known.args.tag
+        → known.args.total_lots.new + size_at (node_at known.args.nodes.old known.args.node_index).totals slot ≡ known.args.total_lots.old =
+        λ slot below tagged_slot.
+          let same : known.slot_qty-qty.result ≡ size_at (node_at known.args.nodes.old known.args.node_index).totals slot = qty_slot slot below tagged_slot in
+          omega only (known.end-total_lots, same, known.requires.held slot below tagged_slot) in
+    (λ slot below tagged_slot.
+       let size_is : known.slot_qty-qty.result ≡ size_at (node_at known.args.nodes.old known.args.node_index).totals slot = qty_slot slot below tagged_slot in
+       ( lots_new slot below tagged_slot,
+         omega only (size_is, qty_le_total, mid_total, ap (λ list. (level_at list (node_at known.args.nodes.old known.args.node_index).level).total) known.end-levels) ) )
+
+pub cancel-cancel_located_core-returns-then-count-eq1-clause-frame {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → cancel-cancel_located_core-returns-then-count-eq1-clause-frame-goal {𝓁}
+cancel-cancel_located_core-returns-then-count-eq1-clause-frame generics known =
+    let whole = known.requires.whole in
+    let level_lt = level_inside known.args.nodes.old known.args.free.old known.args.levels.old whole.0 whole.1 whole.2 whole.3
+        (node_at known.args.nodes.old known.args.node_index).level known.args.node_index whole.4.0 whole.5 in
+    let found = known.find_tag_slot-slot.ensures.value in
+    let three_is = node_read known.args.nodes.old known.deref-2.result.now known.args.node_index known.element-value-3.value
+        known.deref-2.ensures.value known.element-value-3.is in
+    let four_is = node_read known.args.nodes.old known.deref-3.result.now known.args.node_index known.element-value-4.value
+        known.deref-3.ensures.value known.element-value-4.is in
+    let five_is = node_read known.args.nodes.old known.deref_mut-node.result.old known.args.node_index known.element-value-5.value
+        known.deref_mut-node.ensures.before known.element-value-5.is in
+    let two_is = node_read known.args.nodes.old known.deref.result.now known.args.node_index known.element-value-2.value
+        known.deref.ensures.value known.element-value-2.is in
+    let one_is = node_read known.args.nodes.old known.deref-level_index.result.now known.args.node_index known.element-value.value
+        known.deref-level_index.ensures.value known.element-value.is in
+    let slot_inside : known.find_tag_slot-slot.result < (node_at known.args.nodes.old known.args.node_index).count =
+        omega only (found.0, ap (λ node. node.count) three_is) in
+    let bounds = cancel_bounds known.args.nodes.old known.args.levels.old whole.0 (node_at known.args.nodes.old known.args.node_index).level
+        known.args.node_index known.find_tag_slot-slot.result whole.2 whole.3 whole.4.1 level_lt whole.5 slot_inside in
+    let qty_is : known.slot_qty-qty.result ≡ size_at (node_at known.args.nodes.old known.args.node_index).totals known.find_tag_slot-slot.result =
+        known.slot_qty-qty.ensures.value ∙ ap (λ node. size_at node.totals known.find_tag_slot-slot.result) four_is in
+    let level_is : known.element-value.value.level ≡ (node_at known.args.nodes.old known.args.node_index).level = ap (λ node. node.level) one_is in
+    let inside_old : known.element-value.value.level < length known.args.levels.old = omega only (level_is, level_lt) in
+    let slot_is : (slot : ℕ) → slot < (node_at known.args.nodes.old known.args.node_index).count
+        → tag_at (node_at known.args.nodes.old known.args.node_index).tags slot ≡ known.args.tag → slot ≡ known.find_tag_slot-slot.result =
+        λ slot below tagged_slot.
+          bounds.0.1.6 slot known.find_tag_slot-slot.result below slot_inside
+            (tagged_slot ∙ sym (ap (λ node. tag_at node.tags known.find_tag_slot-slot.result) (sym three_is) ∙ found.1)) in
+    let qty_slot : (slot : ℕ) → slot < (node_at known.args.nodes.old known.args.node_index).count
+        → tag_at (node_at known.args.nodes.old known.args.node_index).tags slot ≡ known.args.tag
+        → known.slot_qty-qty.result ≡ size_at (node_at known.args.nodes.old known.args.node_index).totals slot =
+        λ slot below tagged_slot.
+          qty_is ∙ ap (λ spot. size_at (node_at known.args.nodes.old known.args.node_index).totals spot) (sym (slot_is slot below tagged_slot)) in
+    let qty_le_total : known.slot_qty-qty.result ≤ (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).total =
+        omega only (qty_is, bounds.1, bounds.2) in
+    let written = node_write known.args.nodes.old known.deref_mut-node.result.old known.deref_mut-node.result.new known.borrow-deref_mut.new
+        known.args.node_index known.borrow-node.new bounds.0.0 known.deref_mut-node.ensures.before known.deref_mut-node.ensures.after known.end-value in
+    let value_is = level_at_of_elem known.deref_mut-level.result.old known.element-value.value.level known.element-value-6.value
+        (rw known.deref_mut-level.ensures.before inside_old) known.element-value-6.is in
+    let value_old : known.element-value-6.value ≡ level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level =
+        sym value_is ∙ ap (λ list. level_at list known.element-value.value.level) known.deref_mut-level.ensures.before
+        ∙ ap (λ spot. level_at known.args.levels.old spot) level_is in
+    let leveled = level_write known.args.levels.old known.deref_mut-level.result.old known.deref_mut-level.result.new known.borrow-deref_mut-2.new
+        known.element-value.value.level known.borrow-level.new inside_old known.deref_mut-level.ensures.before known.deref_mut-level.ensures.after known.end-value-2 in
+    let mid_total : (level_at known.borrow-deref_mut-2.new (node_at known.args.nodes.old known.args.node_index).level).total
+        ≡ (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).total - known.slot_qty-qty.result =
+        ap (λ spot. (level_at known.borrow-deref_mut-2.new spot).total) (sym level_is) ∙ ap (λ entry. entry.total) leveled.0
+        ∙ ap (λ entry. entry.total) known.end-level
+        ∙ ap (λ value. value - known.slot_qty-qty.result) (ap (λ entry. entry.total) value_old) in
+    let lots_new : (slot : ℕ) → slot < (node_at known.args.nodes.old known.args.node_index).count
+        → tag_at (node_at known.args.nodes.old known.args.node_index).tags slot ≡ known.args.tag
+        → known.args.total_lots.new + size_at (node_at known.args.nodes.old known.args.node_index).totals slot ≡ known.args.total_lots.old =
+        λ slot below tagged_slot.
+          let same : known.slot_qty-qty.result ≡ size_at (node_at known.args.nodes.old known.args.node_index).totals slot = qty_slot slot below tagged_slot in
+          omega only (known.end-total_lots, same, known.requires.held slot below tagged_slot) in
+    let count_small : known.element-value-5.value.count ≤ 16 = rw five_is bounds.0.1.1 in
+    let count_pos : 1 ≤ known.element-value-5.value.count = rw five_is bounds.0.1.0 in
+    let totals_length : length known.element-value-5.value.totals ≡ 16 = rw five_is bounds.0.1.2 in
+    let items = known.deref_mut-node.range-items-totals-items known.args.node_index known.element-value-5.value known.element-value-5.is in
+    let last_old : total_at known.element-value-5.value.totals (known.element-value-5.value.count - 1) < 65536 =
+        items (known.element-value-5.value.count - 1) (get_or known.element-value-5.value.totals (known.element-value-5.value.count - 1) 0)
+          (get_elem?-eq-get_or known.element-value-5.value.totals 0 (omega only (totals_length, count_small, count_pos))) in
+    let counted_is : known.count.result ≡ known.element-value-5.value.count =
+        known.count.is ∙ ap (λ node. node.count) (two_is ∙ sym five_is) in
+    let first_frame = known.remove_totals_slot.ensures.unnamed-5 in
+    let tags_fixed : tags_of (known.element-value-5.value.count - 1) known.borrow-remove_tag_slot.new.tags
+        ≡ remove_at known.find_tag_slot-slot.result (tags_of known.element-value-5.value.count known.borrow-remove_totals_slot.new.tags) =
+        subst (λ number. tags_of (number - 1) known.borrow-remove_tag_slot.new.tags
+                         ≡ remove_at known.find_tag_slot-slot.result (tags_of number known.borrow-remove_totals_slot.new.tags))
+          first_frame.4 known.remove_tag_slot.ensures.value in
+    let removed = removed_node known.element-value-5.value known.borrow-remove_totals_slot.new known.borrow-remove_tag_slot.new known.borrow-node.new
+        known.find_tag_slot-slot.result known.slot_qty-qty.result known.args.tag known.count.result
+        count_pos count_small (omega only (found.0, ap (λ node. node.count) three_is, ap (λ node. node.count) five_is))
+        totals_length (rw five_is bounds.0.1.4)
+        (qty_is ∙ sym (ap (λ node. size_at node.totals known.find_tag_slot-slot.result) five_is))
+        last_old
+        (ap (λ node. tag_at node.tags known.find_tag_slot-slot.result) five_is ∙ ap (λ node. tag_at node.tags known.find_tag_slot-slot.result) (sym three_is) ∙ found.1)
+        known.requires.tagged
+        known.remove_totals_slot.ensures.value known.remove_totals_slot.ensures.unnamed-2 known.remove_totals_slot.ensures.unnamed-3
+        known.remove_totals_slot.ensures.unnamed-4 first_frame
+        tags_fixed known.remove_tag_slot.ensures.unnamed-2 known.remove_tag_slot.ensures.unnamed-3
+        known.ranges-returned-node-2.node-totals-length known.ranges-returned-node-2.node-tags-length
+        counted_is
+        (ap (λ node. node.next) known.end-node) (ap (λ node. node.prev) known.end-node) (ap (λ node. node.level) known.end-node)
+        (ap (λ node. node.free_tags) known.end-node) (ap (λ node. node.count) known.end-node)
+        (ap (λ node. node.totals) known.end-node) (ap (λ node. node.tags) known.end-node) in
+    let mid_next : (node_at known.borrow-deref_mut.new known.args.node_index).next ≡ (node_at known.args.nodes.old known.args.node_index).next =
+        ap (λ node. node.next) written.2 ∙ removed.1 ∙ ap (λ node. node.next) five_is in
+    let mid_prev : (node_at known.borrow-deref_mut.new known.args.node_index).prev ≡ (node_at known.args.nodes.old known.args.node_index).prev =
+        ap (λ node. node.prev) written.2 ∙ removed.2 ∙ ap (λ node. node.prev) five_is in
+    let mid_level : (node_at known.borrow-deref_mut.new known.args.node_index).level ≡ (node_at known.args.nodes.old known.args.node_index).level =
+        ap (λ node. node.level) written.2 ∙ removed.3 ∙ ap (λ node. node.level) five_is in
+    let one_node : (node_at known.args.nodes.old known.args.node_index).count ≡ 1 =
+        omega only (known.if-count-eq1.is, counted_is, ap (λ node. node.count) five_is) in
+    let drop_nodes = only_at_relist known.borrow-deref_mut.new known.args.nodes.new
+        (known.args.node_index ∷ (node_at known.borrow-deref_mut.new known.args.node_index).prev ∷ (node_at known.borrow-deref_mut.new known.args.node_index).next ∷ [])
+        (known.args.node_index ∷ (node_at known.args.nodes.old known.args.node_index).prev ∷ (node_at known.args.nodes.old known.args.node_index).next ∷ [])
+        known.drop_node.ensures.frame.0 (ap₂ (λ prev next. known.args.node_index ∷ prev ∷ next ∷ []) mid_prev mid_next) in
+    let drop_levels = only_at_relist known.borrow-deref_mut-2.new known.args.levels.new
+        ((node_at known.borrow-deref_mut.new known.args.node_index).level ∷ []) ((node_at known.args.nodes.old known.args.node_index).level ∷ [])
+        known.drop_node.ensures.frame.1 (ap (λ spot. spot ∷ []) mid_level) in
+    let first_levels = only_at_relist known.args.levels.old known.borrow-deref_mut-2.new (known.element-value.value.level ∷ [])
+        ((node_at known.args.nodes.old known.args.node_index).level ∷ []) leveled.3 (ap (λ spot. spot ∷ []) level_is) in
+    ( only_at_compose known.args.nodes.old known.borrow-deref_mut.new known.args.nodes.new (known.args.node_index ∷ [])
+        (known.args.node_index ∷ (node_at known.args.nodes.old known.args.node_index).prev ∷ (node_at known.args.nodes.old known.args.node_index).next ∷ [])
+        (known.args.node_index ∷ (node_at known.args.nodes.old known.args.node_index).prev ∷ (node_at known.args.nodes.old known.args.node_index).next ∷ [])
+        written.3 drop_nodes
+        (λ index outside. narrow_to_one index known.args.node_index (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next outside)
+        (λ index outside. outside),
+      only_at_compose known.args.levels.old known.borrow-deref_mut-2.new known.args.levels.new ((node_at known.args.nodes.old known.args.node_index).level ∷ [])
+        ((node_at known.args.nodes.old known.args.node_index).level ∷ []) ((node_at known.args.nodes.old known.args.node_index).level ∷ [])
+        first_levels drop_levels (λ index outside. outside) (λ index outside. outside) )
+
+pub cancel-cancel_located_core-returns-then-count-eq1-clause-lots {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → cancel-cancel_located_core-returns-then-count-eq1-clause-lots-goal {𝓁}
+cancel-cancel_located_core-returns-then-count-eq1-clause-lots generics known =
+    let whole = known.requires.whole in
+    let level_lt = level_inside known.args.nodes.old known.args.free.old known.args.levels.old whole.0 whole.1 whole.2 whole.3
+        (node_at known.args.nodes.old known.args.node_index).level known.args.node_index whole.4.0 whole.5 in
+    let found = known.find_tag_slot-slot.ensures.value in
+    let three_is = node_read known.args.nodes.old known.deref-2.result.now known.args.node_index known.element-value-3.value
+        known.deref-2.ensures.value known.element-value-3.is in
+    let four_is = node_read known.args.nodes.old known.deref-3.result.now known.args.node_index known.element-value-4.value
+        known.deref-3.ensures.value known.element-value-4.is in
+    let five_is = node_read known.args.nodes.old known.deref_mut-node.result.old known.args.node_index known.element-value-5.value
+        known.deref_mut-node.ensures.before known.element-value-5.is in
+    let two_is = node_read known.args.nodes.old known.deref.result.now known.args.node_index known.element-value-2.value
+        known.deref.ensures.value known.element-value-2.is in
+    let one_is = node_read known.args.nodes.old known.deref-level_index.result.now known.args.node_index known.element-value.value
+        known.deref-level_index.ensures.value known.element-value.is in
+    let slot_inside : known.find_tag_slot-slot.result < (node_at known.args.nodes.old known.args.node_index).count =
+        omega only (found.0, ap (λ node. node.count) three_is) in
+    let bounds = cancel_bounds known.args.nodes.old known.args.levels.old whole.0 (node_at known.args.nodes.old known.args.node_index).level
+        known.args.node_index known.find_tag_slot-slot.result whole.2 whole.3 whole.4.1 level_lt whole.5 slot_inside in
+    let qty_is : known.slot_qty-qty.result ≡ size_at (node_at known.args.nodes.old known.args.node_index).totals known.find_tag_slot-slot.result =
+        known.slot_qty-qty.ensures.value ∙ ap (λ node. size_at node.totals known.find_tag_slot-slot.result) four_is in
+    let level_is : known.element-value.value.level ≡ (node_at known.args.nodes.old known.args.node_index).level = ap (λ node. node.level) one_is in
+    let inside_old : known.element-value.value.level < length known.args.levels.old = omega only (level_is, level_lt) in
+    let slot_is : (slot : ℕ) → slot < (node_at known.args.nodes.old known.args.node_index).count
+        → tag_at (node_at known.args.nodes.old known.args.node_index).tags slot ≡ known.args.tag → slot ≡ known.find_tag_slot-slot.result =
+        λ slot below tagged_slot.
+          bounds.0.1.6 slot known.find_tag_slot-slot.result below slot_inside
+            (tagged_slot ∙ sym (ap (λ node. tag_at node.tags known.find_tag_slot-slot.result) (sym three_is) ∙ found.1)) in
+    let qty_slot : (slot : ℕ) → slot < (node_at known.args.nodes.old known.args.node_index).count
+        → tag_at (node_at known.args.nodes.old known.args.node_index).tags slot ≡ known.args.tag
+        → known.slot_qty-qty.result ≡ size_at (node_at known.args.nodes.old known.args.node_index).totals slot =
+        λ slot below tagged_slot.
+          qty_is ∙ ap (λ spot. size_at (node_at known.args.nodes.old known.args.node_index).totals spot) (sym (slot_is slot below tagged_slot)) in
+    let qty_le_total : known.slot_qty-qty.result ≤ (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).total =
+        omega only (qty_is, bounds.1, bounds.2) in
+    let written = node_write known.args.nodes.old known.deref_mut-node.result.old known.deref_mut-node.result.new known.borrow-deref_mut.new
+        known.args.node_index known.borrow-node.new bounds.0.0 known.deref_mut-node.ensures.before known.deref_mut-node.ensures.after known.end-value in
+    let value_is = level_at_of_elem known.deref_mut-level.result.old known.element-value.value.level known.element-value-6.value
+        (rw known.deref_mut-level.ensures.before inside_old) known.element-value-6.is in
+    let value_old : known.element-value-6.value ≡ level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level =
+        sym value_is ∙ ap (λ list. level_at list known.element-value.value.level) known.deref_mut-level.ensures.before
+        ∙ ap (λ spot. level_at known.args.levels.old spot) level_is in
+    let leveled = level_write known.args.levels.old known.deref_mut-level.result.old known.deref_mut-level.result.new known.borrow-deref_mut-2.new
+        known.element-value.value.level known.borrow-level.new inside_old known.deref_mut-level.ensures.before known.deref_mut-level.ensures.after known.end-value-2 in
+    let mid_total : (level_at known.borrow-deref_mut-2.new (node_at known.args.nodes.old known.args.node_index).level).total
+        ≡ (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).total - known.slot_qty-qty.result =
+        ap (λ spot. (level_at known.borrow-deref_mut-2.new spot).total) (sym level_is) ∙ ap (λ entry. entry.total) leveled.0
+        ∙ ap (λ entry. entry.total) known.end-level
+        ∙ ap (λ value. value - known.slot_qty-qty.result) (ap (λ entry. entry.total) value_old) in
+    let lots_new : (slot : ℕ) → slot < (node_at known.args.nodes.old known.args.node_index).count
+        → tag_at (node_at known.args.nodes.old known.args.node_index).tags slot ≡ known.args.tag
+        → known.args.total_lots.new + size_at (node_at known.args.nodes.old known.args.node_index).totals slot ≡ known.args.total_lots.old =
+        λ slot below tagged_slot.
+          let same : known.slot_qty-qty.result ≡ size_at (node_at known.args.nodes.old known.args.node_index).totals slot = qty_slot slot below tagged_slot in
+          omega only (known.end-total_lots, same, known.requires.held slot below tagged_slot) in
+    let count_small : known.element-value-5.value.count ≤ 16 = rw five_is bounds.0.1.1 in
+    let count_pos : 1 ≤ known.element-value-5.value.count = rw five_is bounds.0.1.0 in
+    let totals_length : length known.element-value-5.value.totals ≡ 16 = rw five_is bounds.0.1.2 in
+    let items = known.deref_mut-node.range-items-totals-items known.args.node_index known.element-value-5.value known.element-value-5.is in
+    let last_old : total_at known.element-value-5.value.totals (known.element-value-5.value.count - 1) < 65536 =
+        items (known.element-value-5.value.count - 1) (get_or known.element-value-5.value.totals (known.element-value-5.value.count - 1) 0)
+          (get_elem?-eq-get_or known.element-value-5.value.totals 0 (omega only (totals_length, count_small, count_pos))) in
+    let counted_is : known.count.result ≡ known.element-value-5.value.count =
+        known.count.is ∙ ap (λ node. node.count) (two_is ∙ sym five_is) in
+    let first_frame = known.remove_totals_slot.ensures.unnamed-5 in
+    let tags_fixed : tags_of (known.element-value-5.value.count - 1) known.borrow-remove_tag_slot.new.tags
+        ≡ remove_at known.find_tag_slot-slot.result (tags_of known.element-value-5.value.count known.borrow-remove_totals_slot.new.tags) =
+        subst (λ number. tags_of (number - 1) known.borrow-remove_tag_slot.new.tags
+                         ≡ remove_at known.find_tag_slot-slot.result (tags_of number known.borrow-remove_totals_slot.new.tags))
+          first_frame.4 known.remove_tag_slot.ensures.value in
+    let removed = removed_node known.element-value-5.value known.borrow-remove_totals_slot.new known.borrow-remove_tag_slot.new known.borrow-node.new
+        known.find_tag_slot-slot.result known.slot_qty-qty.result known.args.tag known.count.result
+        count_pos count_small (omega only (found.0, ap (λ node. node.count) three_is, ap (λ node. node.count) five_is))
+        totals_length (rw five_is bounds.0.1.4)
+        (qty_is ∙ sym (ap (λ node. size_at node.totals known.find_tag_slot-slot.result) five_is))
+        last_old
+        (ap (λ node. tag_at node.tags known.find_tag_slot-slot.result) five_is ∙ ap (λ node. tag_at node.tags known.find_tag_slot-slot.result) (sym three_is) ∙ found.1)
+        known.requires.tagged
+        known.remove_totals_slot.ensures.value known.remove_totals_slot.ensures.unnamed-2 known.remove_totals_slot.ensures.unnamed-3
+        known.remove_totals_slot.ensures.unnamed-4 first_frame
+        tags_fixed known.remove_tag_slot.ensures.unnamed-2 known.remove_tag_slot.ensures.unnamed-3
+        known.ranges-returned-node-2.node-totals-length known.ranges-returned-node-2.node-tags-length
+        counted_is
+        (ap (λ node. node.next) known.end-node) (ap (λ node. node.prev) known.end-node) (ap (λ node. node.level) known.end-node)
+        (ap (λ node. node.free_tags) known.end-node) (ap (λ node. node.count) known.end-node)
+        (ap (λ node. node.totals) known.end-node) (ap (λ node. node.tags) known.end-node) in
+    let mid_next : (node_at known.borrow-deref_mut.new known.args.node_index).next ≡ (node_at known.args.nodes.old known.args.node_index).next =
+        ap (λ node. node.next) written.2 ∙ removed.1 ∙ ap (λ node. node.next) five_is in
+    let mid_prev : (node_at known.borrow-deref_mut.new known.args.node_index).prev ≡ (node_at known.args.nodes.old known.args.node_index).prev =
+        ap (λ node. node.prev) written.2 ∙ removed.2 ∙ ap (λ node. node.prev) five_is in
+    let mid_level : (node_at known.borrow-deref_mut.new known.args.node_index).level ≡ (node_at known.args.nodes.old known.args.node_index).level =
+        ap (λ node. node.level) written.2 ∙ removed.3 ∙ ap (λ node. node.level) five_is in
+    let one_node : (node_at known.args.nodes.old known.args.node_index).count ≡ 1 =
+        omega only (known.if-count-eq1.is, counted_is, ap (λ node. node.count) five_is) in
+    (λ slot below tagged_slot.
+       let size_is : known.slot_qty-qty.result ≡ size_at (node_at known.args.nodes.old known.args.node_index).totals slot = qty_slot slot below tagged_slot in
+       let total_same : (level_at known.args.levels.new (node_at known.args.nodes.old known.args.node_index).level).total
+           ≡ (level_at known.borrow-deref_mut-2.new (node_at known.args.nodes.old known.args.node_index).level).total =
+           ap (λ spot. (level_at known.args.levels.new spot).total) (sym mid_level) ∙ known.drop_node.ensures.frame.2
+           ∙ ap (λ spot. (level_at known.borrow-deref_mut-2.new spot).total) mid_level in
+       ( lots_new slot below tagged_slot, omega only (size_is, qty_le_total, mid_total, total_same) ) )
+
+pub cancel-cancel_located_core-drop_node-requires-clause-ready {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → cancel-cancel_located_core-drop_node-requires-clause-ready-goal {𝓁}
+cancel-cancel_located_core-drop_node-requires-clause-ready generics known =
+    let whole = known.requires.whole in
+    let level_lt = level_inside known.args.nodes.old known.args.free.old known.args.levels.old whole.0 whole.1 whole.2 whole.3
+        (node_at known.args.nodes.old known.args.node_index).level known.args.node_index whole.4.0 whole.5 in
+    let found = known.find_tag_slot-slot.ensures.value in
+    let three_is = node_read known.args.nodes.old known.deref-2.result.now known.args.node_index known.element-value-3.value
+        known.deref-2.ensures.value known.element-value-3.is in
+    let four_is = node_read known.args.nodes.old known.deref-3.result.now known.args.node_index known.element-value-4.value
+        known.deref-3.ensures.value known.element-value-4.is in
+    let five_is = node_read known.args.nodes.old known.deref_mut-node.result.old known.args.node_index known.element-value-5.value
+        known.deref_mut-node.ensures.before known.element-value-5.is in
+    let two_is = node_read known.args.nodes.old known.deref.result.now known.args.node_index known.element-value-2.value
+        known.deref.ensures.value known.element-value-2.is in
+    let one_is = node_read known.args.nodes.old known.deref-level_index.result.now known.args.node_index known.element-value.value
+        known.deref-level_index.ensures.value known.element-value.is in
+    let slot_inside : known.find_tag_slot-slot.result < (node_at known.args.nodes.old known.args.node_index).count =
+        omega only (found.0, ap (λ node. node.count) three_is) in
+    let bounds = cancel_bounds known.args.nodes.old known.args.levels.old whole.0 (node_at known.args.nodes.old known.args.node_index).level
+        known.args.node_index known.find_tag_slot-slot.result whole.2 whole.3 whole.4.1 level_lt whole.5 slot_inside in
+    let qty_is : known.slot_qty-qty.result ≡ size_at (node_at known.args.nodes.old known.args.node_index).totals known.find_tag_slot-slot.result =
+        known.slot_qty-qty.ensures.value ∙ ap (λ node. size_at node.totals known.find_tag_slot-slot.result) four_is in
+    let level_is : known.element-value.value.level ≡ (node_at known.args.nodes.old known.args.node_index).level = ap (λ node. node.level) one_is in
+    let inside_old : known.element-value.value.level < length known.args.levels.old = omega only (level_is, level_lt) in
+    let slot_is : (slot : ℕ) → slot < (node_at known.args.nodes.old known.args.node_index).count
+        → tag_at (node_at known.args.nodes.old known.args.node_index).tags slot ≡ known.args.tag → slot ≡ known.find_tag_slot-slot.result =
+        λ slot below tagged_slot.
+          bounds.0.1.6 slot known.find_tag_slot-slot.result below slot_inside
+            (tagged_slot ∙ sym (ap (λ node. tag_at node.tags known.find_tag_slot-slot.result) (sym three_is) ∙ found.1)) in
+    let qty_slot : (slot : ℕ) → slot < (node_at known.args.nodes.old known.args.node_index).count
+        → tag_at (node_at known.args.nodes.old known.args.node_index).tags slot ≡ known.args.tag
+        → known.slot_qty-qty.result ≡ size_at (node_at known.args.nodes.old known.args.node_index).totals slot =
+        λ slot below tagged_slot.
+          qty_is ∙ ap (λ spot. size_at (node_at known.args.nodes.old known.args.node_index).totals spot) (sym (slot_is slot below tagged_slot)) in
+    let qty_le_total : known.slot_qty-qty.result ≤ (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).total =
+        omega only (qty_is, bounds.1, bounds.2) in
+    let written = node_write known.args.nodes.old known.deref_mut-node.result.old known.deref_mut-node.result.new known.borrow-deref_mut.new
+        known.args.node_index known.borrow-node.new bounds.0.0 known.deref_mut-node.ensures.before known.deref_mut-node.ensures.after known.end-value in
+    let value_is = level_at_of_elem known.deref_mut-level.result.old known.element-value.value.level known.element-value-6.value
+        (rw known.deref_mut-level.ensures.before inside_old) known.element-value-6.is in
+    let value_old : known.element-value-6.value ≡ level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level =
+        sym value_is ∙ ap (λ list. level_at list known.element-value.value.level) known.deref_mut-level.ensures.before
+        ∙ ap (λ spot. level_at known.args.levels.old spot) level_is in
+    let leveled = level_write known.args.levels.old known.deref_mut-level.result.old known.deref_mut-level.result.new known.borrow-deref_mut-2.new
+        known.element-value.value.level known.borrow-level.new inside_old known.deref_mut-level.ensures.before known.deref_mut-level.ensures.after known.end-value-2 in
+    let mid_total : (level_at known.borrow-deref_mut-2.new (node_at known.args.nodes.old known.args.node_index).level).total
+        ≡ (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).total - known.slot_qty-qty.result =
+        ap (λ spot. (level_at known.borrow-deref_mut-2.new spot).total) (sym level_is) ∙ ap (λ entry. entry.total) leveled.0
+        ∙ ap (λ entry. entry.total) known.end-level
+        ∙ ap (λ value. value - known.slot_qty-qty.result) (ap (λ entry. entry.total) value_old) in
+    let count_small : known.element-value-5.value.count ≤ 16 = rw five_is bounds.0.1.1 in
+    let count_pos : 1 ≤ known.element-value-5.value.count = rw five_is bounds.0.1.0 in
+    let totals_length : length known.element-value-5.value.totals ≡ 16 = rw five_is bounds.0.1.2 in
+    let items = known.deref_mut-node.range-items-totals-items known.args.node_index known.element-value-5.value known.element-value-5.is in
+    let last_old : total_at known.element-value-5.value.totals (known.element-value-5.value.count - 1) < 65536 =
+        items (known.element-value-5.value.count - 1) (get_or known.element-value-5.value.totals (known.element-value-5.value.count - 1) 0)
+          (get_elem?-eq-get_or known.element-value-5.value.totals 0 (omega only (totals_length, count_small, count_pos))) in
+    let counted_is : known.count.result ≡ known.element-value-5.value.count =
+        known.count.is ∙ ap (λ node. node.count) (two_is ∙ sym five_is) in
+    let first_frame = known.remove_totals_slot.ensures.unnamed-5 in
+    let tags_fixed : tags_of (known.element-value-5.value.count - 1) known.borrow-remove_tag_slot.new.tags
+        ≡ remove_at known.find_tag_slot-slot.result (tags_of known.element-value-5.value.count known.borrow-remove_totals_slot.new.tags) =
+        subst (λ number. tags_of (number - 1) known.borrow-remove_tag_slot.new.tags
+                         ≡ remove_at known.find_tag_slot-slot.result (tags_of number known.borrow-remove_totals_slot.new.tags))
+          first_frame.4 known.remove_tag_slot.ensures.value in
+    let removed = removed_node known.element-value-5.value known.borrow-remove_totals_slot.new known.borrow-remove_tag_slot.new known.borrow-node.new
+        known.find_tag_slot-slot.result known.slot_qty-qty.result known.args.tag known.count.result
+        count_pos count_small (omega only (found.0, ap (λ node. node.count) three_is, ap (λ node. node.count) five_is))
+        totals_length (rw five_is bounds.0.1.4)
+        (qty_is ∙ sym (ap (λ node. size_at node.totals known.find_tag_slot-slot.result) five_is))
+        last_old
+        (ap (λ node. tag_at node.tags known.find_tag_slot-slot.result) five_is ∙ ap (λ node. tag_at node.tags known.find_tag_slot-slot.result) (sym three_is) ∙ found.1)
+        known.requires.tagged
+        known.remove_totals_slot.ensures.value known.remove_totals_slot.ensures.unnamed-2 known.remove_totals_slot.ensures.unnamed-3
+        known.remove_totals_slot.ensures.unnamed-4 first_frame
+        tags_fixed known.remove_tag_slot.ensures.unnamed-2 known.remove_tag_slot.ensures.unnamed-3
+        known.ranges-returned-node-2.node-totals-length known.ranges-returned-node-2.node-tags-length
+        counted_is
+        (ap (λ node. node.next) known.end-node) (ap (λ node. node.prev) known.end-node) (ap (λ node. node.level) known.end-node)
+        (ap (λ node. node.free_tags) known.end-node) (ap (λ node. node.count) known.end-node)
+        (ap (λ node. node.totals) known.end-node) (ap (λ node. node.tags) known.end-node) in
+    let mid_next : (node_at known.borrow-deref_mut.new known.args.node_index).next ≡ (node_at known.args.nodes.old known.args.node_index).next =
+        ap (λ node. node.next) written.2 ∙ removed.1 ∙ ap (λ node. node.next) five_is in
+    let mid_prev : (node_at known.borrow-deref_mut.new known.args.node_index).prev ≡ (node_at known.args.nodes.old known.args.node_index).prev =
+        ap (λ node. node.prev) written.2 ∙ removed.2 ∙ ap (λ node. node.prev) five_is in
+    let mid_level : (node_at known.borrow-deref_mut.new known.args.node_index).level ≡ (node_at known.args.nodes.old known.args.node_index).level =
+        ap (λ node. node.level) written.2 ∙ removed.3 ∙ ap (λ node. node.level) five_is in
+    let one_node : (node_at known.args.nodes.old known.args.node_index).count ≡ 1 =
+        omega only (known.if-count-eq1.is, counted_is, ap (λ node. node.count) five_is) in
+    let cache_same : known.if-is_tail.value ≡ known.element-value-6.value.cache =
+        elim known.if-is_tail.branch [
+          inl way ↦
+            elim known.after-if-tail-node_index.branch [
+              inl other_way ↦ absurd (omega only (other_way.if-count-gt1.is, known.if-count-eq1.is))
+            | inr other_way ↦ absurd (grind_qf only (sym way.if-is_tail.is ∙ other_way.is_tail-is)) ]
+        | inr way ↦ way.value-is ] in
+    let alone_slot : known.find_tag_slot-slot.result < 1 = omega only (slot_inside, one_node) in
+    let count_zero : (node_at known.args.nodes.old known.args.node_index).count - 1 ≡ 0 = omega only (one_node) in
+    let last_is : known.slot_qty-qty.result ≡ node_last known.args.nodes.old known.args.node_index =
+        qty_is ∙ size_when_alone (node_at known.args.nodes.old known.args.node_index).totals known.find_tag_slot-slot.result alone_slot
+        ∙ ap (λ spot. total_at (node_at known.args.nodes.old known.args.node_index).totals spot) (sym count_zero) in
+    let entry_is : record { head = known.element-value-6.value.head; tail = known.element-value-6.value.tail;
+                            total = known.element-value-6.value.total - known.slot_qty-qty.result; cache = known.if-is_tail.value }
+        ≡ record { head = (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).head;
+                   tail = (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).tail;
+                   total = (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).total - known.slot_qty-qty.result;
+                   cache = (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).cache } =
+        subst (λ entry. record { head = entry.head; tail = entry.tail; total = entry.total - known.slot_qty-qty.result; cache = known.if-is_tail.value }
+                 ≡ record { head = (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).head;
+                            tail = (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).tail;
+                            total = (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).total - known.slot_qty-qty.result;
+                            cache = (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).cache })
+          (sym value_old)
+          (ap (λ cache. record { head = (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).head;
+                                 tail = (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).tail;
+                                 total = (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).total - known.slot_qty-qty.result;
+                                 cache = cache })
+              (cache_same ∙ ap (λ entry. entry.cache) value_old)) in
+    let level_new = ap (λ spot. level_at known.borrow-deref_mut-2.new spot) (sym level_is) ∙ leveled.0 ∙ known.end-level ∙ entry_is in
+    let before_drop = before_drop_cancel known.args.nodes.old known.borrow-deref_mut.new known.args.free.old known.args.levels.old known.borrow-deref_mut-2.new
+        whole.0 whole.1 whole.2 whole.3 (node_at known.args.nodes.old known.args.node_index).level known.args.node_index known.slot_qty-qty.result
+        whole.4.0 whole.4.1 whole.5 level_lt last_is written.0 written.1 mid_prev mid_level mid_next leveled.2 level_new
+        (λ other below different. leveled.1 other (λ same. different (same ∙ level_is))) in
+    (whole.0, whole.1, whole.2, whole.3,
+     subst (λ level. BeforeDrop known.borrow-deref_mut.new known.borrow-deref_mut-2.new known.args.free.old level known.args.node_index whole.0 whole.1 whole.2 whole.3)
+       (sym mid_level) before_drop)
+
+pub cancel-cancel_located_core-returns-clause-effect {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → cancel-cancel_located_core-returns-clause-effect-goal {𝓁}
+cancel-cancel_located_core-returns-clause-effect generics known =
+    λ chains free_chain before after whole_old split slot below tagged_slot.
+    let level_lt = level_inside known.args.nodes.old known.args.free.old known.args.levels.old chains free_chain before after
+        (node_at known.args.nodes.old known.args.node_index).level known.args.node_index whole_old.0 split in
+    let found = known.find_tag_slot-slot.ensures.value in
+    let three_is = node_read known.args.nodes.old known.deref-2.result.now known.args.node_index known.element-value-3.value
+        known.deref-2.ensures.value known.element-value-3.is in
+    let four_is = node_read known.args.nodes.old known.deref-3.result.now known.args.node_index known.element-value-4.value
+        known.deref-3.ensures.value known.element-value-4.is in
+    let five_is = node_read known.args.nodes.old known.deref_mut-node.result.old known.args.node_index known.element-value-5.value
+        known.deref_mut-node.ensures.before known.element-value-5.is in
+    let two_is = node_read known.args.nodes.old known.deref.result.now known.args.node_index known.element-value-2.value
+        known.deref.ensures.value known.element-value-2.is in
+    let one_is = node_read known.args.nodes.old known.deref-level_index.result.now known.args.node_index known.element-value.value
+        known.deref-level_index.ensures.value known.element-value.is in
+    let slot_inside : known.find_tag_slot-slot.result < (node_at known.args.nodes.old known.args.node_index).count =
+        omega only (found.0, ap (λ node. node.count) three_is) in
+    let bounds = cancel_bounds known.args.nodes.old known.args.levels.old chains (node_at known.args.nodes.old known.args.node_index).level
+        known.args.node_index known.find_tag_slot-slot.result before after whole_old.1 level_lt split slot_inside in
+    let qty_is : known.slot_qty-qty.result ≡ size_at (node_at known.args.nodes.old known.args.node_index).totals known.find_tag_slot-slot.result =
+        known.slot_qty-qty.ensures.value ∙ ap (λ node. size_at node.totals known.find_tag_slot-slot.result) four_is in
+    let level_is : known.element-value.value.level ≡ (node_at known.args.nodes.old known.args.node_index).level = ap (λ node. node.level) one_is in
+    let inside_old : known.element-value.value.level < length known.args.levels.old = omega only (level_is, level_lt) in
+    let slot_is : (slot : ℕ) → slot < (node_at known.args.nodes.old known.args.node_index).count
+        → tag_at (node_at known.args.nodes.old known.args.node_index).tags slot ≡ known.args.tag → slot ≡ known.find_tag_slot-slot.result =
+        λ slot below tagged_slot.
+          bounds.0.1.6 slot known.find_tag_slot-slot.result below slot_inside
+            (tagged_slot ∙ sym (ap (λ node. tag_at node.tags known.find_tag_slot-slot.result) (sym three_is) ∙ found.1)) in
+    let qty_slot : (slot : ℕ) → slot < (node_at known.args.nodes.old known.args.node_index).count
+        → tag_at (node_at known.args.nodes.old known.args.node_index).tags slot ≡ known.args.tag
+        → known.slot_qty-qty.result ≡ size_at (node_at known.args.nodes.old known.args.node_index).totals slot =
+        λ slot below tagged_slot.
+          qty_is ∙ ap (λ spot. size_at (node_at known.args.nodes.old known.args.node_index).totals spot) (sym (slot_is slot below tagged_slot)) in
+    let qty_le_total : known.slot_qty-qty.result ≤ (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).total =
+        omega only (qty_is, bounds.1, bounds.2) in
+    let written = node_write known.args.nodes.old known.deref_mut-node.result.old known.deref_mut-node.result.new known.borrow-deref_mut.new
+        known.args.node_index known.borrow-node.new bounds.0.0 known.deref_mut-node.ensures.before known.deref_mut-node.ensures.after known.end-value in
+    let value_is = level_at_of_elem known.deref_mut-level.result.old known.element-value.value.level known.element-value-6.value
+        (rw known.deref_mut-level.ensures.before inside_old) known.element-value-6.is in
+    let value_old : known.element-value-6.value ≡ level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level =
+        sym value_is ∙ ap (λ list. level_at list known.element-value.value.level) known.deref_mut-level.ensures.before
+        ∙ ap (λ spot. level_at known.args.levels.old spot) level_is in
+    let leveled = level_write known.args.levels.old known.deref_mut-level.result.old known.deref_mut-level.result.new known.borrow-deref_mut-2.new
+        known.element-value.value.level known.borrow-level.new inside_old known.deref_mut-level.ensures.before known.deref_mut-level.ensures.after known.end-value-2 in
+    let mid_total : (level_at known.borrow-deref_mut-2.new (node_at known.args.nodes.old known.args.node_index).level).total
+        ≡ (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).total - known.slot_qty-qty.result =
+        ap (λ spot. (level_at known.borrow-deref_mut-2.new spot).total) (sym level_is) ∙ ap (λ entry. entry.total) leveled.0
+        ∙ ap (λ entry. entry.total) known.end-level
+        ∙ ap (λ value. value - known.slot_qty-qty.result) (ap (λ entry. entry.total) value_old) in
+    let count_small : known.element-value-5.value.count ≤ 16 = rw five_is bounds.0.1.1 in
+    let count_pos : 1 ≤ known.element-value-5.value.count = rw five_is bounds.0.1.0 in
+    let totals_length : length known.element-value-5.value.totals ≡ 16 = rw five_is bounds.0.1.2 in
+    let items = known.deref_mut-node.range-items-totals-items known.args.node_index known.element-value-5.value known.element-value-5.is in
+    let last_old : total_at known.element-value-5.value.totals (known.element-value-5.value.count - 1) < 65536 =
+        items (known.element-value-5.value.count - 1) (get_or known.element-value-5.value.totals (known.element-value-5.value.count - 1) 0)
+          (get_elem?-eq-get_or known.element-value-5.value.totals 0 (omega only (totals_length, count_small, count_pos))) in
+    let counted_is : known.count.result ≡ known.element-value-5.value.count =
+        known.count.is ∙ ap (λ node. node.count) (two_is ∙ sym five_is) in
+    let first_frame = known.remove_totals_slot.ensures.unnamed-5 in
+    let tags_fixed : tags_of (known.element-value-5.value.count - 1) known.borrow-remove_tag_slot.new.tags
+        ≡ remove_at known.find_tag_slot-slot.result (tags_of known.element-value-5.value.count known.borrow-remove_totals_slot.new.tags) =
+        subst (λ number. tags_of (number - 1) known.borrow-remove_tag_slot.new.tags
+                         ≡ remove_at known.find_tag_slot-slot.result (tags_of number known.borrow-remove_totals_slot.new.tags))
+          first_frame.4 known.remove_tag_slot.ensures.value in
+    let removed = removed_node known.element-value-5.value known.borrow-remove_totals_slot.new known.borrow-remove_tag_slot.new known.borrow-node.new
+        known.find_tag_slot-slot.result known.slot_qty-qty.result known.args.tag known.count.result
+        count_pos count_small (omega only (found.0, ap (λ node. node.count) three_is, ap (λ node. node.count) five_is))
+        totals_length (rw five_is bounds.0.1.4)
+        (qty_is ∙ sym (ap (λ node. size_at node.totals known.find_tag_slot-slot.result) five_is))
+        last_old
+        (ap (λ node. tag_at node.tags known.find_tag_slot-slot.result) five_is ∙ ap (λ node. tag_at node.tags known.find_tag_slot-slot.result) (sym three_is) ∙ found.1)
+        known.requires.tagged
+        known.remove_totals_slot.ensures.value known.remove_totals_slot.ensures.unnamed-2 known.remove_totals_slot.ensures.unnamed-3
+        known.remove_totals_slot.ensures.unnamed-4 first_frame
+        tags_fixed known.remove_tag_slot.ensures.unnamed-2 known.remove_tag_slot.ensures.unnamed-3
+        known.ranges-returned-node-2.node-totals-length known.ranges-returned-node-2.node-tags-length
+        counted_is
+        (ap (λ node. node.next) known.end-node) (ap (λ node. node.prev) known.end-node) (ap (λ node. node.level) known.end-node)
+        (ap (λ node. node.free_tags) known.end-node) (ap (λ node. node.count) known.end-node)
+        (ap (λ node. node.totals) known.end-node) (ap (λ node. node.tags) known.end-node) in
+    let mid_next : (node_at known.borrow-deref_mut.new known.args.node_index).next ≡ (node_at known.args.nodes.old known.args.node_index).next =
+        ap (λ node. node.next) written.2 ∙ removed.1 ∙ ap (λ node. node.next) five_is in
+    let mid_prev : (node_at known.borrow-deref_mut.new known.args.node_index).prev ≡ (node_at known.args.nodes.old known.args.node_index).prev =
+        ap (λ node. node.prev) written.2 ∙ removed.2 ∙ ap (λ node. node.prev) five_is in
+    let mid_level : (node_at known.borrow-deref_mut.new known.args.node_index).level ≡ (node_at known.args.nodes.old known.args.node_index).level =
+        ap (λ node. node.level) written.2 ∙ removed.3 ∙ ap (λ node. node.level) five_is in
+    let slot_eq : slot ≡ known.find_tag_slot-slot.result = slot_is slot below tagged_slot in
+    let removed_n : Removed (node_at known.args.nodes.old known.args.node_index) (node_at known.borrow-deref_mut.new known.args.node_index) slot known.slot_qty-qty.result =
+        subst (λ spot. Removed (node_at known.args.nodes.old known.args.node_index) (node_at known.borrow-deref_mut.new known.args.node_index) spot known.slot_qty-qty.result)
+          (sym slot_eq)
+          (subst (λ old. Removed old (node_at known.borrow-deref_mut.new known.args.node_index) known.find_tag_slot-slot.result known.slot_qty-qty.result) five_is
+            (subst (λ after. Removed known.element-value-5.value after known.find_tag_slot-slot.result known.slot_qty-qty.result) (sym written.2) removed)) in
+    let ticket_is : slot_ticket known.args.nodes.old known.args.rows.now known.args.node_index slot ≡ ticket_at known.args.rows.now known.args.node_index known.args.tag =
+        ap (λ tag. ticket_at known.args.rows.now known.args.node_index tag) tagged_slot in
+    let fresh_small : known.args.tickets.now.fresh ≤ 2147483647 = omega only (known.requires.bounded.0, known.requires.bounded.1) in
+    let front : (spot : ℕ) → spot < slot → tag_at (node_at known.borrow-deref_mut.new known.args.node_index).tags spot ≡ tag_at (node_at known.args.nodes.old known.args.node_index).tags spot =
+        λ spot below_spot. removed_n.8 spot below_spot (omega only (below_spot, below, removed_n.0)) in
+    let back : (spot : ℕ) → slot ≤ spot → spot < (node_at known.borrow-deref_mut.new known.args.node_index).count
+        → tag_at (node_at known.borrow-deref_mut.new known.args.node_index).tags spot ≡ tag_at (node_at known.args.nodes.old known.args.node_index).tags (spot + 1) =
+        λ spot above inside_after. removed_n.9 spot above (omega only (inside_after, removed_n.0)) in
+    let others_slots : (other : ℕ) → other ≢ known.args.node_index → SameSlots known.args.nodes.old known.borrow-deref_mut.new other =
+        λ other different. same_slots_of_equal known.args.nodes.old known.borrow-deref_mut.new other (written.1 other (eqb_false other known.args.node_index different)) in
+    let located1 = subst (λ ticket. Located known.borrow-deref_mut.new known.args.rows.now known.args.tickets.now ticket) ticket_is
+        (located_removed known.args.nodes.old known.borrow-deref_mut.new known.args.rows.now known.args.tickets.now known.args.node_index slot
+          whole_old.2 whole_old.3 fresh_small below removed_n.0 front back others_slots) in
+    let distinct1 = distinct_removed known.args.nodes.old known.borrow-deref_mut.new known.args.rows.now known.args.node_index slot
+        whole_old.3 below removed_n.0 front back others_slots in
+    let notplaced1 = subst (λ ticket. NotPlaced known.borrow-deref_mut.new known.args.rows.now ticket) ticket_is distinct1.1 in
+    let member_n : member known.args.node_index (chain_at chains (node_at known.args.nodes.old known.args.node_index).level) ≡ true =
+        ap (λ list. member known.args.node_index list) split ∙ member_middle known.args.node_index before after in
+    let shape = reshape _ _ _ _ _ known.args.nodes.old (chain_at chains (node_at known.args.nodes.old known.args.node_index).level)
+        (before ++ known.args.node_index ∷ after) split (whole_old.1 (node_at known.args.nodes.old known.args.node_index).level level_lt) in
+    let distinct_chain : (other : ℕ) → member other (before ++ after) ≡ true → eqb other known.args.node_index ≡ false =
+        distinct_split before after known.args.node_index shape.2 in
+    let rows_length : length known.args.rows.now ≡ length known.borrow-deref_mut.new = omega only (whole_old.4, written.0) in
+    let order_slot = order_at_slot known.args.nodes.old known.args.rows.now before after known.args.node_index slot known.args.tag below tagged_slot in
+    let orders_other = orders_other_levels known.args.nodes.old known.borrow-deref_mut.new known.args.rows.now known.args.levels.old chains
+        (node_at known.args.nodes.old known.args.node_index).level known.args.node_index whole_old.0.6 level_lt member_n written.1 in
+    let count_two : 2 ≤ (node_at known.args.nodes.old known.args.node_index).count = omega only (known.if-count-eq1.is, counted_is, ap (λ node. node.count) five_is, count_pos) in
+    let free_is : known.free_tags.result ≡ (node_at known.borrow-deref_mut.new known.args.node_index).free_tags =
+        known.free_tags.is ∙ sym (ap (λ node. node.free_tags) known.end-node) ∙ sym (ap (λ node. node.free_tags) written.2) in
+    let qty_le_last : known.slot_qty-qty.result ≤ node_last known.args.nodes.old known.args.node_index = omega only (qty_is, bounds.1) in
+    let tail_true : eqb (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).tail known.args.node_index ≡ true → known.if-is_tail.value ≡ packed ((level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).cache / 65536 - known.slot_qty-qty.result) (node_at known.borrow-deref_mut.new known.args.node_index).free_tags =
+        λ is_true.
+          let same_tail : (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).tail ≡ known.args.node_index = (eqb-eq-true_iff (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).tail known.args.node_index).0 is_true in
+          let not_nil : (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).tail ≢ nil = λ at_nil. absurd (omega only (same_tail, at_nil, known.requires.named)) in
+          let ok = shape.5 not_nil in
+          let e_last : node_last known.args.nodes.old (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).tail ≡ node_last known.args.nodes.old known.args.node_index = ap (λ index. node_last known.args.nodes.old index) same_tail in
+          let diff_ok : known.slot_qty-qty.result ≤ known.element-value-6.value.cache / 65536 = omega only (ok.0, e_last, qty_le_last, ap (λ entry. entry.cache) value_old) in
+          elim known.if-is_tail.branch [
+            inl way ↦
+              way.value-is ∙ known.pack_tail_cache-updated.ensures.value
+              ∙ ap₂ packed (known.wrapping_sub.ensures.exact diff_ok) free_is
+              ∙ ap (λ cache. packed (cache / 65536 - known.slot_qty-qty.result) (node_at known.borrow-deref_mut.new known.args.node_index).free_tags) (ap (λ entry. entry.cache) value_old)
+          | inr way ↦
+              elim known.after-if-tail-node_index.branch [
+                inl other_way ↦ absurd (grind_qf only (sym other_way.is_tail-is ∙ way.if-is_tail.is))
+              | inr other_way ↦
+                  elim other_way.not-then-tail-node_index.branch [
+                    inl third ↦ absurd (third.if-tail-node_index.is (ap (λ entry. entry.tail) value_old ∙ same_tail) )
+                  | inr third ↦ absurd (omega only (third.if-count-gt1.is, count_two, counted_is, ap (λ node. node.count) five_is)) ] ] ] in
+    let tail_false : eqb (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).tail known.args.node_index ≡ false → known.if-is_tail.value ≡ (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).cache =
+        λ is_false.
+          elim known.if-is_tail.branch [
+            inl way ↦
+              elim known.after-if-tail-node_index.branch [
+                inl other_way ↦ absurd ((eqb-eq-false_iff (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).tail known.args.node_index).0 is_false (sym (ap (λ entry. entry.tail) value_old) ∙ other_way.if-tail-node_index.is))
+              | inr other_way ↦ absurd (grind_qf only (sym other_way.is_tail-is ∙ way.if-is_tail.is)) ]
+          | inr way ↦ way.value-is ∙ ap (λ entry. entry.cache) value_old ] in
+    let entry_is : record { head = known.element-value-6.value.head; tail = known.element-value-6.value.tail;
+                            total = known.element-value-6.value.total - known.slot_qty-qty.result; cache = known.if-is_tail.value }
+        ≡ record { head = (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).head; tail = (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).tail; total = (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).total - known.slot_qty-qty.result; cache = known.if-is_tail.value } =
+        subst (λ entry. record { head = entry.head; tail = entry.tail; total = entry.total - known.slot_qty-qty.result; cache = known.if-is_tail.value }
+                 ≡ record { head = (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).head; tail = (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).tail; total = (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).total - known.slot_qty-qty.result; cache = known.if-is_tail.value })
+          (sym value_old) refl in
+    let level_new = ap (λ spot. level_at known.borrow-deref_mut-2.new spot) (sym level_is) ∙ leveled.0 ∙ known.end-level ∙ entry_is in
+    let last_small : total_at (node_at known.args.nodes.old known.args.node_index).totals ((node_at known.args.nodes.old known.args.node_index).count - 1) < 65536 =
+        subst (λ node. total_at node.totals (node.count - 1) < 65536) five_is last_old in
+    let shaped1 = all_shaped_cancel known.args.nodes.old known.borrow-deref_mut.new known.args.levels.old known.borrow-deref_mut-2.new chains (node_at known.args.nodes.old known.args.node_index).level known.args.node_index slot known.slot_qty-qty.result known.if-is_tail.value
+        before after whole_old.1 whole_old.0.6 level_lt split below count_two (qty_slot slot below tagged_slot) written.0 written.1 removed_n last_small
+        level_new tail_true tail_false (λ other below_other different. leveled.1 other (λ same. different (same ∙ level_is))) leveled.2 in
+    let pool1 = pool_frame_after_cancel known.args.nodes.old known.borrow-deref_mut.new known.args.free.old known.args.levels.old known.borrow-deref_mut-2.new chains free_chain (node_at known.args.nodes.old known.args.node_index).level known.args.node_index
+        whole_old.0 level_lt member_n written.0 leveled.2 written.1 mid_level in
+    let whole1 = whole_relist known.borrow-deref_mut.new known.args.nodes.new known.args.free.old known.args.free.new known.borrow-deref_mut-2.new known.args.levels.new
+        known.args.rows.now known.args.tickets.now (ticket_at known.args.rows.now known.args.node_index known.args.tag) chains free_chain
+        (sym known.end-nodes) (sym known.end-free) (sym known.end-levels)
+        (pool1, shaped1, located1, distinct1.0, omega only (rows_length)) in
+    let orders1 = subst (λ nodes. orders_of_level nodes known.args.rows.now (before ++ known.args.node_index ∷ after)
+                               ≡ remove_at (length (orders_of_level known.args.nodes.old known.args.rows.now before) + slot) (orders_of_level known.args.nodes.old known.args.rows.now (before ++ known.args.node_index ∷ after)))
+        (sym known.end-nodes)
+        (orders_after_cancel known.args.nodes.old known.borrow-deref_mut.new known.args.rows.now before after known.args.node_index slot distinct_chain written.1 (removed_n.10 (row_at known.args.rows.now known.args.node_index)) below) in
+    ( order_slot,
+      inr (refl, count_two, known.end-free, whole1,
+           subst (λ nodes. NotPlaced nodes known.args.rows.now (ticket_at known.args.rows.now known.args.node_index known.args.tag)) (sym known.end-nodes) notplaced1,
+           orders1),
+      (λ other below_other different.
+         subst (λ nodes. orders_of_level nodes known.args.rows.now (chain_at chains other) ≡ orders_of_level known.args.nodes.old known.args.rows.now (chain_at chains other))
+           (sym known.end-nodes) (orders_other other below_other different)) )
+
+pub cancel-cancel_located_core-returns-then-count-eq1-clause-effect {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → cancel-cancel_located_core-returns-then-count-eq1-clause-effect-goal {𝓁}
+cancel-cancel_located_core-returns-then-count-eq1-clause-effect generics known =
+    λ chains free_chain before after whole_old split slot below tagged_slot.
+    let level_lt = level_inside known.args.nodes.old known.args.free.old known.args.levels.old chains free_chain before after
+        (node_at known.args.nodes.old known.args.node_index).level known.args.node_index whole_old.0 split in
+    let found = known.find_tag_slot-slot.ensures.value in
+    let three_is = node_read known.args.nodes.old known.deref-2.result.now known.args.node_index known.element-value-3.value
+        known.deref-2.ensures.value known.element-value-3.is in
+    let four_is = node_read known.args.nodes.old known.deref-3.result.now known.args.node_index known.element-value-4.value
+        known.deref-3.ensures.value known.element-value-4.is in
+    let five_is = node_read known.args.nodes.old known.deref_mut-node.result.old known.args.node_index known.element-value-5.value
+        known.deref_mut-node.ensures.before known.element-value-5.is in
+    let two_is = node_read known.args.nodes.old known.deref.result.now known.args.node_index known.element-value-2.value
+        known.deref.ensures.value known.element-value-2.is in
+    let one_is = node_read known.args.nodes.old known.deref-level_index.result.now known.args.node_index known.element-value.value
+        known.deref-level_index.ensures.value known.element-value.is in
+    let slot_inside : known.find_tag_slot-slot.result < (node_at known.args.nodes.old known.args.node_index).count =
+        omega only (found.0, ap (λ node. node.count) three_is) in
+    let bounds = cancel_bounds known.args.nodes.old known.args.levels.old chains (node_at known.args.nodes.old known.args.node_index).level
+        known.args.node_index known.find_tag_slot-slot.result before after whole_old.1 level_lt split slot_inside in
+    let qty_is : known.slot_qty-qty.result ≡ size_at (node_at known.args.nodes.old known.args.node_index).totals known.find_tag_slot-slot.result =
+        known.slot_qty-qty.ensures.value ∙ ap (λ node. size_at node.totals known.find_tag_slot-slot.result) four_is in
+    let level_is : known.element-value.value.level ≡ (node_at known.args.nodes.old known.args.node_index).level = ap (λ node. node.level) one_is in
+    let inside_old : known.element-value.value.level < length known.args.levels.old = omega only (level_is, level_lt) in
+    let slot_is : (slot : ℕ) → slot < (node_at known.args.nodes.old known.args.node_index).count
+        → tag_at (node_at known.args.nodes.old known.args.node_index).tags slot ≡ known.args.tag → slot ≡ known.find_tag_slot-slot.result =
+        λ slot below tagged_slot.
+          bounds.0.1.6 slot known.find_tag_slot-slot.result below slot_inside
+            (tagged_slot ∙ sym (ap (λ node. tag_at node.tags known.find_tag_slot-slot.result) (sym three_is) ∙ found.1)) in
+    let qty_slot : (slot : ℕ) → slot < (node_at known.args.nodes.old known.args.node_index).count
+        → tag_at (node_at known.args.nodes.old known.args.node_index).tags slot ≡ known.args.tag
+        → known.slot_qty-qty.result ≡ size_at (node_at known.args.nodes.old known.args.node_index).totals slot =
+        λ slot below tagged_slot.
+          qty_is ∙ ap (λ spot. size_at (node_at known.args.nodes.old known.args.node_index).totals spot) (sym (slot_is slot below tagged_slot)) in
+    let qty_le_total : known.slot_qty-qty.result ≤ (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).total =
+        omega only (qty_is, bounds.1, bounds.2) in
+    let written = node_write known.args.nodes.old known.deref_mut-node.result.old known.deref_mut-node.result.new known.borrow-deref_mut.new
+        known.args.node_index known.borrow-node.new bounds.0.0 known.deref_mut-node.ensures.before known.deref_mut-node.ensures.after known.end-value in
+    let value_is = level_at_of_elem known.deref_mut-level.result.old known.element-value.value.level known.element-value-6.value
+        (rw known.deref_mut-level.ensures.before inside_old) known.element-value-6.is in
+    let value_old : known.element-value-6.value ≡ level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level =
+        sym value_is ∙ ap (λ list. level_at list known.element-value.value.level) known.deref_mut-level.ensures.before
+        ∙ ap (λ spot. level_at known.args.levels.old spot) level_is in
+    let leveled = level_write known.args.levels.old known.deref_mut-level.result.old known.deref_mut-level.result.new known.borrow-deref_mut-2.new
+        known.element-value.value.level known.borrow-level.new inside_old known.deref_mut-level.ensures.before known.deref_mut-level.ensures.after known.end-value-2 in
+    let mid_total : (level_at known.borrow-deref_mut-2.new (node_at known.args.nodes.old known.args.node_index).level).total
+        ≡ (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).total - known.slot_qty-qty.result =
+        ap (λ spot. (level_at known.borrow-deref_mut-2.new spot).total) (sym level_is) ∙ ap (λ entry. entry.total) leveled.0
+        ∙ ap (λ entry. entry.total) known.end-level
+        ∙ ap (λ value. value - known.slot_qty-qty.result) (ap (λ entry. entry.total) value_old) in
+    let count_small : known.element-value-5.value.count ≤ 16 = rw five_is bounds.0.1.1 in
+    let count_pos : 1 ≤ known.element-value-5.value.count = rw five_is bounds.0.1.0 in
+    let totals_length : length known.element-value-5.value.totals ≡ 16 = rw five_is bounds.0.1.2 in
+    let items = known.deref_mut-node.range-items-totals-items known.args.node_index known.element-value-5.value known.element-value-5.is in
+    let last_old : total_at known.element-value-5.value.totals (known.element-value-5.value.count - 1) < 65536 =
+        items (known.element-value-5.value.count - 1) (get_or known.element-value-5.value.totals (known.element-value-5.value.count - 1) 0)
+          (get_elem?-eq-get_or known.element-value-5.value.totals 0 (omega only (totals_length, count_small, count_pos))) in
+    let counted_is : known.count.result ≡ known.element-value-5.value.count =
+        known.count.is ∙ ap (λ node. node.count) (two_is ∙ sym five_is) in
+    let first_frame = known.remove_totals_slot.ensures.unnamed-5 in
+    let tags_fixed : tags_of (known.element-value-5.value.count - 1) known.borrow-remove_tag_slot.new.tags
+        ≡ remove_at known.find_tag_slot-slot.result (tags_of known.element-value-5.value.count known.borrow-remove_totals_slot.new.tags) =
+        subst (λ number. tags_of (number - 1) known.borrow-remove_tag_slot.new.tags
+                         ≡ remove_at known.find_tag_slot-slot.result (tags_of number known.borrow-remove_totals_slot.new.tags))
+          first_frame.4 known.remove_tag_slot.ensures.value in
+    let removed = removed_node known.element-value-5.value known.borrow-remove_totals_slot.new known.borrow-remove_tag_slot.new known.borrow-node.new
+        known.find_tag_slot-slot.result known.slot_qty-qty.result known.args.tag known.count.result
+        count_pos count_small (omega only (found.0, ap (λ node. node.count) three_is, ap (λ node. node.count) five_is))
+        totals_length (rw five_is bounds.0.1.4)
+        (qty_is ∙ sym (ap (λ node. size_at node.totals known.find_tag_slot-slot.result) five_is))
+        last_old
+        (ap (λ node. tag_at node.tags known.find_tag_slot-slot.result) five_is ∙ ap (λ node. tag_at node.tags known.find_tag_slot-slot.result) (sym three_is) ∙ found.1)
+        known.requires.tagged
+        known.remove_totals_slot.ensures.value known.remove_totals_slot.ensures.unnamed-2 known.remove_totals_slot.ensures.unnamed-3
+        known.remove_totals_slot.ensures.unnamed-4 first_frame
+        tags_fixed known.remove_tag_slot.ensures.unnamed-2 known.remove_tag_slot.ensures.unnamed-3
+        known.ranges-returned-node-2.node-totals-length known.ranges-returned-node-2.node-tags-length
+        counted_is
+        (ap (λ node. node.next) known.end-node) (ap (λ node. node.prev) known.end-node) (ap (λ node. node.level) known.end-node)
+        (ap (λ node. node.free_tags) known.end-node) (ap (λ node. node.count) known.end-node)
+        (ap (λ node. node.totals) known.end-node) (ap (λ node. node.tags) known.end-node) in
+    let mid_next : (node_at known.borrow-deref_mut.new known.args.node_index).next ≡ (node_at known.args.nodes.old known.args.node_index).next =
+        ap (λ node. node.next) written.2 ∙ removed.1 ∙ ap (λ node. node.next) five_is in
+    let mid_prev : (node_at known.borrow-deref_mut.new known.args.node_index).prev ≡ (node_at known.args.nodes.old known.args.node_index).prev =
+        ap (λ node. node.prev) written.2 ∙ removed.2 ∙ ap (λ node. node.prev) five_is in
+    let mid_level : (node_at known.borrow-deref_mut.new known.args.node_index).level ≡ (node_at known.args.nodes.old known.args.node_index).level =
+        ap (λ node. node.level) written.2 ∙ removed.3 ∙ ap (λ node. node.level) five_is in
+    let slot_eq : slot ≡ known.find_tag_slot-slot.result = slot_is slot below tagged_slot in
+    let removed_n : Removed (node_at known.args.nodes.old known.args.node_index) (node_at known.borrow-deref_mut.new known.args.node_index) slot known.slot_qty-qty.result =
+        subst (λ spot. Removed (node_at known.args.nodes.old known.args.node_index) (node_at known.borrow-deref_mut.new known.args.node_index) spot known.slot_qty-qty.result)
+          (sym slot_eq)
+          (subst (λ old. Removed old (node_at known.borrow-deref_mut.new known.args.node_index) known.find_tag_slot-slot.result known.slot_qty-qty.result) five_is
+            (subst (λ after. Removed known.element-value-5.value after known.find_tag_slot-slot.result known.slot_qty-qty.result) (sym written.2) removed)) in
+    let ticket_is : slot_ticket known.args.nodes.old known.args.rows.now known.args.node_index slot ≡ ticket_at known.args.rows.now known.args.node_index known.args.tag =
+        ap (λ tag. ticket_at known.args.rows.now known.args.node_index tag) tagged_slot in
+    let fresh_small : known.args.tickets.now.fresh ≤ 2147483647 = omega only (known.requires.bounded.0, known.requires.bounded.1) in
+    let front : (spot : ℕ) → spot < slot → tag_at (node_at known.borrow-deref_mut.new known.args.node_index).tags spot ≡ tag_at (node_at known.args.nodes.old known.args.node_index).tags spot =
+        λ spot below_spot. removed_n.8 spot below_spot (omega only (below_spot, below, removed_n.0)) in
+    let back : (spot : ℕ) → slot ≤ spot → spot < (node_at known.borrow-deref_mut.new known.args.node_index).count
+        → tag_at (node_at known.borrow-deref_mut.new known.args.node_index).tags spot ≡ tag_at (node_at known.args.nodes.old known.args.node_index).tags (spot + 1) =
+        λ spot above inside_after. removed_n.9 spot above (omega only (inside_after, removed_n.0)) in
+    let others_slots : (other : ℕ) → other ≢ known.args.node_index → SameSlots known.args.nodes.old known.borrow-deref_mut.new other =
+        λ other different. same_slots_of_equal known.args.nodes.old known.borrow-deref_mut.new other (written.1 other (eqb_false other known.args.node_index different)) in
+    let located1 = subst (λ ticket. Located known.borrow-deref_mut.new known.args.rows.now known.args.tickets.now ticket) ticket_is
+        (located_removed known.args.nodes.old known.borrow-deref_mut.new known.args.rows.now known.args.tickets.now known.args.node_index slot
+          whole_old.2 whole_old.3 fresh_small below removed_n.0 front back others_slots) in
+    let distinct1 = distinct_removed known.args.nodes.old known.borrow-deref_mut.new known.args.rows.now known.args.node_index slot
+        whole_old.3 below removed_n.0 front back others_slots in
+    let notplaced1 = subst (λ ticket. NotPlaced known.borrow-deref_mut.new known.args.rows.now ticket) ticket_is distinct1.1 in
+    let member_n : member known.args.node_index (chain_at chains (node_at known.args.nodes.old known.args.node_index).level) ≡ true =
+        ap (λ list. member known.args.node_index list) split ∙ member_middle known.args.node_index before after in
+    let shape = reshape _ _ _ _ _ known.args.nodes.old (chain_at chains (node_at known.args.nodes.old known.args.node_index).level)
+        (before ++ known.args.node_index ∷ after) split (whole_old.1 (node_at known.args.nodes.old known.args.node_index).level level_lt) in
+    let distinct_chain : (other : ℕ) → member other (before ++ after) ≡ true → eqb other known.args.node_index ≡ false =
+        distinct_split before after known.args.node_index shape.2 in
+    let rows_length : length known.args.rows.now ≡ length known.borrow-deref_mut.new = omega only (whole_old.4, written.0) in
+    let order_slot = order_at_slot known.args.nodes.old known.args.rows.now before after known.args.node_index slot known.args.tag below tagged_slot in
+    let orders_other = orders_other_levels known.args.nodes.old known.borrow-deref_mut.new known.args.rows.now known.args.levels.old chains
+        (node_at known.args.nodes.old known.args.node_index).level known.args.node_index whole_old.0.6 level_lt member_n written.1 in
+    let one_node : (node_at known.args.nodes.old known.args.node_index).count ≡ 1 =
+        omega only (known.if-count-eq1.is, counted_is, ap (λ node. node.count) five_is) in
+    let cache_same : known.if-is_tail.value ≡ known.element-value-6.value.cache =
+        elim known.if-is_tail.branch [
+          inl way ↦
+            elim known.after-if-tail-node_index.branch [
+              inl other_way ↦ absurd (omega only (other_way.if-count-gt1.is, known.if-count-eq1.is))
+            | inr other_way ↦ absurd (grind_qf only (sym way.if-is_tail.is ∙ other_way.is_tail-is)) ]
+        | inr way ↦ way.value-is ] in
+    let alone_slot : known.find_tag_slot-slot.result < 1 = omega only (slot_inside, one_node) in
+    let count_zero : (node_at known.args.nodes.old known.args.node_index).count - 1 ≡ 0 = omega only (one_node) in
+    let last_is : known.slot_qty-qty.result ≡ node_last known.args.nodes.old known.args.node_index =
+        qty_is ∙ size_when_alone (node_at known.args.nodes.old known.args.node_index).totals known.find_tag_slot-slot.result alone_slot
+        ∙ ap (λ spot. total_at (node_at known.args.nodes.old known.args.node_index).totals spot) (sym count_zero) in
+    let entry_is : record { head = known.element-value-6.value.head; tail = known.element-value-6.value.tail;
+                            total = known.element-value-6.value.total - known.slot_qty-qty.result; cache = known.if-is_tail.value }
+        ≡ record { head = (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).head; tail = (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).tail; total = (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).total - known.slot_qty-qty.result; cache = (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).cache } =
+        subst (λ entry. record { head = entry.head; tail = entry.tail; total = entry.total - known.slot_qty-qty.result; cache = known.if-is_tail.value }
+                 ≡ record { head = (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).head; tail = (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).tail; total = (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).total - known.slot_qty-qty.result; cache = (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).cache })
+          (sym value_old)
+          (ap (λ cache. record { head = (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).head; tail = (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).tail; total = (level_at known.args.levels.old (node_at known.args.nodes.old known.args.node_index).level).total - known.slot_qty-qty.result; cache = cache })
+              (cache_same ∙ ap (λ entry. entry.cache) value_old)) in
+    let level_new = ap (λ spot. level_at known.borrow-deref_mut-2.new spot) (sym level_is) ∙ leveled.0 ∙ known.end-level ∙ entry_is in
+    let before_drop = before_drop_cancel known.args.nodes.old known.borrow-deref_mut.new known.args.free.old known.args.levels.old known.borrow-deref_mut-2.new
+        chains free_chain before after (node_at known.args.nodes.old known.args.node_index).level known.args.node_index known.slot_qty-qty.result
+        whole_old.0 whole_old.1 split level_lt last_is written.0 written.1 mid_prev mid_level mid_next leveled.2 level_new
+        (λ other below_other different. leveled.1 other (λ same. different (same ∙ level_is))) in
+    let bd = subst (λ level. BeforeDrop known.borrow-deref_mut.new known.borrow-deref_mut-2.new known.args.free.old level known.args.node_index chains free_chain before after)
+        (sym mid_level) before_drop in
+    let dropped = subst (λ level. AfterDrop known.args.nodes.new known.args.levels.new known.args.free.new level known.args.node_index chains free_chain before after)
+        mid_level (known.drop_node.ensures.dropped chains free_chain before after bd) in
+    let listed = known.drop_node.ensures.listed chains free_chain before after bd in
+    let slots = known.drop_node.ensures.slots in
+    let count_mid_zero : (node_at known.borrow-deref_mut.new known.args.node_index).count ≡ 0 = omega only (removed_n.0, one_node) in
+    let all_slots = slots_all known.borrow-deref_mut.new known.args.nodes.new known.args.node_index slots.0 slots.1 slots.2 count_mid_zero in
+    let counts : (m : ℕ) → (node_at known.args.nodes.new m).count ≡ (node_at known.borrow-deref_mut.new m).count = λ m. (all_slots m).0 in
+    let tags_all : (m : ℕ) → (node_at known.args.nodes.new m).tags ≡ (node_at known.borrow-deref_mut.new m).tags = λ m. (all_slots m).1 in
+    let new_length : length known.args.nodes.new ≡ length known.borrow-deref_mut.new = known.drop_node.ensures.frame.0.0 in
+    let whole_new : WholeAs known.args.nodes.new known.args.rows.now known.args.tickets.now known.args.free.new known.args.levels.new
+        (ticket_at known.args.rows.now known.args.node_index known.args.tag) (set chains (node_at known.args.nodes.old known.args.node_index).level (before ++ after)) (known.args.node_index ∷ free_chain) =
+        (dropped.0, dropped.1, located_by_slots known.borrow-deref_mut.new known.args.nodes.new known.args.rows.now known.args.tickets.now
+                                 (ticket_at known.args.rows.now known.args.node_index known.args.tag) counts tags_all located1,
+         distinct_by_slots known.borrow-deref_mut.new known.args.nodes.new known.args.rows.now counts tags_all distinct1.0,
+         omega only (rows_length, new_length)) in
+    let orders_new = orders_after_drop known.args.nodes.old known.borrow-deref_mut.new known.args.nodes.new known.args.rows.now before after known.args.node_index slot one_node
+        (omega only (below, one_node))
+        (λ m found. written.1 m (distinct_chain m found)) listed.0 in
+    ( order_slot,
+      inl (refl, one_node, known.drop_node.ensures.freed, whole_new,
+           notplaced_by_slots known.borrow-deref_mut.new known.args.nodes.new known.args.rows.now (ticket_at known.args.rows.now known.args.node_index known.args.tag) counts tags_all notplaced1,
+           orders_new),
+      (λ other below_other different.
+         listed.1 other (omega only (below_other, leveled.2)) (λ same. different (same ∙ mid_level))
+         ∙ orders_other other (omega only (below_other)) different) )

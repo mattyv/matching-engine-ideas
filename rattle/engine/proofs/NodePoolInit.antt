@@ -1,0 +1,61 @@
+from RattleGenerated.Prelude use ThisTarget
+mod NodePoolInit ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use ℕ, [], ◌∷◌, ◌++◌, ◌≡◌, ◌<◌, length
+from Rattle.engine.crate.needs use
+    helpers-node_pool_init-impl-NodePool-new-loop-at-preserved-goal,
+    helpers-node_pool_init-impl-NodePool-new-returns-goal,
+    helpers-node_pool_init-impl-NodePool-new-returns-clause-ranges-goal,
+    helpers-node_pool_init-impl-NodePool-new-returns-clause-empty-goal
+from Rattle.level.specs use blank_node, node_at, or_blank, NodeRanges
+from native.List use replicate, replicate-append-replicate, length-replicate, get_elem?-eq-get_or, get_or-replicate
+from std.Path use ap, sym, refl, ◌∙◌
+
+pub helpers-node_pool_init-impl-NodePool-new-loop-at-preserved {𝓁} :
+    helpers-node_pool_init-impl-NodePool-new-loop-at-preserved-goal {𝓁}
+unfolding replicate
+helpers-node_pool_init-impl-NodePool-new-loop-at-preserved known =
+    let before = known.loop-at.invariant in
+    let blank : known.empty.result ≡ blank_node =
+        rw (known.empty.ensures.value, known.empty.ensures.unnamed-2, known.empty.ensures.unnamed-3,
+            known.empty.ensures.unnamed-4, known.empty.ensures.unnamed-5, known.empty.ensures.unnamed-6,
+            known.empty.ensures.unnamed-7, known.empty.ensures.wide) refl in
+    (known.push.ensures.value ∙ ap (λ nodes. nodes ++ [ known.empty.result ]) before.0
+        ∙ ap (λ node. replicate known.loop-at.at blank_node ++ [ node ]) blank
+        ∙ replicate-append-replicate known.loop-at.at 1 blank_node
+        ∙ ap (λ at. replicate at blank_node) (sym known.at.is),
+     omega only (known.loop-at-test.is, known.at.is))
+
+pub helpers-node_pool_init-impl-NodePool-new-returns {𝓁} :
+    helpers-node_pool_init-impl-NodePool-new-returns-goal {𝓁}
+helpers-node_pool_init-impl-NodePool-new-returns known =
+    ap length known.loop-at.invariant.0 ∙ length-replicate known.loop-at.at blank_node
+    ∙ (omega only (known.loop-at.invariant.1, known.loop-at-test.is))
+
+replicated_node : (count index : ℕ) → index < count → node_at (replicate count blank_node) index ≡ blank_node
+replicated_node count index inside =
+    ap or_blank (get_elem?-eq-get_or (replicate count blank_node) blank_node {n = index}
+        (omega only (inside, length-replicate count blank_node)))
+    ∙ get_or-replicate blank_node blank_node count inside
+
+blank_node_ranges : NodeRanges blank_node
+unfolding replicate
+blank_node_ranges =
+    (grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf,
+     (refl, λ slot inside. grind_qf only (get_or-replicate {A = ℕ} 0 0 16 inside)),
+     (refl, λ slot inside. grind_qf only (get_or-replicate {A = ℕ} 0 0 16 inside)))
+
+pub helpers-node_pool_init-impl-NodePool-new-returns-clause-ranges {𝓁} :
+    helpers-node_pool_init-impl-NodePool-new-returns-clause-ranges-goal {𝓁}
+helpers-node_pool_init-impl-NodePool-new-returns-clause-ranges known =
+    rw known.loop-at.invariant.0 (λ index inside.
+        rw (replicated_node known.loop-at.at index
+            (omega only (inside, length-replicate known.loop-at.at blank_node))) blank_node_ranges)
+
+pub helpers-node_pool_init-impl-NodePool-new-returns-clause-empty {𝓁} :
+    helpers-node_pool_init-impl-NodePool-new-returns-clause-empty-goal {𝓁}
+helpers-node_pool_init-impl-NodePool-new-returns-clause-empty known index inside =
+    let count_is : known.loop-at.at ≡ known.args.count =
+        omega only (known.loop-at.invariant.1, known.loop-at-test.is) in
+    ap (λ nodes. (node_at nodes index).count) known.loop-at.invariant.0
+    ∙ ap (λ node. node.count) (replicated_node known.loop-at.at index (rw count_is inside))

@@ -1,0 +1,77 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Pooled ⦃this_target : ThisTarget⦄ where
+
+-- The pool after a change that leaves every node's count, tags and links alone: the checks on the whole pool carry over.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.specs use chain_at, FreeChainOf, PoolFrame, Located, TicketsDistinct, slot_ticket, node_at, member, location_of, ticket_location, ticket_at, tag_at
+from Rattle.level.types use FreeNodes, IdRow, LevelEntry
+from Rattle.node.types use Node
+from Rattle.ticket.specs use Tab, LiveTicket
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, sym, subst, ◌∙◌, ◌≡◌
+from RattleGenerated.Prelude use ◌≢◌, inl, inr
+
+-- Two pools whose nodes agree on count, tags, `next` and `level` (they may differ in the running totals).
+abbrev pub TotalsOnly : List Node → List Node → Type 0
+TotalsOnly nodes nodes' =
+    (length nodes' ≡ length nodes)
+    × ((m : ℕ) → (node_at nodes' m).count ≡ (node_at nodes m).count)
+    × ((m : ℕ) → (node_at nodes' m).tags ≡ (node_at nodes m).tags)
+    × ((m : ℕ) → (node_at nodes' m).next ≡ (node_at nodes m).next)
+    × ((m : ℕ) → (node_at nodes' m).level ≡ (node_at nodes m).level)
+
+-- The free chain, which looks only at counts and `next`.
+pub free_chain_same : (nodes nodes' : List Node) (fresh head : ℕ) (chain : List ℕ)
+    → ((m : ℕ) → (node_at nodes' m).count ≡ (node_at nodes m).count) → ((m : ℕ) → (node_at nodes' m).next ≡ (node_at nodes m).next)
+    → FreeChainOf nodes fresh head chain → FreeChainOf nodes' fresh head chain
+unfolding FreeChainOf
+free_chain_same nodes nodes' fresh head [] same_count same_next free = free
+free_chain_same nodes nodes' fresh head (node ∷ rest) same_count same_next free =
+    let later = free_chain_same nodes nodes' fresh (node_at nodes node).next rest same_count same_next free.4 in
+    (free.0, free.1, same_count node ∙ free.2, free.3, rw (same_next node) later)
+
+-- The frame of the pool.
+pub pool_frame_same : (nodes nodes' : List Node) (free : FreeNodes) (levels levels' : List LevelEntry) (chains : List (List ℕ)) (free_chain : List ℕ)
+    → TotalsOnly nodes nodes' → length levels' ≡ length levels
+    → PoolFrame nodes free levels chains free_chain → PoolFrame nodes' free levels' chains free_chain
+pool_frame_same nodes nodes' free levels levels' chains free_chain same lengths frame =
+    ( rw same.0 frame.0, frame.1, free_chain_same nodes nodes' free.fresh free.head free_chain same.1 same.3 frame.2,
+      (λ m above. same.1 m ∙ frame.3 m above), rw lengths frame.4,
+      (λ level m inside found. frame.5 level m (rw (sym lengths) inside) found),
+      (λ first second m first_in second_in apart found. frame.6 first second m (rw (sym lengths) first_in) (rw (sym lengths) second_in) apart found),
+      (λ m below.
+        elim (frame.7 m below) [
+          inl listed ↦ inl listed
+        | inr placed ↦
+            let same_level : (node_at nodes' m).level ≡ (node_at nodes m).level = same.4 m in
+            let inside : (node_at nodes' m).level < length levels' = omega only (placed.0, same_level, lengths) in
+            let found : member m (chain_at chains (node_at nodes' m).level) ≡ true = rw same_level placed.1 in
+            inr (inside, found) ]) )
+
+-- The ticket of an order depends on the tags alone.
+pub slot_ticket_same : (nodes nodes' : List Node) (rows : List IdRow) (m slot : ℕ)
+    → (node_at nodes' m).tags ≡ (node_at nodes m).tags → slot_ticket nodes' rows m slot ≡ slot_ticket nodes rows m slot
+slot_ticket_same nodes nodes' rows m slot tags = ap (λ row. ticket_at rows m (tag_at row slot)) tags
+
+-- The location map.
+pub distinct_same : (nodes nodes' : List Node) (rows : List IdRow)
+    → TotalsOnly nodes nodes' → TicketsDistinct nodes rows → TicketsDistinct nodes' rows
+distinct_same nodes nodes' rows same distinct =
+    λ first_node first_slot second_node second_slot first_in second_in equal.
+      distinct first_node first_slot second_node second_slot (rw (sym (same.1 first_node)) first_in) (rw (sym (same.1 second_node)) second_in)
+        (rw (sym (slot_ticket_same nodes nodes' rows first_node first_slot (same.2 first_node)),
+             sym (slot_ticket_same nodes nodes' rows second_node second_slot (same.2 second_node))) equal)
+pub located_same : (nodes nodes' : List Node) (rows : List IdRow) (tab : Tab) (exempt : ℕ)
+    → TotalsOnly nodes nodes' → Located nodes rows tab exempt → Located nodes' rows tab exempt
+located_same nodes nodes' rows tab exempt same located =
+    ( (λ m slot inside.
+        let old = located.0 m slot (rw (sym (same.1 m)) inside) in
+        rw (slot_ticket_same nodes nodes' rows m slot (same.2 m), same.2 m) old),
+      (λ ticket different live.
+        let old = located.1 ticket different live in
+        let at = ticket_location tab ticket / 16 in
+        (old.0, rw (same.1 at) old.1, rw (same.2 at) old.2, old.3)) )

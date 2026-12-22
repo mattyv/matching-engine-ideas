@@ -1,0 +1,167 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Receipt ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, Some, [], false, inl, inr, length, refl, true, ℕ,
+    ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌
+from native.List use length-set, set
+from Rattle.ticket.types use TicketEntry
+from Rattle.ticket.specs use
+    Allocated, CanAllocated, ChainOf, Dropped, FreeLocation, Handed, Kept, NotLive, Outside, Sound, Steady, Tab, entry_at, link_of,
+    list_end, make_handle, member, mk_tab, ticket_of_handle
+from Rattle.ticket.crate.proofs.Alloc use chain_end_nil
+
+-- Two free lists read from the same head are the same list.
+pub chain_unique : (entries : List TicketEntry) (fresh head : ℕ) (first second : List ℕ)
+    → fresh ≤ list_end → ChainOf entries fresh head first → ChainOf entries fresh head second → first ≡ second
+unfolding ChainOf
+chain_unique entries fresh head [] [] room one two = refl
+chain_unique entries fresh head [] (ticket ∷ rest) room one two = absurd (omega only (one, two.0, two.1, room))
+chain_unique entries fresh head (ticket ∷ rest) [] room one two = absurd (omega only (one.0, one.1, two, room))
+chain_unique entries fresh head (first ∷ first_rest) (second ∷ second_rest) room one two =
+    let same : first ≡ second = omega only (one.0, two.0) in
+    let two_tail : ChainOf entries fresh (link_of (entry_at entries first).location) second_rest =
+        subst (λ x. ChainOf entries fresh (link_of (entry_at entries x).location) second_rest) (sym same) two.4 in
+    let tails : first_rest ≡ second_rest =
+        chain_unique entries fresh (link_of (entry_at entries first).location) first_rest second_rest room one.4 two_tail in
+    ap (λ x. x ∷ first_rest) same ∙ ap (λ list. second ∷ list) tails
+
+-- In a free list that reads `dropped`, then a ticket, then `rest`: that ticket is marked free and is not in `rest`.
+pub chain_split : (entries : List TicketEntry) (fresh head : ℕ) (dropped rest : List ℕ) (ticket : ℕ)
+    → ChainOf entries fresh head (dropped ++ ticket ∷ rest)
+    → FreeLocation (entry_at entries ticket).location × (member ticket rest ≡ false)
+unfolding ChainOf
+chain_split entries fresh head [] rest ticket chain = (chain.2, chain.3)
+chain_split entries fresh head (front ∷ behind) rest ticket chain =
+    chain_split entries fresh (link_of (entry_at entries front).location) behind rest ticket chain.4
+
+-- The head of a free list is the end marker or a ticket handed out, so it is not above the end marker.
+pub chain_head_bound : (entries : List TicketEntry) (fresh head : ℕ) (tickets : List ℕ)
+    → fresh ≤ list_end → ChainOf entries fresh head tickets → head ≤ list_end
+unfolding ChainOf
+chain_head_bound entries fresh head [] room chain = omega only (chain)
+chain_head_bound entries fresh head (ticket ∷ rest) room chain = omega only (chain.0, chain.1, room)
+
+-- A ticket missing from the whole list is missing from what follows the front.
+pub member_behind : (front rest : List ℕ) (ticket : ℕ) → member ticket (front ++ rest) ≡ false → member ticket rest ≡ false
+unfolding member
+member_behind [] rest ticket absent = absent
+member_behind (first ∷ more) rest ticket absent = member_behind more rest ticket (grind_qf only (absent))
+
+-- The same, past a ticket that follows the front.
+pub member_after : (front rest : List ℕ) (other ticket : ℕ)
+    → member ticket (front ++ other ∷ rest) ≡ false → member ticket rest ≡ false
+unfolding member
+member_after front rest other ticket absent =
+    let behind = member_behind front (other ∷ rest) ticket absent in
+    grind_qf only (behind)
+
+-- A ticket in the list is a member of it.
+pub member_found : (front rest : List ℕ) (ticket : ℕ) → member ticket (front ++ ticket ∷ rest) ≡ true
+unfolding member
+member_found [] rest ticket = grind_qf
+member_found (first ∷ more) rest ticket = grind_qf only (member_found more rest ticket)
+
+-- A free list that is empty keeps every Outside ticket Outside.
+pub kept_when_empty : (old new : Tab) → new.free_head ≡ list_end → old.fresh ≤ new.fresh → new.fresh ≤ list_end
+    → Kept old new
+unfolding member
+kept_when_empty old new at_end grown room ticket outside =
+    (omega only (outside.0, grown),
+     λ tickets chain.
+       let empty : tickets ≡ [] = chain_end_nil new.entries new.fresh tickets room
+           (subst (λ head. ChainOf new.entries new.fresh head tickets) at_end chain) in
+       subst (λ list. member ticket list ≡ false) (sym empty) refl)
+
+-- What a caller may rely on after `alloc`, from the table's soundness before it and what `alloc` did.
+pub handed_of_allocated : (bits max : ℕ) (entries : List TicketEntry) (head fresh : ℕ) (new : Tab) (result : ℕ)
+    → Sound max entries head fresh → Allocated bits max (mk_tab entries head fresh) new result
+    → Handed max (mk_tab entries head fresh) new result
+unfolding Allocated Sound ChainOf member
+handed_of_allocated bits max entries head fresh new result sound alloc =
+    elim alloc [
+      inl none ↦
+        let len : length new.entries ≡ max = rw none.1 sound.0 in
+        ((len,
+          (omega only (len, none.2, none.3, sound.1), omega only (len, sound.2), omega only (none.4)),
+          kept_when_empty (mk_tab entries head fresh) new none.4 (omega only (none.2)) (omega only (none.2, sound.1, sound.2))),
+         inl none.0)
+    | inr gave ↦
+        let value : TicketEntry = record { location = (entry_at entries gave.0).location; generation = gave.1 } in
+        let len : length new.entries ≡ max = ap (λ list. length list) gave.4 ∙ length-set entries gave.0 value ∙ sound.0 in
+        elim gave.5 [
+          inl recycled ↦
+            let small : gave.0 < 4294967296 = omega only (recycled.0, sound.1, sound.2) in
+            let same : (gave.1 * 4294967296 + gave.0) % 4294967296 ≡ gave.0 = omega only (small) in
+            let ticket_is : ticket_of_handle result ≡ gave.0 = ap (λ r. r % 4294967296) gave.2 ∙ same in
+            let room : new.fresh ≤ list_end = omega only (recycled.1, sound.1, sound.2) in
+            let split = recycled.4 sound.3.0 sound.3.1 in
+            let old_chain : ChainOf entries fresh head (split.0 ++ gave.0 ∷ split.1) =
+                subst (λ list. ChainOf entries fresh head list) split.2 sound.3.1 in
+            let facts = chain_split entries fresh head split.0 split.1 gave.0 old_chain in
+            let outside : Outside new gave.0 =
+                (omega only (recycled.0, recycled.1),
+                 λ tickets chain.
+                   let same_list : tickets ≡ split.1 = chain_unique new.entries new.fresh new.free_head tickets split.1 room chain split.4 in
+                   subst (λ list. member gave.0 list ≡ false) (sym same_list) facts.1) in
+            let never_outside : Outside (mk_tab entries head fresh) gave.0 → ⊥ =
+                λ held.
+                  let listed : member gave.0 (split.0 ++ gave.0 ∷ split.1) ≡ true = member_found split.0 split.1 gave.0 in
+                  let unlisted : member gave.0 (split.0 ++ gave.0 ∷ split.1) ≡ false =
+                      subst (λ list. member gave.0 list ≡ false) split.2 (held.1 sound.3.0 sound.3.1) in
+                  absurd (grind_qf only (listed, unlisted)) in
+            let kept : Kept (mk_tab entries head fresh) new =
+                λ other held.
+                  (omega only (held.0, recycled.1),
+                   λ tickets chain.
+                     let same_list : tickets ≡ split.1 = chain_unique new.entries new.fresh new.free_head tickets split.1 room chain split.4 in
+                     let before : member other (split.0 ++ gave.0 ∷ split.1) ≡ false =
+                         subst (λ list. member other list ≡ false) split.2 (held.1 sound.3.0 sound.3.1) in
+                     subst (λ list. member other list ≡ false) (sym same_list) (member_after split.0 split.1 gave.0 other before)) in
+            ((len,
+              (omega only (len, recycled.1, sound.1, sound.0), omega only (len, sound.2),
+               chain_head_bound new.entries new.fresh new.free_head split.1 room split.4),
+              kept),
+             inr (subst (λ x. Outside new x × NotLive (mk_tab entries head fresh) x × (Outside (mk_tab entries head fresh) x → ⊥)) (sym ticket_is) (outside, inr facts.0, never_outside)))
+        | inr fresh_one ↦
+            let small : gave.0 < 4294967296 = omega only (fresh_one.0, fresh_one.1, sound.1, sound.2) in
+            let same : (gave.1 * 4294967296 + gave.0) % 4294967296 ≡ gave.0 = omega only (small) in
+            let ticket_is : ticket_of_handle result ≡ gave.0 = ap (λ r. r % 4294967296) gave.2 ∙ same in
+            let room : new.fresh ≤ list_end = omega only (fresh_one.1, fresh_one.2, sound.2) in
+            let outside : Outside new gave.0 =
+                (omega only (fresh_one.0, fresh_one.2),
+                 λ tickets chain.
+                   let at_end : ChainOf new.entries new.fresh list_end tickets =
+                       subst (λ x. ChainOf new.entries new.fresh x tickets) fresh_one.4 chain in
+                   let empty : tickets ≡ [] = chain_end_nil new.entries new.fresh tickets room at_end in
+                   subst (λ list. member gave.0 list ≡ false) (sym empty) refl) in
+            ((len,
+              (omega only (len, fresh_one.1, fresh_one.2, sound.0), omega only (len, sound.2), omega only (fresh_one.4)),
+              kept_when_empty (mk_tab entries head fresh) new fresh_one.4 (omega only (fresh_one.2)) room),
+             inr (subst (λ x. Outside new x × NotLive (mk_tab entries head fresh) x × (Outside (mk_tab entries head fresh) x → ⊥)) (sym ticket_is)
+                   (outside, inl (omega only (fresh_one.0)), λ held. absurd (omega only (held.0, fresh_one.0))))) ] ]
+
+-- What a caller may rely on after `can_alloc`: the table is Steady (it only dropped retired tickets from the free list).
+pub steady_of_can_allocated : (bits max : ℕ) (entries : List TicketEntry) (head fresh : ℕ) (new : Tab) (result : Bool)
+    → Sound max entries head fresh → CanAllocated bits max (mk_tab entries head fresh) new result
+    → Steady max (mk_tab entries head fresh) new
+unfolding CanAllocated Sound
+steady_of_can_allocated bits max entries head fresh new result sound cana =
+    let state = cana.2 sound.3.0 sound.3.1 in
+    let len : length new.entries ≡ max = rw cana.0 sound.0 in
+    let room : new.fresh ≤ list_end = omega only (cana.1, sound.1, sound.2) in
+    let chain_fresh : ChainOf entries new.fresh new.free_head state.1 = subst (λ count. ChainOf entries count new.free_head state.1) (sym cana.1) state.4 in
+    let chain_new : ChainOf new.entries new.fresh new.free_head state.1 =
+        subst (λ list. ChainOf list new.fresh new.free_head state.1) (sym cana.0) chain_fresh in
+    ((len,
+      (omega only (len, cana.1, sound.1), omega only (len, sound.2),
+       chain_head_bound new.entries new.fresh new.free_head state.1 room chain_new),
+      λ ticket held.
+        (omega only (held.0, cana.1),
+         λ tickets chain.
+           let same_list : tickets ≡ state.1 = chain_unique new.entries new.fresh new.free_head tickets state.1 room chain chain_new in
+           let before : member ticket (state.0 ++ state.1) ≡ false =
+               subst (λ list. member ticket list ≡ false) state.2 (held.1 sound.3.0 sound.3.1) in
+           subst (λ list. member ticket list ≡ false) (sym same_list) (member_behind state.0 state.1 ticket before))))

@@ -1,0 +1,226 @@
+//! `rest_order`'s two placements (engine.rt): the order goes at the back of the level's queue, in the tail node if it has
+//! room, else in a new node. What comes before (the cache read, the room test, the ticket) and after (the handle) stays
+//! in the engine. Each function writes only what the engine's own statements write, in their order, with two exceptions
+//! (see CHANGES.md): `total_lots` is a parameter so that its update stays in place, and (`rest_in_new_node`) the occupancy bit of
+//! a level that gets its first node is set inside, right after the head store, where the engine sets it.
+
+use node::Node;
+use ticket::TicketTable;
+use crate::{pack_location, pack_tail_cache, FreeNodes, IdRow, LevelEntry, RowEntry, NIL};
+
+ghost { from Rattle.ticket.specs use Outside, Bounded, located };
+ghost { from native.List use set };
+
+use occupancy::Occupancy;
+
+/// Every tag but 0 is free.
+const ALL_TAGS_FREE_EXCEPT_0: u32 = 0xFFFE;
+
+/// Puts an order at the back of the level, in its tail node. `count`, `last_total` and `free_tags` are what the level's
+/// tail cache says of that node (the engine read them), and the node has room: fewer than 16 orders and `qty` fits the
+/// running total. Example: tail node with orders of 5 and 3 lots (totals 5 8, tags 0 1), a new order of 4: totals 5 8 12,
+/// tags 0 1 2, the order's ticket and owner in the id row at tag 2, the ticket's location (node, 2).
+#[inline(always)]
+pub fn rest_in_tail<const MAX_LIVE: u32, const GENERATION_BITS: u32>(
+    nodes: &mut Vec<Node>,
+    rows: &mut Vec<IdRow>,
+    levels: &mut Vec<LevelEntry>,
+    free: &FreeNodes,
+    tickets: &mut TicketTable<MAX_LIVE, GENERATION_BITS>,
+    total_lots: &mut u64,
+    level_index: u32,
+    tail_index: u32,
+    count: u32,
+    last_total: u32,
+    free_tags: u32,
+    qty: u32,
+    owner: u32,
+    ticket: u32,
+)
+    requires placed {
+        (chains : List (List ℕ)) × (free_chain : List ℕ) × (before : List ℕ)
+        × specs.WholeAs nodes.old rows.old tickets.old free.now levels.old ticket chains free_chain
+        × (specs.chain_at chains level_index ≡ before ++ tail_index ∷ [])
+    }
+    requires count_is { count ≡ (specs.node_at nodes.old tail_index).count }
+    requires total_is { last_total ≡ specs.node_last nodes.old tail_index }
+    requires tags_are { free_tags ≡ (specs.node_at nodes.old tail_index).free_tags }
+    requires room { count < 16 }
+    requires fits { last_total + qty < 65536 }
+    requires size { (1 ≤ qty) × (qty < 4096) }
+    requires lots { (specs.level_at levels.old level_index).total + qty < 4294967296 }
+    requires small { tail_index < 134217728 }
+    requires headroom { total_lots.old + qty < 18446744073709551616 }
+    requires outside { Outside tickets.old ticket }
+    requires bounded { Bounded tickets.old }
+    requires unplaced { specs.NotPlaced nodes.old rows.old ticket }
+    ensures effect {
+        (chains : List (List ℕ)) → (free_chain before : List ℕ)
+        → specs.WholeAs nodes.old rows.old tickets.old free.now levels.old ticket chains free_chain
+        → (specs.chain_at chains level_index ≡ before ++ tail_index ∷ [])
+        → specs.WholeAs nodes.new rows.new tickets.new free.now levels.new specs.no_ticket chains free_chain
+          × (specs.orders_of_level nodes.new rows.new (specs.chain_at chains level_index)
+               ≡ specs.orders_of_level nodes.old rows.old (specs.chain_at chains level_index)
+                 ++ [ record { ticket = ticket; owner = owner; size = qty } ])
+          × ((other : ℕ) → other < length levels.old → other ≢ level_index
+               → specs.orders_of_level nodes.new rows.new (specs.chain_at chains other)
+                   ≡ specs.orders_of_level nodes.old rows.old (specs.chain_at chains other))
+    }
+    ensures frame {
+        specs.OnlyAt nodes.old nodes.new (tail_index ∷ []) × specs.OnlyAt rows.old rows.new (tail_index ∷ [])
+        × specs.OnlyAt levels.old levels.new (level_index ∷ [])
+    }
+    ensures entry {
+        specs.level_at levels.new level_index
+          ≡ record { head = (specs.level_at levels.old level_index).head; tail = (specs.level_at levels.old level_index).tail;
+                     total = (specs.level_at levels.old level_index).total + qty;
+                     cache = specs.packed (last_total + qty) (specs.node_at nodes.new tail_index).free_tags }
+    }
+    ensures placed_at {
+        tickets.new ≡ located tickets.old ticket (specs.location_of tail_index (specs.tag_at (specs.node_at nodes.new tail_index).tags count))
+        × specs.LeastFreeTag (specs.node_at nodes.old tail_index).free_tags
+            (specs.tag_at (specs.node_at nodes.new tail_index).tags count)
+    }
+    ensures lots { total_lots.new ≡ total_lots.old + qty }
+    ensures nodes_range { specs.NodesInRange nodes.new }
+    ensures rows_range { specs.RowsInRange rows.new }
+    ensures levels_range { specs.LevelsInRange levels.new }
+    ensures tickets_range { specs.TicketRanges tickets.old → specs.TicketRanges tickets.new }
+    ensures total_lots_range { specs.LotsInRange total_lots.new }
+{
+    levels[level_index as usize].total += qty;
+    *total_lots += qty as u64;
+    let tag = free_tags.trailing_zeros();
+    let free_tags = free_tags & (free_tags - 1);
+    let node = &mut nodes[tail_index as usize];
+    node.totals[count as usize] = (last_total + qty) as u16;
+    node.tags[count as usize] = tag as u8;
+    node.count = (count + 1) as u8;
+    node.free_tags = free_tags as u16;
+    rows[tail_index as usize].entries[tag as usize] = RowEntry { ticket, owner };
+    levels[level_index as usize].cache = pack_tail_cache(last_total + qty, free_tags);
+    tickets.set_location(ticket, pack_location(tail_index, tag));
+}
+
+/// Takes a node for a new tail: the front of the free list, or a never used one (the engine's `alloc_node`).
+#[inline(always)]
+pub fn alloc_node(nodes: &Vec<Node>, free: &mut FreeNodes) -> u32
+    requires listed {
+        (free_chain : List ℕ) × (free.old.fresh ≤ length nodes.now) × (free.old.count ≡ length free_chain)
+        × specs.FreeChainOf nodes.now free.old.fresh free.old.head free_chain
+    }
+    requires room { (free.old.head ≢ specs.nil) ⊎ (free.old.fresh < length nodes.now) }
+    requires small { length nodes.now ≤ 134217728 }
+    ensures popped {
+        (free_chain : List ℕ) → specs.FreeChainOf nodes.now free.old.fresh free.old.head free_chain
+        → (rest : List ℕ) × specs.Popped free.old free.new free_chain result rest nodes.now
+    }
+    ensures free_range { specs.FreeNodesInRange free.new }
+{
+    if free.head != NIL {
+        let node_index = free.head;
+        free.head = nodes[node_index as usize].next;
+        free.count -= 1;
+        return node_index;
+    }
+    let node_index = free.fresh;
+    free.fresh += 1;
+    node_index
+}
+
+/// Puts an order at the back of the level in a new node, which becomes the tail. `tail_index` is the level's tail before
+/// (NIL for an empty level, whose first node this is). Returns the new node. If the level was empty its
+/// occupancy bit is set here, after the level's first node is linked and before its tail and cache are written. Example: a level of one full node (16 orders): the new node has one order, `prev` the old
+/// tail, which now has the new node as `next`; the level's tail, tail cache and total follow.
+#[inline(always)]
+pub fn rest_in_new_node<const MAX_LIVE: u32, const GENERATION_BITS: u32, const LEVELS: u32>(
+    nodes: &mut Vec<Node>,
+    rows: &mut Vec<IdRow>,
+    levels: &mut Vec<LevelEntry>,
+    free: &mut FreeNodes,
+    tickets: &mut TicketTable<MAX_LIVE, GENERATION_BITS>,
+    total_lots: &mut u64,
+    level_index: u32,
+    tail_index: u32,
+    qty: u32,
+    owner: u32,
+    ticket: u32,
+    occ: &mut Occupancy<LEVELS>,
+) -> u32
+    requires placed {
+        (chains : List (List ℕ)) × (free_chain : List ℕ) × (before : List ℕ)
+        × specs.WholeAs nodes.old rows.old tickets.old free.old levels.old ticket chains free_chain
+        × (specs.chain_at chains level_index ≡ before)
+    }
+    requires in_pool { level_index < length levels.old }
+    requires tail_is { (specs.level_at levels.old level_index).tail ≡ tail_index }
+    requires room { (free.old.head ≢ specs.nil) ⊎ (free.old.fresh < length nodes.old) }
+    requires size { (1 ≤ qty) × (qty < 4096) }
+    requires lots { (specs.level_at levels.old level_index).total + qty < 4294967296 }
+    requires small { length nodes.old ≤ 134217728 }
+    requires headroom { total_lots.old + qty < 18446744073709551616 }
+    requires in_books { level_index < (occ.old LEVELS).book_count * LEVELS }
+    requires outside { Outside tickets.old ticket }
+    requires bounded { Bounded tickets.old }
+    requires unplaced { specs.NotPlaced nodes.old rows.old ticket }
+    ensures effect {
+        (chains : List (List ℕ)) → (free_chain before : List ℕ)
+        → specs.WholeAs nodes.old rows.old tickets.old free.old levels.old ticket chains free_chain
+        → (specs.chain_at chains level_index ≡ before)
+        → (rest : List ℕ) × specs.Popped free.old free.new free_chain result rest nodes.old
+          × specs.WholeAs nodes.new rows.new tickets.new free.new levels.new specs.no_ticket
+              (set chains level_index (before ++ result ∷ [])) rest
+          × (specs.orders_of_level nodes.new rows.new (before ++ result ∷ [])
+               ≡ specs.orders_of_level nodes.old rows.old before ++ [ record { ticket = ticket; owner = owner; size = qty } ])
+          × ((other : ℕ) → other < length levels.old → other ≢ level_index
+               → specs.orders_of_level nodes.new rows.new (specs.chain_at chains other)
+                   ≡ specs.orders_of_level nodes.old rows.old (specs.chain_at chains other))
+    }
+    ensures frame {
+        specs.OnlyAt nodes.old nodes.new (result ∷ tail_index ∷ []) × specs.OnlyAt rows.old rows.new (result ∷ [])
+        × specs.OnlyAt levels.old levels.new (level_index ∷ [])
+    }
+    ensures entry {
+        specs.level_at levels.new level_index
+          ≡ record { head = cond (eqb tail_index specs.nil) result (specs.level_at levels.old level_index).head; tail = result;
+                     total = (specs.level_at levels.old level_index).total + qty; cache = specs.packed qty 65534 }
+    }
+    ensures placed_at { tickets.new ≡ located tickets.old ticket (specs.location_of result 0) }
+    ensures lots { total_lots.new ≡ total_lots.old + qty }
+    ensures marked {
+        (level : ℕ) → (occ.new LEVELS).occupied level
+          ≡ cond (eqb tail_index specs.nil) (cond (eqb level level_index) true ((occ.old LEVELS).occupied level)) ((occ.old LEVELS).occupied level)
+    }
+    ensures books { (occ.new LEVELS).book_count ≡ (occ.old LEVELS).book_count }
+    ensures nodes_range { specs.NodesInRange nodes.new }
+    ensures rows_range { specs.RowsInRange rows.new }
+    ensures levels_range { specs.LevelsInRange levels.new }
+    ensures free_range { specs.FreeNodesInRange free.new }
+    ensures tickets_range { specs.TicketRanges tickets.old → specs.TicketRanges tickets.new }
+    ensures total_lots_range { specs.LotsInRange total_lots.new }
+{
+    levels[level_index as usize].total += qty;
+    *total_lots += qty as u64;
+    let new_index = alloc_node(nodes, free);
+    let node = &mut nodes[new_index as usize];
+    node.level = level_index;
+    node.next = NIL;
+    node.prev = tail_index;
+    node.wide = 0;
+    node.totals[0] = qty as u16;
+    node.tags[0] = 0;
+    node.count = 1;
+    node.free_tags = ALL_TAGS_FREE_EXCEPT_0 as u16;
+    if tail_index != NIL {
+        nodes[tail_index as usize].next = new_index;
+    } else {
+        levels[level_index as usize].head = new_index;
+        occ.set(level_index);
+    }
+    let level = &mut levels[level_index as usize];
+    level.tail = new_index;
+    level.cache = pack_tail_cache(qty, ALL_TAGS_FREE_EXCEPT_0);
+    rows[new_index as usize].entries[0] = RowEntry { ticket, owner };
+    tickets.set_location(ticket, pack_location(new_index, 0));
+    new_index
+}

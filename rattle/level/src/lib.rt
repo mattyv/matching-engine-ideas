@@ -1,0 +1,150 @@
+#![targets("x86_64-linux")]
+
+//! One price level of the rt16 engine: a chain of nodes with its tail cache (layer 2). Free functions over the fields
+//! of the engine they need, with the engine's own statements in the engine's own order.
+
+use node::Node;
+use ticket::TicketTable;
+
+mod rest;
+mod cancel;
+mod matching;
+mod merge;
+
+pub use cancel::{cancel_located_core, drop_node};
+pub use matching::{match_part_node, match_whole_node};
+pub use merge::{fold_into_next, fold_into_previous, merge_node};
+pub use rest::{rest_in_new_node, rest_in_tail};
+
+/// One price level: its first and last node, its total lots, and the tail cache: the tail node's last running
+/// total in the high 16 bits and its free tags in the low 16, so an add need not read the node.
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct LevelEntry {
+    pub head: u32,
+    pub tail: u32,
+    pub total: u32,
+    pub cache: u32,
+}
+
+/// An entry of a node's id row: the order's ticket and its owner.
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct RowEntry {
+    pub ticket: u32,
+    pub owner: u32,
+}
+
+/// The id row of one node: 16 entries, indexed by tag (not slot), 128 bytes, two cache lines.
+#[derive(Copy, Clone)]
+#[repr(C, align(64))]
+pub struct IdRow {
+    pub entries: [RowEntry; 16],
+}
+
+/// The free node list and the count of nodes ever used. Free nodes are linked through `next`, most recently freed
+/// first, and end at NIL; the nodes at or above `fresh` have never been used. (In the engine these are three fields.)
+#[derive(Copy, Clone)]
+pub struct FreeNodes {
+    pub head: u32,
+    pub count: u32,
+    pub fresh: u32,
+}
+
+/// Where fills go. A fill appends to the fill log and preserves the completion log.
+pub trait FillSink {
+    ghost fills: { Self → List specs.Fill };
+    ghost completed: { Self → List specs.Completion };
+
+    /// One resting order hit by an aggressor: its ticket and owner, the lots taken, the price, and what is left.
+    /// A sink implementation used in a total caller must declare and prove this method total.
+    fn fill(&mut self, ticket: u32, owner: u32, qty: u32, price: u32, leaves: u32)
+        ensures { fills self.new ≡ fills self.old ++ [ record { ticket = ticket; owner = owner; size = qty; price = price; leaves = leaves } ] }
+        ensures completions_kept { completed self.new ≡ completed self.old };
+}
+
+/// The end of a chain of nodes.
+pub const NIL: u32 = u32::MAX;
+
+/// A node location: node << 4 | tag.
+#[inline(always)]
+pub fn pack_location(node_index: u32, tag: u32) -> u32
+    requires { node_index < 134217728 }
+    requires { tag < 16 }
+    ensures { result ≡ specs.location_of node_index tag }
+{
+    (node_index << 4) | tag
+}
+
+#[inline(always)]
+pub fn pack_tail_cache(last_total: u32, free_tags: u32) -> u32
+    ensures { result ≡ specs.packed last_total free_tags }
+{
+    (last_total << 16) | free_tags
+}
+
+/// The amend that shrinks an order in place (engine.rs `amend`): the level's total, the engine's total and the node's
+/// totals go down by `diff`, and the tail cache follows if this is the tail node. The order keeps its place in the queue.
+/// Example: a node of orders 5, 3, 4 (totals 5 8 12), slot 1 made smaller by 2: totals 5 6 10, sizes 5 1 4; the level's
+/// total is down by 2 and, if this node is the tail, so is its cache's last total.
+#[inline(always)]
+pub fn reduce_in_place<const MAX_LIVE: u32, const GENERATION_BITS: u32>(
+    nodes: &mut Vec<Node>,
+    rows: &Vec<IdRow>,
+    levels: &mut Vec<LevelEntry>,
+    free: &FreeNodes,
+    tickets: &TicketTable<MAX_LIVE, GENERATION_BITS>,
+    total_lots: &mut u64,
+    level_index: u32,
+    node_index: u32,
+    slot: u32,
+    diff: u32,
+)
+    requires placed {
+        (chains : List (List ℕ)) × (free_chain : List ℕ) × (before : List ℕ) × (after : List ℕ)
+        × specs.WholeAs nodes.old rows.now tickets.now free.now levels.old specs.no_ticket chains free_chain
+        × (specs.chain_at chains level_index ≡ before ++ node_index ∷ after)
+    }
+    requires named { node_index < specs.nil }
+    requires in_pool { level_index < length levels.old }
+    requires inside { slot < (specs.node_at nodes.old node_index).count }
+    requires smaller { diff < specs.size_at (specs.node_at nodes.old node_index).totals slot }
+    requires lots { diff ≤ total_lots.old }
+    ensures effect {
+        (chains : List (List ℕ)) → (free_chain before after : List ℕ)
+        → specs.WholeAs nodes.old rows.now tickets.now free.now levels.old specs.no_ticket chains free_chain
+        → (specs.chain_at chains level_index ≡ before ++ node_index ∷ after)
+        → specs.WholeAs nodes.new rows.now tickets.now free.now levels.new specs.no_ticket chains free_chain
+          × (specs.orders_of_level nodes.new rows.now (specs.chain_at chains level_index)
+               ≡ specs.shrink_at (length (specs.orders_of_level nodes.old rows.now before) + slot) diff
+                   (specs.orders_of_level nodes.old rows.now (specs.chain_at chains level_index)))
+          × ((other : ℕ) → other < length levels.old → other ≢ level_index
+               → specs.orders_of_level nodes.new rows.now (specs.chain_at chains other)
+                   ≡ specs.orders_of_level nodes.old rows.now (specs.chain_at chains other))
+    }
+    ensures frame {
+        specs.OnlyAt nodes.old nodes.new (node_index ∷ []) × specs.OnlyAt levels.old levels.new (level_index ∷ [])
+        × ((specs.node_at nodes.new node_index).tags ≡ (specs.node_at nodes.old node_index).tags)
+        × ((specs.node_at nodes.new node_index).count ≡ (specs.node_at nodes.old node_index).count)
+    }
+    ensures entry {
+        specs.level_at levels.new level_index
+          ≡ record { head = (specs.level_at levels.old level_index).head; tail = (specs.level_at levels.old level_index).tail;
+                     total = (specs.level_at levels.old level_index).total - diff;
+                     cache = cond (eqb (specs.level_at levels.old level_index).tail node_index)
+                               (specs.packed ((specs.level_at levels.old level_index).cache / 65536 - diff) (specs.node_at nodes.new node_index).free_tags)
+                               (specs.level_at levels.old level_index).cache }
+    }
+    ensures lots { total_lots.new + diff ≡ total_lots.old }
+    ensures nodes_range { specs.NodesInRange nodes.new }
+    ensures levels_range { specs.LevelsInRange levels.new }
+    ensures total_lots_range { specs.LotsInRange total_lots.new }
+{
+    levels[level_index as usize].total -= diff;
+    *total_lots -= diff as u64;
+    nodes[node_index as usize].reduce_totals_slot(slot, diff);
+    let free_tags = nodes[node_index as usize].free_tags as u32;
+    let level = &mut levels[level_index as usize];
+    let updated = pack_tail_cache((level.cache >> 16).wrapping_sub(diff), free_tags);
+    level.cache = if level.tail == node_index { updated } else { level.cache };
+}

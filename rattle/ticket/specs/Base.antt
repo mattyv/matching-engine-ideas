@@ -1,0 +1,95 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use bit_or,
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, max, min, not, refl, true, ℕ, ⊤,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌%◌
+from native.List use get_elem?, replicate, set
+from Rattle.ticket.types use TicketEntry
+
+-- The ticket table as a contract sees it: its fields.
+pub record Tab : Type 0 where
+  pub entries : List TicketEntry
+  pub free_head : ℕ
+  pub fresh : ℕ
+
+abbrev pub mk_tab : List TicketEntry → ℕ → ℕ → Tab
+mk_tab entries free_head fresh = record { entries = entries; free_head = free_head; fresh = fresh }
+
+-- An entry as the table has it; a ticket past the table reads as a blank one.
+unfoldable pub blank : TicketEntry
+blank = record { location = 0; generation = 0 }
+
+abbrev pub or_blank : Option TicketEntry → TicketEntry
+or_blank None = blank
+or_blank (Some entry) = entry
+
+abbrev pub entry_at : List TicketEntry → ℕ → TicketEntry
+entry_at entries ticket = or_blank (get_elem? entries ticket)
+
+-- The top bit of a location marks the ticket free, and the rest is the next free ticket (2^31 - 1 ends the list).
+abbrev pub free_bit : ℕ
+free_bit = 2147483648
+
+abbrev pub list_end : ℕ
+list_end = 2147483647
+
+-- A ticket is free when its location has the top bit set.
+abbrev pub FreeLocation : ℕ → Type 0
+FreeLocation location = free_bit ≤ location
+
+abbrev pub link_of : ℕ → ℕ
+link_of location = location % free_bit
+
+unfoldable pub member : ℕ → List ℕ → Bool
+member ticket [] = false
+member ticket (other ∷ rest) = eqb other ticket || member ticket rest
+
+-- The free list, front first, is `tickets`: the head names the front, each is a ticket handed out before, marked free,
+-- each names the next, the last names the end, and no ticket is there twice.
+unfoldable pub ChainOf : List TicketEntry → ℕ → ℕ → List ℕ → Type 0
+ChainOf entries fresh head [] = head ≡ list_end
+ChainOf entries fresh head (ticket ∷ rest) =
+    (head ≡ ticket) × (ticket < fresh) × FreeLocation (entry_at entries ticket).location × (member ticket rest ≡ false)
+      × ChainOf entries fresh (link_of (entry_at entries ticket).location) rest
+
+-- What any crate may know of a table: no more tickets handed out than entries, and no ticket or link can be
+-- mistaken for the free mark or the end marker.
+abbrev pub Bounded : Tab → Type 0
+Bounded tab = (tab.fresh ≤ length tab.entries) × (length tab.entries ≤ list_end) × (tab.free_head ≤ list_end)
+
+-- A handle is `generation * 2^32 + ticket`.
+abbrev pub ticket_of_handle : ℕ → ℕ
+ticket_of_handle handle = handle % 4294967296
+
+abbrev pub generation_of_handle : ℕ → ℕ
+generation_of_handle handle = handle / 4294967296
+
+-- A ticket the table has handed out and whose order has a location (the top bit of its location is clear).
+abbrev pub LiveTicket : Tab → ℕ → Type 0
+LiveTicket tab ticket = (ticket < tab.fresh) × ((entry_at tab.entries ticket).location < free_bit)
+
+-- The handle names a live order: its ticket is live and the generation is the ticket's current one.
+abbrev pub HandleLive : Tab → ℕ → Type 0
+HandleLive tab handle =
+    LiveTicket tab (ticket_of_handle handle) × ((entry_at tab.entries (ticket_of_handle handle)).generation ≡ generation_of_handle handle)
+
+-- A handed out ticket that is not in the free list (so it is the caller's: handed out by `alloc`, or live).
+abbrev pub Outside : Tab → ℕ → Type 0
+Outside tab ticket =
+    (ticket < tab.fresh) × ((tickets : List ℕ) → ChainOf tab.entries tab.fresh tab.free_head tickets → member ticket tickets ≡ false)
+
+-- A ticket that is not live: never handed out, or free.
+abbrev pub NotLive : Tab → ℕ → Type 0
+NotLive tab ticket = (tab.fresh ≤ ticket) ⊎ FreeLocation (entry_at tab.entries ticket).location
+
+-- The table after `release` of a ticket: its location holds the old front of the free list under the free mark,
+-- and it is the new front.
+abbrev pub released : Tab → ℕ → Tab
+released tab ticket =
+    mk_tab (set tab.entries ticket (record { location = bit_or free_bit tab.free_head; generation = (entry_at tab.entries ticket).generation }))
+      ticket tab.fresh
+
+-- The table after `set_location`: only the location of the ticket's entry changes.
+abbrev pub located : Tab → ℕ → ℕ → Tab
+located tab ticket location =
+    mk_tab (set tab.entries ticket (record { location = location; generation = (entry_at tab.entries ticket).generation }))
+      tab.free_head tab.fresh

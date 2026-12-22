@@ -1,7 +1,18 @@
 #![targets("x86_64-linux")]
+// Termination (#![total]) is proved later, after the node and level crates: TOTALITY_TODO.md.
 
 //! The rt16 matching engine of lob/rt/engine.hpp, ported to Rattle: 16-bit running totals in 64-byte nodes, a tail
 //! cache, a ticket table, deferred merging. See engine.rt.
 
+mod add;
+mod cancel;
 pub mod engine;
+mod helpers;
+mod matching;
+mod process;
+mod rest;
 pub mod prefetch;
+
+pub mod examples {
+    pub mod recording;
+}

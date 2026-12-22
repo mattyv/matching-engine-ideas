@@ -1,0 +1,294 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Removal ⦃this_target : ThisTarget⦄ where
+
+-- Taking one order out of a node: what the node's own statements (a list of tags and a list of sizes with the slot gone) say
+-- about the node's orders, the tag of each slot and the last running total.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.specs use order_at, orders_of_node, row_at
+from Rattle.level.types use IdRow
+from Rattle.node.specs.Totals use total_before
+from Rattle.node.types use Node
+from Rattle.node.specs use Frame
+from native.Bits use two-pow-lt-two-pow
+from RattleGenerated.Prelude use bit_or
+from Rattle.node.specs use iota, orders_of, sizes_of, tags_of, size_at, tag_at, total_at, before_total, remove_at, remove_from, Runs
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from RattleGenerated.Prelude use ◌≢◌
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌∷◌, ◌++◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Reading a list built by `map` over a run of numbers ----------------------------------------------------------------
+
+pub get_or_map_iota : {A : Type 0} (f : ℕ → A) (start count index : ℕ) (default : A) → index < count
+    → get_or (map f (iota start count)) index default ≡ f (start + index)
+unfolding iota
+get_or_map_iota f start zero index default inside = absurd (omega only (inside))
+get_or_map_iota f start (suc count) zero default inside =
+    let same : start + 0 ≡ start = omega in
+    sym (ap f same)
+get_or_map_iota f start (suc count) (suc index) default inside =
+    let same : start + suc index ≡ start + 1 + index = omega in
+    get_or_map_iota f (start + 1) count index default (omega only (inside)) ∙ sym (ap f same)
+
+-- ---- Reading a list with one element removed --------------------------------------------------------------------------
+
+pub get_or_remove_before : {A : Type 0} (list : List A) (slot index : ℕ) (default : A) → index < slot
+    → get_or (remove_at slot list) index default ≡ get_or list index default
+unfolding remove_at
+get_or_remove_before [] slot index default below = refl
+get_or_remove_before (head ∷ rest) zero index default below = absurd (omega only (below))
+get_or_remove_before (head ∷ rest) (suc slot) zero default below = refl
+get_or_remove_before (head ∷ rest) (suc slot) (suc index) default below =
+    get_or_remove_before rest slot index default (omega only (below))
+
+pub get_or_remove_after : {A : Type 0} (list : List A) (slot index : ℕ) (default : A) → slot ≤ index
+    → get_or (remove_at slot list) index default ≡ get_or list (index + 1) default
+unfolding remove_at
+get_or_remove_after [] slot index default above = refl
+get_or_remove_after (head ∷ rest) zero index default above =
+    let same : index + 1 ≡ suc index = omega in
+    sym (ap (λ at. get_or (head ∷ rest) at default) same)
+get_or_remove_after (head ∷ rest) (suc slot) zero default above = absurd (omega only (above))
+get_or_remove_after (head ∷ rest) (suc slot) (suc index) default above =
+    let same : suc index + 1 ≡ suc (index + 1) = omega in
+    get_or_remove_after rest slot index default (omega only (above))
+    ∙ sym (ap (λ at. get_or (head ∷ rest) at default) same)
+
+-- ---- Pairing two lists -------------------------------------------------------------------------------------------------
+
+-- The pairs of two lists, as far as the shorter goes. Example: pair_up [1, 2, 3] [7, 8] = [(1, 7), (2, 8)].
+unfoldable pub pair_up : List ℕ → List ℕ → List (ℕ × ℕ)
+pair_up [] second = []
+pair_up (first ∷ rest) [] = []
+pair_up (first ∷ rest) (other ∷ others) = (first, other) ∷ pair_up rest others
+
+pub pair_up_nil : (first : List ℕ) → pair_up first [] ≡ []
+unfolding pair_up
+pair_up_nil [] = refl
+pair_up_nil (head ∷ rest) = refl
+
+-- A list of pairs made by `map` is the pairs of two lists made by `map`.
+pub pair_map : (left right : ℕ → ℕ) (list : List ℕ) → map (λ at. (left at, right at)) list ≡ pair_up (map left list) (map right list)
+unfolding pair_up
+pair_map left right [] = refl
+pair_map left right (head ∷ rest) = ap (λ more. (left head, right head) ∷ more) (pair_map left right rest)
+
+-- Taking a position out of the pairs is taking it out of both lists.
+pub remove_pair : (first second : List ℕ) (slot : ℕ)
+    → remove_at slot (pair_up first second) ≡ pair_up (remove_at slot first) (remove_at slot second)
+unfolding pair_up remove_at
+remove_pair [] second slot = refl
+remove_pair (head ∷ rest) [] slot = sym (pair_up_nil (remove_at slot (head ∷ rest)))
+remove_pair (head ∷ rest) (other ∷ others) zero = refl
+remove_pair (head ∷ rest) (other ∷ others) (suc slot) =
+    ap (λ more. (head, other) ∷ more) (remove_pair rest others slot)
+
+-- Mapping, then taking a position out, or the other way round.
+pub remove_map : {A B : Type 0} (function : A → B) (list : List A) (slot : ℕ)
+    → map function (remove_at slot list) ≡ remove_at slot (map function list)
+unfolding remove_at
+remove_map function [] slot = refl
+remove_map function (head ∷ rest) zero = refl
+remove_map function (head ∷ rest) (suc slot) = ap (λ more. function head ∷ more) (remove_map function rest slot)
+
+-- ---- The orders of a node with a slot taken out --------------------------------------------------------------------------
+
+-- A node's own statements (its tags and its sizes, each with the slot gone) give its orders with the slot gone.
+pub orders_after_removal : (count slot : ℕ) (totals tags totals_after tags_after : List ℕ) (row : IdRow)
+    → tags_of (count - 1) tags_after ≡ remove_at slot (tags_of count tags)
+    → sizes_of (count - 1) totals_after ≡ remove_at slot (sizes_of count totals)
+    → map (order_at row) (orders_of (count - 1) totals_after tags_after)
+      ≡ remove_at slot (map (order_at row) (orders_of count totals tags))
+orders_after_removal count slot totals tags totals_after tags_after row tag_list size_list =
+    let now : orders_of (count - 1) totals_after tags_after ≡ pair_up (tags_of (count - 1) tags_after) (sizes_of (count - 1) totals_after) =
+        pair_map (tag_at tags_after) (size_at totals_after) (iota 0 (count - 1)) in
+    let before : orders_of count totals tags ≡ pair_up (tags_of count tags) (sizes_of count totals) =
+        pair_map (tag_at tags) (size_at totals) (iota 0 count) in
+    let shorter : orders_of (count - 1) totals_after tags_after ≡ remove_at slot (orders_of count totals tags) =
+        now ∙ ap₂ pair_up tag_list size_list ∙ sym (remove_pair (tags_of count tags) (sizes_of count totals) slot)
+        ∙ sym (ap (remove_at slot) before) in
+    ap (map (order_at row)) shorter ∙ remove_map (order_at row) (orders_of count totals tags) slot
+
+-- ---- The tag of each slot ----------------------------------------------------------------------------------------------
+
+-- The tags of the slots before the removed one are as they were.
+pub tag_before : (count slot at : ℕ) (tags tags_after : List ℕ)
+    → tags_of (count - 1) tags_after ≡ remove_at slot (tags_of count tags)
+    → at < slot → at < count - 1 → slot < count
+    → tag_at tags_after at ≡ tag_at tags at
+tag_before count slot at tags tags_after tag_list below inside_after inside =
+    let mine : get_or (tags_of (count - 1) tags_after) at 0 ≡ tag_at tags_after (0 + at) =
+        get_or_map_iota (tag_at tags_after) 0 (count - 1) at 0 inside_after in
+    let old : get_or (tags_of count tags) at 0 ≡ tag_at tags (0 + at) =
+        get_or_map_iota (tag_at tags) 0 count at 0 (omega only (inside_after)) in
+    let zero_at : 0 + at ≡ at = omega in
+    sym (ap (tag_at tags_after) zero_at) ∙ sym mine
+    ∙ ap (λ list. get_or list at 0) tag_list ∙ get_or_remove_before (tags_of count tags) slot at 0 below
+    ∙ old ∙ ap (tag_at tags) zero_at
+
+-- The tags of the slots from the removed one on are those of the next slot of the old node.
+pub tag_after : (count slot at : ℕ) (tags tags_after : List ℕ)
+    → tags_of (count - 1) tags_after ≡ remove_at slot (tags_of count tags)
+    → slot ≤ at → at < count - 1 → slot < count
+    → tag_at tags_after at ≡ tag_at tags (at + 1)
+tag_after count slot at tags tags_after tag_list above inside_after inside =
+    let mine : get_or (tags_of (count - 1) tags_after) at 0 ≡ tag_at tags_after (0 + at) =
+        get_or_map_iota (tag_at tags_after) 0 (count - 1) at 0 inside_after in
+    let old : get_or (tags_of count tags) (at + 1) 0 ≡ tag_at tags (0 + (at + 1)) =
+        get_or_map_iota (tag_at tags) 0 count (at + 1) 0 (omega only (inside_after)) in
+    let zero_at : 0 + at ≡ at = omega in
+    let zero_next : 0 + (at + 1) ≡ at + 1 = omega in
+    sym (ap (tag_at tags_after) zero_at) ∙ sym mine
+    ∙ ap (λ list. get_or list at 0) tag_list ∙ get_or_remove_after (tags_of count tags) slot at 0 above
+    ∙ old ∙ ap (tag_at tags) zero_next
+
+-- The same in the form `sound_after_remove_one` takes.
+pub tag_lane : (count slot : ℕ) (tags tags_after : List ℕ)
+    → tags_of (count - 1) tags_after ≡ remove_at slot (tags_of count tags) → slot < count
+    → (at : ℕ) → at < count - 1 → tag_at tags_after at ≡ tag_at tags (at + cond (ltb at slot) 0 1)
+tag_lane count slot tags tags_after tag_list inside at inside_after = go (ltb at slot) refl
+  where
+    go : (flag : Bool) → ltb at slot ≡ flag → tag_at tags_after at ≡ tag_at tags (at + cond flag 0 1)
+    go true is =
+        let below : at < slot = grind_qf only (is) in
+        let same : at + 0 ≡ at = omega in
+        tag_before count slot at tags tags_after tag_list below inside_after inside ∙ sym (ap (tag_at tags) same)
+    go false is =
+        let above : slot ≤ at = grind_qf only (is) in
+        tag_after count slot at tags tags_after tag_list above inside_after inside
+
+-- ---- The running totals with a slot taken out --------------------------------------------------------------------------
+
+-- A lane of the row after `remove_from`, as the operation does it: from the removed slot on, the next lane less `qty`.
+pub remove_from_at : (slot qty index : ℕ) (list : List ℕ) (at : ℕ) → at + 1 < length list
+    → get_or (remove_from slot qty index list) at 0
+      ≡ cond (leb slot (index + at)) ((get_or list (at + 1) 0 + 65536 - qty) % 65536) (get_or list at 0)
+unfolding remove_from
+remove_from_at slot qty index [] at inside = absurd (omega only (inside))
+remove_from_at slot qty index (head ∷ []) zero inside = absurd (omega only (inside))
+remove_from_at slot qty index (head ∷ next ∷ rest) zero inside =
+    let same : index + 0 ≡ index = omega in
+    sym (ap (λ place. cond (leb slot place) ((next + 65536 - qty) % 65536) head) same)
+remove_from_at slot qty index (head ∷ rest) (suc at) inside =
+    let step = remove_from_at slot qty (index + 1) rest at (omega only (inside)) in
+    let place : index + 1 + at ≡ index + suc at = omega in
+    let shift : suc at + 1 ≡ suc (at + 1) = omega in
+    let next : get_or rest (at + 1) 0 ≡ get_or (head ∷ rest) (suc at + 1) 0 =
+        sym (ap (λ spot. get_or (head ∷ rest) spot 0) shift) in
+    step ∙ ap₂ (λ spot value. cond (leb slot spot) ((value + 65536 - qty) % 65536) (get_or rest at 0)) place next
+
+-- An order is no bigger than the last running total.
+pub size_le_last : (count slot : ℕ) (totals : List ℕ) → Runs count totals → slot < count
+    → size_at totals slot ≤ total_at totals (count - 1)
+size_le_last count slot totals runs inside =
+    let rising = total_before count totals runs slot (count - 1) (omega only (inside)) (omega only (inside)) in
+    omega only (rising)
+
+-- The last running total after a slot is taken out: the old last total less the size of the order taken out.
+pub last_after_removal : (count slot qty : ℕ) (totals totals_after : List ℕ)
+    → 2 ≤ count → count ≤ 16 → slot < count → length totals ≡ 16 → Runs count totals → qty ≡ size_at totals slot
+    → total_at totals (count - 1) < 65536 → totals_after ≡ remove_from slot qty 0 totals
+    → total_at totals_after (count - 2) ≡ total_at totals (count - 1) - qty
+last_after_removal count slot qty totals totals_after two small inside lengths runs qty_is last_small after_is =
+    let lane = remove_from_at slot qty 0 totals (count - 2) (omega only (lengths, small, two)) in
+    let moved : count - 2 + 1 ≡ count - 1 = omega only (two) in
+    let next : get_or totals (count - 2 + 1) 0 ≡ total_at totals (count - 1) = ap (λ spot. get_or totals spot 0) moved in
+    let size_bound = size_le_last count slot totals runs inside in
+    let as_lane : total_at totals_after (count - 2)
+        ≡ cond (leb slot (0 + (count - 2))) ((get_or totals (count - 2 + 1) 0 + 65536 - qty) % 65536) (get_or totals (count - 2) 0) =
+        ap (λ row. get_or row (count - 2) 0) after_is ∙ lane in
+    go (leb slot (0 + (count - 2))) refl as_lane next size_bound
+  where
+    go : (flag : Bool) → leb slot (0 + (count - 2)) ≡ flag
+        → total_at totals_after (count - 2)
+          ≡ cond flag ((get_or totals (count - 2 + 1) 0 + 65536 - qty) % 65536) (get_or totals (count - 2) 0)
+        → get_or totals (count - 2 + 1) 0 ≡ total_at totals (count - 1)
+        → size_at totals slot ≤ total_at totals (count - 1)
+        → total_at totals_after (count - 2) ≡ total_at totals (count - 1) - qty
+    go true is lane next size_bound = grind_qf only (lane, next, size_bound, qty_is, last_small)
+    go false is lane next size_bound =
+        let last_slot : slot ≡ count - 1 = grind_qf only (is, inside) in
+        let size_last : qty ≡ size_at totals (count - 1) = qty_is ∙ ap (size_at totals) last_slot in
+        let before_at : count - 1 - 1 ≡ count - 2 = omega in
+        let previous : get_or totals (count - 1 - 1) 0 ≡ get_or totals (count - 2) 0 =
+            ap (λ spot. get_or totals spot 0) before_at in
+        let rising = (runs (count - 1) (omega only (two))).0 in
+        grind_qf only (lane, size_last, previous, rising, two)
+
+-- ---- What the node's two row operations and the count and free-tag update leave ---------------------------------------------
+
+-- The node `after`, from the node `old` when the order in `slot` (of size `qty`) is taken out: one order fewer, the links and
+-- level as they were, the freed tag marked, the tags and sizes of the others moved down, the last running total less `qty`.
+abbrev pub Removed : Node → Node → ℕ → ℕ → Type 0
+Removed old after slot qty =
+    (after.count + 1 ≡ old.count) × (after.next ≡ old.next) × (after.prev ≡ old.prev) × (after.level ≡ old.level)
+    × (after.free_tags ≡ bit_or old.free_tags (2 ^ tag_at old.tags slot))
+    × (length after.totals ≡ 16) × (length after.tags ≡ 16)
+    × Runs (old.count - 1) after.totals
+    × ((at : ℕ) → at < slot → at < old.count - 1 → tag_at after.tags at ≡ tag_at old.tags at)
+    × ((at : ℕ) → slot ≤ at → at < old.count - 1 → tag_at after.tags at ≡ tag_at old.tags (at + 1))
+    × ((row : IdRow) → orders_of_node after row ≡ remove_at slot (orders_of_node old row))
+    × (2 ≤ old.count → total_at after.totals (old.count - 2) ≡ total_at old.totals (old.count - 1) - qty)
+
+-- The facts the code's calls give (two row operations, then the count and the free tag) make `Removed`.
+pub removed_node : (old first second after : Node) (slot qty tag counted : ℕ)
+    → 1 ≤ old.count → old.count ≤ 16 → slot < old.count → length old.totals ≡ 16 → Runs old.count old.totals
+    → qty ≡ size_at old.totals slot → total_at old.totals (old.count - 1) < 65536
+    → tag_at old.tags slot ≡ tag → tag < 16
+    → first.totals ≡ remove_from slot qty 0 old.totals → Runs (old.count - 1) first.totals
+    → sizes_of (old.count - 1) first.totals ≡ remove_at slot (sizes_of old.count old.totals)
+    → first.tags ≡ old.tags
+    → Frame old.next old.prev old.level old.free_tags old.count old.wide first.next first.prev first.level first.free_tags first.count first.wide
+    → tags_of (old.count - 1) second.tags ≡ remove_at slot (tags_of old.count first.tags)
+    → second.totals ≡ first.totals
+    → Frame first.next first.prev first.level first.free_tags first.count first.wide second.next second.prev second.level second.free_tags second.count second.wide
+    → length second.totals ≡ 16 → length second.tags ≡ 16
+    → counted ≡ old.count
+    → (after.next ≡ second.next) → (after.prev ≡ second.prev) → (after.level ≡ second.level)
+    → (after.free_tags ≡ bit_or second.free_tags ((1 * 2 ^ tag) % 2 ^ 16))
+    → (after.count ≡ counted - 1) → (after.totals ≡ second.totals) → (after.tags ≡ second.tags)
+    → Removed old after slot qty
+removed_node old first second after slot qty tag counted at_least_one at_most inside lengths runs qty_is last_small tag_is tag_small
+    first_totals first_runs first_sizes first_tags first_frame second_tags second_totals second_frame second_totals_length second_tags_length
+    counted_is next_is prev_is level_is free_is count_is totals_is tags_is =
+    let small_power : 2 ^ tag < 2 ^ 16 = two-pow-lt-two-pow tag 16 tag_small in
+    let masked : (1 * 2 ^ tag) % 2 ^ 16 ≡ 2 ^ tag = omega only (small_power) in
+    let free_old : second.free_tags ≡ old.free_tags = second_frame.3 ∙ first_frame.3 in
+    let tags_second : tags_of (old.count - 1) after.tags ≡ remove_at slot (tags_of old.count old.tags) =
+        ap (tags_of (old.count - 1)) tags_is ∙ second_tags ∙ ap (λ tags. remove_at slot (tags_of old.count tags)) first_tags in
+    let totals_after : after.totals ≡ first.totals = totals_is ∙ second_totals in
+    let sizes_after : sizes_of (old.count - 1) after.totals ≡ remove_at slot (sizes_of old.count old.totals) =
+        ap (sizes_of (old.count - 1)) totals_after ∙ first_sizes in
+    let count_after : after.count ≡ old.count - 1 = count_is ∙ ap (λ number. number - 1) counted_is in
+    ( omega only (count_after, at_least_one),
+      next_is ∙ second_frame.0 ∙ first_frame.0,
+      prev_is ∙ second_frame.1 ∙ first_frame.1,
+      level_is ∙ second_frame.2 ∙ first_frame.2,
+      free_is ∙ ap₂ bit_or free_old masked ∙ ap (λ number. bit_or old.free_tags (2 ^ number)) (sym tag_is),
+      ap length totals_is ∙ second_totals_length,
+      ap length tags_is ∙ second_tags_length,
+      subst (λ totals. Runs (old.count - 1) totals) (sym totals_after) first_runs,
+      (λ at below inside_after. tag_before old.count slot at old.tags after.tags tags_second below inside_after inside),
+      (λ at above inside_after. tag_after old.count slot at old.tags after.tags tags_second above inside_after inside),
+      (λ row.
+        ap (λ count. map (order_at row) (orders_of count after.totals after.tags)) count_after
+        ∙ orders_after_removal old.count slot old.totals old.tags after.totals after.tags row tags_second sizes_after),
+      (λ two. last_after_removal old.count slot qty old.totals after.totals two at_most inside lengths runs qty_is last_small
+         (totals_after ∙ first_totals)) )
+
+-- The two cases of the tag of each slot, in the form `sound_after_remove_one` takes.
+pub lane_from_cases : (count slot : ℕ) (tags tags_after : List ℕ)
+    → ((at : ℕ) → at < slot → at < count - 1 → tag_at tags_after at ≡ tag_at tags at)
+    → ((at : ℕ) → slot ≤ at → at < count - 1 → tag_at tags_after at ≡ tag_at tags (at + 1))
+    → (at : ℕ) → at < count - 1 → tag_at tags_after at ≡ tag_at tags (at + cond (ltb at slot) 0 1)
+lane_from_cases count slot tags tags_after before after at inside = go (ltb at slot) refl
+  where
+    go : (flag : Bool) → ltb at slot ≡ flag → tag_at tags_after at ≡ tag_at tags (at + cond flag 0 1)
+    go true is =
+        let same : at + 0 ≡ at = omega in
+        before at (grind_qf only (is)) inside ∙ sym (ap (tag_at tags) same)
+    go false is = after at (grind_qf only (is)) inside

@@ -1,0 +1,30 @@
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.node.specs use Runs, total_at, before_total
+from native.Bool use leb
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Path use refl, subst, sym, ◌≡◌
+
+-- One step of `total_before`, given the step before it.
+total_before_step : (count : ℕ) (totals : List ℕ) → Runs count totals → (i j : ℕ) → i ≤ suc j → suc j < count
+    → (i ≤ j → total_at totals i ≤ total_at totals j) → (flag : Bool) → leb i j ≡ flag
+    → total_at totals i ≤ total_at totals (suc j)
+total_before_step count totals runs i j below within earlier true is =
+    let step = (runs (suc j) within).0 in
+    let previous : before_total totals (suc j) ≡ total_at totals j = grind_qf in
+    grind_qf only (previous, step, earlier (grind_qf only (is)))
+total_before_step count totals runs i j below within earlier false is =
+    let same : i ≡ suc j = grind_qf only (is, below) in
+    subst (λ k. total_at totals k ≤ total_at totals (suc j)) (sym same) omega
+
+-- The totals of a well-formed row never fall as the slot rises.
+pub total_before : (count : ℕ) (totals : List ℕ) → Runs count totals → (i j : ℕ) → i ≤ j → j < count
+    → total_at totals i ≤ total_at totals j
+total_before count totals runs i zero below within =
+    let same : i ≡ 0 = grind_qf only (below) in
+    subst (λ k. total_at totals k ≤ total_at totals 0) (sym same) omega
+total_before count totals runs i (suc j) below within =
+    total_before_step count totals runs i j below within
+      (λ shorter. total_before count totals runs i j shorter (grind_qf only (within))) (leb i j) refl
+

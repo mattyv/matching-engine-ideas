@@ -1,0 +1,82 @@
+from Prim.Native.Nat use bit_or, suc, zero
+from RattleGenerated.Prelude use ℕ, List, Option, None, Some, Bool, true, false, cond, eqb, ◌≡◌, ◌≢◌, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌, ◌%◌, ◌/◌, ◌^◌, ◌∷◌, [], ⊤, ◌⊎◌, length
+from native.List use get_elem?, replicate, get_or
+from Rattle.node.types use Node
+from Rattle.node.specs use NodeSound, size_at, total_at
+
+-- A node as the pool has it; an index past the pool reads as a blank node.
+abbrev pub blank_node : Node
+blank_node = record { next = 0; prev = 0; level = 0; free_tags = 0; count = 0; wide = 0; totals = replicate 16 0; tags = replicate 16 0 }
+
+abbrev pub or_blank : Option Node → Node
+or_blank None = blank_node
+or_blank (Some node) = node
+
+abbrev pub node_at : List Node → ℕ → Node
+node_at nodes index = or_blank (get_elem? nodes index)
+
+-- The end of a chain of nodes (u32::MAX).
+abbrev pub nil : ℕ
+nil = 4294967295
+
+-- What a node's `next` holds for the rest of a chain that follows it.
+abbrev pub first_or_nil : List ℕ → ℕ
+first_or_nil [] = nil
+first_or_nil (first ∷ rest) = first
+
+-- The last node of a chain that starts at `first` and then goes on with `rest`.
+unfoldable pub last_of : ℕ → List ℕ → ℕ
+last_of first [] = first
+last_of first (next ∷ rest) = last_of next rest
+
+-- No node twice.
+unfoldable pub member : ℕ → List ℕ → Bool
+member node [] = false
+member node (first ∷ rest) = cond (eqb node first) true (member node rest)
+
+unfoldable pub Distinct : List ℕ → Type 0
+Distinct [] = ⊤
+Distinct (node ∷ rest) = (member node rest ≡ false) × Distinct rest
+
+-- A node of a chain is a sound node of the pool.
+abbrev pub SoundNode : List Node → ℕ → Type 0
+SoundNode nodes index =
+    (index < length nodes) × NodeSound (node_at nodes index).count (node_at nodes index).totals (node_at nodes index).tags (node_at nodes index).free_tags
+
+-- The chain `chain` of nodes, for the level `level` and after the node `before` (nil for the first), is linked both ways,
+-- every node is sound, belongs to the level and is in the pool.
+unfoldable pub ChainLinks : List Node → ℕ → ℕ → List ℕ → Type 0
+ChainLinks nodes level before [] = ⊤
+ChainLinks nodes level before (node ∷ rest) =
+    SoundNode nodes node × ((node_at nodes node).prev ≡ before) × ((node_at nodes node).level ≡ level)
+      × ((node_at nodes node).next ≡ first_or_nil rest) × ChainLinks nodes level node rest
+
+-- The level's own ends: no node, or the chain's first and last.
+abbrev pub Ends : ℕ → ℕ → List ℕ → Type 0
+Ends head tail [] = (head ≡ nil) × (tail ≡ nil)
+Ends head tail (first ∷ rest) = (head ≡ first) × (tail ≡ last_of first rest)
+
+-- The lots a node holds: its last running total.
+abbrev pub node_last : List Node → ℕ → ℕ
+node_last nodes node = total_at (node_at nodes node).totals ((node_at nodes node).count - 1)
+
+-- The lots of the nodes of a chain.
+unfoldable pub sum_last : List Node → List ℕ → ℕ
+sum_last nodes [] = 0
+sum_last nodes (node ∷ rest) = node_last nodes node + sum_last nodes rest
+
+-- The tail cache: the tail node's last running total in the high 16 bits and its free tags in the low 16.
+abbrev pub CacheOk : List Node → ℕ → ℕ → Type 0
+CacheOk nodes tail cache =
+    (tail ≢ nil) → (cache / 65536 ≡ node_last nodes tail)
+      × (cache % 65536 ≡ (node_at nodes tail).free_tags)
+
+-- A level's own entry and its chain agree. `chain` is the witness: the nodes from head to tail.
+abbrev pub LevelShape : ℕ → List Node → ℕ → ℕ → ℕ → ℕ → List ℕ → Type 0
+LevelShape level nodes head tail total cache chain =
+    Ends head tail chain × ChainLinks nodes level nil chain × Distinct chain
+      × (total ≡ sum_last nodes chain) × (total < 4294967296) × CacheOk nodes tail cache
+
+-- The tail cache the engine builds: `last_total << 16 | free_tags` in 32 bits.
+abbrev pub packed : ℕ → ℕ → ℕ
+packed last_total free_tags = bit_or (last_total * 65536 % 4294967296) free_tags

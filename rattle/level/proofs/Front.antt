@@ -1,0 +1,364 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Front ⦃this_target : ThisTarget⦄ where
+
+-- Lemmas about the front node of a level, for `match_whole_node` and `match_part_node`: reading what the code read, the soundness
+-- of the front node, and the loop's visits slot by slot.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.crate.proofs.Chain use member_middle
+from Rattle.level.crate.proofs.Entries use only_at_set
+from Rattle.level.crate.proofs.Levels use unwrap
+from Rattle.level.crate.proofs.Pooled use TotalsOnly, pool_frame_same
+from Rattle.level.crate.proofs.Links use links_transfer
+from Rattle.level.crate.proofs.Reduce use reshape, node_at_of_elem
+from Rattle.level.crate.proofs.Shared use member_map_iota_out, member_head, member_tail
+from Rattle.level.crate.proofs.Trade use run_of, slot_order, bool_cases, node_run, trade_whole_node, trade_part_node, node_after_drop, whole_order_fill, part_order_fill, append_nil
+from Rattle.level.crate.proofs.Orders use orders_same_on
+from Rattle.level.crate.proofs.Pool use node_at_set_ne
+from Rattle.level.specs use Order, trade_front, fills_of_trade, whole_tickets, orders_of_node, orders_of_level, released_all, Runs, or_blank, blank_node, BeforeDrop, ChainLinksSkip, OnlyAt, blank_level, nil, no_ticket, Fill, chain_at, level_at, WholeAs, LevelShape, SoundNode, member, no_ticket, node_at, row_at, entry_of, ticket_at, slot_ticket,
+    sum_last, node_last, TicketsDistinct, tickets_of, order_at, blank_row, ChainLinks, Distinct
+from Rattle.level.specs.Pooled use blank_entry
+from Rattle.level.types use FreeNodes, IdRow, LevelEntry, RowEntry
+from Rattle.node.specs use after_trade, orders_of, WholeFilled, set_free, iota, tag_at, size_at, total_at, before_total, NodeSound
+from Rattle.node.types use Node
+from Rattle.ticket.specs use Tab
+from native.Bool use eqb, ltb
+from native.List use get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-eq_default, get_or-set-ne, get_or-set_same, length, length-set, set
+from native.Bool use eqb-eq-true_iff, eqb-eq-false_iff
+from native.List use set-get_or, set-set
+from native.Nat use mod-eq_of_lt
+from native.Bits use two-pow-lt-two-pow
+from Prim.Native.Nat use bit_or
+from RattleGenerated.Prelude use ◌≢◌, ⊤, Option, None, Some
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr
+from std.List use List, [], map, ◌++◌, ◌∷◌, append_assoc
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Reading what the code read ----------------------------------------------------------------------------------------------
+
+abbrev pub is_some : {A : Type 0} → Option A → Bool
+is_some None = false
+is_some (Some value) = true
+
+-- An element read out of a list is the list's `get_or` there.
+pub get_or_of_elem : {A : Type 0} (list : List A) (default : A) (index : ℕ) (found : A) → get_elem? list index ≡ Some found
+    → get_or list index default ≡ found
+get_or_of_elem list default index found is =
+    elim (bool_cases (ltb index (length list))) [
+      inl inside ↦
+        ap (λ option. unwrap option found) (sym (get_elem?-eq-get_or list default {n = index} (grind_qf only (inside))) ∙ is)
+    | inr outside ↦
+        let none : get_elem? list index ≡ None = get_elem?-eq-none list {n = index} (grind_qf only (outside)) in
+        let flags : false ≡ true = ap is_some (sym none ∙ is) in
+        absurd (grind_qf only (flags)) ]
+
+-- The node the code read is the pool's node there (the pool the code read from is the one the contract names).
+pub node_of_read : (pool shown : List Node) (idx : ℕ) (value : Node) → shown ≡ pool → get_elem? shown idx ≡ Some value
+    → node_at pool idx ≡ value
+node_of_read pool shown idx value same is = ap (λ list. node_at list idx) (sym same) ∙ node_at_of_elem shown idx value is
+
+-- The id row entry the code read for a slot is the pool's `entry_of` for that slot's tag.
+pub order_read : (nodes : List Node) (rows shown_rows : List IdRow) (idx slot tag : ℕ) (row : IdRow) (entry : RowEntry)
+    → shown_rows ≡ rows → get_elem? shown_rows idx ≡ Some row → tag ≡ tag_at (node_at nodes idx).tags slot
+    → get_elem? row.entries tag ≡ Some entry
+    → (entry_of (row_at rows idx) (tag_at (node_at nodes idx).tags slot) ≡ entry) × (row_at rows idx ≡ row)
+order_read nodes rows shown_rows idx slot tag row entry same is_row is_tag is_entry =
+    let row_is : row_at rows idx ≡ row = get_or_of_elem rows blank_row idx row (rw (← same) is_row) in
+    let entry_is : get_or row.entries (tag_at (node_at nodes idx).tags slot) blank_entry ≡ entry =
+        rw (sym is_tag) (get_or_of_elem row.entries blank_entry tag entry is_entry) in
+    (rw row_is entry_is, row_is)
+
+-- ---- The front of a level ------------------------------------------------------------------------------------------------------
+
+pub level_in_range : (chains : List (List ℕ)) (level idx : ℕ) (rest : List ℕ) → chain_at chains level ≡ idx ∷ rest → level < length chains
+level_in_range chains level idx rest split =
+    elim (bool_cases (ltb level (length chains))) [
+      inl inside ↦ grind_qf only (inside)
+    | inr outside ↦
+        let past : get_or chains level [] ≡ [] = get_or-eq_default chains [] {n = level} (grind_qf only (outside)) in
+        let empty : [] ≡ idx ∷ rest = sym past ∙ split in
+        absurd (omega only (ap length empty)) ]
+
+-- What the level's own shape says of its front node: it is in the pool, sound, belongs to the level, is not again in the rest of the
+-- chain, and the level's total is its lots and those of the rest.
+pub front_facts : {exempt : ℕ} (nodes : List Node) (rows : List IdRow) (tab : Tab) (free : FreeNodes) (levels : List LevelEntry) (chains : List (List ℕ))
+    (free_chain rest : List ℕ) (level idx : ℕ)
+    → WholeAs nodes rows tab free levels exempt chains free_chain
+    → chain_at chains level ≡ idx ∷ rest
+    → (level < length levels)
+      × LevelShape level nodes (level_at levels level).head (level_at levels level).tail (level_at levels level).total
+          (level_at levels level).cache (idx ∷ rest)
+      × SoundNode nodes idx × ((node_at nodes idx).level ≡ level) × (member idx rest ≡ false) × ((node_at nodes idx).prev ≡ nil)
+unfolding ChainLinks Distinct
+front_facts nodes rows tab free levels chains free_chain rest level idx whole split =
+    let inside : level < length levels = omega only (level_in_range chains level idx rest split, whole.0.4) in
+    let shape = reshape _ _ _ _ _ nodes (chain_at chains level) (idx ∷ rest) split (whole.1 level inside) in
+    (inside, shape, shape.1.0, shape.1.2, shape.2.0, shape.1.1)
+
+-- The level's total is the front node's lots and the rest's.
+pub total_front : (nodes : List Node) (level head tail total cache idx : ℕ) (rest : List ℕ)
+    → LevelShape level nodes head tail total cache (idx ∷ rest) → total ≡ node_last nodes idx + sum_last nodes rest
+unfolding sum_last
+total_front nodes level head tail total cache idx rest shape = shape.3
+
+-- ---- The slots visited so far -------------------------------------------------------------------------------------------------
+
+-- The tickets of a run of slots are the slot tickets of the pool.
+pub run_tickets : (nodes : List Node) (rows : List IdRow) (idx start count : ℕ)
+    → tickets_of (run_of (row_at rows idx) (node_at nodes idx).totals (node_at nodes idx).tags start count)
+      ≡ map (slot_ticket nodes rows idx) (iota start count)
+unfolding run_of iota
+run_tickets nodes rows idx start zero = refl
+run_tickets nodes rows idx start (suc count) = ap (λ tail. slot_ticket nodes rows idx start ∷ tail) (run_tickets nodes rows idx (start + 1) count)
+
+-- A slot's ticket is not one of the tickets of the slots before it.
+pub fresh_ticket : (nodes : List Node) (rows : List IdRow) (idx slot : ℕ) → TicketsDistinct nodes rows → slot < (node_at nodes idx).count
+    → member (slot_ticket nodes rows idx slot) (map (slot_ticket nodes rows idx) (iota 0 slot)) ≡ false
+fresh_ticket nodes rows idx slot distinct inside =
+    elim (bool_cases (member (slot_ticket nodes rows idx slot) (map (slot_ticket nodes rows idx) (iota 0 slot)))) [
+      inl found ↦
+        let hit = member_map_iota_out (slot_ticket nodes rows idx) 0 slot (slot_ticket nodes rows idx slot) found in
+        let same = distinct idx hit.0 idx slot (omega only (hit.2, inside)) inside hit.3 in
+        absurd (omega only (hit.2, same.1))
+    | inr absent ↦ absent ]
+
+-- Two fills with the same fields are the same fill.
+pub fill_equal : (first second : Fill) → first.ticket ≡ second.ticket → first.owner ≡ second.owner → first.size ≡ second.size
+    → first.price ≡ second.price → first.leaves ≡ second.leaves → first ≡ second
+fill_equal first second ticket owner size price leaves = rw (ticket, owner, size, price, leaves) refl
+
+-- ---- Before the node is dropped ------------------------------------------------------------------------------------------------
+
+-- A chain that is linked and sound, read with one node not required to be sound.
+pub links_skip : (nodes : List Node) (level before : ℕ) (chain : List ℕ) (skip : ℕ) → ChainLinks nodes level before chain
+    → ChainLinksSkip nodes level before chain skip
+unfolding ChainLinks ChainLinksSkip
+links_skip nodes level before [] skip links = record {}
+links_skip nodes level before (node ∷ rest) skip links =
+    ( go (eqb node skip) refl, links.1, links.2, links.3, links_skip nodes level node rest skip links.4 )
+  where
+    go : (flag : Bool) → eqb node skip ≡ flag → cond (eqb node skip) ⊤ (SoundNode nodes node)
+    go true is = rw is (record {})
+    go false is = rw is links.0
+
+-- One level entry written in a copy of the levels: that entry is the one written, the others are as they were.
+pub level_written : (levels shown_old shown_new mid : List LevelEntry) (level : ℕ) (value : LevelEntry)
+    → level < length levels → shown_old ≡ levels → shown_new ≡ mid → shown_new ≡ set shown_old level value
+    → (level_at mid level ≡ value) × ((other : ℕ) → other ≢ level → level_at mid other ≡ level_at levels other)
+      × (length mid ≡ length levels) × (mid ≡ set levels level value)
+level_written levels shown_old shown_new mid level value inside before after is_set =
+    let mid_is : mid ≡ set levels level value = sym after ∙ is_set ∙ ap (λ list. set list level value) before in
+    ( ap (λ list. level_at list level) mid_is ∙ get_or-set_same levels level value blank_level inside,
+      (λ other different.
+        ap (λ list. level_at list other) mid_is ∙ get_or-set-ne levels level other value blank_level (λ same. different (sym same))),
+      ap length mid_is ∙ length-set levels level value,
+      mid_is )
+
+-- The level, with its total already down by the front node's lots, is ready for the front node to be dropped.
+pub drop_ready : {exempt : ℕ} (nodes : List Node) (rows : List IdRow) (tab : Tab) (free : FreeNodes) (levels mid : List LevelEntry) (chains : List (List ℕ))
+    (free_chain rest : List ℕ) (level idx total : ℕ)
+    → WholeAs nodes rows tab free levels exempt chains free_chain → chain_at chains level ≡ idx ∷ rest → total ≡ node_last nodes idx
+    → length mid ≡ length levels
+    → level_at mid level
+        ≡ record { head = (level_at levels level).head; tail = (level_at levels level).tail;
+                   total = (level_at levels level).total - total; cache = (level_at levels level).cache }
+    → ((other : ℕ) → other ≢ level → level_at mid other ≡ level_at levels other)
+    → BeforeDrop nodes mid free level idx chains free_chain [] rest
+unfolding sum_last
+drop_ready nodes rows tab free levels mid chains free_chain rest level idx total whole split total_is lengths entry_is entries_same =
+    let facts = front_facts nodes rows tab free levels chains free_chain rest level idx whole split in
+    let shape = whole.1 level facts.0 in
+    let sum = total_front nodes level _ _ _ _ idx rest facts.1 in
+    let sum_rest : sum_last nodes ([] ++ rest) ≡ sum_last nodes rest = refl in
+    let same : TotalsOnly nodes nodes = (refl, (λ m. refl), (λ m. refl), (λ m. refl), (λ m. refl)) in
+    ( pool_frame_same nodes nodes free levels mid chains free_chain same lengths whole.0,
+      (λ other below different. rw (entries_same other different) (whole.1 other (omega only (below, lengths)))),
+      split,
+      rw entry_is
+        ( shape.0, links_skip nodes level nil (chain_at chains level) idx shape.1, shape.2,
+          omega only (sum, total_is, sum_rest), omega only (shape.4), (λ _. shape.5) ) )
+
+-- ---- What the call left alone ---------------------------------------------------------------------------------------------------
+
+-- A pool that is as it was outside one position, then outside the same position again, is so outside it altogether.
+pub only_at_trans : {A : Type 0} (first second third : List A) (written : ℕ) → OnlyAt first second (written ∷ [])
+    → OnlyAt second third (written ∷ []) → OnlyAt first third (written ∷ [])
+only_at_trans first second third written one two = (two.0 ∙ one.0, (λ index outside. two.1 index outside ∙ one.1 index outside))
+
+-- The node before the front node is none (its index is the end marker, past every node of a pool of at most 2^27).
+pub frame_without_nil : (nodes nodes' : List Node) (idx prev next : ℕ) → prev ≡ nil → length nodes ≤ 134217728
+    → OnlyAt nodes nodes' (idx ∷ prev ∷ next ∷ []) → OnlyAt nodes nodes' (idx ∷ next ∷ [])
+unfolding member
+frame_without_nil nodes nodes' idx prev next is_nil small frame =
+    ( frame.0,
+      (λ index outside.
+        elim (bool_cases (eqb index prev)) [
+          inl same ↦
+            let index_nil : index ≡ nil = (eqb-eq-true_iff index prev).0 same ∙ is_nil in
+            let old_none : get_elem? nodes index ≡ None = get_elem?-eq-none nodes {n = index} (omega only (index_nil, small)) in
+            let new_none : get_elem? nodes' index ≡ None = get_elem?-eq-none nodes' {n = index} (omega only (index_nil, small, frame.0)) in
+            new_none ∙ sym old_none
+        | inr different ↦ frame.1 index (grind_qf only (outside, different)) ]) )
+
+-- ---- The part-taken node, slot by slot -------------------------------------------------------------------------------------------
+
+-- The node as the loop of `match_part_node` leaves it after `slot` visits: the tags of the first `slot` orders marked free.
+abbrev pub slot_node : Node → ℕ → Node
+slot_node start slot = record { next = start.next; prev = start.prev; level = start.level;
+                                free_tags = set_free start.free_tags start.tags slot; count = start.count; wide = start.wide;
+                                totals = start.totals; tags = start.tags }
+
+-- A node the pool holds, read as `get_or`.
+pub node_is_get_or : (nodes : List Node) (idx : ℕ) → idx < length nodes → node_at nodes idx ≡ get_or nodes idx blank_node
+node_is_get_or nodes idx inside = ap or_blank (get_elem?-eq-get_or nodes blank_node {n = idx} inside)
+
+-- A pool that is written at one place, read there.
+pub loop_node : (nodes : List Node) (idx : ℕ) (loop_nodes shown : List Node) (value written : Node)
+    → idx < length nodes → loop_nodes ≡ set nodes idx written → shown ≡ loop_nodes → get_elem? shown idx ≡ Some value → value ≡ written
+loop_node nodes idx loop_nodes shown value written inside same shown_same is =
+    let read = node_of_read loop_nodes shown idx value shown_same is in
+    let size : idx < length (set nodes idx written) = omega only (inside, length-set nodes idx written) in
+    let found : get_elem? (set nodes idx written) idx ≡ Some written =
+        get_elem?-eq-get_or (set nodes idx written) blank_node {n = idx} size ∙ ap Some (get_or-set_same nodes idx written blank_node inside) in
+    let at_set : node_at loop_nodes idx ≡ written =
+        ap (λ list. node_at list idx) same ∙ node_at_of_elem (set nodes idx written) idx written found in
+    sym read ∙ at_set
+
+-- The pool after the loop wrote the node a second time.
+pub loop_write : (nodes : List Node) (idx : ℕ) (loop_nodes old_shown new_shown after : List Node) (written updated : Node)
+    → loop_nodes ≡ set nodes idx written → old_shown ≡ loop_nodes → new_shown ≡ after → new_shown ≡ set old_shown idx updated
+    → after ≡ set nodes idx updated
+loop_write nodes idx loop_nodes old_shown new_shown after written updated same old_same new_same is_set =
+    sym new_same ∙ is_set ∙ ap (λ list. set list idx updated) (old_same ∙ same) ∙ set-set nodes idx written updated
+
+-- The visit's write of the node (one more tag marked free) is the next `slot_node`.
+pub bumped_node : (start value updated : Node) (slot tag : ℕ) → value ≡ slot_node start slot → tag ≡ tag_at start.tags slot → tag < 16
+    → updated ≡ record { next = value.next; prev = value.prev; level = value.level;
+                         free_tags = bit_or value.free_tags ((1 * (2 ^ tag)) % (2 ^ 16)); count = value.count; wide = value.wide;
+                         totals = value.totals; tags = value.tags }
+    → updated ≡ slot_node start (suc slot)
+unfolding set_free
+bumped_node start value updated slot tag value_is tag_is below updated_is =
+    let one : 1 * (2 ^ tag) ≡ 2 ^ tag = omega in
+    let bit : (1 * (2 ^ tag)) % (2 ^ 16) ≡ 2 ^ tag_at start.tags slot =
+        ap (λ number. number % (2 ^ 16)) one ∙ mod-eq_of_lt (two-pow-lt-two-pow tag 16 below) ∙ ap (λ at. 2 ^ at) tag_is in
+    updated_is ∙ ap₂ (λ node bits. record { next = node.next; prev = node.prev; level = node.level;
+                                             free_tags = bit_or node.free_tags bits; count = node.count; wide = node.wide;
+                                             totals = node.totals; tags = node.tags }) value_is bit
+
+-- A trade smaller than a node's last total fits in 16 bits when the node's totals do.
+pub total_small : (node : Node) (remaining : ℕ) → NodeSound node.count node.totals node.tags node.free_tags
+    → ((index item : ℕ) → get_elem? node.totals index ≡ Some item → item < 2 ^ 16)
+    → remaining < total_at node.totals (node.count - 1) → remaining ≤ 65535
+total_small node remaining sound items less =
+    let inside : node.count - 1 < length node.totals = omega only (sound.0, sound.1, sound.2) in
+    let small = items (node.count - 1) (get_or node.totals (node.count - 1) 0) (get_elem?-eq-get_or node.totals 0 {n = node.count - 1} inside) in
+    omega only (small, less)
+
+-- What a list read gives, as the pool's value at the slot.
+pub list_read : (shown pool : List ℕ) (slot found read : ℕ) → shown ≡ pool → get_elem? shown slot ≡ Some found → read ≡ found
+    → get_or pool slot 0 ≡ read
+list_read shown pool slot found read same is read_is =
+    ap (λ list. get_or list slot 0) (sym same) ∙ get_or_of_elem shown 0 slot found is ∙ sym read_is
+
+-- A trade that does not take the whole node leaves the order after the whole-filled ones in the node.
+pub whole_inside : (node : Node) (remaining k : ℕ) → NodeSound node.count node.totals node.tags node.free_tags
+    → remaining < total_at node.totals (node.count - 1) → WholeFilled node.count node.totals remaining k → k < node.count
+whole_inside node remaining k sound less filled =
+    let last_is : total_at node.totals (node.count - 1) ≡ before_total node.totals node.count = grind_qf only (sound.0) in
+    elim (bool_cases (ltb k node.count)) [
+      inl yes_less ↦ grind_qf only (yes_less)
+    | inr not_less ↦
+        let same : k ≡ node.count = grind_qf only (filled.0, not_less) in
+        let at_last : before_total node.totals node.count ≤ remaining = rw (← same) filled.1 in
+        absurd (omega only (at_last, last_is, less)) ]
+
+-- A node just written to the pool is the node read back there.
+pub node_after_set : (nodes : List Node) (idx : ℕ) (written : Node) → idx < length nodes → node_at (set nodes idx written) idx ≡ written
+node_after_set nodes idx written inside =
+    let size : idx < length (set nodes idx written) = omega only (inside, length-set nodes idx written) in
+    node_at_of_elem (set nodes idx written) idx written
+      (get_elem?-eq-get_or (set nodes idx written) blank_node {n = idx} size ∙ ap Some (get_or-set_same nodes idx written blank_node inside))
+
+-- ---- What a match does to the orders, the fills and the tickets ----------------------------------------------------------------
+
+-- `match_whole_node`: the orders left, the fills and the freed tickets of the whole trade of the front node, from what the loop
+-- and the drop gave (the drop: the level's orders after are the orders after; the loop: the first `count` visits).
+pub whole_trade : (node : Node) (row : IdRow) (rest_orders new_orders : List Order) (price : ℕ) (before_fills loop_fills : List Fill) (tab loop_tab : Tab)
+    → NodeSound node.count node.totals node.tags node.free_tags
+    → new_orders ≡ rest_orders
+    → loop_fills ≡ before_fills ++ map (whole_order_fill price) (run_of row node.totals node.tags 0 node.count)
+    → loop_tab ≡ released_all tab (tickets_of (run_of row node.totals node.tags 0 node.count))
+    → (new_orders ≡ trade_front (orders_of_node node row ++ rest_orders) (total_at node.totals (node.count - 1)))
+      × (loop_fills ≡ before_fills ++ fills_of_trade (orders_of_node node row ++ rest_orders) (total_at node.totals (node.count - 1)) price)
+      × (loop_tab ≡ released_all tab (whole_tickets (orders_of_node node row ++ rest_orders) (total_at node.totals (node.count - 1))))
+whole_trade node row rest_orders new_orders price before_fills loop_fills tab loop_tab sound new_same fills_same tab_same =
+    let trade = trade_whole_node node row node.free_tags rest_orders price sound in
+    let run = node_run node row in
+    ( new_same ∙ sym trade.0,
+      fills_same ∙ ap (λ more. before_fills ++ more) (sym (trade.1 ∙ ap (map (whole_order_fill price)) run)),
+      tab_same ∙ ap (λ more. released_all tab more) (sym (trade.2 ∙ ap tickets_of run)) )
+
+-- `match_part_node`: the front node's orders afterwards are the trade's, and the fills and tickets of the trade are the loop's
+-- and the partial order's.
+pub part_trade : (node node' : Node) (row : IdRow) (rest_orders : List Order) (price remaining k : ℕ)
+    → NodeSound node.count node.totals node.tags node.free_tags
+    → 1 ≤ remaining → remaining < total_at node.totals (node.count - 1) → WholeFilled node.count node.totals remaining k
+    → length node'.totals ≡ 16 → length node'.tags ≡ 16 → Runs (node.count - k) node'.totals
+    → orders_of (node.count - k) node'.totals node'.tags ≡ after_trade node.count node.totals node.tags k remaining
+    → node'.count ≡ node.count - k → node'.free_tags ≡ set_free node.free_tags node.tags k
+    → (orders_of_node node' row ++ rest_orders ≡ trade_front (orders_of_node node row ++ rest_orders) remaining)
+      × (fills_of_trade (orders_of_node node row ++ rest_orders) remaining price
+           ≡ map (whole_order_fill price) (run_of row node.totals node.tags 0 k)
+             ++ part_order_fill price (slot_order row node.totals node.tags k) (remaining - before_total node.totals k))
+      × (whole_tickets (orders_of_node node row ++ rest_orders) remaining ≡ tickets_of (run_of row node.totals node.tags 0 k))
+part_trade node node' row rest_orders price remaining k sound at_least less filled totals_length tags_length runs orders same_count same_free =
+    let inside = whole_inside node remaining k sound less filled in
+    let drop = node_after_drop node node' row k remaining sound inside totals_length tags_length runs orders same_count same_free in
+    let trade = trade_part_node node row node.free_tags rest_orders price remaining k sound at_least less filled in
+    ( ap (λ more. more ++ rest_orders) drop.1 ∙ sym trade.0, trade.1, trade.2 )
+
+-- The fills of a part trade: the loop's, then the part-taken order's if lots are left for it.
+pub part_fills : (before loop_fills fills_new whole_fills : List Fill) (order : Order) (price partial ticket owner leaves : ℕ)
+    → loop_fills ≡ before ++ whole_fills
+    → (partial ≡ 0 → fills_new ≡ loop_fills)
+    → (¬ (partial ≡ 0) → (ticket ≡ order.ticket) × (owner ≡ order.owner) × (leaves ≡ order.size - partial)
+         × (fills_new ≡ loop_fills ++ (record { ticket = ticket; owner = owner; size = partial; price = price; leaves = leaves } ∷ [])))
+    → fills_new ≡ before ++ (whole_fills ++ part_order_fill price order partial)
+part_fills before loop_fills fills_new whole_fills order price partial ticket owner leaves loop_is none some =
+    elim (bool_cases (eqb partial 0)) [
+      inl is_zero ↦
+        let zero_is : partial ≡ 0 = (eqb-eq-true_iff partial 0).0 is_zero in
+        let nothing : part_order_fill price order partial ≡ [] = ap (λ flag. cond flag [] (record { ticket = order.ticket; owner = order.owner; size = partial; price = price; leaves = order.size - partial } ∷ [])) is_zero in
+        none zero_is ∙ loop_is ∙ ap (λ more. before ++ more) (sym (append_nil whole_fills))
+          ∙ ap (λ more. before ++ (whole_fills ++ more)) (sym nothing)
+    | inr is_nonzero ↦
+        let not_zero : ¬ (partial ≡ 0) = (eqb-eq-false_iff partial 0).0 is_nonzero in
+        let given = some not_zero in
+        let one : part_order_fill price order partial ≡ (record { ticket = order.ticket; owner = order.owner; size = partial; price = price; leaves = order.size - partial } ∷ []) =
+            ap (λ flag. cond flag [] (record { ticket = order.ticket; owner = order.owner; size = partial; price = price; leaves = order.size - partial } ∷ [])) is_nonzero in
+        let same_fill : record { ticket = ticket; owner = owner; size = partial; price = price; leaves = leaves }
+            ≡ record { ticket = order.ticket; owner = order.owner; size = partial; price = price; leaves = order.size - partial } =
+            fill_equal (record { ticket = ticket; owner = owner; size = partial; price = price; leaves = leaves })
+              (record { ticket = order.ticket; owner = order.owner; size = partial; price = price; leaves = order.size - partial })
+              given.0 given.1 refl refl given.2 in
+        given.3 ∙ ap (λ list. list ++ (record { ticket = ticket; owner = owner; size = partial; price = price; leaves = leaves } ∷ [])) loop_is
+          ∙ append_assoc before whole_fills _
+          ∙ ap (λ fill. before ++ (whole_fills ++ (fill ∷ []))) same_fill
+          ∙ ap (λ more. before ++ (whole_fills ++ more)) (sym one) ]
+
+-- The level's orders from the front node on, when only the front node is written: the front node's, then the rest unchanged.
+pub part_level_orders : (nodes nodes_new : List Node) (rows : List IdRow) (idx : ℕ) (rest : List ℕ) (written : Node)
+    → idx < length nodes → nodes_new ≡ set nodes idx written → member idx rest ≡ false
+    → orders_of_level nodes_new rows (idx ∷ rest) ≡ orders_of_node written (row_at rows idx) ++ orders_of_level nodes rows rest
+unfolding orders_of_level
+part_level_orders nodes nodes_new rows idx rest written inside is_set absent =
+    let front : node_at nodes_new idx ≡ written = ap (λ list. node_at list idx) is_set ∙ node_after_set nodes idx written inside in
+    let later = orders_same_on nodes nodes_new rows rest
+        (λ other found.
+          ap (λ list. node_at list other) is_set
+          ∙ node_at_set_ne nodes idx other written
+              (λ same. let wrong : false ≡ true = sym absent ∙ ap (λ at. member at rest) same ∙ found in grind_qf only (wrong))) in
+    ap₂ (λ first second. first ++ second) (ap (λ node. orders_of_node node (row_at rows idx)) front) later

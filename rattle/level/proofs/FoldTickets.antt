@@ -1,0 +1,476 @@
+from RattleGenerated.Prelude use ThisTarget
+mod FoldTickets ⦃this_target : ThisTarget⦄ where
+
+-- Item 5 of the fold: what the loops that move a node's orders into a neighbour do to the ticket table and the id rows, and
+-- why `Located` and `TicketsDistinct` hold again once the counts are set.
+--
+-- Why the old `FoldMidLocated` is not the statement to keep through the loop: it speaks of the target's slots below its
+-- `count` as the loop leaves them. Folding into the previous node leaves those slots alone, but folding into the next node
+-- first slides the old tags up inside slots that are below `count` (slot `j + cm` takes the tag of slot `j`), so for a while
+-- two slots hold one tag, and no slot-level statement about the target is true. What is true all the way through is about
+-- the two things the loop writes besides the node: the ticket table (one location per moved ticket) and the target's id row
+-- (one entry per new tag). `FoldTab` and `FoldRows` say exactly that, with the number of orders moved so far, and are kept by
+-- one pass each (`fold_tab_step`, `fold_rows_step`). `fold_done` then gives `Located` and `TicketsDistinct` from the final
+-- pool, the node facts that `prev_fold_done` and `next_fold_done` give, and the two invariants at the end of the loop.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.crate.proofs.Shared use SameSlots, elem_set_here, elem_set_apart, located_entry_here, located_entry_apart
+from Rattle.level.specs use FoldTab, FoldRows, slot_ticket, ticket_at, ticket_location, location_of, node_at, Located, TicketsDistinct, NotPlaced, row_at, entry_of
+from Rattle.level.specs.Pooled use blank_entry, blank_row
+from Rattle.level.types use IdRow, RowEntry
+from Rattle.node.specs use NodeSound, tag_at
+from Rattle.node.types use Node
+from std.Path use subst
+from Rattle.ticket.specs use Tab, LiveTicket, HandleLive, ticket_of_handle, located, entry_at, free_bit, or_blank, Bounded
+from native.Bool use eqb, eqb-eq-true_iff
+from native.Decide use dec_lt
+from native.List use get_elem?, get_or, get_or-set_same, get_or-set-ne, length, length-set, set
+from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌, Bool, false, true
+from std.Logic use inl, inr
+from std.List use List, [], ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- small facts -----------------------------------------------------------------------------------------------------------
+
+pub bool_split : (value : Bool) → (value ≡ true) ⊎ (value ≡ false)
+bool_split true = inl refl
+bool_split false = inr refl
+
+pub equal_or_apart : (first second : ℕ) → (first ≡ second) ⊎ (first ≢ second)
+equal_or_apart first second =
+    elim (bool_split (eqb first second)) [
+      inl is ↦ inl ((eqb-eq-true_iff first second).0 is)
+    | inr is ↦ inr (λ same. grind_qf only (is, same)) ]
+
+-- A ticket of a live order is in the table (this is where `Bounded` is used).
+pub live_in_table : (tab : Tab) (ticket : ℕ) → Bounded tab → LiveTicket tab ticket → ticket < length tab.entries
+live_in_table tab ticket bounded live = omega only (bounded.0, live.0)
+
+-- A ticket is one of the first `count` tickets of a list, or none of them is.
+pub moved_dec : (ticket_of : ℕ → ℕ) (count x : ℕ)
+    → ((j : ℕ) × (j < count) × (ticket_of j ≡ x)) ⊎ ((j : ℕ) → j < count → ticket_of j ≢ x)
+moved_dec ticket_of zero x = inr (λ j below. absurd (omega only (below)))
+moved_dec ticket_of (suc count) x =
+    elim (moved_dec ticket_of count x) [
+      inl found ↦ inl (found.0, omega only (found.1), found.2)
+    | inr none ↦
+        elim (equal_or_apart (ticket_of count) x) [
+          inl same ↦ inl (count, omega, same)
+        | inr apart ↦
+            inr (λ j below.
+              elim (dec_lt j count) [
+                yes lower ↦ none j lower
+              | no upper ↦
+                  let back : j ≡ count = omega only (below, upper) in
+                  λ same. apart (subst (λ index. ticket_of index ≡ x) back same) ]) ] ]
+
+-- Setting a location keeps the ticket's own generation.
+pub generation_here : (tab : Tab) (ticket location : ℕ) → ticket < length tab.entries
+    → (entry_at (located tab ticket location).entries ticket).generation ≡ (entry_at tab.entries ticket).generation
+generation_here tab ticket location inside =
+    ap (λ option. (or_blank option).generation) (elem_set_here tab.entries ticket (record { location = location; generation = (entry_at tab.entries ticket).generation }) inside)
+
+-- ---- the ticket table while the loop runs ---------------------------------------------------------------------------------------
+
+pub fold_tab_start : (tab : Tab) (ticket_of place : ℕ → ℕ) → FoldTab tab tab ticket_of place 0
+fold_tab_start tab ticket_of place = (refl, refl, (λ j below. absurd (omega only (below))), (λ x none. refl), refl, (λ x. refl))
+
+-- One pass: `set_location(ticket_of s, place s)`. The ticket is in the table, and is not one of the earlier moved tickets.
+pub fold_tab_step : (tab0 tab : Tab) (ticket_of place : ℕ → ℕ) (s : ℕ)
+    → FoldTab tab0 tab ticket_of place s → ticket_of s < length tab.entries
+    → ((j : ℕ) → j < s → ticket_of j ≢ ticket_of s)
+    → FoldTab tab0 (located tab (ticket_of s) (place s)) ticket_of place (s + 1)
+fold_tab_step tab0 tab ticket_of place s fold inside apart =
+    let here : ticket_location (located tab (ticket_of s) (place s)) (ticket_of s) ≡ place s =
+        located_entry_here tab (ticket_of s) (place s) inside in
+    let elsewhere : (x : ℕ) → ticket_of s ≢ x → ticket_location (located tab (ticket_of s) (place s)) x ≡ ticket_location tab x =
+        λ x different. ap (λ entry. entry.location) (located_entry_apart tab (ticket_of s) (place s) x different) in
+    ( fold.0,
+      length-set tab.entries (ticket_of s) _ ∙ fold.1,
+      (λ j below.
+        elim (dec_lt j s) [
+          yes lower ↦ elsewhere (ticket_of j) (λ same. apart j lower (sym same)) ∙ fold.2 j lower
+        | no upper ↦
+            let back : s ≡ j = omega only (below, upper) in
+            subst (λ index. ticket_location (located tab (ticket_of s) (place s)) (ticket_of index) ≡ place index) back here ]),
+      (λ x none.
+        let different : ticket_of s ≢ x = none s omega in
+        elsewhere x different ∙ fold.3 x (λ j lower. none j (omega only (lower)))),
+      fold.4,
+      (λ x.
+        elim (equal_or_apart (ticket_of s) x) [
+          inl same ↦
+            subst (λ index. (entry_at (located tab (ticket_of s) (place s)).entries index).generation ≡ (entry_at tab.entries index).generation)
+              same (generation_here tab (ticket_of s) (place s) inside) ∙ fold.5 x
+        | inr different ↦
+            ap (λ entry. entry.generation) (located_entry_apart tab (ticket_of s) (place s) x different) ∙ fold.5 x ]) )
+
+-- ---- the target's id row while the loop runs ----------------------------------------------------------------------------------
+
+pub fold_rows_start : (rows : List IdRow) (target : ℕ) (ticket_of new_tag : ℕ → ℕ)
+    → length (row_at rows target).entries ≡ 16 → FoldRows rows rows target ticket_of new_tag 0
+fold_rows_start rows target ticket_of new_tag long =
+    (refl, long, (λ other apart. refl), (λ j below. absurd (omega only (below))), (λ tag none. refl))
+
+-- One pass: `rows[target].entries[new_tag s] = entry`, where `entry` was read from another row and holds the moved ticket.
+pub fold_rows_step : (rows0 rows : List IdRow) (target s : ℕ) (ticket_of new_tag : ℕ → ℕ) (entry : RowEntry)
+    → FoldRows rows0 rows target ticket_of new_tag s → target < length rows → new_tag s < 16 → entry.ticket ≡ ticket_of s
+    → ((j : ℕ) → j < s → new_tag j ≢ new_tag s)
+    → FoldRows rows0 (set rows target (record { entries = set (row_at rows target).entries (new_tag s) entry })) target ticket_of new_tag (s + 1)
+fold_rows_step rows0 rows target s ticket_of new_tag entry fold inside small ticket_is apart =
+    let entries_new = set (row_at rows target).entries (new_tag s) entry in
+    let rows_new = set rows target (record { entries = entries_new }) in
+    let row_here : row_at rows_new target ≡ record { entries = entries_new } =
+        get_or-set_same rows target (record { entries = entries_new }) blank_row inside in
+    let row_other : (other : ℕ) → other ≢ target → row_at rows_new other ≡ row_at rows other =
+        λ other different. get_or-set-ne rows target other (record { entries = entries_new }) blank_row (λ same. different (sym same)) in
+    let entry_here : entry_of (record { entries = entries_new }) (new_tag s) ≡ entry =
+        get_or-set_same (row_at rows target).entries (new_tag s) entry blank_entry (omega only (fold.1, small)) in
+    let entry_apart : (tag : ℕ) → new_tag s ≢ tag → entry_of (record { entries = entries_new }) tag ≡ entry_of (row_at rows target) tag =
+        λ tag different. get_or-set-ne (row_at rows target).entries (new_tag s) tag entry blank_entry different in
+    let ticket_apart : (tag : ℕ) → new_tag s ≢ tag → ticket_at rows_new target tag ≡ ticket_at rows target tag =
+        λ tag different.
+          ap (λ row. (entry_of row tag).ticket) row_here ∙ ap (λ found. found.ticket) (entry_apart tag different) in
+    ( length-set rows target _ ∙ fold.0,
+      ap (λ row. length row.entries) row_here ∙ length-set (row_at rows target).entries (new_tag s) entry ∙ fold.1,
+      (λ other different. row_other other different ∙ fold.2 other different),
+      (λ j below.
+        elim (dec_lt j s) [
+          yes lower ↦ ticket_apart (new_tag j) (λ same. apart j lower (sym same)) ∙ fold.3 j lower
+        | no upper ↦
+            let back : s ≡ j = omega only (below, upper) in
+            subst (λ index. ticket_at rows_new target (new_tag index) ≡ ticket_of index) back
+              (ap (λ row. (entry_of row (new_tag s)).ticket) row_here ∙ ap (λ found. found.ticket) entry_here ∙ ticket_is) ]),
+      (λ tag none.
+        ticket_apart tag (none s omega) ∙ fold.4 tag (λ j lower. none j (omega only (lower)))) )
+
+-- ---- after the loop: the pool is located again -------------------------------------------------------------------------------
+
+-- What the node facts (`prev_fold_done`, `next_fold_done`) say about the target's tags once its count is `cn + cm`: each slot holds
+-- either the tag of an old order or one of the `cm` new tags; every old tag and every new tag is held by some slot; the tags of the
+-- slots differ; the new tags are below 16 and are none of the old tags. (`new_tag j` is the tag the jth moved order was given: slot
+-- `cn + j` of the previous node, or slot `j` of the next node.)
+abbrev pub FoldTags : (nodes nodes' : List Node) (target cn cm : ℕ) (new_tag : ℕ → ℕ) → Type 0
+FoldTags nodes nodes' target cn cm new_tag =
+    ((slot : ℕ) → slot < cn + cm
+        → ((old : ℕ) × (old < cn) × (tag_at (node_at nodes' target).tags slot ≡ tag_at (node_at nodes target).tags old))
+          ⊎ ((j : ℕ) × (j < cm) × (tag_at (node_at nodes' target).tags slot ≡ new_tag j)))
+    × ((old : ℕ) → old < cn → (slot : ℕ) × (slot < cn + cm) × (tag_at (node_at nodes' target).tags slot ≡ tag_at (node_at nodes target).tags old))
+    × ((j : ℕ) → j < cm → (slot : ℕ) × (slot < cn + cm) × (tag_at (node_at nodes' target).tags slot ≡ new_tag j))
+    × ((first second : ℕ) → first < cn + cm → second < cn + cm
+        → tag_at (node_at nodes' target).tags first ≡ tag_at (node_at nodes' target).tags second → first ≡ second)
+    × ((j : ℕ) → j < cm → new_tag j < 16)
+    × ((j old : ℕ) → j < cm → old < cn → new_tag j ≢ tag_at (node_at nodes target).tags old)
+
+-- Where an order of the new pool came from: the same order of an untouched node, an old order of the target, or a moved order.
+abbrev pub OrderSource : (nodes nodes' : List Node) (rows rows' : List IdRow) (target moving cn cm : ℕ) (new_tag : ℕ → ℕ) (node slot : ℕ) → Type 0
+OrderSource nodes nodes' rows rows' target moving cn cm new_tag node slot =
+    ((node ≢ target) × (node ≢ moving) × (slot < (node_at nodes node).count)
+        × (slot_ticket nodes' rows' node slot ≡ slot_ticket nodes rows node slot))
+    ⊎ (((old : ℕ) × (node ≡ target) × (old < cn) × (tag_at (node_at nodes' target).tags slot ≡ tag_at (node_at nodes target).tags old)
+          × (slot_ticket nodes' rows' node slot ≡ slot_ticket nodes rows target old))
+       ⊎ ((j : ℕ) × (node ≡ target) × (j < cm) × (tag_at (node_at nodes' target).tags slot ≡ new_tag j)
+          × (slot_ticket nodes' rows' node slot ≡ slot_ticket nodes rows moving j)))
+
+-- Item 5. The target's count is `cn + cm`, the moving node's is 0, the other nodes are as they were, the target's id row and the
+-- ticket table are as the loop left them (`FoldRows`, `FoldTab` at `s = cm`, written out): then `Located` and `TicketsDistinct` hold
+-- again, with the same exempt ticket, and a ticket no order has is still no order's.
+pub fold_done : (nodes nodes' : List Node) (rows rows' : List IdRow) (tab tab' : Tab) (exempt target moving cn cm : ℕ) (new_tag : ℕ → ℕ)
+    → Located nodes rows tab exempt → TicketsDistinct nodes rows
+    → target ≢ moving → target < 134217728
+    → (node_at nodes target).count ≡ cn → (node_at nodes moving).count ≡ cm
+    → (node_at nodes' target).count ≡ cn + cm → (node_at nodes' moving).count ≡ 0
+    → ((other : ℕ) → other ≢ target → other ≢ moving → SameSlots nodes nodes' other)
+    → FoldTags nodes nodes' target cn cm new_tag
+    → ((other : ℕ) → other ≢ target → row_at rows' other ≡ row_at rows other)
+    → ((j : ℕ) → j < cm → ticket_at rows' target (new_tag j) ≡ slot_ticket nodes rows moving j)
+    → ((tag : ℕ) → ((j : ℕ) → j < cm → new_tag j ≢ tag) → ticket_at rows' target tag ≡ ticket_at rows target tag)
+    → tab'.fresh ≡ tab.fresh
+    → ((j : ℕ) → j < cm → ticket_location tab' (slot_ticket nodes rows moving j) ≡ location_of target (new_tag j))
+    → ((x : ℕ) → ((j : ℕ) → j < cm → slot_ticket nodes rows moving j ≢ x) → ticket_location tab' x ≡ ticket_location tab x)
+    → Located nodes' rows' tab' exempt × TicketsDistinct nodes' rows'
+      × ((ticket : ℕ) → NotPlaced nodes rows ticket → NotPlaced nodes' rows' ticket)
+fold_done nodes nodes' rows rows' tab tab' exempt target moving cn cm new_tag located0 distinct0 apart small
+    count_target count_moving count_target' count_moving' other_nodes tags rows_other rows_new rows_old tab_fresh tab_new tab_old =
+    let moved : ℕ → ℕ = λ j. slot_ticket nodes rows moving j in
+    let moving_below : (j : ℕ) → j < cm → j < (node_at nodes moving).count = λ j lower. omega only (lower, count_moving) in
+    let live_moved : (j : ℕ) → j < cm → LiveTicket tab (moved j) = λ j lower. (located0.0 moving j (moving_below j lower)).0 in
+    let unmoved : (n s : ℕ) → n ≢ moving → s < (node_at nodes n).count → (j : ℕ) → j < cm → moved j ≢ slot_ticket nodes rows n s =
+        λ n s different inside j lower same.
+          different (sym (distinct0 moving j n s (moving_below j lower) inside same).0) in
+    let live_kept : (x : ℕ) → LiveTicket tab x → ticket_location tab' x ≡ ticket_location tab x → LiveTicket tab' x =
+        λ x live same. (omega only (live.0, tab_fresh), omega only (live.1, same)) in
+    let live_new : (j : ℕ) → j < cm → LiveTicket tab' (moved j) =
+        λ j lower.
+          (omega only ((live_moved j lower).0, tab_fresh),
+           omega only (tab_new j lower, small, tags.4 j lower)) in
+    -- where each order of the new pool came from
+    let classify : (n s : ℕ) → s < (node_at nodes' n).count → OrderSource nodes nodes' rows rows' target moving cn cm new_tag n s =
+        λ n s inside.
+          elim (equal_or_apart n target) [
+            inl same ↦
+              let inside_target : s < (node_at nodes' target).count = subst (λ m. s < (node_at nodes' m).count) same inside in
+              let at_target : slot_ticket nodes' rows' n s ≡ slot_ticket nodes' rows' target s =
+                  ap (λ m. slot_ticket nodes' rows' m s) same in
+              elim (tags.0 s (omega only (inside_target, count_target'))) [
+                inl old ↦
+                  let ticket_is : slot_ticket nodes' rows' target s ≡ slot_ticket nodes rows target old.0 =
+                      ap (λ tag. ticket_at rows' target tag) old.2
+                      ∙ rows_old (tag_at (node_at nodes target).tags old.0) (λ j lower same_tag. tags.5 j old.0 lower old.1 same_tag) in
+                  inr (inl (old.0, same, old.1, old.2, at_target ∙ ticket_is))
+              | inr new ↦
+                  let ticket_is : slot_ticket nodes' rows' target s ≡ slot_ticket nodes rows moving new.0 =
+                      ap (λ tag. ticket_at rows' target tag) new.2 ∙ rows_new new.0 new.1 in
+                  inr (inr (new.0, same, new.1, new.2, at_target ∙ ticket_is)) ]
+          | inr not_target ↦
+              elim (equal_or_apart n moving) [
+                inl is_moving ↦
+                  let inside_moving : s < (node_at nodes' moving).count = subst (λ m. s < (node_at nodes' m).count) is_moving inside in
+                  absurd (omega only (inside_moving, count_moving'))
+              | inr not_moving ↦
+                  let slots_same = other_nodes n not_target not_moving in
+                  let row_same : row_at rows' n ≡ row_at rows n = rows_other n not_target in
+                  inl (not_target, not_moving, omega only (inside, slots_same.0),
+                       ap₂ (λ tags row. (entry_of row (tag_at tags s)).ticket) slots_same.1 row_same) ] ] in
+    -- forward: every order of the new pool has a live ticket, located at its node and tag
+    let forward : (n s : ℕ) → s < (node_at nodes' n).count
+        → LiveTicket tab' (slot_ticket nodes' rows' n s)
+          × (ticket_location tab' (slot_ticket nodes' rows' n s) ≡ location_of n (tag_at (node_at nodes' n).tags s)) =
+        λ n s inside.
+          elim (classify n s inside) [
+            inl other ↦
+              let old = located0.0 n s other.2 in
+              let kept = tab_old (slot_ticket nodes rows n s) (unmoved n s other.1 other.2) in
+              let slots_same = other_nodes n other.0 other.1 in
+              let live = live_kept (slot_ticket nodes rows n s) old.0 kept in
+              let place : ticket_location tab' (slot_ticket nodes rows n s) ≡ location_of n (tag_at (node_at nodes' n).tags s) =
+                  kept ∙ old.1 ∙ ap (λ tags. location_of n (tag_at tags s)) (sym slots_same.1) in
+              subst (λ t. LiveTicket tab' t × (ticket_location tab' t ≡ location_of n (tag_at (node_at nodes' n).tags s))) (sym other.3) (live, place)
+          | inr rest ↦
+              elim rest [
+                inl old ↦
+                  let before = located0.0 target old.0 (omega only (old.2, count_target)) in
+                  let kept = tab_old (slot_ticket nodes rows target old.0) (unmoved target old.0 apart (omega only (old.2, count_target))) in
+                  let live = live_kept (slot_ticket nodes rows target old.0) before.0 kept in
+                  let place : ticket_location tab' (slot_ticket nodes rows target old.0) ≡ location_of n (tag_at (node_at nodes' n).tags s) =
+                      kept ∙ before.1
+                      ∙ ap (λ tag. location_of target tag) (sym old.3)
+                      ∙ ap (λ m. location_of m (tag_at (node_at nodes' m).tags s)) (sym old.1) in
+                  subst (λ t. LiveTicket tab' t × (ticket_location tab' t ≡ location_of n (tag_at (node_at nodes' n).tags s))) (sym old.4) (live, place)
+              | inr new ↦
+                  let place : ticket_location tab' (moved new.0) ≡ location_of n (tag_at (node_at nodes' n).tags s) =
+                      tab_new new.0 new.2
+                      ∙ ap (λ tag. location_of target tag) (sym new.3)
+                      ∙ ap (λ m. location_of m (tag_at (node_at nodes' m).tags s)) (sym new.1) in
+                  subst (λ t. LiveTicket tab' t × (ticket_location tab' t ≡ location_of n (tag_at (node_at nodes' n).tags s))) (sym new.4)
+                    (live_new new.0 new.2, place) ] ] in
+    -- backward: an order that was in the old pool and was not moved is found where its ticket says
+    let from_old : (x node tag slot0 : ℕ) → slot0 < (node_at nodes node).count → tag_at (node_at nodes node).tags slot0 ≡ tag
+        → ticket_at rows node tag ≡ x → ((j : ℕ) → j < cm → moved j ≢ x)
+        → (slot : ℕ) × (slot < (node_at nodes' node).count) × (tag_at (node_at nodes' node).tags slot ≡ tag) × (ticket_at rows' node tag ≡ x) =
+        λ x node tag slot0 inside tag_eq row_eq none.
+          elim (equal_or_apart node moving) [
+            inl is_moving ↦
+              let count_ok : slot0 < cm = omega only (subst (λ m. slot0 < (node_at nodes m).count) is_moving inside, count_moving) in
+              let tag_m : tag_at (node_at nodes moving).tags slot0 ≡ tag = subst (λ m. tag_at (node_at nodes m).tags slot0 ≡ tag) is_moving tag_eq in
+              let row_m : ticket_at rows moving tag ≡ x = subst (λ m. ticket_at rows m tag ≡ x) is_moving row_eq in
+              absurd (none slot0 count_ok (ap (λ found. ticket_at rows moving found) tag_m ∙ row_m))
+          | inr not_moving ↦
+              elim (equal_or_apart node target) [
+                inl is_target ↦
+                  let inside_t : slot0 < cn = omega only (subst (λ m. slot0 < (node_at nodes m).count) is_target inside, count_target) in
+                  let tag_t : tag_at (node_at nodes target).tags slot0 ≡ tag = subst (λ m. tag_at (node_at nodes m).tags slot0 ≡ tag) is_target tag_eq in
+                  let row_t : ticket_at rows target tag ≡ x = subst (λ m. ticket_at rows m tag ≡ x) is_target row_eq in
+                  let cover = tags.1 slot0 inside_t in
+                  let old_row : ticket_at rows' target tag ≡ ticket_at rows target tag =
+                      rows_old tag (λ j lower same. tags.5 j slot0 lower inside_t (same ∙ sym tag_t)) in
+                  subst (λ m. (slot : ℕ) × (slot < (node_at nodes' m).count) × (tag_at (node_at nodes' m).tags slot ≡ tag) × (ticket_at rows' m tag ≡ x))
+                    (sym is_target)
+                    (cover.0, omega only (cover.1, count_target'), cover.2 ∙ tag_t, old_row ∙ row_t)
+              | inr not_target ↦
+                  let slots_same = other_nodes node not_target not_moving in
+                  let row_same : row_at rows' node ≡ row_at rows node = rows_other node not_target in
+                  (slot0, omega only (inside, slots_same.0),
+                   ap (λ tags. tag_at tags slot0) slots_same.1 ∙ tag_eq,
+                   ap (λ row. (entry_of row tag).ticket) row_same ∙ row_eq) ] ] in
+    let backward : (x : ℕ) → x ≢ exempt → LiveTicket tab' x
+        → (slot : ℕ) × (slot < (node_at nodes' (ticket_location tab' x / 16)).count)
+          × (tag_at (node_at nodes' (ticket_location tab' x / 16)).tags slot ≡ ticket_location tab' x % 16)
+          × (ticket_at rows' (ticket_location tab' x / 16) (ticket_location tab' x % 16) ≡ x) =
+        λ x different live.
+          elim (moved_dec moved cm x) [
+            inl found ↦
+              let j = found.0 in
+              let place : ticket_location tab' x ≡ location_of target (new_tag j) =
+                  subst (λ y. ticket_location tab' y ≡ location_of target (new_tag j)) found.2 (tab_new j found.1) in
+              let node_is : ticket_location tab' x / 16 ≡ target = omega only (place, tags.4 j found.1) in
+              let tag_is : ticket_location tab' x % 16 ≡ new_tag j = omega only (place, tags.4 j found.1) in
+              let here = tags.2 j found.1 in
+              subst (λ m. (slot : ℕ) × (slot < (node_at nodes' m).count) × (tag_at (node_at nodes' m).tags slot ≡ ticket_location tab' x % 16)
+                    × (ticket_at rows' m (ticket_location tab' x % 16) ≡ x))
+                (sym node_is)
+                (here.0, omega only (here.1, count_target'), here.2 ∙ sym tag_is,
+                 ap (λ tag. ticket_at rows' target tag) tag_is ∙ rows_new j found.1 ∙ found.2)
+          | inr none ↦
+              let kept : ticket_location tab' x ≡ ticket_location tab x = tab_old x none in
+              let live_old : LiveTicket tab x = (omega only (live.0, tab_fresh), omega only (live.1, kept)) in
+              let back = located0.1 x different live_old in
+              subst (λ place. (slot : ℕ) × (slot < (node_at nodes' (place / 16)).count) × (tag_at (node_at nodes' (place / 16)).tags slot ≡ place % 16)
+                    × (ticket_at rows' (place / 16) (place % 16) ≡ x))
+                (sym kept)
+                (from_old x (ticket_location tab x / 16) (ticket_location tab x % 16) back.0 back.1 back.2 back.3 none) ] in
+    -- no ticket belongs to two orders
+    let distinct_new : TicketsDistinct nodes' rows' =
+        λ n1 s1 n2 s2 in1 in2 same.
+          let target_slot : (n s : ℕ) → n ≡ target → s < (node_at nodes' n).count → s < cn + cm =
+              λ n s is_target inside. omega only (subst (λ m. s < (node_at nodes' m).count) is_target inside, count_target') in
+          elim (classify n1 s1 in1) [
+            inl first ↦
+              elim (classify n2 s2 in2) [
+                inl second ↦
+                  let found = distinct0 n1 s1 n2 s2 first.2 second.2 (sym first.3 ∙ same ∙ second.3) in
+                  (found.0, found.1)
+              | inr rest ↦
+                  elim rest [
+                    inl old ↦
+                      let found = distinct0 n1 s1 target old.0 first.2 (omega only (old.2, count_target)) (sym first.3 ∙ same ∙ old.4) in
+                      absurd (first.0 found.0)
+                  | inr new ↦
+                      let found = distinct0 n1 s1 moving new.0 first.2 (moving_below new.0 new.2) (sym first.3 ∙ same ∙ new.4) in
+                      absurd (first.1 found.0) ] ]
+          | inr rest_first ↦
+              elim rest_first [
+                inl old_first ↦
+                  elim (classify n2 s2 in2) [
+                    inl second ↦
+                      let found = distinct0 target old_first.0 n2 s2 (omega only (old_first.2, count_target)) second.2 (sym old_first.4 ∙ same ∙ second.3) in
+                      absurd (second.0 (sym found.0))
+                  | inr rest ↦
+                      elim rest [
+                        inl old_second ↦
+                          let found = distinct0 target old_first.0 target old_second.0
+                              (omega only (old_first.2, count_target)) (omega only (old_second.2, count_target))
+                              (sym old_first.4 ∙ same ∙ old_second.4) in
+                          let tags_same : tag_at (node_at nodes' target).tags s1 ≡ tag_at (node_at nodes' target).tags s2 =
+                              old_first.3 ∙ ap (λ old. tag_at (node_at nodes target).tags old) found.1 ∙ sym old_second.3 in
+                          (old_first.1 ∙ sym old_second.1,
+                           tags.3 s1 s2 (target_slot n1 s1 old_first.1 in1) (target_slot n2 s2 old_second.1 in2) tags_same)
+                      | inr new_second ↦
+                          let found = distinct0 target old_first.0 moving new_second.0 (omega only (old_first.2, count_target))
+                              (moving_below new_second.0 new_second.2) (sym old_first.4 ∙ same ∙ new_second.4) in
+                          absurd (apart found.0) ] ]
+                | inr new_first ↦
+                  elim (classify n2 s2 in2) [
+                    inl second ↦
+                      let found = distinct0 moving new_first.0 n2 s2 (moving_below new_first.0 new_first.2) second.2
+                          (sym new_first.4 ∙ same ∙ second.3) in
+                      absurd (second.1 (sym found.0))
+                  | inr rest ↦
+                      elim rest [
+                        inl old_second ↦
+                          let found = distinct0 moving new_first.0 target old_second.0 (moving_below new_first.0 new_first.2)
+                              (omega only (old_second.2, count_target)) (sym new_first.4 ∙ same ∙ old_second.4) in
+                          absurd (apart (sym found.0))
+                      | inr new_second ↦
+                          let found = distinct0 moving new_first.0 moving new_second.0 (moving_below new_first.0 new_first.2)
+                              (moving_below new_second.0 new_second.2) (sym new_first.4 ∙ same ∙ new_second.4) in
+                          let tags_same : tag_at (node_at nodes' target).tags s1 ≡ tag_at (node_at nodes' target).tags s2 =
+                              new_first.3 ∙ ap new_tag found.1 ∙ sym new_second.3 in
+                          (new_first.1 ∙ sym new_second.1,
+                           tags.3 s1 s2 (target_slot n1 s1 new_first.1 in1) (target_slot n2 s2 new_second.1 in2) tags_same) ] ] ] ] in
+    -- a ticket no order has is still no order's
+    let unplaced : (ticket : ℕ) → NotPlaced nodes rows ticket → NotPlaced nodes' rows' ticket =
+        λ ticket none n s inside equal.
+          elim (classify n s inside) [
+            inl first ↦ none n s first.2 (sym first.3 ∙ equal)
+          | inr rest ↦
+              elim rest [
+                inl old ↦ none target old.0 (omega only (old.2, count_target)) (sym old.4 ∙ equal)
+              | inr new ↦ none moving new.0 (moving_below new.0 new.2) (sym new.4 ∙ equal) ] ] in
+    ((forward, backward), distinct_new, unplaced)
+
+-- ---- the node facts of the two folds, in the shape `fold_done` wants ------------------------------------------------------------
+
+-- Folding into the previous node: the old orders keep slots below `cp` and their tags (`PrevLoop`, fourth part); the jth moved order
+-- has the tag of slot `cp + j`. `sound` is the first part of `prev_fold_done`.
+pub fold_tags_prev : (nodes nodes' : List Node) (target cp cm : ℕ)
+    → NodeSound (cp + cm) (node_at nodes' target).totals (node_at nodes' target).tags (node_at nodes' target).free_tags
+    → ((index : ℕ) → index < cp → tag_at (node_at nodes' target).tags index ≡ tag_at (node_at nodes target).tags index)
+    → FoldTags nodes nodes' target cp cm (λ j. tag_at (node_at nodes' target).tags (cp + j))
+fold_tags_prev nodes nodes' target cp cm sound same_old =
+    ( (λ slot inside.
+        elim (dec_lt slot cp) [
+          yes lower ↦ inl (slot, lower, same_old slot lower)
+        | no upper ↦
+            let back : slot ≡ cp + (slot - cp) = omega only (upper) in
+            inr (slot - cp, omega only (inside, upper), ap (λ index. tag_at (node_at nodes' target).tags index) back) ]),
+      (λ old lower. (old, omega only (lower), same_old old lower)),
+      (λ j lower. (cp + j, omega only (lower), refl)),
+      sound.6,
+      (λ j lower. sound.5 (cp + j) (omega only (lower))),
+      (λ j old lower_new lower_old equal.
+        let tags_equal : tag_at (node_at nodes' target).tags (cp + j) ≡ tag_at (node_at nodes' target).tags old =
+            equal ∙ sym (same_old old lower_old) in
+        absurd (omega only (sound.6 (cp + j) old (omega only (lower_new)) (omega only (lower_old)) tags_equal, lower_old))) )
+
+-- Folding into the next node: the moved orders take slots `0..cm` and the old orders slide up to slots `cm + index` with their
+-- tags (`FillLoop`, fourth part). `sound` is the first part of `next_fold_done`.
+pub fold_tags_next : (nodes nodes' : List Node) (target cn cm : ℕ)
+    → NodeSound (cm + cn) (node_at nodes' target).totals (node_at nodes' target).tags (node_at nodes' target).free_tags
+    → ((index : ℕ) → index < cn → tag_at (node_at nodes' target).tags (index + cm) ≡ tag_at (node_at nodes target).tags index)
+    → FoldTags nodes nodes' target cn cm (λ j. tag_at (node_at nodes' target).tags j)
+fold_tags_next nodes nodes' target cn cm sound slid =
+    ( (λ slot inside.
+        elim (dec_lt slot cm) [
+          yes lower ↦ inr (slot, lower, refl)
+        | no upper ↦
+            let back : slot ≡ (slot - cm) + cm = omega only (upper) in
+            inl (slot - cm, omega only (inside, upper),
+                 ap (λ index. tag_at (node_at nodes' target).tags index) back ∙ slid (slot - cm) (omega only (inside, upper))) ]),
+      (λ old lower. (old + cm, omega only (lower), slid old lower)),
+      (λ j lower. (j, omega only (lower), refl)),
+      (λ first second below_first below_second equal.
+        sound.6 first second (omega only (below_first)) (omega only (below_second)) equal),
+      (λ j lower. sound.5 j (omega only (lower))),
+      (λ j old lower_new lower_old equal.
+        let tags_equal : tag_at (node_at nodes' target).tags j ≡ tag_at (node_at nodes' target).tags (old + cm) =
+            equal ∙ sym (slid old lower_old) in
+        absurd (omega only (sound.6 j (old + cm) (omega only (lower_new)) (omega only (lower_old)) tags_equal, lower_new))) )
+
+-- The table guarantees of merge_node follow from a fold's locations and from
+-- the fact that each written location belongs to the live range.
+abbrev pub MergeTable : Tab → Tab → Type 0
+MergeTable original table =
+    Bounded table × (length table.entries ≡ length original.entries)
+    × (table.fresh ≡ original.fresh) × (table.free_head ≡ original.free_head)
+    × ((ticket : ℕ) → (entry_at table.entries ticket).generation ≡ (entry_at original.entries ticket).generation)
+    × ((ticket : ℕ) → LiveTicket original ticket → LiveTicket table ticket)
+    × ((ticket : ℕ) → ticket < original.fresh → 2147483648 ≤ (entry_at original.entries ticket).location
+         → entry_at table.entries ticket ≡ entry_at original.entries ticket)
+    × ((handle : ℕ) → HandleLive original handle → HandleLive table handle)
+
+pub fold_table_kept : (original table : Tab) (ticket_of place : ℕ → ℕ) (moved : ℕ)
+    → Bounded table → FoldTab original table ticket_of place moved
+    → ((slot : ℕ) → slot < moved → LiveTicket original (ticket_of slot))
+    → ((slot : ℕ) → slot < moved → place slot < 2147483648)
+    → MergeTable original table
+fold_table_kept original table ticket_of place moved bounded fold was_live fits =
+    let live : (ticket : ℕ) → LiveTicket original ticket → LiveTicket table ticket =
+        λ ticket initial.
+          ( omega only (initial.0, fold.0),
+            elim (moved_dec ticket_of moved ticket) [
+              inl found ↦
+                let location_is = sym (ap (ticket_location table) found.2) ∙ fold.2 found.0 found.1 in
+                omega only (fits found.0 found.1, location_is)
+            | inr absent ↦ omega only (initial.1, fold.3 ticket absent) ] ) in
+    let generations = fold.5 in
+    ( bounded, fold.1, fold.0, fold.4, generations, live,
+      (λ ticket inside marked.
+        let absent : (slot : ℕ) → slot < moved → ticket_of slot ≢ ticket =
+            λ slot below equal.
+              let old_location = ap (ticket_location original) equal in
+              omega only (marked, old_location, (was_live slot below).1) in
+        ap₂ (λ location generation. record { location = location; generation = generation })
+          (fold.3 ticket absent) (generations ticket)),
+      (λ handle initial. (live (ticket_of_handle handle) initial.0, generations (ticket_of_handle handle) ∙ initial.1)) )

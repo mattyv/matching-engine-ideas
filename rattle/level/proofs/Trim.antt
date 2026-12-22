@@ -1,0 +1,200 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Trim ⦃this_target : ThisTarget⦄ where
+
+-- Lemmas for the part trade of the front node: the level and the pool keep their shape when the first orders of one node leave.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.crate.proofs.Chain use distinct_split, member_append_left, member_append_right, member_middle
+from Rattle.level.crate.proofs.Front use whole_inside, node_after_set
+from Rattle.level.crate.proofs.Links use Kept, kept_same, links_sound, links_transfer
+from Rattle.level.crate.proofs.Orders use orders_same_on
+from Rattle.level.crate.proofs.Pool use node_at_set_ne
+from Rattle.level.crate.proofs.Pooled use free_chain_same
+from Rattle.level.crate.proofs.Reduce use cache_after_reduce
+from Rattle.level.crate.proofs.Shared use SameSlots, matched_shift, shift_matched
+from Rattle.level.crate.proofs.Sums use sum_congr, sum_split
+from Rattle.level.crate.proofs.Trade use Pos, bool_cases, run_of, node_run, node_after_drop, run_sum, get_map_iota, sum_sizes, after_run
+from Rattle.level.specs use AllShaped, level_at, chain_at, CacheOk, ChainLinks, Distinct, Ends, FreeChainOf, LevelShape, NotPlaced, Order, PoolFrame, SoundNode, member, nil, node_at, node_last, orders_of_level, packed, row_at, slot_ticket, sum_last
+from Rattle.level.types use FreeNodes, IdRow, LevelEntry
+from Rattle.node.specs use after_trade, before_total, iota, orders_of, NodeSound, Runs, set_free, size_at, tag_at, total_at, WholeFilled
+from Rattle.node.types use Node
+from RattleGenerated.Prelude use ◌≢◌, Some
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, length, set
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- The shape of the level after the first orders of one node leave (the node stays in the chain, smaller; its sum drops by `remaining`).
+pub shape_after_part : (level head tail total cache total' cache' n remaining : ℕ) (nodes nodes' : List Node) (before after : List ℕ)
+    → LevelShape level nodes head tail total cache (before ++ n ∷ after)
+    → remaining < node_last nodes n
+    → length nodes' ≡ length nodes
+    → ((other : ℕ) → eqb other n ≡ false → node_at nodes' other ≡ node_at nodes other)
+    → SoundNode nodes' n
+    → ((node_at nodes' n).prev ≡ (node_at nodes n).prev) → ((node_at nodes' n).level ≡ (node_at nodes n).level)
+    → ((node_at nodes' n).next ≡ (node_at nodes n).next)
+    → node_last nodes' n ≡ node_last nodes n - remaining
+    → node_last nodes n < 65536
+    → total' ≡ total - remaining
+    → (tail ≢ nil → eqb tail n ≡ true → cache' ≡ packed (cache / 65536 - remaining) (node_at nodes' n).free_tags)
+    → (eqb tail n ≡ false → cache' ≡ cache)
+    → LevelShape level nodes' head tail total' cache' (before ++ n ∷ after)
+unfolding sum_last
+shape_after_part level head tail total cache total' cache' n remaining nodes nodes' before after shape small lengths others sound_new
+    same_prev same_level same_next last_new last_small total_is cache_tail cache_other =
+    let sound_n = (links_sound nodes level nil (before ++ n ∷ after) shape.1 n (member_middle n before after)).0 in
+    let apart : (other : ℕ) → member other (before ++ after) ≡ true → eqb other n ≡ false = distinct_split before after n shape.2 in
+    let kept_n : Kept nodes nodes' n = ( (λ _. sound_new), same_prev, same_level, same_next ) in
+    let links = links_transfer nodes nodes' level nil (before ++ n ∷ after) (λ other found. go kept_n other (eqb other n) refl) shape.1 in
+    let last_same : (other : ℕ) → eqb other n ≡ false → node_last nodes' other ≡ node_last nodes other =
+        λ other different. ap (λ node. total_at node.totals (node.count - 1)) (others other different) in
+    let before_same = sum_congr nodes nodes' before (λ other found. last_same other (apart other (member_append_left other before after found))) in
+    let after_same = sum_congr nodes nodes' after (λ other found. last_same other (apart other (member_append_right other before after found))) in
+    let diff_small : remaining ≤ node_last nodes n = omega only (small) in
+    let sums = sum_split nodes before n after in
+    let sums_new = sum_split nodes' before n after in
+    let total_new : total' ≡ sum_last nodes' (before ++ n ∷ after) =
+        grind_qf only (sums, sums_new, before_same, after_same, last_new, diff_small, total_is, shape.3) in
+    ( shape.0, links, shape.2, total_new, omega only (shape.4, total_is),
+      (λ tail_not_nil.
+        cache_after_reduce nodes nodes' tail n cache cache' remaining shape.5 tail_not_nil (λ is. cache_tail tail_not_nil is) cache_other others last_new diff_small last_small
+          sound_new.1.7) )
+  where
+    go : Kept nodes nodes' n → (other : ℕ) → (flag : Bool) → eqb other n ≡ flag → Kept nodes nodes' other
+    go kept_n other true is = rw ((eqb-eq-true_iff other n).0 is) kept_n
+    go kept_n other false is = kept_same nodes nodes' other lengths (others other is)
+
+-- ---- The pool ----------------------------------------------------------------------------------------------------------------
+
+-- The free chain, when the pool changes in one node that is not on it.
+pub free_chain_apart : (nodes nodes' : List Node) (fresh head idx : ℕ) (chain : List ℕ)
+    → ((m : ℕ) → m ≢ idx → node_at nodes' m ≡ node_at nodes m) → member idx chain ≡ false
+    → FreeChainOf nodes fresh head chain → FreeChainOf nodes' fresh head chain
+unfolding FreeChainOf member
+free_chain_apart nodes nodes' fresh head idx [] same absent free = free
+free_chain_apart nodes nodes' fresh head idx (node ∷ rest) same absent free =
+    elim (bool_cases (eqb idx node)) [
+      inl is_yes ↦ absurd (grind_qf only (absent, is_yes))
+    | inr is_no ↦
+        let different : node ≢ idx = λ equal. (eqb-eq-false_iff idx node).0 is_no (sym equal) in
+        let rest_absent : member idx rest ≡ false = grind_qf only (absent, is_no) in
+        let same_node = same node different in
+        let later = free_chain_apart nodes nodes' fresh (node_at nodes node).next idx rest same rest_absent free.4 in
+        (free.0, free.1, ap (λ at. at.count) same_node ∙ free.2, free.3, rw (ap (λ at. at.next) same_node) later) ]
+
+-- The frame of the pool when one node of a level's chain changes (not its `next` or `level`).
+pub pool_frame_one : (nodes nodes' : List Node) (free : FreeNodes) (levels levels' : List LevelEntry) (chains : List (List ℕ)) (free_chain : List ℕ) (idx : ℕ)
+    → length nodes' ≡ length nodes → ((m : ℕ) → m ≢ idx → node_at nodes' m ≡ node_at nodes m)
+    → ((node_at nodes' idx).level ≡ (node_at nodes idx).level)
+    → member idx free_chain ≡ false → idx < free.fresh → length levels' ≡ length levels
+    → PoolFrame nodes free levels chains free_chain → PoolFrame nodes' free levels' chains free_chain
+pool_frame_one nodes nodes' free levels levels' chains free_chain idx lengths same same_level absent below lengths_levels frame =
+    let level_same : (m : ℕ) → (node_at nodes' m).level ≡ (node_at nodes m).level =
+        λ m. elim (bool_cases (eqb m idx)) [
+               inl is_yes ↦ rw ((eqb-eq-true_iff m idx).0 is_yes) same_level
+             | inr is_no ↦ ap (λ at. at.level) (same m ((eqb-eq-false_iff m idx).0 is_no)) ] in
+    ( omega only (frame.0, lengths), frame.1,
+      free_chain_apart nodes nodes' free.fresh free.head idx free_chain same absent frame.2,
+      (λ m above.
+        let different : m ≢ idx = λ equal. absurd (omega only (above, below, equal)) in
+        ap (λ at. at.count) (same m different) ∙ frame.3 m above),
+      omega only (frame.4, lengths_levels),
+      (λ level m inside found. frame.5 level m (omega only (inside, lengths_levels)) found),
+      (λ first second m first_in second_in apart found.
+        frame.6 first second m (omega only (first_in, lengths_levels)) (omega only (second_in, lengths_levels)) apart found),
+      (λ m under.
+        elim (frame.7 m under) [
+          inl listed ↦ inl listed
+        | inr placed ↦
+            inr (omega only (placed.0, level_same m, lengths_levels), rw (level_same m) placed.1) ]) )
+
+-- The orders of a chain that does not hold the written node are as they were.
+pub orders_apart : (nodes nodes_new : List Node) (rows : List IdRow) (idx : ℕ) (written : Node) (chain : List ℕ)
+    → nodes_new ≡ set nodes idx written → member idx chain ≡ false
+    → orders_of_level nodes_new rows chain ≡ orders_of_level nodes rows chain
+orders_apart nodes nodes_new rows idx written chain is_set absent =
+    orders_same_on nodes nodes_new rows chain
+      (λ other found.
+        ap (λ list. node_at list other) is_set
+        ∙ node_at_set_ne nodes idx other written
+            (λ same. let wrong : false ≡ true = sym absent ∙ ap (λ at. member at chain) same ∙ found in grind_qf only (wrong)))
+
+-- No order of the new pool has the ticket when none of the old pool had it (the orders are the old ones moved down).
+pub not_placed_matched : (nodes nodes' : List Node) (rows : List IdRow) (node k ticket : ℕ) → NotPlaced nodes rows ticket
+    → (node_at nodes' node).count + k ≡ (node_at nodes node).count
+    → ((at : ℕ) → at < (node_at nodes' node).count → tag_at (node_at nodes' node).tags at ≡ tag_at (node_at nodes node).tags (at + k))
+    → ((other : ℕ) → other ≢ node → SameSlots nodes nodes' other)
+    → NotPlaced nodes' rows ticket
+not_placed_matched nodes nodes' rows node k ticket unplaced count tags others =
+    λ m s below same.
+      let facts = matched_shift nodes nodes' rows node k count tags others m s below in
+      unplaced m (shift_matched node k m s) facts.0 (sym facts.1 ∙ same)
+
+-- The tags of the node after `drop_first_k_slots` are the old ones, `k` slots on.
+pub drop_lane : (node node' : Node) (k remaining : ℕ)
+    → orders_of (node.count - k) node'.totals node'.tags ≡ after_trade node.count node.totals node.tags k remaining
+    → (at : ℕ) → at < node.count - k → tag_at node'.tags at ≡ tag_at node.tags (at + k)
+drop_lane node node' k remaining orders =
+    λ at inside.
+      let first = get_map_iota (λ slot. (tag_at node'.tags slot, size_at node'.totals slot)) (0, 0) 0 (node.count - k) at inside in
+      let second = get_map_iota (λ slot. (tag_at node.tags (slot + k), size_at node.totals (slot + k) - cond (ltb 0 slot) 0 (remaining - before_total node.totals k))) (0, 0) 0 (node.count - k) at inside in
+      let zero_plus : 0 + at ≡ at = omega in
+      let both : (tag_at node'.tags (0 + at), size_at node'.totals (0 + at))
+          ≡ (tag_at node.tags (0 + at + k), size_at node.totals (0 + at + k) - cond (ltb 0 (0 + at)) 0 (remaining - before_total node.totals k)) =
+          sym first ∙ ap (λ list. get_or list at (0, 0)) orders ∙ second in
+      let tags_agree : tag_at node'.tags (0 + at) ≡ tag_at node.tags (0 + at + k) = ap (λ pair. pair.0) both in
+      rw (← zero_plus) tags_agree
+
+-- ---- Sizes -------------------------------------------------------------------------------------------------------------------
+
+-- A node that holds 16-bit totals has a last total below 65,536.
+pub last_lt : (node : Node) → NodeSound node.count node.totals node.tags node.free_tags
+    → ((index item : ℕ) → get_elem? node.totals index ≡ Some item → item < 2 ^ 16)
+    → total_at node.totals (node.count - 1) < 65536
+last_lt node sound items =
+    let inside : node.count - 1 < length node.totals = omega only (sound.0, sound.1, sound.2) in
+    let small = items (node.count - 1) (get_or node.totals (node.count - 1) 0) (get_elem?-eq-get_or node.totals 0 {n = node.count - 1} inside) in
+    omega only (small)
+
+-- Making the first order of a run smaller by `diff` takes `diff` from the lots of the run.
+pub after_run_sum : (row : IdRow) (totals tags : List ℕ) (base count diff : ℕ) → 1 ≤ count → diff ≤ size_at totals base
+    → sum_sizes (after_run row totals tags base count diff) + diff ≡ sum_sizes (run_of row totals tags base count)
+unfolding after_run run_of sum_sizes
+after_run_sum row totals tags base zero diff one small = absurd (omega only (one))
+after_run_sum row totals tags base (suc count) diff one small = omega only (small)
+
+-- After a part trade the node's last total is smaller by the lots traded.
+pub part_last : (node node' : Node) (row : IdRow) (remaining k : ℕ)
+    → NodeSound node.count node.totals node.tags node.free_tags
+    → remaining < total_at node.totals (node.count - 1) → WholeFilled node.count node.totals remaining k
+    → length node'.totals ≡ 16 → length node'.tags ≡ 16 → Runs (node.count - k) node'.totals
+    → orders_of (node.count - k) node'.totals node'.tags ≡ after_trade node.count node.totals node.tags k remaining
+    → node'.count ≡ node.count - k → node'.free_tags ≡ set_free node.free_tags node.tags k
+    → total_at node'.totals (node'.count - 1) + remaining ≡ total_at node.totals (node.count - 1)
+part_last node node' row remaining k sound less filled totals_length tags_length runs orders same_count same_free =
+    let inside = whole_inside node remaining k sound less filled in
+    let drop = node_after_drop node node' row k remaining sound inside totals_length tags_length runs orders same_count same_free in
+    let sound_new = drop.0 in
+    let positive_new : Pos node'.totals 0 node'.count = λ slot after within. (sound_new.4 slot (omega only (within))).0 in
+    let summed_new = run_sum row node'.totals node'.tags 0 node'.count positive_new in
+    let new_run = node_run node' row in
+    let sums_equal : sum_sizes (run_of row node'.totals node'.tags 0 node'.count)
+        ≡ sum_sizes (after_run row node.totals node.tags k (node.count - k) (remaining - before_total node.totals k)) =
+        ap sum_sizes (sym new_run ∙ drop.1) in
+    let positive_old : Pos node.totals k (node.count - k) = λ slot after within. (sound.4 slot (omega only (within, inside))).0 in
+    let summed_old = run_sum row node.totals node.tags k (node.count - k) positive_old in
+    let index_old : k + (node.count - k) ≡ node.count = omega only (inside) in
+    let index_new : 0 + node'.count ≡ node'.count = omega in
+    let moved_old : before_total node.totals (k + (node.count - k)) ≡ before_total node.totals node.count =
+        ap (λ at. before_total node.totals at) index_old in
+    let moved_new : before_total node'.totals (0 + node'.count) ≡ before_total node'.totals node'.count =
+        ap (λ at. before_total node'.totals at) index_new in
+    let nothing : before_total node'.totals 0 ≡ 0 = refl in
+    let smaller : remaining - before_total node.totals k ≤ size_at node.totals k = omega only (filled.1, filled.2 inside) in
+    let after_sum = after_run_sum row node.totals node.tags k (node.count - k) (remaining - before_total node.totals k) (omega only (inside)) smaller in
+    let last_old : total_at node.totals (node.count - 1) ≡ before_total node.totals node.count = grind_qf only (sound.0) in
+    let last_new : total_at node'.totals (node'.count - 1) ≡ before_total node'.totals node'.count = grind_qf only (sound_new.0) in
+    omega only (summed_new, sums_equal, summed_old, after_sum, moved_old, moved_new, nothing, last_old, last_new, filled.1)

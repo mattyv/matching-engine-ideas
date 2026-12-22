@@ -1,0 +1,585 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Cancelled ⦃this_target : ThisTarget⦄ where
+
+-- The level and the pool after `cancel_located_core` took one order out of a node.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.crate.proofs.Chain use distinct_split, member_append_left, member_append_right, member_middle
+from Rattle.level.crate.proofs.Links use Kept, kept_same, links_sound, links_transfer
+from Rattle.level.crate.proofs.Reduce use cache_after_reduce
+from Rattle.level.crate.proofs.Removal use Removed, lane_from_cases, size_le_last
+from Rattle.level.crate.proofs.Sums use sum_congr, sum_split
+from Rattle.level.crate.proofs.Levels use tail_member
+from Rattle.level.crate.proofs.Shared use free_chain_members, remove_at_front, remove_at_inside
+from Rattle.level.crate.proofs.Orders use orders_length, orders_same_on, orders_split
+from Rattle.level.crate.proofs.Removal use get_or_map_iota
+from Rattle.level.crate.proofs.Pool use node_at_set_ne, node_at_set_same
+from Rattle.level.crate.proofs.Entries use only_at_set
+from Rattle.level.crate.proofs.Shared use member_cons_false, member_cons_absent
+from Rattle.level.specs use OnlyAt, blank_level, BeforeDrop, Located, TicketsDistinct, NotPlaced, WholeAs, slot_ticket, ticket_location
+from Rattle.ticket.specs use Tab
+from Rattle.level.crate.proofs.Pooled use slot_ticket_same
+from native.List use length-set, get_or-set-ne, get_or-set_same, set
+from native.Bool use eqb-eq-false_iff
+from Rattle.level.crate.proofs.Reduce use reduce_bounds, reshape
+from Rattle.level.specs use or_blank
+from Rattle.level.crate.proofs.Levels use shape_other, apart_node, all_shaped_after
+from Rattle.level.crate.proofs.Shared use orders_removed, same_orders_of_equal
+from Rattle.level.specs use Order, PoolFrame, AllShaped, LevelsShaped, chain_at, level_at, entry_of, ticket_at, row_at, order_at, orders_of_level, orders_of_node, remove_at, orders_of
+from Rattle.level.types use FreeNodes, IdRow, LevelEntry
+from native.List use get_elem?, get_elem?-eq-get_or, get_or
+from RattleGenerated.Prelude use Some
+from std.List use map
+from Rattle.node.specs use iota
+from Rattle.level.specs use ChainLinksSkip, DropShape, CacheOk, ChainLinks, Distinct, Ends, LevelShape, SoundNode, member, nil, node_at, node_last, packed, sum_last
+from Rattle.node.specs.Sound use eqb_false, sound_after_remove_one
+from Rattle.node.specs use NodeSound, Runs, size_at, tag_at, total_at
+from Rattle.node.types use Node
+from RattleGenerated.Prelude use ⊤, ◌≢◌, bit_or, inl, inr
+from native.Bool use eqb, eqb-eq-true_iff, leb, ltb
+from native.List use length, length-append
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The lots of a chain cut in two and put together again.
+pub sum_append : (nodes : List Node) (first second : List ℕ) → sum_last nodes (first ++ second) ≡ sum_last nodes first + sum_last nodes second
+unfolding sum_last
+sum_append nodes [] second = omega
+sum_append nodes (head ∷ rest) second = grind_qf only (sum_append nodes rest second)
+
+-- Every node of the pool keeps its links and soundness when one node (given as kept) changes and the others do not.
+pub kept_either : (nodes nodes' : List Node) (n : ℕ)
+    → length nodes' ≡ length nodes → ((other : ℕ) → eqb other n ≡ false → node_at nodes' other ≡ node_at nodes other)
+    → Kept nodes nodes' n → (other : ℕ) → Kept nodes nodes' other
+kept_either nodes nodes' n lengths others kept_n other = go (eqb other n) refl
+  where
+    go : (flag : Bool) → eqb other n ≡ flag → Kept nodes nodes' other
+    go true is = rw ((eqb-eq-true_iff other n).0 is) kept_n
+    go false is = kept_same nodes nodes' other lengths (others other is)
+
+-- The level after an order left a node that keeps at least one other: the node is sound again, and the totals follow.
+pub shape_after_cancel : (level head tail total cache total' cache' n slot qty : ℕ) (nodes nodes' : List Node) (before after : List ℕ)
+    → LevelShape level nodes head tail total cache (before ++ n ∷ after)
+    → slot < (node_at nodes n).count → 2 ≤ (node_at nodes n).count → qty ≡ size_at (node_at nodes n).totals slot
+    → length nodes' ≡ length nodes
+    → ((other : ℕ) → eqb other n ≡ false → node_at nodes' other ≡ node_at nodes other)
+    → Removed (node_at nodes n) (node_at nodes' n) slot qty
+    → total_at (node_at nodes n).totals ((node_at nodes n).count - 1) < 65536
+    → total' ≡ total - qty
+    → (eqb tail n ≡ true → cache' ≡ packed (cache / 65536 - qty) (node_at nodes' n).free_tags)
+    → (eqb tail n ≡ false → cache' ≡ cache)
+    → LevelShape level nodes' head tail total' cache' (before ++ n ∷ after)
+unfolding sum_last
+shape_after_cancel level head tail total cache total' cache' n slot qty nodes nodes' before after shape inside two qty_is
+    lengths others rem last_small total_is cache_tail cache_other =
+    let n_in : member n (before ++ n ∷ after) ≡ true = member_middle n before after in
+    let sound_n = (links_sound nodes level nil (before ++ n ∷ after) shape.1 n n_in).0 in
+    let apart : (other : ℕ) → member other (before ++ after) ≡ true → eqb other n ≡ false = distinct_split before after n shape.2 in
+    let count_after : (node_at nodes' n).count ≡ (node_at nodes n).count - 1 = omega only (rem.0) in
+    let free_after : (node_at nodes' n).free_tags ≡ bit_or (node_at nodes n).free_tags (2 ^ tag_at (node_at nodes n).tags slot) = rem.4 in
+    let sound_new : NodeSound ((node_at nodes n).count - 1) (node_at nodes' n).totals (node_at nodes' n).tags
+        (bit_or (node_at nodes n).free_tags (2 ^ tag_at (node_at nodes n).tags slot)) =
+        sound_after_remove_one (node_at nodes n).count slot (node_at nodes n).totals (node_at nodes n).tags
+          (node_at nodes' n).totals (node_at nodes' n).tags (node_at nodes n).free_tags sound_n.1 inside two rem.5 rem.6 rem.7
+          (lane_from_cases (node_at nodes n).count slot (node_at nodes n).tags (node_at nodes' n).tags rem.8 rem.9) in
+    let sound_after : SoundNode nodes' n =
+        (omega only (sound_n.0, lengths), rw (count_after, free_after) sound_new) in
+    let kept_n : Kept nodes nodes' n = ((λ _. sound_after), rem.2, rem.3, rem.1) in
+    let links = links_transfer nodes nodes' level nil (before ++ n ∷ after)
+        (λ other found. kept_either nodes nodes' n lengths others kept_n other) shape.1 in
+    let last_same : (other : ℕ) → eqb other n ≡ false → node_last nodes' other ≡ node_last nodes other =
+        λ other different. ap (λ node. total_at node.totals (node.count - 1)) (others other different) in
+    let before_same = sum_congr nodes nodes' before (λ other found. last_same other (apart other (member_append_left other before after found))) in
+    let after_same = sum_congr nodes nodes' after (λ other found. last_same other (apart other (member_append_right other before after found))) in
+    let back_two : (node_at nodes n).count - 1 - 1 ≡ (node_at nodes n).count - 2 = omega in
+    let last_new : node_last nodes' n ≡ node_last nodes n - qty =
+        ap (λ count. total_at (node_at nodes' n).totals (count - 1)) count_after
+        ∙ ap (λ spot. total_at (node_at nodes' n).totals spot) back_two
+        ∙ rem.11 two in
+    let diff_small : qty ≤ node_last nodes n = grind_qf only (size_le_last (node_at nodes n).count slot (node_at nodes n).totals sound_n.1.4 inside, qty_is) in
+    let sums = sum_split nodes before n after in
+    let sums_new = sum_split nodes' before n after in
+    let total_new : total' ≡ sum_last nodes' (before ++ n ∷ after) =
+        grind_qf only (sums, sums_new, before_same, after_same, last_new, diff_small, total_is, shape.3) in
+    ( shape.0, links, shape.2, total_new, omega only (shape.4, total_is),
+      (λ tail_not_nil.
+        cache_after_reduce nodes nodes' tail n cache cache' qty shape.5 tail_not_nil cache_tail cache_other others last_new diff_small last_small
+          (omega only (sound_after.1.7))) )
+
+-- ---- The node that was the only one of its order list: the chain is linked as before, but that node is not sound any more -----
+
+-- The links of a chain carry over to another pool when every node keeps them, and every node but `skip` stays sound.
+pub links_skip : (nodes nodes' : List Node) (level before skip : ℕ) (chain : List ℕ)
+    → ((other : ℕ) → member other chain ≡ true
+        → ((node_at nodes' other).prev ≡ (node_at nodes other).prev) × ((node_at nodes' other).level ≡ (node_at nodes other).level)
+          × ((node_at nodes' other).next ≡ (node_at nodes other).next))
+    → ((other : ℕ) → member other chain ≡ true → eqb other skip ≡ false → SoundNode nodes other → SoundNode nodes' other)
+    → ChainLinks nodes level before chain → ChainLinksSkip nodes' level before chain skip
+unfolding ChainLinks member ChainLinksSkip
+links_skip nodes nodes' level before skip [] same sound links = grind_qf
+links_skip nodes nodes' level before skip (head ∷ rest) same sound links =
+    let here = same head grind_qf in
+    let later = links_skip nodes nodes' level head skip rest (λ other found. same other (grind_qf only (found)))
+        (λ other found different old. sound other (grind_qf only (found)) different old) links.4 in
+    (go (eqb head skip) refl, here.0 ∙ links.1, here.1 ∙ links.2, here.2 ∙ links.3, later)
+  where
+    go : (flag : Bool) → eqb head skip ≡ flag → cond flag ⊤ (SoundNode nodes' head)
+    go true is = grind_qf
+    go false is = sound head grind_qf is links.0
+
+-- A tail cache that was right stays right when the tail node is the same.
+pub cache_ok_same : (nodes nodes' : List Node) (tail cache : ℕ) → CacheOk nodes tail cache → node_at nodes' tail ≡ node_at nodes tail
+    → CacheOk nodes' tail cache
+cache_ok_same nodes nodes' tail cache ok same =
+    λ not_nil.
+      let old = ok not_nil in
+      let last : node_last nodes' tail ≡ node_last nodes tail = ap (λ node. total_at node.totals (node.count - 1)) same in
+      (old.0 ∙ sym last, old.1 ∙ sym (ap (λ node. node.free_tags) same))
+
+-- The level when its only order of a node is gone and the node is about to be dropped: the shape `drop_node` asks of it.
+pub drop_shape_after_cancel : (level head tail total cache total' n qty : ℕ) (nodes nodes' : List Node) (before after : List ℕ)
+    → LevelShape level nodes head tail total cache (before ++ n ∷ after)
+    → qty ≡ node_last nodes n
+    → length nodes' ≡ length nodes
+    → ((other : ℕ) → eqb other n ≡ false → node_at nodes' other ≡ node_at nodes other)
+    → ((node_at nodes' n).prev ≡ (node_at nodes n).prev) → ((node_at nodes' n).level ≡ (node_at nodes n).level)
+    → ((node_at nodes' n).next ≡ (node_at nodes n).next)
+    → total' ≡ total - qty
+    → DropShape level nodes' head tail total' cache before after n (before ++ n ∷ after)
+unfolding sum_last
+drop_shape_after_cancel level head tail total cache total' n qty nodes nodes' before after shape qty_is lengths others
+    same_prev same_level same_next total_is =
+    let n_in : member n (before ++ n ∷ after) ≡ true = member_middle n before after in
+    let apart : (other : ℕ) → member other (before ++ after) ≡ true → eqb other n ≡ false = distinct_split before after n shape.2 in
+    let links = links_skip nodes nodes' level nil n (before ++ n ∷ after)
+        (λ other found.
+          go_same other (eqb other n) refl)
+        (λ other found different old. (kept_same nodes nodes' other lengths (others other different)).0 old) shape.1 in
+    let last_same : (other : ℕ) → eqb other n ≡ false → node_last nodes' other ≡ node_last nodes other =
+        λ other different. ap (λ node. total_at node.totals (node.count - 1)) (others other different) in
+    let before_same = sum_congr nodes nodes' before (λ other found. last_same other (apart other (member_append_left other before after found))) in
+    let after_same = sum_congr nodes nodes' after (λ other found. last_same other (apart other (member_append_right other before after found))) in
+    let sums = sum_split nodes before n after in
+    let both = sum_append nodes' before after in
+    let total_new : total' ≡ sum_last nodes' (before ++ after) =
+        grind_qf only (sums, both, before_same, after_same, qty_is, total_is, shape.3) in
+    ( shape.0, links, shape.2, total_new, omega only (shape.4, total_is),
+      (λ different.
+        let tail_not_nil_to_ok = cache_ok_same nodes nodes' tail cache shape.5 in
+        go_cache different ) )
+  where
+    go_same : (other : ℕ) → (flag : Bool) → eqb other n ≡ flag
+        → ((node_at nodes' other).prev ≡ (node_at nodes other).prev) × ((node_at nodes' other).level ≡ (node_at nodes other).level)
+          × ((node_at nodes' other).next ≡ (node_at nodes other).next)
+    go_same other true is =
+        let same : other ≡ n = (eqb-eq-true_iff other n).0 is in
+        rw same (same_prev, same_level, same_next)
+    go_same other false is =
+        let equal = others other is in
+        (ap (λ node. node.prev) equal, ap (λ node. node.level) equal, ap (λ node. node.next) equal)
+    go_cache : n ≢ tail → CacheOk nodes' tail cache
+    go_cache different = cache_ok_same nodes nodes' tail cache shape.5 (others tail (eqb_false tail n (λ same. different (sym same))))
+
+-- ---- The pool frame --------------------------------------------------------------------------------------------------------
+
+-- One node changes its count (and so is not the one asked of the free chain): the pool frame stays, with the same level entries' count.
+pub pool_frame_after_cancel : (nodes nodes' : List Node) (free : FreeNodes) (levels levels' : List LevelEntry) (chains : List (List ℕ))
+    (free_chain : List ℕ) (level n : ℕ)
+    → PoolFrame nodes free levels chains free_chain
+    → level < length levels → member n (chain_at chains level) ≡ true
+    → length nodes' ≡ length nodes → length levels' ≡ length levels
+    → ((m : ℕ) → eqb m n ≡ false → node_at nodes' m ≡ node_at nodes m)
+    → (node_at nodes' n).level ≡ (node_at nodes n).level
+    → PoolFrame nodes' free levels' chains free_chain
+pool_frame_after_cancel nodes nodes' free levels levels' chains free_chain level n frame inside n_in lengths levels_length others same_level =
+    let n_info = frame.5 level n inside n_in in
+    let level_same : (node : ℕ) → (node_at nodes' node).level ≡ (node_at nodes node).level = λ node. go_level node (eqb node n) refl in
+    ( omega only (frame.0, lengths),
+      frame.1,
+      free_chain_members nodes nodes' free.fresh free.head free_chain
+        (λ m found. go_free m (eqb m n) refl found) frame.2,
+      (λ node above. go_above node (eqb node n) refl above),
+      frame.4 ∙ sym levels_length,
+      (λ lv node below found. frame.5 lv node (rw (sym levels_length) below) found),
+      (λ first second node first_below second_below different first_in.
+        frame.6 first second node (rw (sym levels_length) first_below) (rw (sym levels_length) second_below) different first_in),
+      (λ node below.
+        elim (frame.7 node below) [
+          inl listed ↦ inl listed
+        | inr placed ↦
+            inr (rw (level_same node) (omega only (placed.0, levels_length), placed.1)) ]) )
+  where
+    go_level : (node : ℕ) → (flag : Bool) → eqb node n ≡ flag → (node_at nodes' node).level ≡ (node_at nodes node).level
+    go_level node true is = rw ((eqb-eq-true_iff node n).0 is) same_level
+    go_level node false is = ap (λ found_node. found_node.level) (others node is)
+    go_free : (m : ℕ) → (flag : Bool) → eqb m n ≡ flag → member m free_chain ≡ true
+        → ((node_at nodes' m).count ≡ (node_at nodes m).count) × ((node_at nodes' m).next ≡ (node_at nodes m).next)
+    go_free m true is found =
+        let same : m ≡ n = (eqb-eq-true_iff m n).0 is in
+        absurd (grind_qf only (found, same, (frame.5 level n inside n_in).1))
+    go_free m false is found = (ap (λ found_node. found_node.count) (others m is), ap (λ found_node. found_node.next) (others m is))
+    go_above : (node : ℕ) → (flag : Bool) → eqb node n ≡ flag → free.fresh ≤ node → (node_at nodes' node).count ≡ 0
+    go_above node true is above =
+        let same : node ≡ n = (eqb-eq-true_iff node n).0 is in
+        absurd (omega only (above, same, (frame.5 level n inside n_in).0))
+    go_above node false is above = ap (λ found_node. found_node.count) (others node is) ∙ frame.3 node above
+
+-- Every other level keeps its shape when one node changes and belongs to no other chain.
+pub levels_shaped_apart : (nodes nodes' : List Node) (levels levels' : List LevelEntry) (chains : List (List ℕ)) (level n : ℕ)
+    → length nodes' ≡ length nodes → AllShaped nodes levels chains
+    → ((first second node : ℕ) → first < length levels → second < length levels → first ≢ second
+        → member node (chain_at chains first) ≡ true → member node (chain_at chains second) ≡ false)
+    → level < length levels → member n (chain_at chains level) ≡ true
+    → ((m : ℕ) → eqb m n ≡ false → node_at nodes' m ≡ node_at nodes m)
+    → ((other : ℕ) → other < length levels → other ≢ level → level_at levels' other ≡ level_at levels other)
+    → length levels' ≡ length levels
+    → LevelsShaped nodes' levels' chains level
+levels_shaped_apart nodes nodes' levels levels' chains level n lengths shaped apart inside n_in others_same entries_same levels_length =
+    λ other below different.
+      let below_old : other < length levels = rw (sym levels_length) below in
+      let old = shaped other below_old in
+      let nodes_same : (m : ℕ) → member m (chain_at chains other) ≡ true → node_at nodes' m ≡ node_at nodes m =
+          λ m found. others_same m (apart_node (chain_at chains other) m n (apart level other n inside below_old (λ same. different (sym same)) n_in) found) in
+      rw (entries_same other below_old different) (shape_other nodes nodes' other _ _ _ _ (chain_at chains other) lengths nodes_same old)
+
+-- ---- The order that left ------------------------------------------------------------------------------------------------------
+
+-- Reading a mapped list at a position.
+pub get_or_map : {A B : Type 0} (function : A → B) (list : List A) (index : ℕ) (default : A)
+    → get_or (map function list) index (function default) ≡ function (get_or list index default)
+get_or_map function [] index default = refl
+get_or_map function (head ∷ rest) zero default = refl
+get_or_map function (head ∷ rest) (suc index) default = get_or_map function rest index default
+
+pub elem_append_left : {A : Type 0} (front back : List A) (index : ℕ) → index < length front
+    → get_elem? (front ++ back) index ≡ get_elem? front index
+elem_append_left [] back index inside = absurd (omega only (inside))
+elem_append_left (head ∷ rest) back zero inside = refl
+elem_append_left (head ∷ rest) back (suc index) inside = elem_append_left rest back index (omega only (inside))
+
+pub elem_append_right : {A : Type 0} (front back : List A) (index : ℕ)
+    → get_elem? (front ++ back) (length front + index) ≡ get_elem? back index
+elem_append_right [] back index = ap (λ spot. get_elem? back spot) (omega)
+elem_append_right (head ∷ rest) back index =
+    let moved : length (head ∷ rest) + index ≡ suc (length rest + index) = omega in
+    ap (λ spot. get_elem? ((head ∷ rest) ++ back) spot) moved ∙ elem_append_right rest back index
+
+-- The order a cancel is asked to remove sits at its place in the level's list.
+pub order_at_slot : (nodes : List Node) (rows : List IdRow) (before after : List ℕ) (n slot tag : ℕ)
+    → slot < (node_at nodes n).count → tag_at (node_at nodes n).tags slot ≡ tag
+    → get_elem? (orders_of_level nodes rows (before ++ n ∷ after)) (length (orders_of_level nodes rows before) + slot)
+      ≡ Some (record { ticket = ticket_at rows n tag; owner = (entry_of (row_at rows n) tag).owner;
+                       size = size_at (node_at nodes n).totals slot })
+order_at_slot nodes rows before after n slot tag inside tag_is =
+    let node = node_at nodes n in
+    let row = row_at rows n in
+    let short : slot < length (orders_of_node node row) = omega only (inside, orders_length node row) in
+    let both = ap (λ list. get_elem? list (length (orders_of_level nodes rows before) + slot)) (orders_split nodes rows before n after) in
+    let mid = elem_append_right (orders_of_level nodes rows before) (orders_of_node node row ++ orders_of_level nodes rows after) slot in
+    let own = elem_append_left (orders_of_node node row) (orders_of_level nodes rows after) slot short in
+    let found = get_elem?-eq-get_or (orders_of_node node row) (order_at row (0, 0)) {n = slot} short in
+    let listed : get_or (orders_of node.count node.totals node.tags) slot (0, 0)
+        ≡ (tag_at node.tags (0 + slot), size_at node.totals (0 + slot)) =
+        get_or_map_iota (λ at. (tag_at node.tags at, size_at node.totals at)) 0 node.count slot (0, 0) inside in
+    let mapped : get_or (orders_of_node node row) slot (order_at row (0, 0))
+        ≡ order_at row (get_or (orders_of node.count node.totals node.tags) slot (0, 0)) =
+        get_or_map (order_at row) (orders_of node.count node.totals node.tags) slot (0, 0) in
+    let zero_slot : 0 + slot ≡ slot = omega in
+    let pair : (tag_at node.tags (0 + slot), size_at node.totals (0 + slot)) ≡ (tag, size_at node.totals slot) =
+        ap₂ (λ first second. (first, second))
+          (ap (tag_at node.tags) zero_slot ∙ tag_is) (ap (size_at node.totals) zero_slot) in
+    both ∙ mid ∙ own ∙ found ∙ ap Some (mapped ∙ ap (order_at row) (listed ∙ pair))
+
+-- A node that held one order and is gone: the list loses that order.
+pub remove_only : (list : List Order) (slot : ℕ) → length list ≡ 1 → slot < 1 → remove_at slot list ≡ []
+unfolding remove_at
+remove_only [] slot one below = absurd (omega only (one))
+remove_only (head ∷ []) zero one below = refl
+remove_only (head ∷ []) (suc slot) one below = absurd (omega only (below))
+remove_only (head ∷ (next ∷ rest)) slot one below = absurd (omega only (one))
+
+pub orders_without_node : (nodes nodes1 : List Node) (rows : List IdRow) (before after : List ℕ) (n slot : ℕ)
+    → (node_at nodes n).count ≡ 1 → slot < 1
+    → ((m : ℕ) → member m (before ++ after) ≡ true → node_at nodes1 m ≡ node_at nodes m)
+    → remove_at (length (orders_of_level nodes rows before) + slot) (orders_of_level nodes rows (before ++ n ∷ after))
+      ≡ orders_of_level nodes1 rows before ++ orders_of_level nodes1 rows after
+orders_without_node nodes nodes1 rows before after n slot one below same =
+    let node = node_at nodes n in
+    let row = row_at rows n in
+    let single : length (orders_of_node node row) ≡ 1 = orders_length node row ∙ one in
+    let front = orders_same_on nodes nodes1 rows before (λ m found. same m (member_append_left m before after found)) in
+    let back = orders_same_on nodes nodes1 rows after (λ m found. same m (member_append_right m before after found)) in
+    ap (λ list. remove_at (length (orders_of_level nodes rows before) + slot) list) (orders_split nodes rows before n after)
+    ∙ remove_at_front (orders_of_level nodes rows before) (orders_of_node node row ++ orders_of_level nodes rows after) slot
+    ∙ ap (λ list. orders_of_level nodes rows before ++ list)
+        (remove_at_inside (orders_of_node node row) (orders_of_level nodes rows after) slot (omega only (below, single))
+         ∙ ap (λ list. list ++ orders_of_level nodes rows after) (remove_only (orders_of_node node row) slot single below))
+    ∙ sym (ap₂ (λ first second. first ++ second) front back)
+
+-- ---- Reading the pool the way the code does ------------------------------------------------------------------------------------
+
+-- A node read out of a view of the pool is the pool's node.
+pub node_read : (nodes view : List Node) (n : ℕ) (value : Node) → view ≡ nodes → get_elem? view n ≡ Some value
+    → value ≡ node_at nodes n
+node_read nodes view n value same is = sym (ap or_blank is) ∙ ap (λ list. node_at list n) same
+
+-- Some number in a list holds only if it is inside the list.
+pub get_or_beyond : {A : Type 0} (list : List A) (index : ℕ) (default : A) → length list ≤ index → get_or list index default ≡ default
+get_or_beyond [] index default beyond = refl
+get_or_beyond (head ∷ rest) zero default beyond = absurd (omega only (beyond))
+get_or_beyond (head ∷ rest) (suc index) default beyond = get_or_beyond rest index default (omega only (beyond))
+
+-- The node's level names a level of the pool: the node is in the chain of that level, and a chain of a level past the end is empty.
+pub level_inside : (nodes : List Node) (free : FreeNodes) (levels : List LevelEntry) (chains : List (List ℕ)) (free_chain before after : List ℕ) (level n : ℕ)
+    → PoolFrame nodes free levels chains free_chain → chain_at chains level ≡ before ++ n ∷ after → level < length levels
+level_inside nodes free levels chains free_chain before after level n frame split =
+    go (ltb level (length levels)) refl
+  where
+    go : (flag : Bool) → ltb level (length levels) ≡ flag → level < length levels
+    go true is = grind_qf only (is)
+    go false is =
+        let not_below : length levels ≤ level = grind_qf only (is) in
+        let beyond : length chains ≤ level = omega only (frame.4, not_below) in
+        let empty : chain_at chains level ≡ [] = get_or_beyond chains level [] beyond in
+        absurd (omega only (ap length (sym split ∙ empty), length-append before (n ∷ after)))
+
+-- What the order's node needs of its level: the node is sound, the order is no bigger than the node's lots, and those are no more than the level's.
+pub cancel_bounds : (nodes : List Node) (levels : List LevelEntry) (chains : List (List ℕ)) (level n slot : ℕ) (before after : List ℕ)
+    → AllShaped nodes levels chains → level < length levels → chain_at chains level ≡ before ++ n ∷ after
+    → slot < (node_at nodes n).count
+    → SoundNode nodes n × (size_at (node_at nodes n).totals slot ≤ node_last nodes n) × (node_last nodes n ≤ (level_at levels level).total)
+cancel_bounds nodes levels chains level n slot before after shaped inside split in_node =
+    let shape = reshape _ _ _ _ _ nodes (chain_at chains level) (before ++ n ∷ after) split (shaped level inside) in
+    let sound_n = (links_sound nodes level nil (before ++ n ∷ after) shape.1 n (member_middle n before after)).0 in
+    let here = (sound_n.1.4 slot in_node).0 in
+    let positive : 0 < size_at (node_at nodes n).totals slot = omega only (here) in
+    let bounds = reduce_bounds level _ _ _ _ n slot 0 nodes before after shape in_node positive in
+    (sound_n, size_le_last (node_at nodes n).count slot (node_at nodes n).totals sound_n.1.4 in_node, bounds.2)
+
+-- ---- What a write to the pool or to a level entry leaves ------------------------------------------------------------------
+
+-- One node written through the code's view of the vector: the pool is the old one with that node replaced.
+pub node_write : (nodes view_old view_new nodes1 : List Node) (idx : ℕ) (written : Node)
+    → idx < length nodes → view_old ≡ nodes → view_new ≡ nodes1 → view_new ≡ set view_old idx written
+    → (length nodes1 ≡ length nodes) × ((m : ℕ) → eqb m idx ≡ false → node_at nodes1 m ≡ node_at nodes m)
+      × (node_at nodes1 idx ≡ written) × OnlyAt nodes nodes1 (idx ∷ [])
+node_write nodes view_old view_new nodes1 idx written inside before after end_value =
+    let is1 : nodes1 ≡ set nodes idx written = sym after ∙ end_value ∙ ap (λ list. set list idx written) before in
+    ( ap length is1 ∙ length-set nodes idx written,
+      (λ m different.
+        ap (λ list. node_at list m) is1
+        ∙ node_at_set_ne nodes idx m written (λ same. (eqb-eq-false_iff m idx).0 different (sym same))),
+      ap (λ list. node_at list idx) is1 ∙ node_at_set_same nodes idx written inside,
+      only_at_set nodes nodes1 idx written is1 )
+
+-- The same for one level entry.
+pub level_write : (levels view_old view_new levels1 : List LevelEntry) (idx : ℕ) (written : LevelEntry)
+    → idx < length levels → view_old ≡ levels → view_new ≡ levels1 → view_new ≡ set view_old idx written
+    → (level_at levels1 idx ≡ written) × ((other : ℕ) → other ≢ idx → level_at levels1 other ≡ level_at levels other)
+      × (length levels1 ≡ length levels) × OnlyAt levels levels1 (idx ∷ [])
+level_write levels view_old view_new levels1 idx written inside before after end_value =
+    let is1 : levels1 ≡ set levels idx written = sym after ∙ end_value ∙ ap (λ list. set list idx written) before in
+    ( ap (λ list. get_or list idx blank_level) is1 ∙ get_or-set_same levels idx written blank_level inside,
+      (λ other different.
+        ap (λ list. get_or list other blank_level) is1
+        ∙ get_or-set-ne levels idx other written blank_level (λ same. different (sym same))),
+      ap length is1 ∙ length-set levels idx written,
+      only_at_set levels levels1 idx written is1 )
+
+-- A list changed at fewer places was changed at more places.
+pub only_at_widen : {A : Type 0} (old new : List A) (narrow wide : List ℕ) → OnlyAt old new narrow
+    → ((index : ℕ) → member index wide ≡ false → member index narrow ≡ false) → OnlyAt old new wide
+only_at_widen old new narrow wide only inside = (only.0, λ index outside. only.1 index (inside index outside))
+
+-- Dropping the middle one of three listed positions from a one-position list.
+pub narrow_to_one : (index node prev next : ℕ) → member index (node ∷ prev ∷ next ∷ []) ≡ false → member index (node ∷ []) ≡ false
+unfolding member
+narrow_to_one index node prev next outside =
+    member_cons_absent index node [] (member_cons_false index node (prev ∷ next ∷ []) outside).0 refl
+
+-- ---- Putting the changes together for `drop_node` --------------------------------------------------------------------------------
+
+-- The only order of a node: its size is the node's last running total.
+pub size_when_alone : (totals : List ℕ) (slot : ℕ) → slot < 1 → size_at totals slot ≡ total_at totals 0
+size_when_alone totals slot below =
+    let at_zero : slot ≡ 0 = omega only (below) in
+    subst (λ place. size_at totals place ≡ total_at totals 0) (sym at_zero) omega
+
+-- A list that changed only at the first set of places, then only at the second, changed only at a third set that holds both.
+pub only_at_compose : {A : Type 0} (first middle last : List A) (touched_first touched_second touched : List ℕ)
+    → OnlyAt first middle touched_first → OnlyAt middle last touched_second
+    → ((index : ℕ) → member index touched ≡ false → member index touched_first ≡ false)
+    → ((index : ℕ) → member index touched ≡ false → member index touched_second ≡ false)
+    → OnlyAt first last touched
+only_at_compose first middle last touched_first touched_second touched one two inside_first inside_second =
+    ( two.0 ∙ one.0,
+      (λ index outside.
+        two.1 index (inside_second index outside) ∙ one.1 index (inside_first index outside)) )
+
+-- The same change named by an equal list of places.
+pub only_at_relist : {A : Type 0} (old new : List A) (first second : List ℕ) → OnlyAt old new first → first ≡ second → OnlyAt old new second
+only_at_relist old new first second only same = subst (λ places. OnlyAt old new places) same only
+
+-- The level of the lone order's node, once the order is out and before `drop_node`: everything `drop_node` asks to be ready.
+pub before_drop_cancel : (nodes nodes1 : List Node) (free : FreeNodes) (levels levels1 : List LevelEntry) (chains : List (List ℕ))
+    (free_chain before after : List ℕ) (level n qty : ℕ)
+    → PoolFrame nodes free levels chains free_chain → AllShaped nodes levels chains
+    → chain_at chains level ≡ before ++ n ∷ after → level < length levels
+    → qty ≡ node_last nodes n
+    → length nodes1 ≡ length nodes
+    → ((m : ℕ) → eqb m n ≡ false → node_at nodes1 m ≡ node_at nodes m)
+    → ((node_at nodes1 n).prev ≡ (node_at nodes n).prev) → ((node_at nodes1 n).level ≡ (node_at nodes n).level)
+    → ((node_at nodes1 n).next ≡ (node_at nodes n).next)
+    → length levels1 ≡ length levels
+    → level_at levels1 level
+        ≡ record { head = (level_at levels level).head; tail = (level_at levels level).tail;
+                   total = (level_at levels level).total - qty; cache = (level_at levels level).cache }
+    → ((other : ℕ) → other < length levels → other ≢ level → level_at levels1 other ≡ level_at levels other)
+    → BeforeDrop nodes1 levels1 free level n chains free_chain before after
+before_drop_cancel nodes nodes1 free levels levels1 chains free_chain before after level n qty frame shaped split inside qty_is lengths
+    others same_prev same_level same_next levels_length level_new level_others =
+    let member_n : member n (chain_at chains level) ≡ true = ap (λ list. member n list) split ∙ member_middle n before after in
+    let shape = reshape _ _ _ _ _ nodes (chain_at chains level) (before ++ n ∷ after) split (shaped level inside) in
+    let pool = pool_frame_after_cancel nodes nodes1 free levels levels1 chains free_chain level n frame inside member_n lengths levels_length
+        others same_level in
+    let apart_levels = levels_shaped_apart nodes nodes1 levels levels1 chains level n lengths shaped frame.6 inside member_n others
+        level_others levels_length in
+    let drop = drop_shape_after_cancel level (level_at levels level).head (level_at levels level).tail (level_at levels level).total
+        (level_at levels level).cache ((level_at levels level).total - qty) n qty nodes nodes1 before after shape qty_is lengths others
+        same_prev same_level same_next refl in
+    let entry_form = subst (λ entry. DropShape level nodes1 entry.head entry.tail entry.total entry.cache before after n (before ++ n ∷ after))
+        (sym level_new) drop in
+    (pool, apart_levels, split,
+     subst (λ chain. DropShape level nodes1 (level_at levels1 level).head (level_at levels1 level).tail (level_at levels1 level).total
+                       (level_at levels1 level).cache before after n chain) (sym split) entry_form)
+
+-- ---- The effect, apart from the ticket facts ---------------------------------------------------------------------------------------
+
+-- Every level of the pool is still shaped after the order left its node and the level's entry was rewritten (the node stays, 2 or more orders).
+pub all_shaped_cancel : (nodes nodes1 : List Node) (levels levels1 : List LevelEntry) (chains : List (List ℕ)) (level n slot qty cache_new : ℕ)
+    (before after : List ℕ)
+    → AllShaped nodes levels chains
+    → ((first second node : ℕ) → first < length levels → second < length levels → first ≢ second
+        → member node (chain_at chains first) ≡ true → member node (chain_at chains second) ≡ false)
+    → level < length levels → chain_at chains level ≡ before ++ n ∷ after
+    → slot < (node_at nodes n).count → 2 ≤ (node_at nodes n).count → qty ≡ size_at (node_at nodes n).totals slot
+    → length nodes1 ≡ length nodes
+    → ((m : ℕ) → eqb m n ≡ false → node_at nodes1 m ≡ node_at nodes m)
+    → Removed (node_at nodes n) (node_at nodes1 n) slot qty
+    → total_at (node_at nodes n).totals ((node_at nodes n).count - 1) < 65536
+    → level_at levels1 level
+        ≡ record { head = (level_at levels level).head; tail = (level_at levels level).tail;
+                   total = (level_at levels level).total - qty; cache = cache_new }
+    → (eqb (level_at levels level).tail n ≡ true → cache_new ≡ packed ((level_at levels level).cache / 65536 - qty) (node_at nodes1 n).free_tags)
+    → (eqb (level_at levels level).tail n ≡ false → cache_new ≡ (level_at levels level).cache)
+    → ((other : ℕ) → other < length levels → other ≢ level → level_at levels1 other ≡ level_at levels other)
+    → length levels1 ≡ length levels
+    → AllShaped nodes1 levels1 chains
+all_shaped_cancel nodes nodes1 levels levels1 chains level n slot qty cache_new before after shaped apart inside split below two qty_is lengths
+    others removed last_small level_new tail_true tail_false level_others levels_length =
+    let member_n : member n (chain_at chains level) ≡ true = ap (λ list. member n list) split ∙ member_middle n before after in
+    let shape = reshape _ _ _ _ _ nodes (chain_at chains level) (before ++ n ∷ after) split (shaped level inside) in
+    let new_shape = shape_after_cancel level (level_at levels level).head (level_at levels level).tail (level_at levels level).total
+        (level_at levels level).cache ((level_at levels level).total - qty) cache_new n slot qty nodes nodes1 before after shape below two qty_is
+        lengths others removed last_small refl tail_true tail_false in
+    let own = subst (λ entry. LevelShape level nodes1 entry.head entry.tail entry.total entry.cache (chain_at chains level))
+        (sym level_new) (subst (λ chain. LevelShape level nodes1 (level_at levels level).head (level_at levels level).tail
+                                           ((level_at levels level).total - qty) cache_new chain) (sym split) new_shape) in
+    all_shaped_after nodes nodes1 levels levels1 chains level n lengths shaped apart inside member_n others own level_others levels_length
+
+-- The orders of the chain after an order left a node that keeps others: the old orders without that one.
+pub orders_after_cancel : (nodes nodes1 : List Node) (rows : List IdRow) (before after : List ℕ) (n slot : ℕ)
+    → ((other : ℕ) → member other (before ++ after) ≡ true → eqb other n ≡ false)
+    → ((m : ℕ) → eqb m n ≡ false → node_at nodes1 m ≡ node_at nodes m)
+    → orders_of_node (node_at nodes1 n) (row_at rows n) ≡ remove_at slot (orders_of_node (node_at nodes n) (row_at rows n))
+    → slot < (node_at nodes n).count
+    → orders_of_level nodes1 rows (before ++ n ∷ after)
+      ≡ remove_at (length (orders_of_level nodes rows before) + slot) (orders_of_level nodes rows (before ++ n ∷ after))
+orders_after_cancel nodes nodes1 rows before after n slot distinct others removed below =
+    orders_removed nodes nodes1 rows rows before after n slot
+      (λ m found. same_orders_of_equal nodes nodes1 rows rows m (others m (distinct m found)) refl) removed below
+
+-- The orders of every other level are as they were when only one node of the pool changed (and that node is in no other chain).
+pub orders_other_levels : (nodes nodes1 : List Node) (rows : List IdRow) (levels : List LevelEntry) (chains : List (List ℕ)) (level n : ℕ)
+    → ((first second node : ℕ) → first < length levels → second < length levels → first ≢ second
+        → member node (chain_at chains first) ≡ true → member node (chain_at chains second) ≡ false)
+    → level < length levels → member n (chain_at chains level) ≡ true
+    → ((m : ℕ) → eqb m n ≡ false → node_at nodes1 m ≡ node_at nodes m)
+    → (other : ℕ) → other < length levels → other ≢ level
+    → orders_of_level nodes1 rows (chain_at chains other) ≡ orders_of_level nodes rows (chain_at chains other)
+orders_other_levels nodes nodes1 rows levels chains level n apart inside member_n others other below different =
+    let absent : member n (chain_at chains other) ≡ false = apart level other n inside below (λ same. different (sym same)) member_n in
+    orders_same_on nodes nodes1 rows (chain_at chains other)
+      (λ m found. go m (eqb m n) refl found absent)
+  where
+    go : (m : ℕ) → (flag : Bool) → eqb m n ≡ flag → member m (chain_at chains other) ≡ true → member n (chain_at chains other) ≡ false
+        → node_at nodes1 m ≡ node_at nodes m
+    go m true is found absent = absurd (grind_qf only (is, found, absent, (eqb-eq-true_iff m n).0 is))
+    go m false is found absent = others m is
+
+-- A lone order out of its node, then the node dropped: the chain's orders are the old ones without it.
+pub orders_after_drop : (nodes nodes1 nodes2 : List Node) (rows : List IdRow) (before after : List ℕ) (n slot : ℕ)
+    → (node_at nodes n).count ≡ 1 → slot < 1
+    → ((m : ℕ) → member m (before ++ after) ≡ true → node_at nodes1 m ≡ node_at nodes m)
+    → orders_of_level nodes2 rows (before ++ after) ≡ orders_of_level nodes1 rows before ++ orders_of_level nodes1 rows after
+    → orders_of_level nodes2 rows (before ++ after)
+      ≡ remove_at (length (orders_of_level nodes rows before) + slot) (orders_of_level nodes rows (before ++ n ∷ after))
+orders_after_drop nodes nodes1 nodes2 rows before after n slot one below same listed =
+    listed ∙ sym (orders_without_node nodes nodes1 rows before after n slot one below same)
+
+-- ---- Ticket facts when only counts and tags are known to read the same -------------------------------------------------------------
+
+-- Every node reads the same in count and tags, given: the others do, and the one node is empty in both pools with the same tags.
+pub slots_all : (nodes1 nodes2 : List Node) (n : ℕ)
+    → ((other : ℕ) → other ≢ n → ((node_at nodes2 other).count ≡ (node_at nodes1 other).count) × ((node_at nodes2 other).tags ≡ (node_at nodes1 other).tags))
+    → (node_at nodes2 n).count ≡ 0 → (node_at nodes2 n).tags ≡ (node_at nodes1 n).tags → (node_at nodes1 n).count ≡ 0
+    → (m : ℕ) → ((node_at nodes2 m).count ≡ (node_at nodes1 m).count) × ((node_at nodes2 m).tags ≡ (node_at nodes1 m).tags)
+slots_all nodes1 nodes2 n others empty_new tags_same empty_old m = go (eqb m n) refl
+  where
+    go : (flag : Bool) → eqb m n ≡ flag
+        → ((node_at nodes2 m).count ≡ (node_at nodes1 m).count) × ((node_at nodes2 m).tags ≡ (node_at nodes1 m).tags)
+    go true is =
+        let same : m ≡ n = (eqb-eq-true_iff m n).0 is in
+        rw same (empty_new ∙ sym empty_old, tags_same)
+    go false is = others m (λ same. grind_qf only (is, same, (eqb-eq-true_iff m n).1 same))
+
+-- Orders keep their locations when every node reads the same in count and tags.
+pub located_by_slots : (nodes1 nodes2 : List Node) (rows : List IdRow) (tab : Tab) (exempt : ℕ)
+    → ((m : ℕ) → (node_at nodes2 m).count ≡ (node_at nodes1 m).count) → ((m : ℕ) → (node_at nodes2 m).tags ≡ (node_at nodes1 m).tags)
+    → Located nodes1 rows tab exempt → Located nodes2 rows tab exempt
+located_by_slots nodes1 nodes2 rows tab exempt counts tags located =
+    ( (λ m slot inside.
+        let old = located.0 m slot (rw (sym (counts m)) inside) in
+        rw (slot_ticket_same nodes1 nodes2 rows m slot (tags m), tags m) old),
+      (λ ticket different live.
+        let old = located.1 ticket different live in
+        let at = ticket_location tab ticket / 16 in
+        (old.0, rw (counts at) old.1, rw (tags at) old.2, old.3)) )
+
+pub distinct_by_slots : (nodes1 nodes2 : List Node) (rows : List IdRow)
+    → ((m : ℕ) → (node_at nodes2 m).count ≡ (node_at nodes1 m).count) → ((m : ℕ) → (node_at nodes2 m).tags ≡ (node_at nodes1 m).tags)
+    → TicketsDistinct nodes1 rows → TicketsDistinct nodes2 rows
+distinct_by_slots nodes1 nodes2 rows counts tags distinct =
+    λ first_node first_slot second_node second_slot first_in second_in equal.
+      distinct first_node first_slot second_node second_slot (rw (sym (counts first_node)) first_in) (rw (sym (counts second_node)) second_in)
+        (rw (sym (slot_ticket_same nodes1 nodes2 rows first_node first_slot (tags first_node)),
+             sym (slot_ticket_same nodes1 nodes2 rows second_node second_slot (tags second_node))) equal)
+
+pub notplaced_by_slots : (nodes1 nodes2 : List Node) (rows : List IdRow) (ticket : ℕ)
+    → ((m : ℕ) → (node_at nodes2 m).count ≡ (node_at nodes1 m).count) → ((m : ℕ) → (node_at nodes2 m).tags ≡ (node_at nodes1 m).tags)
+    → NotPlaced nodes1 rows ticket → NotPlaced nodes2 rows ticket
+notplaced_by_slots nodes1 nodes2 rows ticket counts tags notplaced =
+    λ node slot inside.
+      rw (slot_ticket_same nodes1 nodes2 rows node slot (tags node)) (notplaced node slot (rw (sym (counts node)) inside))
+
+-- The same pool under other names for its three parts.
+pub whole_relist : (nodes1 nodes2 : List Node) (free1 free2 : FreeNodes) (levels1 levels2 : List LevelEntry) (rows : List IdRow) (tab : Tab)
+    (exempt : ℕ) (chains : List (List ℕ)) (free_chain : List ℕ)
+    → nodes1 ≡ nodes2 → free1 ≡ free2 → levels1 ≡ levels2
+    → WholeAs nodes1 rows tab free1 levels1 exempt chains free_chain → WholeAs nodes2 rows tab free2 levels2 exempt chains free_chain
+whole_relist nodes1 nodes2 free1 free2 levels1 levels2 rows tab exempt chains free_chain same_nodes same_free same_levels whole =
+    subst (λ nodes. WholeAs nodes rows tab free2 levels2 exempt chains free_chain) same_nodes
+      (subst (λ free. WholeAs nodes1 rows tab free levels2 exempt chains free_chain) same_free
+        (subst (λ levels. WholeAs nodes1 rows tab free1 levels exempt chains free_chain) same_levels whole))

@@ -1,0 +1,1126 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Engine ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use ℕ, List, [], ◌∷◌, ◌⊎◌, ◌++◌, ◌≡◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌%◌, ◌/◌, length, inl, inr, refl, false
+from Rattle.level.specs use level_at, blank_level, blank_row, nil
+from Rattle.level.types use LevelEntry
+from Rattle.engine.specs use ladder, tail_room, constants_of, Fields, fields_of, with_book, InvAs, Inv, AddEffect, Witness
+from Rattle.occupancy.specs use empty_model
+from Rattle.occupancy.contracts use Occupancy-read-Hidden
+from Rattle.ticket.contracts use TicketTable-read-Hidden
+from native.Nat use div-eq_of_lt, mod-eq_of_lt, mul-add-div_right, mul-add-mod_self_left, mul_comm
+from native.Bits use bit_and-two-pow-sub-one
+from native.List use replicate, length-replicate, replicate-append-replicate, get_or-replicate, get_or-eq_default, get_or
+from std.List use append-nil
+from std.Path use ap, ap₂, subst, sym, ◌∙◌
+from std.Bool use false≢true
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-own_level_index-returns-clause-inverse-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-level_total-returns-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-tail_has_room-returns-then-tail-eq4294967295-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-tail_has_room-returns-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-add-returns-then-price-truncating_cast-clause-effects-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-cancel-returns-then-not-is_live-clause-effects-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-returns-then-not-is_live-clause-effects-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-returns-then-new_price-truncating_cast-clause-effects-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-new-loop-at-preserved-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-new-loop-slot-preserved-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-new-returns-clause-empty-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-add-returns-clause-effects-goal
+
+from Rattle.engine.crate.proofs.Shared_engine use read_at, split_at_member, live_node_on_level, live_node_sound, located_handle_slot, slot_lots_within_engine
+from Rattle.engine.specs.Effects use entry_location
+from Rattle.level.specs use node_at, chain_at, no_ticket, ticket_at
+from Rattle.node.specs use tag_at
+from Rattle.ticket.specs use ticket_of_handle, HandleLive
+from native.Bits use bit_and-le_right
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-merge_waiting_node-get-requires-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-merge_waiting_node-merge_node-requires-clause-placed-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-find_tag_slot-slot-requires-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-slot_qty-current_qty-requires-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-reduce_in_place-requires-clause-placed-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-reduce_in_place-requires-clause-in_pool-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-reduce_in_place-requires-clause-lots-goal
+
+from Rattle.engine.crate.proofs.Shared_engine use frame_after_pending_merge, cancel_frame, cancel_frame_matches, release_held_ticket, ReleasedWitness
+from Rattle.node.types use Node
+from Rattle.level.types use IdRow
+from Rattle.ticket.specs use released, Bounded, Tab, mk_tab, blank, list_end
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-cancel-invariant_of-self-goal
+
+from Rattle.engine.specs.Effects use RemoveLocated, RemovedOrder, SameNodePool, orders_at, with_tickets, delete_ticket
+from Rattle.engine.specs use Generation
+from Rattle.engine.crate.proofs.Shared_engine use held_handle_window, release_is_free, release_generations
+from Rattle.ticket.specs use entry_at, free_bit
+from RattleGenerated.Prelude use cond, eqb
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-cancel-returns-clause-effects-goal
+
+from Rattle.engine.crate.proofs.Shared_engine use carry_schedule_from, carry_schedule_shape
+from native.Nat use div-lt_iff_lt-mul
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-add_impl-requires-clause-inv-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-add_impl-requires-clause-input-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-invariant_of-self-2-goal
+
+from Rattle.engine.crate.proofs.Shared_engine use order_in_slot, order_prefix_of_slot, resize_without_change
+from Rattle.level.specs use Distinct, tickets_of
+from Rattle.level.specs.Lemmas.Placed use level_tickets_distinct
+from Rattle.node.specs use size_at
+from Rattle.engine.specs.Effects use resize_ticket, EditLevel, ResizeEffect, AmendEffect, outcome
+from RattleGenerated.Prelude use ◌≢◌
+from native.Nat use div-add-mod'
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-returns-then-new_qty-current_qty-clause-effects-goal
+
+from Rattle.engine.crate.proofs.Shared_engine use add_reuse_result, reuse_keeps_generations
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-returns-clause-generations-goal
+
+from Rattle.engine.crate.proofs.Shared_engine use carry_add_effect
+from Rattle.level.specs.Pooled use blank_entry, entry_of, row_at, order_at
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-returns-clause-effects-goal
+
+slot_owner : (row : IdRow) (tag quantity : ℕ) → (entry_of row tag).owner ≡ (order_at row (tag, quantity)).owner
+slot_owner row tag quantity = refl
+
+replicated_level : (count level : ℕ) → level_at (replicate count blank_level) level ≡ blank_level
+replicated_level count level =
+    let cases : (level < count) ⊎ (count ≤ level) = omega in
+    elim cases [
+    inl inside ↦ get_or-replicate blank_level blank_level count inside
+  | inr outside ↦ get_or-eq_default (replicate count blank_level) blank_level
+        (omega only (outside, length-replicate count blank_level))
+    ]
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-own_level_index-returns-clause-inverse {𝓁} : engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-own_level_index-returns-clause-inverse-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-own_level_index-returns-clause-inverse generics known =
+    let divisor = generics.LEVELS in
+    let book = known.args.instrument * 2 + known.args.side in
+    let position = known.ladder_index.result in
+    let inside = known.ladder_index.ensures.value.1 in
+    let positive : 0 < divisor = omega only (inside) in
+    let exact = mod-eq_of_lt known.ranges.generics-LEVELS in
+    let low = mod-eq_of_lt inside in
+    let quotient : (book * divisor + position) / divisor ≡ book =
+        mul-add-div_right positive book position ∙ (omega only (div-eq_of_lt inside)) in
+    let remainder : (book * divisor + position) % divisor ≡ position =
+        ap (λ base. (base + position) % divisor) (mul_comm book divisor)
+        ∙ mul-add-mod_self_left divisor book position ∙ low in
+    rw exact (quotient, rw remainder known.ladder_index.ensures.inverse)
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-level_total-returns {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-level_total-returns-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-level_total-returns generics known =
+    rw (known.fields_of-self.is, ← known.own_level_index.ensures.value, ← known.deref.ensures.value)
+      (ap (λ level. level.total) (read_at known.deref.result.now known.own_level_index.result blank_level known.element-value.value known.element-value.is))
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-tail_has_room-returns-then-tail-eq4294967295 {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-tail_has_room-returns-then-tail-eq4294967295-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-tail_has_room-returns-then-tail-eq4294967295 generics known =
+    let found = read_at known.deref-level.result.now known.own_level_index.result blank_level known.element-value.value known.element-value.is in
+    rw (known.fields_of-self.is, ← known.own_level_index.ensures.value, ← known.deref-level.ensures.value, ← found)
+      (grind_qf only (known.if-tail-eq4294967295.is))
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-tail_has_room-returns {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-tail_has_room-returns-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-tail_has_room-returns generics known =
+    let found = read_at known.deref-level.result.now known.own_level_index.result blank_level known.element-value.value known.element-value.is in
+    let low = known.free_tags.is ∙ bit_and-two-pow-sub-one 16 known.element-value.value.cache in
+    rw (known.fields_of-self.is, ← known.own_level_index.ensures.value, ← known.deref-level.ensures.value, ← found,
+        ← low, ← known.last_total.is)
+      (elim known.after-if-free_tags-ne0.branch [
+        inl fits ↦ grind_qf only (fits.value-is, fits.if-free_tags-ne0.is, fits.if-qty-last_total.is, known.if-tail-eq4294967295.is)
+      | inr full ↦ elim full.not-then-free_tags-ne0.branch [
+          inl no_tags ↦ grind_qf only (full.value-is, no_tags.if-free_tags-ne0.is)
+        | inr no_lots ↦ grind_qf only (full.value-is, no_lots.if-qty-last_total.is)
+        ]
+      ])
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-add-returns-then-price-truncating_cast-clause-effects {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-add-returns-then-price-truncating_cast-clause-effects-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-add-returns-then-price-truncating_cast-clause-effects generics known =
+    rw (known.end-self, known.end-sink) (λ before shape.
+        (before, shape, refl, ([], ((refl, refl, (refl, refl)), (λ ticket other. refl),
+            inl (grind_qf only (known.if-price-truncating_cast.is, known.ranges.generics-LEVELS),
+                refl, (λ level. refl), (refl, refl, refl), refl, known.refused_bad_price.ensures.value)),
+         sym (append-nil _), refl)))
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-cancel-returns-then-not-is_live-clause-effects {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-cancel-returns-then-not-is_live-clause-effects-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-cancel-returns-then-not-is_live-clause-effects generics known =
+    rw (known.end-self, known.fields_of-self.is) (λ before shape.
+        (before, shape, refl, inl (refl,
+            (λ live. false≢true (sym known.if-not-is_live.is ∙ known.is_live.ensures.value.1 live)),
+            refl, λ level. refl)))
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-returns-then-not-is_live-clause-effects {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-returns-then-not-is_live-clause-effects-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-returns-then-not-is_live-clause-effects generics known =
+    rw (known.end-self, known.end-sink, known.fields_of-self.is) (λ before shape.
+        (before, shape, refl, ([], ((λ ticket. refl), refl, (λ nonzero. absurd (nonzero refl)),
+            inl ((λ live. false≢true (sym known.if-not-is_live.is ∙ known.is_live.ensures.value.1 live)),
+                refl, (λ level. refl), refl, refl)), sym (append-nil _), refl)))
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-returns-then-new_price-truncating_cast-clause-effects {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-returns-then-new_price-truncating_cast-clause-effects-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-returns-then-new_price-truncating_cast-clause-effects generics known =
+    let live = known.is_live.ensures.value.0 known.if-not-is_live.is in
+    rw (known.end-self, known.end-sink, known.fields_of-self.is, known.refused_bad_price.ensures.value)
+      (λ before shape.
+        (before, shape, refl, ([], ((λ ticket. refl), refl, (λ nonzero. live),
+            inr (live, inl (grind_qf only (known.if-new_price-truncating_cast.is, known.ranges.generics-LEVELS),
+                refl, (λ level. refl), refl, refl))), sym (append-nil _), refl)))
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-new-loop-at-preserved {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-new-loop-at-preserved-goal {𝓁}
+unfolding replicate
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-new-loop-at-preserved generics known =
+    let prior = known.loop-at.invariant in
+    (known.push.ensures.value ∙ ap (λ levels. levels ++ [ blank_level ]) prior.0
+      ∙ replicate-append-replicate known.loop-at.at 1 blank_level
+      ∙ ap (λ at. replicate at blank_level) (sym known.at.is),
+     omega only (known.loop-at-test.is, known.at.is))
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-new-loop-slot-preserved {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-new-loop-slot-preserved-goal {𝓁}
+unfolding replicate
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-new-loop-slot-preserved generics known =
+    let prior = known.loop-slot.invariant in
+    (known.push-2.ensures.value ∙ ap (λ pending. pending ++ [ nil ]) prior.0
+      ∙ replicate-append-replicate known.loop-slot.slot 1 nil
+      ∙ ap (λ at. replicate at nil) (sym known.slot.is),
+     omega only (known.loop-slot-test.is, known.slot.is))
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-new-returns-clause-empty {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-new-returns-clause-empty-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-new-returns-clause-empty generics known =
+    let delay_exact = mod-eq_of_lt known.ranges.generics-MERGE_DELAY in
+    let ring_done : known.loop-slot.slot ≡ generics.MERGE_DELAY =
+        omega only (known.loop-slot.invariant.1, known.loop-slot-test.is, delay_exact) in
+    (refl, refl, refl, known.new-3.ensures.value,
+      ap (λ tab. tab.fresh) known.new-3.ensures.value,
+      known.loop-slot.invariant.0 ∙ ap (λ count. replicate count nil) ring_done,
+      refl, refl, refl,
+      (λ level. rw known.loop-at.invariant.0
+          (ap (λ entry. entry.head) (replicated_level known.loop-at.at level))),
+      known.new-4.ensures.value ∙ ap empty_model known.book_count.is)
+
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-add-returns-clause-effects {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-add-returns-clause-effects-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-add-returns-clause-effects generics known =
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let old_model = known.args.self.old generics.LEVELS in
+    let frame = ap (λ model. model generics.LEVELS) known.fields_of-self.is in
+    let split = ap₂
+        (λ nodes rows. fields_of nodes rows known.fields_of-self.tickets known.fields_of-self.levels
+            (known.fields_of-self.occ generics.LEVELS) known.fields_of-self.instrument_count
+            known.fields_of-self.pending known.fields_of-self.pending_cursor known.fields_of-self.free
+            known.fields_of-self.total_lots known.fields_of-self.merged_before known.fields_of-self.merged_after)
+        known.fields_of-self-nodes.is known.fields_of-self-rows.is in
+    let input = ap
+        (λ fields. with_book fields known.fields_of-self-nodes.nodes known.fields_of-self-rows.rows
+            known.fields_of-self.tickets known.fields_of-self.levels (known.fields_of-self.occ generics.LEVELS)
+            known.fields_of-self.free known.fields_of-self.total_lots)
+        frame in
+    let new_with_frame : Fields → Fields = λ fields. with_book fields known.borrow-add_impl.new known.borrow-add_impl-2.new
+            known.borrow-add_impl-5.new known.borrow-add_impl-3.new (known.borrow-add_impl-7.new generics.LEVELS)
+            known.borrow-add_impl-4.new known.borrow-add_impl-6.new in
+    let output = ap new_with_frame frame in
+    let old_frame = frame ∙ split ∙ sym input in
+    let new_frame = output ∙ sym (ap (λ model. model generics.LEVELS) known.end-self) in
+    λ before shape.
+        let effects = known.add_impl.ensures.effects before
+            (subst (λ fields. InvAs constants fields no_ticket before) old_frame shape) in
+        let shape_after = subst (λ fields. InvAs constants fields no_ticket effects.0) new_frame effects.1 in
+        let fills = effects.2.0 in
+        let add = subst (λ old. AddEffect constants old before (new_with_frame old_model) effects.0
+            known.args.instrument known.args.side known.args.price known.args.qty known.args.owner known.args.tif
+            0 fills known.add_impl.result) (sym old_frame) effects.2.1 in
+        (effects.0, shape_after,
+            ap (λ fields. fields.instrument_count) (sym new_frame),
+            (fills, subst (λ new. AddEffect constants old_model before new effects.0
+                known.args.instrument known.args.side known.args.price known.args.qty known.args.owner known.args.tif
+                0 fills known.add_impl.result) new_frame add,
+             effects.2.2, effects.2.3))
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-merge_waiting_node-get-requires {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-merge_waiting_node-get-requires-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-merge_waiting_node-get-requires generics known =
+    let shape = known.invariant_of-self.sound.1 in
+    let slot_inside : known.slot.result < length known.fields_of-self.pending =
+        omega only (known.slot.is, shape.ring_size, shape.params.2,
+            known.ranges.generics-MERGE_DELAY,
+            bit_and-le_right known.fields_of-self.pending_cursor ((generics.MERGE_DELAY % (2 ^ 32)) - 1)) in
+    let due = read_at known.deref-due.result.now known.slot.result nil known.element-value.value known.element-value.is
+        ∙ ap (λ pending. get_or pending known.slot.result nil) known.deref-due.ensures.value in
+    let choice = shape.ring known.slot.result slot_inside in
+    elim choice [
+        inl empty ↦ absurd (known.if-due-ne4294967295.is (due ∙ empty))
+      | inr pending ↦ omega only (shape.node_capacity, due, pending)
+    ]
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-merge_waiting_node-merge_node-requires-clause-placed {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-merge_waiting_node-merge_node-requires-clause-placed-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-merge_waiting_node-merge_node-requires-clause-placed generics known =
+    let witness = known.invariant_of-self.sound in
+    let count_positive : 0 < (node_at known.fields_of-self.nodes known.element-value.value).count =
+        grind_qf only (known.count.is, known.if-count-ne0.is, known.get.ensures.value) in
+    let placed = live_node_on_level _ _ _ witness.0 witness.1 known.element-value.value count_positive in
+    let chain = split_at_member
+        (chain_at witness.0.chains (node_at known.fields_of-self.nodes known.element-value.value).level)
+        known.element-value.value placed.1 in
+    rw (← known.fields_of-self-nodes.is, ← known.fields_of-self-rows.is)
+        (witness.0.chains, witness.0.free_chain, chain.0, chain.1, no_ticket, witness.1.pool, chain.2)
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-find_tag_slot-slot-requires {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-find_tag_slot-slot-requires-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-find_tag_slot-slot-requires generics known =
+    let before = known.invariant_of-self.sound in
+    let merged = known.merge_waiting_node.ensures.effects before.0
+        (rw known.fields_of-self.is before.1) in
+    let live = merged.3.6.7 known.args.handle (rw known.fields_of-self.is
+        (known.is_live.ensures.value.0 known.if-not-is_live.is)) in
+    let witness = known.invariant_of-self-2.sound in
+    let packed = known.location-packed.result in
+    let found = located_handle_slot _ _ witness.0 known.args.handle witness.1
+        (subst (λ model. HandleLive (model generics.LEVELS).tickets known.args.handle) known.fields_of-self-2.is live) in
+    let packed_is : packed ≡ entry_location known.fields_of-self-2.tickets (ticket_of_handle known.args.handle) =
+        known.location-packed.ensures.value ∙ ap (entry_location known.fields_of-self-2.tickets)
+          known.ticket_of.ensures.value in
+    let node = node_at known.fields_of-self-2.nodes known.unpack_node-node_index.result in
+    let actual : (slot : ℕ) × (slot < node.count) × (tag_at node.tags slot ≡ known.unpack_tag-tag.result)
+        × (ticket_at known.fields_of-self-2.rows known.unpack_node-node_index.result known.unpack_tag-tag.result
+            ≡ ticket_of_handle known.args.handle) =
+        rw (known.unpack_node-node_index.ensures.value, known.unpack_tag-tag.ensures.value, packed_is) found in
+
+    let sound = live_node_sound _ _ _ witness.0 witness.1 known.unpack_node-node_index.result
+        (omega only (actual.1)) in
+    rw known.get.ensures.value (record {
+          unnamed-1 = sound.1.1;
+          unnamed-2 = omega only (known.unpack_tag-tag.ensures.value);
+          unnamed-3 = (actual.0, actual.1, actual.2);
+        })
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-slot_qty-current_qty-requires {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-slot_qty-current_qty-requires-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-slot_qty-current_qty-requires generics known =
+    let before = known.invariant_of-self.sound in
+    let merged = known.merge_waiting_node.ensures.effects before.0
+        (rw known.fields_of-self.is before.1) in
+    let live = merged.3.6.7 known.args.handle (rw known.fields_of-self.is
+        (known.is_live.ensures.value.0 known.if-not-is_live.is)) in
+    let witness = known.invariant_of-self-2.sound in
+    let packed = known.location-packed.result in
+    let found = located_handle_slot _ _ witness.0 known.args.handle witness.1
+        (subst (λ model. HandleLive (model generics.LEVELS).tickets known.args.handle) known.fields_of-self-2.is live) in
+    let packed_is : packed ≡ entry_location known.fields_of-self-2.tickets (ticket_of_handle known.args.handle) =
+        known.location-packed.ensures.value ∙ ap (entry_location known.fields_of-self-2.tickets)
+          known.ticket_of.ensures.value in
+    let node = node_at known.fields_of-self-2.nodes known.unpack_node-node_index.result in
+    let actual : (slot : ℕ) × (slot < node.count) × (tag_at node.tags slot ≡ known.unpack_tag-tag.result)
+        × (ticket_at known.fields_of-self-2.rows known.unpack_node-node_index.result known.unpack_tag-tag.result
+            ≡ ticket_of_handle known.args.handle) =
+        rw (known.unpack_node-node_index.ensures.value, known.unpack_tag-tag.ensures.value, packed_is) found in
+
+    let sound = live_node_sound _ _ _ witness.0 witness.1 known.unpack_node-node_index.result
+        (omega only (actual.1)) in
+    rw known.get-2.ensures.value (record {
+          unnamed-1 = rw (← known.get.ensures.value) known.find_tag_slot-slot.ensures.value.0;
+          unnamed-2 = sound.1.1;
+          unnamed-3 = sound.1.4;
+        })
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-reduce_in_place-requires-clause-placed {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-reduce_in_place-requires-clause-placed-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-reduce_in_place-requires-clause-placed generics known =
+    let before = known.invariant_of-self.sound in
+    let merged = known.merge_waiting_node.ensures.effects before.0
+        (rw known.fields_of-self.is before.1) in
+    let live = merged.3.6.7 known.args.handle (rw known.fields_of-self.is
+        (known.is_live.ensures.value.0 known.if-not-is_live.is)) in
+    let witness = known.invariant_of-self-2.sound in
+    let packed = known.location-packed.result in
+    let found = located_handle_slot _ _ witness.0 known.args.handle witness.1
+        (subst (λ model. HandleLive (model generics.LEVELS).tickets known.args.handle) known.fields_of-self-2.is live) in
+    let packed_is : packed ≡ entry_location known.fields_of-self-2.tickets (ticket_of_handle known.args.handle) =
+        known.location-packed.ensures.value ∙ ap (entry_location known.fields_of-self-2.tickets)
+          known.ticket_of.ensures.value in
+    let node = node_at known.fields_of-self-2.nodes known.unpack_node-node_index.result in
+    let actual : (slot : ℕ) × (slot < node.count) × (tag_at node.tags slot ≡ known.unpack_tag-tag.result)
+        × (ticket_at known.fields_of-self-2.rows known.unpack_node-node_index.result known.unpack_tag-tag.result
+            ≡ ticket_of_handle known.args.handle) =
+        rw (known.unpack_node-node_index.ensures.value, known.unpack_tag-tag.ensures.value, packed_is) found in
+
+    let placed = live_node_on_level _ _ _ witness.0 witness.1 known.unpack_node-node_index.result
+        (omega only (actual.1)) in
+    let chain = split_at_member
+        (chain_at witness.0.chains (node_at known.fields_of-self-2.nodes known.unpack_node-node_index.result).level)
+        known.unpack_node-node_index.result placed.1 in
+    rw (← known.fields_of-self-nodes.is, ← known.fields_of-self-rows.is, known.get-level_index.ensures.value)
+        (witness.0.chains, witness.0.free_chain, chain.0, chain.1, witness.1.pool, chain.2)
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-reduce_in_place-requires-clause-in_pool {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-reduce_in_place-requires-clause-in_pool-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-reduce_in_place-requires-clause-in_pool generics known =
+    let before = known.invariant_of-self.sound in
+    let merged = known.merge_waiting_node.ensures.effects before.0
+        (rw known.fields_of-self.is before.1) in
+    let live = merged.3.6.7 known.args.handle (rw known.fields_of-self.is
+        (known.is_live.ensures.value.0 known.if-not-is_live.is)) in
+    let witness = known.invariant_of-self-2.sound in
+    let packed = known.location-packed.result in
+    let found = located_handle_slot _ _ witness.0 known.args.handle witness.1
+        (subst (λ model. HandleLive (model generics.LEVELS).tickets known.args.handle) known.fields_of-self-2.is live) in
+    let packed_is : packed ≡ entry_location known.fields_of-self-2.tickets (ticket_of_handle known.args.handle) =
+        known.location-packed.ensures.value ∙ ap (entry_location known.fields_of-self-2.tickets)
+          known.ticket_of.ensures.value in
+    let node = node_at known.fields_of-self-2.nodes known.unpack_node-node_index.result in
+    let actual : (slot : ℕ) × (slot < node.count) × (tag_at node.tags slot ≡ known.unpack_tag-tag.result)
+        × (ticket_at known.fields_of-self-2.rows known.unpack_node-node_index.result known.unpack_tag-tag.result
+            ≡ ticket_of_handle known.args.handle) =
+        rw (known.unpack_node-node_index.ensures.value, known.unpack_tag-tag.ensures.value, packed_is) found in
+
+    let placed = live_node_on_level _ _ _ witness.0 witness.1 known.unpack_node-node_index.result
+        (omega only (actual.1)) in
+    rw known.get-level_index.ensures.value placed.0
+
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-reduce_in_place-requires-clause-lots {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-reduce_in_place-requires-clause-lots-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-reduce_in_place-requires-clause-lots generics known =
+    let witness = known.invariant_of-self-2.sound in
+    let slot = known.find_tag_slot-slot.result in
+    let node = known.unpack_node-node_index.result in
+    let inside : slot < (node_at known.fields_of-self-2.nodes node).count =
+        rw (← known.get.ensures.value) known.find_tag_slot-slot.ensures.value.0 in
+    let lots = slot_lots_within_engine _ _ witness.0 node slot witness.1 inside in
+    let qty = rw known.get-2.ensures.value at known.slot_qty-current_qty.ensures.value in
+    omega only (lots, qty, known.diff.is)
+
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-cancel-invariant_of-self {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-cancel-invariant_of-self-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-cancel-invariant_of-self generics known =
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let old = known.args.self.old generics.LEVELS in
+    let merged = known.borrow-merge_waiting_node.new generics.LEVELS in
+    let unpacked = ap (λ model. model generics.LEVELS) known.fields_of-self-2.is in
+    let before = known.invariant_of-self.sound in
+    let evidence = known.merge_waiting_node.ensures.effects before.0
+        (subst (λ model. InvAs constants (model generics.LEVELS) no_ticket before.0)
+            (sym known.fields_of-self.is) before.1) in
+    let merged_proof = evidence.3 in
+    let using : List Node → List IdRow → Fields = λ nodes rows. fields_of nodes rows known.fields_of-self-2.tickets known.fields_of-self-2.levels
+          (known.fields_of-self-2.occ generics.LEVELS) known.fields_of-self-2.instrument_count known.fields_of-self-2.pending
+          known.fields_of-self-2.pending_cursor known.fields_of-self-2.free known.fields_of-self-2.total_lots
+          known.fields_of-self-2.merged_before known.fields_of-self-2.merged_after in
+    let split = unpacked ∙ ap₂ using known.fields_of-self-nodes.is known.fields_of-self-rows.is in
+    let merged_view = cancel_frame_matches constants old merged before.0 evidence.0 merged_proof in
+    let call_old = ap (cancel_frame constants old) (sym split) ∙ merged_view in
+    let mid = known.cancel_located.ensures.effects evidence.0
+        (subst (λ fields. InvAs constants fields no_ticket evidence.0) (sym call_old) evidence.1) in
+    let framed = frame_after_pending_merge constants old in
+    let remove_model : Tab → Fields = λ tables. fields_of known.borrow-cancel_located.new known.fields_of-self-rows.rows tables
+        known.borrow-cancel_located-2.new (known.borrow-cancel_located-5.new generics.LEVELS)
+        framed.instrument_count known.borrow-cancel_located-6.new known.borrow-cancel_located-7.new
+        known.borrow-cancel_located-3.new known.borrow-cancel_located-4.new framed.merged_before framed.merged_after in
+    let live = known.cancel_located.ensures.window.0 in
+    let ticket = ticket_at known.fields_of-self-rows.rows known.unpack_node.result known.unpack_tag.result in
+    let old_live = subst (λ model. HandleLive (model generics.LEVELS).tickets known.args.handle)
+        (sym known.fields_of-self.is) (known.is_live.ensures.value.0 known.if-not-is_live.is) in
+    let merged_live = subst (λ fields. HandleLive fields.tickets known.args.handle) split
+        (merged_proof.6.7 known.args.handle old_live) in
+    let split_shape = subst (λ fields. InvAs constants fields no_ticket evidence.0) split evidence.1 in
+    let found = located_handle_slot constants _ evidence.0 known.args.handle split_shape merged_live in
+    let packed_is = known.location-packed.ensures.value ∙
+        ap (entry_location known.fields_of-self-2.tickets) known.ticket_of-ticket.ensures.value in
+    let named : ticket ≡ known.ticket_of-ticket.result =
+        rw (known.unpack_node.ensures.value, known.unpack_tag.ensures.value, packed_is,
+            known.ticket_of-ticket.ensures.value) found.3 in
+    let release_bound = subst (λ table. Bounded table) known.release.ensures.value known.release.ensures.unnamed-2.1 in
+    let release_bound_at_ticket = subst (λ index. Bounded (released known.fields_of-self-2.tickets index))
+        (sym named) release_bound in
+    let final_shape = release_held_ticket constants (remove_model known.fields_of-self-2.tickets)
+        mid.0 ticket mid.1 live release_bound_at_ticket in
+    let table_is = ap (released known.fields_of-self-2.tickets) named ∙ sym known.release.ensures.value in
+    let fields_is = ap remove_model table_is
+        ∙ ap (λ instruments. fields_of known.borrow-cancel_located.new known.fields_of-self-rows.rows known.borrow-release.new
+             known.borrow-cancel_located-2.new (known.borrow-cancel_located-5.new generics.LEVELS)
+             instruments known.borrow-cancel_located-6.new known.borrow-cancel_located-7.new
+             known.borrow-cancel_located-3.new known.borrow-cancel_located-4.new framed.merged_before framed.merged_after)
+          (sym evidence.2 ∙ ap (λ fields. fields.instrument_count) unpacked)
+        ∙ ap₂ (λ before_count after_count. fields_of known.borrow-cancel_located.new known.fields_of-self-rows.rows known.borrow-release.new
+             known.borrow-cancel_located-2.new (known.borrow-cancel_located-5.new generics.LEVELS)
+             known.fields_of-self-2.instrument_count known.borrow-cancel_located-6.new known.borrow-cancel_located-7.new
+             known.borrow-cancel_located-3.new known.borrow-cancel_located-4.new before_count after_count)
+          (sym merged_proof.9 ∙ ap (λ fields. fields.merged_before) unpacked)
+          (sym merged_proof.10 ∙ ap (λ fields. fields.merged_after) unpacked)
+        ∙ ap (λ rows. fields_of known.borrow-cancel_located.new rows known.borrow-release.new
+             known.borrow-cancel_located-2.new (known.borrow-cancel_located-5.new generics.LEVELS)
+             known.fields_of-self-2.instrument_count known.borrow-cancel_located-6.new known.borrow-cancel_located-7.new
+             known.borrow-cancel_located-3.new known.borrow-cancel_located-4.new
+             known.fields_of-self-2.merged_before known.fields_of-self-2.merged_after)
+          (sym known.fields_of-self-rows.is) in
+
+    record { sound = (ReleasedWitness mid.0 ticket,
+        subst (λ fields. InvAs constants fields no_ticket (ReleasedWitness mid.0 ticket)) fields_is final_shape) }
+
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-cancel-returns-clause-effects {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-cancel-returns-clause-effects-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-cancel-returns-clause-effects generics known =
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let old = known.args.self.old generics.LEVELS in
+    let merged = known.borrow-merge_waiting_node.new generics.LEVELS in
+    let unpacked = ap (λ model. model generics.LEVELS) known.fields_of-self-2.is in
+    λ before shape.
+        let evidence = known.merge_waiting_node.ensures.effects before shape in
+        let merged_proof = evidence.3 in
+        let using : List Node → List IdRow → Fields = λ nodes rows. fields_of nodes rows known.fields_of-self-2.tickets known.fields_of-self-2.levels
+              (known.fields_of-self-2.occ generics.LEVELS) known.fields_of-self-2.instrument_count known.fields_of-self-2.pending
+              known.fields_of-self-2.pending_cursor known.fields_of-self-2.free known.fields_of-self-2.total_lots
+              known.fields_of-self-2.merged_before known.fields_of-self-2.merged_after in
+        let split = unpacked ∙ ap₂ using known.fields_of-self-nodes.is known.fields_of-self-rows.is in
+        let merged_view = cancel_frame_matches constants old merged before evidence.0 merged_proof in
+        let call_old = ap (cancel_frame constants old) (sym split) ∙ merged_view in
+        let mid = known.cancel_located.ensures.effects evidence.0
+            (subst (λ fields. InvAs constants fields no_ticket evidence.0) (sym call_old) evidence.1) in
+        let framed = frame_after_pending_merge constants old in
+        let remove_model : Tab → Fields = λ tables. fields_of known.borrow-cancel_located.new known.fields_of-self-rows.rows tables
+            known.borrow-cancel_located-2.new (known.borrow-cancel_located-5.new generics.LEVELS)
+            framed.instrument_count known.borrow-cancel_located-6.new known.borrow-cancel_located-7.new
+            known.borrow-cancel_located-3.new known.borrow-cancel_located-4.new framed.merged_before framed.merged_after in
+        let live = known.cancel_located.ensures.window.0 in
+        let ticket = ticket_at known.fields_of-self-rows.rows known.unpack_node.result known.unpack_tag.result in
+        let old_live = subst (λ model. HandleLive (model generics.LEVELS).tickets known.args.handle)
+            (sym known.fields_of-self.is) (known.is_live.ensures.value.0 known.if-not-is_live.is) in
+        let merged_live = subst (λ fields. HandleLive fields.tickets known.args.handle) split
+            (merged_proof.6.7 known.args.handle old_live) in
+        let split_shape = subst (λ fields. InvAs constants fields no_ticket evidence.0) split evidence.1 in
+        let found = located_handle_slot constants _ evidence.0 known.args.handle split_shape merged_live in
+        let packed_is = known.location-packed.ensures.value ∙
+            ap (entry_location known.fields_of-self-2.tickets) known.ticket_of-ticket.ensures.value in
+        let named : ticket ≡ known.ticket_of-ticket.result =
+            rw (known.unpack_node.ensures.value, known.unpack_tag.ensures.value, packed_is,
+                known.ticket_of-ticket.ensures.value) found.3 in
+        let release_bound = subst (λ table. Bounded table) known.release.ensures.value known.release.ensures.unnamed-2.1 in
+        let release_bound_at_ticket = subst (λ index. Bounded (released known.fields_of-self-2.tickets index))
+            (sym named) release_bound in
+        let final_shape = release_held_ticket constants (remove_model known.fields_of-self-2.tickets)
+            mid.0 ticket mid.1 live release_bound_at_ticket in
+        let table_is = ap (released known.fields_of-self-2.tickets) named ∙ sym known.release.ensures.value in
+        let fields_is = ap remove_model table_is
+            ∙ ap (λ instruments. fields_of known.borrow-cancel_located.new known.fields_of-self-rows.rows known.borrow-release.new
+                 known.borrow-cancel_located-2.new (known.borrow-cancel_located-5.new generics.LEVELS)
+                 instruments known.borrow-cancel_located-6.new known.borrow-cancel_located-7.new
+                 known.borrow-cancel_located-3.new known.borrow-cancel_located-4.new framed.merged_before framed.merged_after)
+              (sym evidence.2 ∙ ap (λ fields. fields.instrument_count) unpacked)
+            ∙ ap₂ (λ before_count after_count. fields_of known.borrow-cancel_located.new known.fields_of-self-rows.rows known.borrow-release.new
+                 known.borrow-cancel_located-2.new (known.borrow-cancel_located-5.new generics.LEVELS)
+                 known.fields_of-self-2.instrument_count known.borrow-cancel_located-6.new known.borrow-cancel_located-7.new
+                 known.borrow-cancel_located-3.new known.borrow-cancel_located-4.new before_count after_count)
+              (sym merged_proof.9 ∙ ap (λ fields. fields.merged_before) unpacked)
+              (sym merged_proof.10 ∙ ap (λ fields. fields.merged_after) unpacked)
+            ∙ ap (λ rows. fields_of known.borrow-cancel_located.new rows known.borrow-release.new
+                 known.borrow-cancel_located-2.new (known.borrow-cancel_located-5.new generics.LEVELS)
+                 known.fields_of-self-2.instrument_count known.borrow-cancel_located-6.new known.borrow-cancel_located-7.new
+                 known.borrow-cancel_located-3.new known.borrow-cancel_located-4.new
+                 known.fields_of-self-2.merged_before known.fields_of-self-2.merged_after)
+              (sym known.fields_of-self-rows.is) in
+
+
+        let removed = remove_model known.fields_of-self-2.tickets in
+        let after = ReleasedWitness mid.0 ticket in
+        let actual_new = sym (ap (λ model. model generics.LEVELS) known.end-self) in
+        let published = fields_is ∙ actual_new in
+        let order = mid.2.0 in
+        let node = known.unpack_node.result in
+        let tag = known.unpack_tag.result in
+        let removal = subst (λ fields. RemoveLocated constants fields evidence.0 removed mid.0 node tag order) call_old mid.2.1 in
+        let order_at_ticket = removal.0.3 ∙ ap (λ fields. ticket_at fields.rows node tag) split in
+        let order_ticket = order_at_ticket ∙ named ∙ known.ticket_of-ticket.ensures.value in
+        let ticket_is = named ∙ known.ticket_of-ticket.ensures.value in
+        let packed_identity = packed_is ∙
+            ap (λ fields. entry_location fields.tickets (ticket_of_handle known.args.handle)) (sym split) in
+        let node_is = known.unpack_node.ensures.value ∙ ap (λ packed. packed / 16) packed_identity in
+        let tag_is = known.unpack_tag.ensures.value ∙ ap (λ packed. packed % 16) packed_identity in
+        let level = (node_at merged.nodes node).level in
+        let earlier = sym (merged_proof.4 level) ∙ removal.0.2 in
+        let shape_in_hand = subst (λ exempt. InvAs constants removed exempt mid.0) (sym order_at_ticket) mid.1 in
+        let live_in_hand = subst (λ tab. HandleLive tab known.args.handle) (sym removal.5)
+            (merged_proof.6.7 known.args.handle old_live) in
+        let reuse_shape = subst (λ exempt. InvAs constants removed exempt mid.0) ticket_is mid.1 in
+        let reuse = held_handle_window constants removed mid.0 known.args.handle reuse_shape live_in_hand in
+        let removed_order : RemovedOrder constants merged evidence.0 removed mid.0 known.args.handle level order =
+            (ap (λ node. (node_at merged.nodes node).level) node_is, order_ticket,
+             (rw (← node_is, ← tag_is) removal),
+             shape_in_hand, (rw order_ticket reuse)) in
+        let still_same_pool : SameNodePool removed mid.0 (known.args.self.new generics.LEVELS) after =
+            subst (λ fields. SameNodePool removed mid.0 fields after) published (refl, refl, refl) in
+        let release_model = ap (λ name. with_tickets removed (released merged.tickets name)) order_at_ticket
+            ∙ ap (λ tables. with_tickets removed (released tables ticket)) (ap (λ fields. fields.tickets) split)
+            ∙ published in
+        let gone : HandleLive (known.args.self.new generics.LEVELS).tickets known.args.handle → ⊥ =
+            λ handle_live.
+                let still = subst (λ fields. HandleLive fields.tickets known.args.handle) (sym published) handle_live in
+                let flagged = release_is_free removed.tickets ticket mid.1.ticket_bounds live in
+                omega only (flagged, subst (λ other. (entry_at (released removed.tickets ticket).entries other).location < free_bit)
+                    (sym ticket_is) still.0.1) in
+        (after, subst (λ fields. InvAs constants fields no_ticket after) published final_shape,
+          ap (λ fields. fields.instrument_count) (sym published),
+          inr (refl, old_live, merged, removed, evidence.0, mid.0, evidence.1, merged_proof, level, order,
+            (removal.0.0, removal.0.1, earlier, order_ticket),
+            removed_order,
+            (λ other.
+                ap (λ fields. orders_at fields after other) (sym published)
+                ∙ removal.3 other
+                ∙ ap₂ (cond (eqb other level)) (ap (delete_ticket order.ticket) (merged_proof.4 level))
+                    (merged_proof.4 other)),
+            ap (λ fields. fields.total_lots) (sym published) ∙ removal.4
+                ∙ ap (λ total. total - order.size) merged_proof.5,
+            sym release_model, still_same_pool,
+            ap (λ fields. fields.tickets.free_head) (sym published) ∙ sym order_at_ticket,
+            ap (λ fields. fields.tickets.fresh) (sym published)
+                ∙ ap (λ fields. fields.tickets.fresh) (sym split) ∙ merged_proof.6.2,
+            gone,
+            λ other. ap (λ fields. Generation fields.tickets other) (sym published)
+                ∙ release_generations removed.tickets ticket mid.1.ticket_bounds live other
+                ∙ ap (λ fields. Generation fields.tickets other) (sym split) ∙ merged_proof.6.4 other))
+
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-add_impl-requires-clause-inv {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-add_impl-requires-clause-inv-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-add_impl-requires-clause-inv generics known =
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let old = known.args.self.old generics.LEVELS in
+    let merged = known.borrow-merge_waiting_node.new generics.LEVELS in
+    let unpacked = ap (λ model. model generics.LEVELS) known.fields_of-self-2.is in
+    let before = known.invariant_of-self.sound in
+    let evidence = known.merge_waiting_node.ensures.effects before.0
+        (subst (λ model. InvAs constants (model generics.LEVELS) no_ticket before.0)
+            (sym known.fields_of-self.is) before.1) in
+    let merged_proof = evidence.3 in
+    let using : List Node → List IdRow → Fields = λ nodes rows. fields_of nodes rows known.fields_of-self-2.tickets known.fields_of-self-2.levels
+          (known.fields_of-self-2.occ generics.LEVELS) known.fields_of-self-2.instrument_count known.fields_of-self-2.pending
+          known.fields_of-self-2.pending_cursor known.fields_of-self-2.free known.fields_of-self-2.total_lots
+          known.fields_of-self-2.merged_before known.fields_of-self-2.merged_after in
+    let split = unpacked ∙ ap₂ using known.fields_of-self-nodes.is known.fields_of-self-rows.is in
+    let merged_view = cancel_frame_matches constants old merged before.0 evidence.0 merged_proof in
+    let call_old = ap (cancel_frame constants old) (sym split) ∙ merged_view in
+    let mid = known.cancel_located.ensures.effects evidence.0
+        (subst (λ fields. InvAs constants fields no_ticket evidence.0) (sym call_old) evidence.1) in
+    let framed = frame_after_pending_merge constants old in
+    let remove_model : Tab → Fields = λ tables. fields_of known.borrow-cancel_located.new known.fields_of-self-rows.rows tables
+        known.borrow-cancel_located-2.new (known.borrow-cancel_located-5.new generics.LEVELS)
+        framed.instrument_count known.borrow-cancel_located-6.new known.borrow-cancel_located-7.new
+        known.borrow-cancel_located-3.new known.borrow-cancel_located-4.new framed.merged_before framed.merged_after in
+    let ticket = ticket_at known.fields_of-self-rows.rows known.unpack_node-node_index.result known.unpack_tag-tag.result in
+    let old_live = subst (λ model. HandleLive (model generics.LEVELS).tickets known.args.handle)
+        (sym known.fields_of-self.is) (known.is_live.ensures.value.0 known.if-not-is_live.is) in
+    let merged_live = subst (λ fields. HandleLive fields.tickets known.args.handle) split
+        (merged_proof.6.7 known.args.handle old_live) in
+    let split_shape = subst (λ fields. InvAs constants fields no_ticket evidence.0) split evidence.1 in
+    let found = located_handle_slot constants _ evidence.0 known.args.handle split_shape merged_live in
+    let packed_is = known.location-packed.ensures.value ∙
+        ap (entry_location known.fields_of-self-2.tickets) known.ticket_of.ensures.value in
+    let named : ticket ≡ known.ticket_of.result =
+        rw (known.unpack_node-node_index.ensures.value, known.unpack_tag-tag.ensures.value, packed_is,
+            known.ticket_of.ensures.value) found.3 in
+    let removed = remove_model known.fields_of-self-2.tickets in
+    let identity = named ∙ known.ticket_of.ensures.value in
+    let removed_shape = subst (λ exempt. InvAs constants removed exempt mid.0) identity mid.1 in
+    let normalized : InvAs constants (carry_schedule_from removed old) (ticket_of_handle known.args.handle) mid.0 =
+        carry_schedule_shape constants removed old (ticket_of_handle known.args.handle) no_ticket mid.0 before.0 removed_shape
+            (subst (λ model. InvAs constants (model generics.LEVELS) no_ticket before.0)
+                (sym known.fields_of-self.is) before.1) in
+    (mid.0, normalized)
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-add_impl-requires-clause-input {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-add_impl-requires-clause-input-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-add_impl-requires-clause-input generics known =
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let old = known.args.self.old generics.LEVELS in
+    let merged = known.borrow-merge_waiting_node.new generics.LEVELS in
+    let unpacked = ap (λ model. model generics.LEVELS) known.fields_of-self-2.is in
+    let before = known.invariant_of-self.sound in
+    let evidence = known.merge_waiting_node.ensures.effects before.0
+        (subst (λ model. InvAs constants (model generics.LEVELS) no_ticket before.0)
+            (sym known.fields_of-self.is) before.1) in
+    let merged_proof = evidence.3 in
+    let using : List Node → List IdRow → Fields = λ nodes rows. fields_of nodes rows known.fields_of-self-2.tickets known.fields_of-self-2.levels
+          (known.fields_of-self-2.occ generics.LEVELS) known.fields_of-self-2.instrument_count known.fields_of-self-2.pending
+          known.fields_of-self-2.pending_cursor known.fields_of-self-2.free known.fields_of-self-2.total_lots
+          known.fields_of-self-2.merged_before known.fields_of-self-2.merged_after in
+    let split = unpacked ∙ ap₂ using known.fields_of-self-nodes.is known.fields_of-self-rows.is in
+    let merged_view = cancel_frame_matches constants old merged before.0 evidence.0 merged_proof in
+    let call_old = ap (cancel_frame constants old) (sym split) ∙ merged_view in
+    let mid = known.cancel_located.ensures.effects evidence.0
+        (subst (λ fields. InvAs constants fields no_ticket evidence.0) (sym call_old) evidence.1) in
+    let framed = frame_after_pending_merge constants old in
+    let remove_model : Tab → Fields = λ tables. fields_of known.borrow-cancel_located.new known.fields_of-self-rows.rows tables
+        known.borrow-cancel_located-2.new (known.borrow-cancel_located-5.new generics.LEVELS)
+        framed.instrument_count known.borrow-cancel_located-6.new known.borrow-cancel_located-7.new
+        known.borrow-cancel_located-3.new known.borrow-cancel_located-4.new framed.merged_before framed.merged_after in
+    let ticket = ticket_at known.fields_of-self-rows.rows known.unpack_node-node_index.result known.unpack_tag-tag.result in
+    let old_live = subst (λ model. HandleLive (model generics.LEVELS).tickets known.args.handle)
+        (sym known.fields_of-self.is) (known.is_live.ensures.value.0 known.if-not-is_live.is) in
+    let merged_live = subst (λ fields. HandleLive fields.tickets known.args.handle) split
+        (merged_proof.6.7 known.args.handle old_live) in
+    let split_shape = subst (λ fields. InvAs constants fields no_ticket evidence.0) split evidence.1 in
+    let found = located_handle_slot constants _ evidence.0 known.args.handle split_shape merged_live in
+    let packed_is = known.location-packed.ensures.value ∙
+        ap (entry_location known.fields_of-self-2.tickets) known.ticket_of.ensures.value in
+    let named : ticket ≡ known.ticket_of.result =
+        rw (known.unpack_node-node_index.ensures.value, known.unpack_tag-tag.ensures.value, packed_is,
+            known.ticket_of.ensures.value) found.3 in
+    let removed = remove_model known.fields_of-self-2.tickets in
+    let identity = named ∙ known.ticket_of.ensures.value in
+    let removed_shape = subst (λ exempt. InvAs constants removed exempt mid.0) identity mid.1 in
+    let normalized : InvAs constants (carry_schedule_from removed old) (ticket_of_handle known.args.handle) mid.0 =
+        carry_schedule_shape constants removed old (ticket_of_handle known.args.handle) no_ticket mid.0 before.0 removed_shape
+            (subst (λ model. InvAs constants (model generics.LEVELS) no_ticket before.0)
+                (sym known.fields_of-self.is) before.1) in
+
+    let node = known.unpack_node-node_index.result in
+    let layer = (node_at known.fields_of-self-nodes.nodes node).level in
+    let slot_inside : found.0 < (node_at known.fields_of-self-nodes.nodes node).count =
+         rw (known.unpack_node-node_index.ensures.value, packed_is) found.1 in
+    let placed = live_node_on_level constants _ _ evidence.0 split_shape node (omega only (slot_inside)) in
+    let in_ladder : known.get-level_index.result.now.level < (old.instrument_count * 2) * generics.LEVELS =
+        grind only (placed.0, split_shape.level_count, known.get-level_index.ensures.value,
+            known.fields_of-self-nodes.is, evidence.2, ap (λ fields. fields.instrument_count) split) in
+    let level_limit : 0 < generics.LEVELS = split_shape.params.0 in
+    let books : known.get-level_index.result.now.level / generics.LEVELS < old.instrument_count * 2 =
+        (div-lt_iff_lt-mul level_limit).1 in_ladder in
+    let book_bound : known.book.result < old.instrument_count * 2 =
+        rw (known.book.is, mod-eq_of_lt known.ranges.generics-LEVELS) books in
+    let instrument_bound : known.instrument.result < old.instrument_count =
+        rw known.instrument.is ((div-lt_iff_lt-mul (omega)).1 book_bound) in
+    let side : known.book_side.result ≤ 1 = omega only (known.book_side.is, bit_and-le_right known.book.result 1) in
+    let price_ok : known.args.new_price < generics.LEVELS =
+        omega only (known.if-new_price-truncating_cast.is, mod-eq_of_lt known.ranges.generics-LEVELS) in
+    let reuse = held_handle_window constants (carry_schedule_from removed old) mid.0 known.args.handle normalized merged_live in
+    (refl, refl, refl, refl, price_ok,
+      (instrument_bound, side, omega, known.requires.gateway.0, λ rest. known.requires.gateway.1), reuse)
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-invariant_of-self-2 {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-invariant_of-self-2-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-invariant_of-self-2 generics known =
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let old = known.args.self.old generics.LEVELS in
+    let merged = known.borrow-merge_waiting_node.new generics.LEVELS in
+    let unpacked = ap (λ model. model generics.LEVELS) known.fields_of-self-2.is in
+    let before = known.invariant_of-self.sound in
+    let evidence = known.merge_waiting_node.ensures.effects before.0
+        (subst (λ model. InvAs constants (model generics.LEVELS) no_ticket before.0)
+            (sym known.fields_of-self.is) before.1) in
+    let merged_proof = evidence.3 in
+    let using : List Node → List IdRow → Fields = λ nodes rows. fields_of nodes rows known.fields_of-self-2.tickets known.fields_of-self-2.levels
+          (known.fields_of-self-2.occ generics.LEVELS) known.fields_of-self-2.instrument_count known.fields_of-self-2.pending
+          known.fields_of-self-2.pending_cursor known.fields_of-self-2.free known.fields_of-self-2.total_lots
+          known.fields_of-self-2.merged_before known.fields_of-self-2.merged_after in
+    let split = unpacked ∙ ap₂ using known.fields_of-self-nodes.is known.fields_of-self-rows.is in
+    let merged_view = cancel_frame_matches constants old merged before.0 evidence.0 merged_proof in
+    let call_old = ap (cancel_frame constants old) (sym split) ∙ merged_view in
+    let mid = known.cancel_located.ensures.effects evidence.0
+        (subst (λ fields. InvAs constants fields no_ticket evidence.0) (sym call_old) evidence.1) in
+    let framed = frame_after_pending_merge constants old in
+    let remove_model : Tab → Fields = λ tables. fields_of known.borrow-cancel_located.new known.fields_of-self-rows.rows tables
+        known.borrow-cancel_located-2.new (known.borrow-cancel_located-5.new generics.LEVELS)
+        framed.instrument_count known.borrow-cancel_located-6.new known.borrow-cancel_located-7.new
+        known.borrow-cancel_located-3.new known.borrow-cancel_located-4.new framed.merged_before framed.merged_after in
+    let ticket = ticket_at known.fields_of-self-rows.rows known.unpack_node-node_index.result known.unpack_tag-tag.result in
+    let old_live = subst (λ model. HandleLive (model generics.LEVELS).tickets known.args.handle)
+        (sym known.fields_of-self.is) (known.is_live.ensures.value.0 known.if-not-is_live.is) in
+    let merged_live = subst (λ fields. HandleLive fields.tickets known.args.handle) split
+        (merged_proof.6.7 known.args.handle old_live) in
+    let split_shape = subst (λ fields. InvAs constants fields no_ticket evidence.0) split evidence.1 in
+    let found = located_handle_slot constants _ evidence.0 known.args.handle split_shape merged_live in
+    let packed_is = known.location-packed.ensures.value ∙
+        ap (entry_location known.fields_of-self-2.tickets) known.ticket_of.ensures.value in
+    let named : ticket ≡ known.ticket_of.result =
+        rw (known.unpack_node-node_index.ensures.value, known.unpack_tag-tag.ensures.value, packed_is,
+            known.ticket_of.ensures.value) found.3 in
+    let removed = remove_model known.fields_of-self-2.tickets in
+    let identity = named ∙ known.ticket_of.ensures.value in
+    let removed_shape = subst (λ exempt. InvAs constants removed exempt mid.0) identity mid.1 in
+    let normalized : InvAs constants (carry_schedule_from removed old) (ticket_of_handle known.args.handle) mid.0 =
+        carry_schedule_shape constants removed old (ticket_of_handle known.args.handle) no_ticket mid.0 before.0 removed_shape
+            (subst (λ model. InvAs constants (model generics.LEVELS) no_ticket before.0)
+                (sym known.fields_of-self.is) before.1) in
+
+    let result = known.add_impl.ensures.effects mid.0 normalized in
+    let new_norm = with_book old known.borrow-add_impl.new known.borrow-add_impl-2.new known.borrow-add_impl-5.new
+        known.borrow-add_impl-3.new (known.borrow-add_impl-7.new generics.LEVELS)
+        known.borrow-add_impl-4.new known.borrow-add_impl-6.new in
+    let final_shape = carry_schedule_shape constants new_norm removed no_ticket (ticket_of_handle known.args.handle)
+        result.0 mid.0 result.1 removed_shape in
+
+    let actual = ap (λ instrument_count. fields_of known.borrow-add_impl.new known.borrow-add_impl-2.new
+        known.borrow-add_impl-5.new known.borrow-add_impl-3.new (known.borrow-add_impl-7.new generics.LEVELS)
+        instrument_count removed.pending removed.pending_cursor known.borrow-add_impl-4.new known.borrow-add_impl-6.new
+        removed.merged_before removed.merged_after)
+        (sym evidence.2 ∙ ap (λ fields. fields.instrument_count) unpacked)
+      ∙ ap₂ (λ before_count after_count. fields_of known.borrow-add_impl.new known.borrow-add_impl-2.new
+        known.borrow-add_impl-5.new known.borrow-add_impl-3.new (known.borrow-add_impl-7.new generics.LEVELS)
+        known.fields_of-self-2.instrument_count removed.pending removed.pending_cursor known.borrow-add_impl-4.new known.borrow-add_impl-6.new
+        before_count after_count)
+        (sym merged_proof.9 ∙ ap (λ fields. fields.merged_before) unpacked)
+        (sym merged_proof.10 ∙ ap (λ fields. fields.merged_after) unpacked) in
+    record { sound = (result.0, subst (λ fields. InvAs constants fields no_ticket result.0) actual final_shape) }
+
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-returns-then-new_qty-current_qty-clause-effects {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-returns-then-new_qty-current_qty-clause-effects-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-returns-then-new_qty-current_qty-clause-effects generics known =
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let old = known.args.self.old generics.LEVELS in
+    let merged = known.borrow-merge_waiting_node.new generics.LEVELS in
+    let fields = ap (λ model. model generics.LEVELS) known.fields_of-self-2.is in
+    let old_live = subst (λ model. HandleLive (model generics.LEVELS).tickets known.args.handle)
+        (sym known.fields_of-self.is) (known.is_live.ensures.value.0 known.if-not-is_live.is) in
+    λ before initial.
+        let evidence = known.merge_waiting_node.ensures.effects before initial in
+        let merge = evidence.3 in
+        let live = merge.6.7 known.args.handle old_live in
+        let packed = known.location-packed.result in
+        let node = known.unpack_node-node_index.result in
+        let slot = known.find_tag_slot-slot.result in
+        let ticket = ticket_of_handle known.args.handle in
+        let node_read = known.get.ensures.value ∙ ap (λ fields. node_at fields.nodes node) (sym fields) in
+        let slot_inside : slot < (node_at merged.nodes node).count =
+            rw (← node_read) known.find_tag_slot-slot.ensures.value.0 in
+        let read_location = known.location-packed.ensures.value
+            ∙ ap (entry_location known.fields_of-self-2.tickets) known.ticket_of.ensures.value
+            ∙ ap (λ fields. entry_location fields.tickets ticket) (sym fields) in
+        let located = located_handle_slot constants merged evidence.0 known.args.handle evidence.1 live in
+        let slot_named : ticket_at merged.rows node known.unpack_tag-tag.result ≡ ticket =
+            rw (known.unpack_node-node_index.ensures.value, known.unpack_tag-tag.ensures.value, read_location) located.3 in
+        let placed = live_node_on_level constants merged no_ticket evidence.0 evidence.1 node (omega only (slot_inside)) in
+        let level = (node_at merged.nodes node).level in
+        let chain = chain_at evidence.0.chains level in
+        let slot_tag = ap (λ model. tag_at model.tags slot) (sym node_read) ∙ known.find_tag_slot-slot.ensures.value.1 in
+        let order = order_in_slot merged node slot in
+        let order_ticket = ap (ticket_at merged.rows node) slot_tag ∙ slot_named in
+        let split = order_prefix_of_slot merged chain node slot placed.1 slot_inside in
+        let old_orders = sym (merge.4 level) ∙ split.2 in
+        let distinct = level_tickets_distinct merged.nodes merged.rows chain
+            (evidence.1.pool.1 level placed.0).2 evidence.1.pool.3 in
+        let exact_qty : known.args.new_qty ≡ order.size =
+            known.if-new_qty-current_qty.is ∙ known.slot_qty-current_qty.ensures.value
+              ∙ ap (λ model. size_at model.totals slot)
+                (known.get-2.ensures.value ∙ ap (λ fields. node_at fields.nodes node) (sym fields)) in
+        let exact_level = ap (λ model. model.level)
+            (known.get-level_index.ensures.value ∙ ap (λ fields. node_at fields.nodes node) (sym fields)) in
+        let exact_book : known.book.result ≡ level / generics.LEVELS =
+            known.book.is ∙ ap₂ (λ index width. index / width) exact_level (mod-eq_of_lt known.ranges.generics-LEVELS) in
+        let exact_side : known.book_side.result ≡ (level / generics.LEVELS) % 2 =
+            known.book_side.is ∙ bit_and-two-pow-sub-one 1 known.book.result ∙ ap (λ book. book % 2) exact_book in
+        let exact_ladder : known.ladder.result ≡ level % generics.LEVELS =
+            known.ladder.is ∙
+            ap₂ (λ index base. index - base) exact_level
+                (ap₂ (λ book width. book * width) exact_book (mod-eq_of_lt known.ranges.generics-LEVELS))
+            ∙ (omega only (div-add-mod' level generics.LEVELS)) in
+        let exact_price = known.if-new_price-current_price.is ∙ known.ladder_index-current_price.ensures.value.0
+            ∙ ap₂ (ladder generics.LEVELS) exact_side exact_ladder in
+        let resized : resize_ticket order.ticket known.args.new_qty (orders_at merged evidence.0 level) ≡
+            orders_at merged evidence.0 level =
+            rw (exact_qty, split.2) (resize_without_change split.0 split.1 order
+                (subst (λ orders. Distinct (tickets_of orders)) split.2 distinct)) in
+        let old_resized : resize_ticket order.ticket known.args.new_qty (orders_at old before level) ≡
+            orders_at merged evidence.0 level =
+            ap (resize_ticket order.ticket known.args.new_qty) (sym (merge.4 level)) ∙ resized in
+        let at_old : EditLevel old before merged evidence.0 level
+            (resize_ticket order.ticket known.args.new_qty (orders_at old before level)) =
+            λ other.
+                let cases : (other ≡ level) ⊎ (other ≢ level) = omega in
+                elim cases [
+                    inl same ↦ rw same (grind_qf only (old_resized))
+                  | inr apart ↦ grind_qf only (apart, merge.4 other)
+                ] in
+        let at_merged : EditLevel merged evidence.0 merged evidence.0 level
+            (resize_ticket order.ticket known.args.new_qty (orders_at merged evidence.0 level)) =
+            λ other.
+                let cases : (other ≡ level) ⊎ (other ≢ level) = omega in
+                elim cases [
+                    inl same ↦ rw same (grind_qf only (resized))
+                  | inr apart ↦ grind_qf only (apart)
+                ] in
+        let resize : ResizeEffect merged evidence.0 merged evidence.0 known.args.handle level order known.args.new_qty =
+            (at_merged, omega only (exact_qty), (refl, refl, refl), (refl, refl, (refl, refl)),
+             refl, refl, refl, refl, (refl, λ other untouched. refl), (refl, λ other untouched. refl), λ same. refl) in
+        let effect : AmendEffect constants old before merged evidence.0 known.args.handle known.args.new_price
+            known.args.new_qty [] (outcome known.args.handle 0 known.args.new_qty false false) =
+            (merge.6.4, merge.6.2, (λ nonzero. live),
+                inr (old_live, inr (
+                    omega only (known.if-new_price-truncating_cast.is, mod-eq_of_lt known.ranges.generics-LEVELS),
+                    level, order, (split.0, split.1, old_orders, order_ticket),
+                    merged, evidence.0, evidence.1, merge,
+                    inl (exact_price, omega only (exact_qty), refl, refl, at_old,
+                        omega only (merge.5, exact_qty), resize)))) in
+        rw (known.end-self, known.end-sink)
+            (evidence.0, evidence.1, evidence.2, ([], effect, sym (append-nil _), refl))
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-returns-clause-generations {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-returns-clause-generations-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-returns-clause-generations generics known =
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let old = known.args.self.old generics.LEVELS in
+    let merged = known.borrow-merge_waiting_node.new generics.LEVELS in
+    let unpacked = ap (λ model. model generics.LEVELS) known.fields_of-self-2.is in
+    let before = known.invariant_of-self.sound in
+    let evidence = known.merge_waiting_node.ensures.effects before.0
+        (subst (λ model. InvAs constants (model generics.LEVELS) no_ticket before.0)
+            (sym known.fields_of-self.is) before.1) in
+    let merged_proof = evidence.3 in
+    let using : List Node → List IdRow → Fields = λ nodes rows. fields_of nodes rows known.fields_of-self-2.tickets known.fields_of-self-2.levels
+          (known.fields_of-self-2.occ generics.LEVELS) known.fields_of-self-2.instrument_count known.fields_of-self-2.pending
+          known.fields_of-self-2.pending_cursor known.fields_of-self-2.free known.fields_of-self-2.total_lots
+          known.fields_of-self-2.merged_before known.fields_of-self-2.merged_after in
+    let split = unpacked ∙ ap₂ using known.fields_of-self-nodes.is known.fields_of-self-rows.is in
+    let merged_view = cancel_frame_matches constants old merged before.0 evidence.0 merged_proof in
+    let call_old = ap (cancel_frame constants old) (sym split) ∙ merged_view in
+    let mid = known.cancel_located.ensures.effects evidence.0
+        (subst (λ fields. InvAs constants fields no_ticket evidence.0) (sym call_old) evidence.1) in
+    let framed = frame_after_pending_merge constants old in
+    let remove_model : Tab → Fields = λ tables. fields_of known.borrow-cancel_located.new known.fields_of-self-rows.rows tables
+        known.borrow-cancel_located-2.new (known.borrow-cancel_located-5.new generics.LEVELS)
+        framed.instrument_count known.borrow-cancel_located-6.new known.borrow-cancel_located-7.new
+        known.borrow-cancel_located-3.new known.borrow-cancel_located-4.new framed.merged_before framed.merged_after in
+    let ticket = ticket_at known.fields_of-self-rows.rows known.unpack_node-node_index.result known.unpack_tag-tag.result in
+    let old_live = subst (λ model. HandleLive (model generics.LEVELS).tickets known.args.handle)
+        (sym known.fields_of-self.is) (known.is_live.ensures.value.0 known.if-not-is_live.is) in
+    let merged_live = subst (λ fields. HandleLive fields.tickets known.args.handle) split
+        (merged_proof.6.7 known.args.handle old_live) in
+    let split_shape = subst (λ fields. InvAs constants fields no_ticket evidence.0) split evidence.1 in
+    let found = located_handle_slot constants _ evidence.0 known.args.handle split_shape merged_live in
+    let packed_is = known.location-packed.ensures.value ∙
+        ap (entry_location known.fields_of-self-2.tickets) known.ticket_of.ensures.value in
+    let named : ticket ≡ known.ticket_of.result =
+        rw (known.unpack_node-node_index.ensures.value, known.unpack_tag-tag.ensures.value, packed_is,
+            known.ticket_of.ensures.value) found.3 in
+    let removed = remove_model known.fields_of-self-2.tickets in
+    let identity = named ∙ known.ticket_of.ensures.value in
+    let removed_shape = subst (λ exempt. InvAs constants removed exempt mid.0) identity mid.1 in
+    let normalized : InvAs constants (carry_schedule_from removed old) (ticket_of_handle known.args.handle) mid.0 =
+        carry_schedule_shape constants removed old (ticket_of_handle known.args.handle) no_ticket mid.0 before.0 removed_shape
+            (subst (λ model. InvAs constants (model generics.LEVELS) no_ticket before.0)
+                (sym known.fields_of-self.is) before.1) in
+
+    let result = known.add_impl.ensures.effects mid.0 normalized in
+    let new_norm = with_book old known.borrow-add_impl.new known.borrow-add_impl-2.new known.borrow-add_impl-5.new
+        known.borrow-add_impl-3.new (known.borrow-add_impl-7.new generics.LEVELS)
+        known.borrow-add_impl-4.new known.borrow-add_impl-6.new in
+
+    let reuse = known.args.handle in
+    let window = held_handle_window constants (carry_schedule_from removed old) mid.0 reuse normalized merged_live in
+    let nonzero : reuse ≢ 0 = λ zero_handle.
+        let outside = window.0.0 zero_handle in
+        omega only (outside, merged_live.0.0, normalized.fresh_bound, normalized.params.9) in
+    let kept = add_reuse_result constants (carry_schedule_from removed old) new_norm mid.0 result.0
+        known.instrument.result known.book_side.result known.args.new_price known.args.new_qty
+        known.element-value-entries.value.owner 0 reuse result.2.0 known.add_impl.result nonzero result.2.1 in
+    let same = reuse_keeps_generations known.fields_of-self-2.tickets known.borrow-add_impl-5.new reuse
+        known.add_impl.result.resting merged_live kept known.add_impl.ensures.generations in
+    λ other.
+        ap (λ model. Generation (model generics.LEVELS).tickets other) known.end-self
+        ∙ same other ∙ ap (λ fields. Generation fields.tickets other) (sym split)
+        ∙ merged_proof.6.4 other
+
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-returns-clause-effects {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-returns-clause-effects-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-returns-clause-effects generics known =
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let old = known.args.self.old generics.LEVELS in
+    let merged = known.borrow-merge_waiting_node.new generics.LEVELS in
+    let unpacked = ap (λ model. model generics.LEVELS) known.fields_of-self-2.is in
+    λ before initial.
+        let evidence = known.merge_waiting_node.ensures.effects before initial in
+        let merged_proof = evidence.3 in
+        let using : List Node → List IdRow → Fields = λ nodes rows. fields_of nodes rows known.fields_of-self-2.tickets known.fields_of-self-2.levels
+              (known.fields_of-self-2.occ generics.LEVELS) known.fields_of-self-2.instrument_count known.fields_of-self-2.pending
+              known.fields_of-self-2.pending_cursor known.fields_of-self-2.free known.fields_of-self-2.total_lots
+              known.fields_of-self-2.merged_before known.fields_of-self-2.merged_after in
+        let split = unpacked ∙ ap₂ using known.fields_of-self-nodes.is known.fields_of-self-rows.is in
+        let merged_view = cancel_frame_matches constants old merged before evidence.0 merged_proof in
+        let call_old = ap (cancel_frame constants old) (sym split) ∙ merged_view in
+        let mid = known.cancel_located.ensures.effects evidence.0
+            (subst (λ fields. InvAs constants fields no_ticket evidence.0) (sym call_old) evidence.1) in
+        let framed = frame_after_pending_merge constants old in
+        let remove_model : Tab → Fields = λ tables. fields_of known.borrow-cancel_located.new known.fields_of-self-rows.rows tables
+            known.borrow-cancel_located-2.new (known.borrow-cancel_located-5.new generics.LEVELS)
+            framed.instrument_count known.borrow-cancel_located-6.new known.borrow-cancel_located-7.new
+            known.borrow-cancel_located-3.new known.borrow-cancel_located-4.new framed.merged_before framed.merged_after in
+        let ticket = ticket_at known.fields_of-self-rows.rows known.unpack_node-node_index.result known.unpack_tag-tag.result in
+        let old_live = subst (λ model. HandleLive (model generics.LEVELS).tickets known.args.handle)
+            (sym known.fields_of-self.is) (known.is_live.ensures.value.0 known.if-not-is_live.is) in
+        let merged_live = subst (λ fields. HandleLive fields.tickets known.args.handle) split
+            (merged_proof.6.7 known.args.handle old_live) in
+        let split_shape = subst (λ fields. InvAs constants fields no_ticket evidence.0) split evidence.1 in
+        let found = located_handle_slot constants _ evidence.0 known.args.handle split_shape merged_live in
+        let packed_is = known.location-packed.ensures.value ∙
+            ap (entry_location known.fields_of-self-2.tickets) known.ticket_of.ensures.value in
+        let named : ticket ≡ known.ticket_of.result =
+            rw (known.unpack_node-node_index.ensures.value, known.unpack_tag-tag.ensures.value, packed_is,
+                known.ticket_of.ensures.value) found.3 in
+        let removed = remove_model known.fields_of-self-2.tickets in
+        let identity = named ∙ known.ticket_of.ensures.value in
+        let removed_shape = subst (λ exempt. InvAs constants removed exempt mid.0) identity mid.1 in
+        let normalized : InvAs constants (carry_schedule_from removed old) (ticket_of_handle known.args.handle) mid.0 =
+            carry_schedule_shape constants removed old (ticket_of_handle known.args.handle) no_ticket mid.0 before removed_shape initial in
+
+        let result = known.add_impl.ensures.effects mid.0 normalized in
+        let new_norm = with_book old known.borrow-add_impl.new known.borrow-add_impl-2.new known.borrow-add_impl-5.new
+            known.borrow-add_impl-3.new (known.borrow-add_impl-7.new generics.LEVELS)
+            known.borrow-add_impl-4.new known.borrow-add_impl-6.new in
+        let final_shape = carry_schedule_shape constants new_norm removed no_ticket (ticket_of_handle known.args.handle)
+            result.0 mid.0 result.1 removed_shape in
+
+        let actual = ap (λ instrument_count. fields_of known.borrow-add_impl.new known.borrow-add_impl-2.new
+            known.borrow-add_impl-5.new known.borrow-add_impl-3.new (known.borrow-add_impl-7.new generics.LEVELS)
+            instrument_count removed.pending removed.pending_cursor known.borrow-add_impl-4.new known.borrow-add_impl-6.new
+            removed.merged_before removed.merged_after)
+            (sym evidence.2 ∙ ap (λ fields. fields.instrument_count) unpacked)
+          ∙ ap₂ (λ before_count after_count. fields_of known.borrow-add_impl.new known.borrow-add_impl-2.new
+            known.borrow-add_impl-5.new known.borrow-add_impl-3.new (known.borrow-add_impl-7.new generics.LEVELS)
+            known.fields_of-self-2.instrument_count removed.pending removed.pending_cursor known.borrow-add_impl-4.new known.borrow-add_impl-6.new
+            before_count after_count)
+            (sym merged_proof.9 ∙ ap (λ fields. fields.merged_before) unpacked)
+            (sym merged_proof.10 ∙ ap (λ fields. fields.merged_after) unpacked) in
+
+        let node = known.unpack_node-node_index.result in
+        let tag = known.unpack_tag-tag.result in
+        let reuse = known.args.handle in
+        let qty = known.args.new_qty in
+        let price = known.args.new_price in
+        let final = known.args.self.new generics.LEVELS in
+        let public_fields = actual ∙ sym (ap (λ model. model generics.LEVELS) known.end-self) in
+        let final_sound = subst (λ fields. InvAs constants fields no_ticket result.0) public_fields final_shape in
+        let width = generics.LEVELS in
+        let level = (node_at merged.nodes node).level in
+        let book = level / width in
+        let side = book % 2 in
+        let instrument = book / 2 in
+        let order = mid.2.0 in
+        let removal = subst (λ fields. RemoveLocated constants fields evidence.0 removed mid.0 node tag order) call_old mid.2.1 in
+        let order_at_ticket = removal.0.3 ∙ ap (λ fields. ticket_at fields.rows node tag) split in
+        let order_ticket = order_at_ticket ∙ identity in
+        let packed_identity = packed_is ∙
+            ap (λ fields. entry_location fields.tickets (ticket_of_handle reuse)) (sym split) in
+        let node_is = known.unpack_node-node_index.ensures.value ∙ ap (λ packed. packed / 16) packed_identity in
+        let tag_is = known.unpack_tag-tag.ensures.value ∙ ap (λ packed. packed % 16) packed_identity in
+        let window = held_handle_window constants removed mid.0 reuse removed_shape merged_live in
+        let nonzero : reuse ≢ 0 = λ empty.
+            let exempt = window.0.0 empty in
+            omega only (exempt, merged_live.0.0, removed_shape.fresh_bound, removed_shape.params.9) in
+        let removed_order : RemovedOrder constants merged evidence.0 removed mid.0 reuse level order =
+            (ap (λ node. (node_at merged.nodes node).level) node_is, order_ticket,
+             (rw (← node_is, ← tag_is) removal),
+             subst (λ exempt. InvAs constants removed exempt mid.0) (sym order_at_ticket) mid.1,
+             (rw order_ticket window)) in
+        let prior_orders = sym (merged_proof.4 level) ∙ removal.0.2 in
+        let delete : EditLevel old before removed mid.0 level (delete_ticket order.ticket (orders_at old before level)) =
+            λ other. removal.3 other ∙ ap₂ (cond (eqb other level))
+                (ap (delete_ticket order.ticket) (merged_proof.4 level)) (merged_proof.4 other) in
+        let level_is = ap (λ model. model.level)
+            (known.get-level_index.ensures.value ∙ ap (λ fields. node_at fields.nodes node) (sym unpacked)) in
+        let book_is : known.book.result ≡ book =
+            known.book.is ∙ ap₂ (λ index width. index / width) level_is (mod-eq_of_lt known.ranges.generics-LEVELS) in
+        let side_is : known.book_side.result ≡ side =
+            known.book_side.is ∙ bit_and-two-pow-sub-one 1 known.book.result ∙ ap (λ book. book % 2) book_is in
+        let instrument_is = known.instrument.is ∙ ap (λ book. book / 2) book_is in
+        let ladder_is : known.ladder.result ≡ level % width =
+            known.ladder.is ∙ ap₂ (λ index base. index - base) level_is
+                (ap₂ (λ book width. book * width) book_is (mod-eq_of_lt known.ranges.generics-LEVELS))
+            ∙ (omega only (div-add-mod' level width)) in
+        let price_is = known.ladder_index-current_price.ensures.value.0 ∙ ap₂ (ladder width) side_is ladder_is in
+        let node_read = known.get.ensures.value ∙ ap (λ fields. node_at fields.nodes node) (sym unpacked) in
+        let chosen_slot = known.find_tag_slot-slot.result in
+        let slot_inside : chosen_slot < (node_at merged.nodes node).count =
+            rw (← node_read) known.find_tag_slot-slot.ensures.value.0 in
+        let tag_selected = ap (λ model. tag_at model.tags chosen_slot) (sym node_read)
+            ∙ known.find_tag_slot-slot.ensures.value.1 in
+        let sound = live_node_sound constants merged no_ticket evidence.0 evidence.1 node (omega only (slot_inside)) in
+        let same_slot = sound.1.6 chosen_slot removal.1.0 slot_inside removal.1.1
+            (tag_selected ∙ sym removal.1.2) in
+        let qty_is : known.slot_qty-current_qty.result ≡ order.size =
+            known.slot_qty-current_qty.ensures.value
+            ∙ ap (λ model. size_at model.totals chosen_slot)
+                (known.get-2.ensures.value ∙ ap (λ fields. node_at fields.nodes node) (sym unpacked))
+            ∙ ap (size_at (node_at merged.nodes node).totals) same_slot
+            ∙ sym (ap (λ order. order.size) removal.1.3) in
+        let read_owner = read_at known.get-owner.result.now.entries tag blank_entry
+            known.element-value-entries.value known.element-value-entries.is in
+        let owner_is = ap (λ entry. entry.owner) read_owner
+            ∙ ap (λ row. (entry_of row tag).owner)
+                (known.get-owner.ensures.value ∙ ap (λ fields. row_at fields.rows node) (sym unpacked))
+            ∙ slot_owner (row_at merged.rows node) tag (size_at (node_at merged.nodes node).totals removal.1.0)
+            ∙ sym (ap (λ order. order.owner) removal.1.3) in
+        let moved : (price ≢ ladder width side (level % width)) ⊎ (order.size < qty) =
+            elim known.if-new_price-current_price.branch [
+                inl more ↦ inr (omega only (more.if-new_qty-current_qty.is,
+                    more.if-new_qty-current_qty-then-new_price-current_price.is, qty_is))
+              | inr changed ↦ inl (λ same. changed.if-new_price-current_price.is (same ∙ sym price_is))
+            ] in
+        let fills = result.2.0 in
+        let normalized_add = result.2.1 in
+        let replay_add = carry_add_effect constants (carry_schedule_from removed old) new_norm removed
+            mid.0 result.0 mid.0 (ticket_of_handle reuse) known.instrument.result known.book_side.result price qty
+            known.element-value-entries.value.owner 0 reuse fills known.add_impl.result removed_shape normalized_add in
+        let add : AddEffect constants removed mid.0 final result.0 instrument side price qty order.owner 0 reuse fills known.add_impl.result =
+            subst (λ fields. AddEffect constants removed mid.0 fields result.0 instrument side price qty order.owner 0 reuse fills known.add_impl.result)
+                public_fields
+                (rw (← instrument_is, ← side_is, ← owner_is) replay_add) in
+        let retained = add_reuse_result constants (carry_schedule_from removed old) new_norm mid.0 result.0
+            known.instrument.result known.book_side.result price qty known.element-value-entries.value.owner 0 reuse fills
+            known.add_impl.result nonzero normalized_add in
+        let kept = reuse_keeps_generations removed.tickets new_norm.tickets reuse known.add_impl.result.resting
+            merged_live retained known.add_impl.ensures.generations in
+        let final_tickets = ap (λ fields. fields.tickets) (sym public_fields) in
+        let effect : AmendEffect constants old before final result.0 reuse price qty fills known.add_impl.result =
+            ( (λ ticket. ap (λ tab. Generation tab ticket) final_tickets ∙ kept ticket
+                    ∙ ap (λ fields. Generation fields.tickets ticket) (sym split) ∙ merged_proof.6.4 ticket),
+              ap (λ tab. tab.fresh) final_tickets ∙ retained.0
+                  ∙ ap (λ fields. fields.tickets.fresh) (sym split) ∙ merged_proof.6.2,
+              (λ present. subst (λ tab. HandleLive tab known.add_impl.result.resting)
+                    (sym final_tickets) (retained.1 present).1),
+              inr (old_live, inr (
+                omega only (known.if-new_price-truncating_cast.is, mod-eq_of_lt known.ranges.generics-LEVELS),
+                level, order, (removal.0.0, removal.0.1, prior_orders, order_ticket),
+                merged, evidence.0, evidence.1, merged_proof,
+                inr (moved, removed, mid.0, removed_order, delete,
+                    removal.4 ∙ ap (λ total. total - order.size) merged_proof.5, add)))) in
+        (result.0, final_sound, ap (λ fields. fields.instrument_count) (sym public_fields),
+            (fills, effect, result.2.2, result.2.3))
+
+
+
+-- The original NodePool::new contract admitted this model. Its range
+-- postcondition now rules it out.
+abbrev constructor_node_out_of_range : Node
+constructor_node_out_of_range = record {
+    next = 0; prev = 0; level = 0; free_tags = 0; count = 0; wide = 256;
+    totals = replicate 16 0; tags = replicate 16 0;
+}
+
+abbrev result_admitted_by_pool_contract : Fields
+result_admitted_by_pool_contract =
+    fields_of [ constructor_node_out_of_range ] [ blank_row ] (mk_tab (replicate 1 blank) list_end 0)
+        (replicate 2 blank_level) (empty_model 2) 1 [ nil ] 0
+        (record { head = nil; count = 0; fresh = 0 }) 0 0 0
+
+pub constructor_shape_needs_node_ranges :
+    (length result_admitted_by_pool_contract.nodes ≡ 1)
+    × ((index : ℕ) → index < 1 → (node_at result_admitted_by_pool_contract.nodes index).count ≡ 0)
+    × (Inv (constants_of 1 1 2 1 1 1 1) result_admitted_by_pool_contract no_ticket → ⊥)
+constructor_shape_needs_node_ranges =
+    (refl, (λ index inside.
+        let first : index ≡ 0 = omega only (inside) in
+        rw first refl),
+     λ invariant. omega only ((invariant.1.ranges.nodes 0 (omega)).5))

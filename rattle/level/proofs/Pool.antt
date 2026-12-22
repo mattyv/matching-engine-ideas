@@ -1,0 +1,35 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Pool ⦃this_target : ThisTarget⦄ where
+
+-- Reading the pool after one node is written.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.specs use node_at, or_blank
+from Rattle.node.types use Node
+from RattleGenerated.Prelude use ◌≢◌, Some
+from native.List use get_elem?, length, set
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.List use List, [], ◌∷◌
+
+pub elem_set_ne : (pool : List Node) (written other : ℕ) (value : Node) → written ≢ other
+    → get_elem? (set pool written value) other ≡ get_elem? pool other
+elem_set_ne [] written other value apart = refl
+elem_set_ne (head ∷ rest) zero zero value apart = absurd (apart refl)
+elem_set_ne (head ∷ rest) zero (suc other) value apart = refl
+elem_set_ne (head ∷ rest) (suc written) zero value apart = refl
+elem_set_ne (head ∷ rest) (suc written) (suc other) value apart = elem_set_ne rest written other value (λ same. apart (ap suc same))
+
+pub elem_set_same : (pool : List Node) (written : ℕ) (value : Node) → written < length pool
+    → get_elem? (set pool written value) written ≡ Some value
+elem_set_same [] written value inside = absurd (grind_qf only (inside))
+elem_set_same (head ∷ rest) zero value inside = refl
+elem_set_same (head ∷ rest) (suc written) value inside = elem_set_same rest written value (grind_qf only (inside))
+
+pub node_at_set_ne : (pool : List Node) (written other : ℕ) (value : Node) → written ≢ other
+    → node_at (set pool written value) other ≡ node_at pool other
+node_at_set_ne pool written other value apart = ap or_blank (elem_set_ne pool written other value apart)
+
+pub node_at_set_same : (pool : List Node) (written : ℕ) (value : Node) → written < length pool
+    → node_at (set pool written value) written ≡ value
+node_at_set_same pool written value inside = ap or_blank (elem_set_same pool written value inside)

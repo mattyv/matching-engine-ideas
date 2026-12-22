@@ -1,0 +1,632 @@
+from RattleGenerated.Prelude use ThisTarget
+mod FoldLoops ⦃this_target : ThisTarget⦄ where
+
+-- The state of the two folds of a merge while their loops run: what the node, the id rows and the ticket table look like after
+-- `s` orders of the moving node have moved, and the single passes. The loops themselves are `merge-fold_into_previous` and
+-- `merge-fold_into_next` in `Invariants.antt`; the goals are answered in `Merge.antt`.
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Numbers.Bits use TrailingZeros
+from Rattle.level.crate.proofs.Fold use PrevLoop, SlideLoop, FillLoop, prev_loop_start, prev_loop_step, prev_fold_done, alloc_run_room, alloc_step, slide_loop_start, slide_loop_step, fill_loop_start, fill_loop_step, next_fold_done
+from Rattle.level.crate.proofs.Trade use node_run, run_of
+from Rattle.level.crate.proofs.Levels use unwrap
+from Rattle.level.specs use orders_of_node
+from native.List use get_or, get_elem?, get_elem?-eq-get_or
+from RattleGenerated.Prelude use Some
+from Rattle.level.crate.proofs.FoldTickets use fold_rows_start, fold_tab_start, fold_rows_step, fold_tab_step, live_in_table, bool_split
+from Rattle.level.crate.proofs.Entries use only_at_set
+from Rattle.level.crate.proofs.Pool use node_at_set_same
+from Rattle.level.specs use FoldTab, FoldRows, OnlyAt, slot_ticket, ticket_at, ticket_location, location_of, node_at, row_at, entry_of, node_last, TicketsDistinct
+from Rattle.level.specs.Pooled use blank_row, blank_entry
+from Rattle.node.specs use NodeSound, tag_at, total_at
+from Rattle.node.specs.Totals use total_before
+from Rattle.node.types use Node
+from Rattle.level.types use IdRow, RowEntry
+from Rattle.ticket.types use TicketEntry
+from Rattle.ticket.specs use Tab, LiveTicket, Outside, Bounded, ChainOf, member, entry_at, located, free_bit, link_of
+from native.Bool use eqb, eqb-eq-true_iff
+from native.List use get_or-set_same, get_or-set-ne, length, set
+from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌, Bool, false, true, ◌||◌
+from std.Logic use inl, inr
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Folding into the previous node, after `s` passes: the previous node (index `target`) has its old fields, its free tags, totals
+-- and tags as `PrevLoop` has them, and its count is still the old one; the id row of the target and the ticket table are as
+-- `FoldRows` and `FoldTab` say. Other nodes and rows are untouched.
+abbrev pub PrevPass : (nodes0 nodes : List Node) (rows0 rows : List IdRow) (tab0 tab : Tab) (moving target cp last_p s : ℕ) → Type 0
+PrevPass nodes0 nodes rows0 rows tab0 tab moving target cp last_p s =
+    OnlyAt nodes0 nodes (target ∷ [])
+    × ((node_at nodes target).count ≡ (node_at nodes0 target).count)
+    × ((node_at nodes target).next ≡ (node_at nodes0 target).next)
+    × ((node_at nodes target).prev ≡ (node_at nodes0 target).prev)
+    × ((node_at nodes target).level ≡ (node_at nodes0 target).level)
+    × ((node_at nodes target).wide ≡ (node_at nodes0 target).wide)
+    × PrevLoop cp s last_p (node_at nodes0 target).free_tags (node_at nodes0 target).totals (node_at nodes0 target).tags
+        (node_at nodes0 moving).totals (node_at nodes0 moving).tags (row_at rows0 target) (row_at rows0 moving)
+        (node_at nodes target).totals (node_at nodes target).tags (node_at nodes target).free_tags (row_at rows target)
+    × OnlyAt rows0 rows (target ∷ [])
+    × FoldRows rows0 rows target (λ j. slot_ticket nodes0 rows0 moving j) (λ j. tag_at (node_at nodes target).tags (cp + j)) s
+    × FoldTab tab0 tab (λ j. slot_ticket nodes0 rows0 moving j) (λ j. location_of target (tag_at (node_at nodes target).tags (cp + j))) s
+
+pub only_at_refl : {A : Type 0} (list : List A) (touched : List ℕ) → OnlyAt list list touched
+only_at_refl list touched = (refl, λ index outside. refl)
+
+-- Before the loop: nothing has moved.
+pub prev_pass_start : (nodes : List Node) (rows : List IdRow) (tab : Tab) (moving target cp last_p : ℕ)
+    → NodeSound cp (node_at nodes target).totals (node_at nodes target).tags (node_at nodes target).free_tags
+    → length (row_at rows target).entries ≡ 16
+    → PrevPass nodes nodes rows rows tab tab moving target cp last_p 0
+prev_pass_start nodes rows tab moving target cp last_p sound long =
+    ( only_at_refl nodes (target ∷ []), refl, refl, refl, refl, refl,
+      prev_loop_start cp last_p (node_at nodes target).free_tags (node_at nodes target).totals (node_at nodes target).tags
+        (node_at nodes moving).totals (node_at nodes moving).tags (row_at rows target) (row_at rows moving) sound long,
+      only_at_refl rows (target ∷ []),
+      fold_rows_start rows target (λ j. slot_ticket nodes rows moving j) (λ j. tag_at (node_at nodes target).tags (cp + j)) long,
+      fold_tab_start tab (λ j. slot_ticket nodes rows moving j) (λ j. location_of target (tag_at (node_at nodes target).tags (cp + j))) )
+
+-- The previous node after one pass of the loop (what the code writes): free tags with the lowest bit cleared, one total and one tag set.
+abbrev pub step_node : Node → ℕ → ℕ → ℕ → ℕ → Node
+step_node value free_now index total tag =
+    record { next = value.next; prev = value.prev; level = value.level; free_tags = bit_and free_now (free_now - 1); count = value.count;
+             wide = value.wide; totals = set value.totals index total; tags = set value.tags index tag }
+
+-- The previous node after the loop: the count is set.
+abbrev pub grown_node : Node → ℕ → Node
+grown_node value count =
+    record { next = value.next; prev = value.prev; level = value.level; free_tags = value.free_tags; count = count; wide = value.wide;
+             totals = value.totals; tags = value.tags }
+
+-- ---- small lemmas ---------------------------------------------------------------------------------------------------------------
+
+pub only_at_step : {A : Type 0} (old mid new : List A) (written : ℕ) (value : A)
+    → OnlyAt old mid (written ∷ []) → new ≡ set mid written value → OnlyAt old new (written ∷ [])
+only_at_step old mid new written value only is =
+    let step = only_at_set mid new written value is in
+    ( step.0 ∙ only.0, (λ index outside. step.1 index outside ∙ only.1 index outside) )
+
+pub fold_rows_congr : (rows0 rows : List IdRow) (target s : ℕ) (ticket_of new_tag new_tag' : ℕ → ℕ)
+    → ((j : ℕ) → j < s → new_tag' j ≡ new_tag j)
+    → FoldRows rows0 rows target ticket_of new_tag s → FoldRows rows0 rows target ticket_of new_tag' s
+fold_rows_congr rows0 rows target s ticket_of new_tag new_tag' same fold =
+    ( fold.0, fold.1, fold.2,
+      (λ j below. ap (λ tag. ticket_at rows target tag) (same j below) ∙ fold.3 j below),
+      (λ tag none. fold.4 tag (λ j below equal. none j below (same j below ∙ equal))) )
+
+pub fold_tab_congr : (tab0 tab : Tab) (ticket_of place place' : ℕ → ℕ) (s : ℕ)
+    → ((j : ℕ) → j < s → place' j ≡ place j)
+    → FoldTab tab0 tab ticket_of place s → FoldTab tab0 tab ticket_of place' s
+fold_tab_congr tab0 tab ticket_of place place' s same fold =
+    ( fold.0, fold.1, (λ j below. fold.2 j below ∙ sym (same j below)), fold.3, fold.4, fold.5 )
+
+-- A ticket whose location is not a free mark is on no free list.
+pub not_in_chain : (entries : List TicketEntry) (fresh ticket head : ℕ) (chain : List ℕ)
+    → ChainOf entries fresh head chain → (entry_at entries ticket).location < free_bit → member ticket chain ≡ false
+unfolding ChainOf member
+not_in_chain entries fresh ticket head [] valid low = refl
+not_in_chain entries fresh ticket head (first ∷ rest) valid low =
+    let different : eqb first ticket ≡ false =
+        elim (bool_split (eqb first ticket)) [
+          inl same ↦
+            let equal : first ≡ ticket = (eqb-eq-true_iff first ticket).0 same in
+            let marked : free_bit ≤ (entry_at entries ticket).location =
+                subst (λ index. free_bit ≤ (entry_at entries index).location) equal valid.2 in
+            absurd (omega only (marked, low))
+        | inr is ↦ is ] in
+    ap (λ flag. flag || member ticket rest) different ∙ not_in_chain entries fresh ticket (link_of (entry_at entries first).location) rest valid.4 low
+
+pub outside_of_live : (tab : Tab) (ticket : ℕ) → ticket < tab.fresh → (entry_at tab.entries ticket).location < free_bit → Outside tab ticket
+outside_of_live tab ticket fresh low =
+    (fresh, λ chain valid. not_in_chain tab.entries tab.fresh ticket tab.free_head chain valid low)
+
+-- ---- one pass of the loop that folds into the previous node -----------------------------------------------------------------------
+
+-- The ticket moved in pass `s` is outside the free list of the table as it stands: its location is still the one it had at the start.
+pub prev_pass_outside : (nodes0 nodes : List Node) (rows0 rows : List IdRow) (tab0 tab : Tab) (moving target cp last_p s cm : ℕ)
+    → PrevPass nodes0 nodes rows0 rows tab0 tab moving target cp last_p s
+    → (node_at nodes0 moving).count ≡ cm → s < cm
+    → ((slot : ℕ) → slot < cm → LiveTicket tab0 (slot_ticket nodes0 rows0 moving slot))
+    → TicketsDistinct nodes0 rows0
+    → Outside tab (slot_ticket nodes0 rows0 moving s)
+prev_pass_outside nodes0 nodes rows0 rows tab0 tab moving target cp last_p s cm pass cm_is s_lt live distinct =
+    let ticket : ℕ = slot_ticket nodes0 rows0 moving s in
+    let apart : (j : ℕ) → j < s → slot_ticket nodes0 rows0 moving j ≢ ticket =
+        λ j below equal.
+          let found = distinct moving j moving s (omega only (below, s_lt, cm_is)) (omega only (s_lt, cm_is)) equal in
+          omega only (found.1, below) in
+    let kept : ticket_location tab ticket ≡ ticket_location tab0 ticket =
+        pass.9.3 ticket (λ j below equal. apart j below equal) in
+    outside_of_live tab ticket (omega only ((live s s_lt).0, pass.9.0))
+      (omega only ((live s s_lt).1, kept))
+
+-- One pass: the code has written the new totals and tags into the previous node, the entry into its id row, and the new
+-- location into the ticket table. (`nodes_is`, `rows_is` and `tab_is` are what the compiler says about those three writes.)
+pub prev_pass_step : (nodes0 nodes nodes' : List Node) (rows0 rows rows' : List IdRow) (tab0 tab tab' : Tab)
+    (moving target cp cm s last_p tag : ℕ) (entry : RowEntry) (value : Node) (free_now total location : ℕ) (row_now : IdRow)
+    → PrevPass nodes0 nodes rows0 rows tab0 tab moving target cp last_p s
+    → (node_at nodes0 moving).count ≡ cm → s < cm → cp + cm ≤ 16
+    → NodeSound cp (node_at nodes0 target).totals (node_at nodes0 target).tags (node_at nodes0 target).free_tags
+    → NodeSound cm (node_at nodes0 moving).totals (node_at nodes0 moving).tags (node_at nodes0 moving).free_tags
+    → node_last nodes0 moving + last_p ≤ 65535
+    → target ≢ moving → target < length nodes0 → length rows0 ≡ length nodes0
+    → Bounded tab0 → ((slot : ℕ) → slot < cm → LiveTicket tab0 (slot_ticket nodes0 rows0 moving slot))
+    → TicketsDistinct nodes0 rows0
+    → TrailingZeros 32 (node_at nodes target).free_tags tag
+    → value ≡ node_at nodes target → free_now ≡ value.free_tags → total ≡ total_at (node_at nodes0 moving).totals s + last_p
+    → nodes' ≡ set nodes target (step_node value free_now (cp + s) total tag)
+    → entry ≡ entry_of (row_at rows moving) (tag_at (node_at nodes0 moving).tags s)
+    → row_now ≡ row_at rows target
+    → rows' ≡ set rows target (record { entries = set row_now.entries tag entry })
+    → location ≡ location_of target tag
+    → tab' ≡ located tab entry.ticket location
+    → PrevPass nodes0 nodes' rows0 rows' tab0 tab' moving target cp last_p (s + 1)
+prev_pass_step nodes0 nodes nodes' rows0 rows rows' tab0 tab tab' moving target cp cm s last_p tag entry value free_now total location row_now
+    pass cm_is s_lt room sound_old sound_moving fits apart target_in rows_len bounded live distinct tz value_is free_is total_is nodes_is0 entry_is row_is rows_is0 location_is tab_is0 =
+    let nodes_is : nodes' ≡ set nodes target (step_node (node_at nodes target) (node_at nodes target).free_tags (cp + s) (total_at (node_at nodes0 moving).totals s + last_p) tag) =
+        subst (λ amount. nodes' ≡ set nodes target (step_node (node_at nodes target) (node_at nodes target).free_tags (cp + s) amount tag)) total_is
+          (subst (λ free. nodes' ≡ set nodes target (step_node (node_at nodes target) free (cp + s) total tag)) (free_is ∙ ap (λ node. node.free_tags) value_is)
+            (subst (λ node. nodes' ≡ set nodes target (step_node node free_now (cp + s) total tag)) value_is nodes_is0)) in
+    let rows_is : rows' ≡ set rows target (record { entries = set (row_at rows target).entries tag entry }) =
+        subst (λ row. rows' ≡ set rows target (record { entries = set row.entries tag entry })) row_is rows_is0 in
+    let tab_is : tab' ≡ located tab entry.ticket (location_of target tag) =
+        subst (λ place. tab' ≡ located tab entry.ticket place) location_is tab_is0 in
+    let mt : List ℕ = (node_at nodes0 moving).totals in
+    let cg : List ℕ = (node_at nodes target).tags in
+    let nodes_len : length nodes ≡ length nodes0 = pass.0.0 in
+    let target_in_now : target < length nodes = omega only (nodes_len, target_in) in
+    let new_node : Node = step_node (node_at nodes target) (node_at nodes target).free_tags (cp + s) (total_at mt s + last_p) tag in
+    let at_new : node_at nodes' target ≡ new_node =
+        ap (λ list. node_at list target) nodes_is ∙ node_at_set_same nodes target new_node target_in_now in
+    let rows_now_len : length rows ≡ length rows0 = pass.8.0 in
+    let target_in_rows : target < length rows = omega only (rows_now_len, rows_len, target_in) in
+    let new_row : IdRow = record { entries = set (row_at rows target).entries tag entry } in
+    let row_at_new : row_at rows' target ≡ new_row =
+        ap (λ list. row_at list target) rows_is ∙ get_or-set_same rows target new_row blank_row target_in_rows in
+    let moving_row : row_at rows moving ≡ row_at rows0 moving = pass.8.2 moving (λ same. apart (sym same)) in
+    let entry_old : entry ≡ entry_of (row_at rows0 moving) (tag_at (node_at nodes0 moving).tags s) =
+        entry_is ∙ ap (λ row. entry_of row (tag_at (node_at nodes0 moving).tags s)) moving_row in
+    let last_total : node_last nodes0 moving ≡ total_at mt (cm - 1) = ap (λ count. total_at mt (count - 1)) cm_is in
+    let mono : total_at mt s ≤ total_at mt (cm - 1) = total_before cm mt sound_moving.4 s (cm - 1) (omega only (s_lt)) (omega only (s_lt)) in
+    let bound : total_at mt s + last_p < 65536 = omega only (mono, fits, last_total) in
+    let step = prev_loop_step cp cm s last_p (node_at nodes0 target).free_tags tag
+        (node_at nodes0 target).totals (node_at nodes0 target).tags mt (node_at nodes0 moving).tags
+        (row_at rows0 target) (row_at rows0 moving)
+        (node_at nodes target).totals cg (node_at nodes target).free_tags (row_at rows target)
+        sound_old room s_lt bound pass.6 tz in
+    let one_more : suc s ≡ s + 1 = omega in
+    let loop_new =
+        subst (λ row. PrevLoop cp (suc s) last_p (node_at nodes0 target).free_tags (node_at nodes0 target).totals (node_at nodes0 target).tags
+                 mt (node_at nodes0 moving).tags (row_at rows0 target) (row_at rows0 moving)
+                 (node_at nodes' target).totals (node_at nodes' target).tags (node_at nodes' target).free_tags row)
+          (sym row_at_new)
+          (subst (λ node. PrevLoop cp (suc s) last_p (node_at nodes0 target).free_tags (node_at nodes0 target).totals (node_at nodes0 target).tags
+                   mt (node_at nodes0 moving).tags (row_at rows0 target) (row_at rows0 moving) node.totals node.tags node.free_tags new_row)
+            (sym at_new) (rw entry_old step)) in
+    -- the tag the pass took
+    let same_before : (j : ℕ) → j < s → tag_at (node_at nodes' target).tags (cp + j) ≡ tag_at cg (cp + j) =
+        λ j below.
+          ap (λ node. tag_at node.tags (cp + j)) at_new
+          ∙ get_or-set-ne cg (cp + s) (cp + j) tag 0 (λ equal. omega only (equal, below)) in
+    let same_now : tag_at (node_at nodes' target).tags (cp + s) ≡ tag =
+        ap (λ node. tag_at node.tags (cp + s)) at_new ∙ get_or-set_same cg (cp + s) tag 0 (omega only (pass.6.1, room, s_lt)) in
+    let tag_small : tag < 16 = omega only ((loop_new.5.0 s (omega only (s_lt))).0, same_now) in
+    let entry_ticket : entry.ticket ≡ slot_ticket nodes0 rows0 moving s = ap (λ found. found.ticket) entry_old in
+    -- the id row
+    let fold_rows_old = fold_rows_congr rows0 rows target s (λ j. slot_ticket nodes0 rows0 moving j) (λ j. tag_at cg (cp + j))
+        (λ j. tag_at (node_at nodes' target).tags (cp + j)) same_before pass.8 in
+    let rows_step = fold_rows_step rows0 rows target s (λ j. slot_ticket nodes0 rows0 moving j) (λ j. tag_at (node_at nodes' target).tags (cp + j)) entry
+        fold_rows_old target_in_rows (omega only (tag_small, same_now)) entry_ticket
+        (λ j below equal. omega only (loop_new.5.1 j s (omega only (below)) (omega only (below)) equal, below)) in
+    let rows_is2 : rows' ≡ set rows target (record { entries = set (row_at rows target).entries (tag_at (node_at nodes' target).tags (cp + s)) entry }) =
+        rows_is ∙ ap (λ index. set rows target (record { entries = set (row_at rows target).entries index entry })) (sym same_now) in
+    -- the ticket table
+    let fold_tab_old = fold_tab_congr tab0 tab (λ j. slot_ticket nodes0 rows0 moving j) (λ j. location_of target (tag_at cg (cp + j)))
+        (λ j. location_of target (tag_at (node_at nodes' target).tags (cp + j))) s
+        (λ j below. ap (λ index. location_of target index) (same_before j below)) pass.9 in
+    let ticket_inside : slot_ticket nodes0 rows0 moving s < length tab.entries =
+        omega only (live_in_table tab0 (slot_ticket nodes0 rows0 moving s) bounded (live s s_lt), pass.9.1) in
+    let tab_step = fold_tab_step tab0 tab (λ j. slot_ticket nodes0 rows0 moving j) (λ j. location_of target (tag_at (node_at nodes' target).tags (cp + j))) s
+        fold_tab_old ticket_inside
+        (λ j below equal.
+          let found = distinct moving j moving s (omega only (below, s_lt, cm_is)) (omega only (s_lt, cm_is)) equal in
+          omega only (found.1, below)) in
+    let tab_is2 : tab' ≡ located tab (slot_ticket nodes0 rows0 moving s) (location_of target (tag_at (node_at nodes' target).tags (cp + s))) =
+        tab_is ∙ ap₂ (λ ticket location. located tab ticket location) entry_ticket (ap (λ index. location_of target index) (sym same_now)) in
+    ( only_at_step nodes0 nodes nodes' target new_node pass.0 nodes_is,
+      ap (λ node. node.count) at_new ∙ pass.1,
+      ap (λ node. node.next) at_new ∙ pass.2,
+      ap (λ node. node.prev) at_new ∙ pass.3,
+      ap (λ node. node.level) at_new ∙ pass.4,
+      ap (λ node. node.wide) at_new ∙ pass.5,
+      subst (λ count. PrevLoop cp count last_p (node_at nodes0 target).free_tags (node_at nodes0 target).totals (node_at nodes0 target).tags
+                 mt (node_at nodes0 moving).tags (row_at rows0 target) (row_at rows0 moving)
+                 (node_at nodes' target).totals (node_at nodes' target).tags (node_at nodes' target).free_tags (row_at rows' target))
+        one_more loop_new,
+      only_at_step rows0 rows rows' target new_row pass.7 rows_is,
+      subst (λ list. FoldRows rows0 list target (λ j. slot_ticket nodes0 rows0 moving j) (λ j. tag_at (node_at nodes' target).tags (cp + j)) (s + 1))
+        (sym rows_is2) rows_step,
+      subst (λ table. FoldTab tab0 table (λ j. slot_ticket nodes0 rows0 moving j) (λ j. location_of target (tag_at (node_at nodes' target).tags (cp + j))) (s + 1))
+        (sym tab_is2) tab_step )
+
+-- ---- reading what the code read ---------------------------------------------------------------------------------------------------
+
+pub value_of_elem : (list : List ℕ) (index value : ℕ) → index < length list → get_elem? list index ≡ Some value → get_or list index 0 ≡ value
+value_of_elem list index value inside is =
+    ap (λ option. unwrap option value) (sym (get_elem?-eq-get_or list 0 {n = index} inside) ∙ is)
+
+pub row_of_elem : (rows : List IdRow) (index : ℕ) (found : IdRow) → index < length rows → get_elem? rows index ≡ Some found → row_at rows index ≡ found
+row_of_elem rows index found inside is =
+    ap (λ option. unwrap option found) (sym (get_elem?-eq-get_or rows blank_row {n = index} inside) ∙ is)
+
+pub entry_of_elem : (row : IdRow) (tag : ℕ) (found : RowEntry) → tag < length row.entries → get_elem? row.entries tag ≡ Some found → entry_of row tag ≡ found
+entry_of_elem row tag found inside is =
+    ap (λ option. unwrap option found) (sym (get_elem?-eq-get_or row.entries blank_entry {n = tag} inside) ∙ is)
+
+-- The moving node's total plus the previous node's last fits in 16 bits.
+pub prev_bound : (nodes0 : List Node) (moving cm s last_p : ℕ)
+    → NodeSound cm (node_at nodes0 moving).totals (node_at nodes0 moving).tags (node_at nodes0 moving).free_tags
+    → (node_at nodes0 moving).count ≡ cm → s < cm → node_last nodes0 moving + last_p ≤ 65535
+    → total_at (node_at nodes0 moving).totals s + last_p < 65536
+prev_bound nodes0 moving cm s last_p sound_moving cm_is s_lt fits =
+    let last_total : node_last nodes0 moving ≡ total_at (node_at nodes0 moving).totals (cm - 1) =
+        ap (λ count. total_at (node_at nodes0 moving).totals (count - 1)) cm_is in
+    let mono = total_before cm (node_at nodes0 moving).totals sound_moving.4 s (cm - 1) (omega only (s_lt)) (omega only (s_lt)) in
+    omega only (mono, fits, last_total)
+
+-- While the loop runs, the previous node still has a free tag for the next order.
+pub prev_pass_room : (nodes0 nodes : List Node) (rows0 rows : List IdRow) (tab0 tab : Tab) (moving target cp last_p s : ℕ)
+    → PrevPass nodes0 nodes rows0 rows tab0 tab moving target cp last_p s
+    → NodeSound cp (node_at nodes0 target).totals (node_at nodes0 target).tags (node_at nodes0 target).free_tags
+    → cp + s < 16 → 0 < (node_at nodes target).free_tags
+prev_pass_room nodes0 nodes rows0 rows tab0 tab moving target cp last_p s pass sound room =
+    alloc_run_room (node_at nodes0 target).free_tags (λ slot. tag_at (node_at nodes target).tags (cp + slot)) s (node_at nodes target).free_tags cp
+      (node_at nodes0 target).totals (node_at nodes0 target).tags sound pass.6.5 room
+
+-- The tag the pass takes is a real tag.
+pub prev_pass_tag : (nodes0 nodes : List Node) (rows0 rows : List IdRow) (tab0 tab : Tab) (moving target cp last_p s tag : ℕ)
+    → PrevPass nodes0 nodes rows0 rows tab0 tab moving target cp last_p s
+    → 0 < (node_at nodes target).free_tags → TrailingZeros 32 (node_at nodes target).free_tags tag → tag < 16
+prev_pass_tag nodes0 nodes rows0 rows tab0 tab moving target cp last_p s tag pass positive tz =
+    (alloc_step (node_at nodes target).free_tags tag positive pass.6.5.3 tz).0
+
+-- ---- after the loop that folds into the previous node ----------------------------------------------------------------------------
+
+pub prev_final : (nodes0 nodes nodes' : List Node) (rows0 rows : List IdRow) (tab0 tab : Tab) (moving target cp cm last_p : ℕ)
+    → PrevPass nodes0 nodes rows0 rows tab0 tab moving target cp last_p cm
+    → (node_at nodes0 moving).count ≡ cm → cp ≡ (node_at nodes0 target).count → cp + cm ≤ 16
+    → NodeSound cp (node_at nodes0 target).totals (node_at nodes0 target).tags (node_at nodes0 target).free_tags
+    → NodeSound cm (node_at nodes0 moving).totals (node_at nodes0 moving).tags (node_at nodes0 moving).free_tags
+    → last_p ≡ node_last nodes0 target → target < length nodes0 → Bounded tab0
+    → (value : Node) → value ≡ node_at nodes target → nodes' ≡ set nodes target (grown_node value (cp + cm))
+    → (NodeSound (cp + cm) (node_at nodes' target).totals (node_at nodes' target).tags (node_at nodes' target).free_tags
+        × (orders_of_node (node_at nodes' target) (row_at rows target)
+             ≡ orders_of_node (node_at nodes0 target) (row_at rows0 target) ++ orders_of_node (node_at nodes0 moving) (row_at rows0 moving))
+        × (node_last nodes' target ≡ node_last nodes0 moving + last_p)
+        × ((index : ℕ) → index < cp → tag_at (node_at nodes' target).tags index ≡ tag_at (node_at nodes0 target).tags index))
+      × (OnlyAt nodes0 nodes' (target ∷ []) × OnlyAt rows0 rows (target ∷ [])
+          × ((node_at nodes' target).count ≡ cp + cm) × ((node_at nodes' target).next ≡ (node_at nodes0 target).next)
+          × ((node_at nodes' target).prev ≡ (node_at nodes0 target).prev) × ((node_at nodes' target).level ≡ (node_at nodes0 target).level))
+      × (FoldRows rows0 rows target (λ j. slot_ticket nodes0 rows0 moving j) (λ j. tag_at (node_at nodes' target).tags (cp + j)) cm
+          × FoldTab tab0 tab (λ j. slot_ticket nodes0 rows0 moving j) (λ j. location_of target (tag_at (node_at nodes' target).tags (cp + j))) cm
+          × Bounded tab)
+prev_final nodes0 nodes nodes' rows0 rows tab0 tab moving target cp cm last_p pass cm_is cp_is room sound_old sound_moving last_is target_in bounded value value_is nodes_is0 =
+    let nodes_is : nodes' ≡ set nodes target (grown_node (node_at nodes target) (cp + cm)) =
+        subst (λ node. nodes' ≡ set nodes target (grown_node node (cp + cm))) value_is nodes_is0 in
+    let nodes_len : length nodes ≡ length nodes0 = pass.0.0 in
+    let final_node : Node = grown_node (node_at nodes target) (cp + cm) in
+    let at_final : node_at nodes' target ≡ final_node =
+        ap (λ list. node_at list target) nodes_is ∙ node_at_set_same nodes target final_node (omega only (nodes_len, target_in)) in
+    let last_old : last_p ≡ total_at (node_at nodes0 target).totals (cp - 1) =
+        last_is ∙ ap (λ count. total_at (node_at nodes0 target).totals (count - 1)) (sym cp_is) in
+    let done = prev_fold_done cp cm last_p (node_at nodes0 target).free_tags (node_at nodes0 moving).free_tags
+        (node_at nodes0 target).totals (node_at nodes0 target).tags (node_at nodes0 moving).totals (node_at nodes0 moving).tags
+        (row_at rows0 target) (row_at rows0 moving)
+        (node_at nodes target).totals (node_at nodes target).tags (node_at nodes target).free_tags (row_at rows target)
+        sound_old sound_moving room last_old pass.6 in
+    let old_orders : orders_of_node (node_at nodes0 target) (row_at rows0 target)
+        ≡ run_of (row_at rows0 target) (node_at nodes0 target).totals (node_at nodes0 target).tags 0 cp =
+        node_run (node_at nodes0 target) (row_at rows0 target)
+        ∙ ap (λ count. run_of (row_at rows0 target) (node_at nodes0 target).totals (node_at nodes0 target).tags 0 count) (sym cp_is) in
+    let moving_orders : orders_of_node (node_at nodes0 moving) (row_at rows0 moving)
+        ≡ run_of (row_at rows0 moving) (node_at nodes0 moving).totals (node_at nodes0 moving).tags 0 cm =
+        node_run (node_at nodes0 moving) (row_at rows0 moving)
+        ∙ ap (λ count. run_of (row_at rows0 moving) (node_at nodes0 moving).totals (node_at nodes0 moving).tags 0 count) cm_is in
+    let orders_final : orders_of_node final_node (row_at rows target)
+        ≡ orders_of_node (node_at nodes0 target) (row_at rows0 target) ++ orders_of_node (node_at nodes0 moving) (row_at rows0 moving) =
+        node_run final_node (row_at rows target) ∙ done.1 ∙ sym (ap₂ (λ first second. first ++ second) old_orders moving_orders) in
+    let last_final : node_last nodes' target ≡ node_last nodes0 moving + last_p =
+        let last_total : node_last nodes0 moving ≡ total_at (node_at nodes0 moving).totals (cm - 1) =
+            ap (λ count. total_at (node_at nodes0 moving).totals (count - 1)) cm_is in
+        let fix : total_at (node_at nodes0 moving).totals (cm - 1) + last_p ≡ node_last nodes0 moving + last_p = omega only (last_total) in
+        ap (λ node. total_at node.totals (node.count - 1)) at_final ∙ done.2 ∙ fix in
+    let kept : (index : ℕ) → index < cp → tag_at (node_at nodes' target).tags index ≡ tag_at (node_at nodes0 target).tags index =
+        λ index below. ap (λ node. tag_at node.tags index) at_final ∙ (pass.6.3 index below).1 in
+    let same_tags : tag_at (node_at nodes' target).tags ≡ tag_at (node_at nodes target).tags =
+        ap (λ node. tag_at node.tags) at_final in
+    ( ( subst (λ node. NodeSound (cp + cm) node.totals node.tags node.free_tags) (sym at_final) done.0,
+        subst (λ node. orders_of_node node (row_at rows target)
+                 ≡ orders_of_node (node_at nodes0 target) (row_at rows0 target) ++ orders_of_node (node_at nodes0 moving) (row_at rows0 moving))
+          (sym at_final) orders_final,
+        last_final, kept ),
+      ( only_at_step nodes0 nodes nodes' target final_node pass.0 nodes_is,
+        pass.7,
+        ap (λ node. node.count) at_final,
+        ap (λ node. node.next) at_final ∙ pass.2,
+        ap (λ node. node.prev) at_final ∙ pass.3,
+        ap (λ node. node.level) at_final ∙ pass.4 ),
+      ( subst (λ tags. FoldRows rows0 rows target (λ j. slot_ticket nodes0 rows0 moving j) (λ j. tags (cp + j)) cm) (sym same_tags) pass.8,
+        subst (λ tags. FoldTab tab0 tab (λ j. slot_ticket nodes0 rows0 moving j) (λ j. location_of target (tags (cp + j))) cm) (sym same_tags) pass.9,
+        (omega only (bounded.0, pass.9.0, pass.9.1), omega only (bounded.1, pass.9.1), omega only (bounded.2, pass.9.4)) ) )
+
+-- ---- folding into the next node: the slide loop ----------------------------------------------------------------------------------
+
+-- The next node after the slide loop writes: one total and one tag set, nothing else.
+abbrev pub slide_node : Node → ℕ → ℕ → ℕ → Node
+slide_node value index total tag =
+    record { next = value.next; prev = value.prev; level = value.level; free_tags = value.free_tags; count = value.count;
+             wide = value.wide; totals = set value.totals index total; tags = set value.tags index tag }
+
+-- While the old orders of the next node slide up to make room: the next node (`target`) as `SlideLoop` has it; its other fields are
+-- unchanged. `s` slots from the bottom have not moved yet.
+abbrev pub SlidePass : (nodes0 nodes : List Node) (moving target cn last_m s : ℕ) → Type 0
+SlidePass nodes0 nodes moving target cn last_m s =
+    OnlyAt nodes0 nodes (target ∷ [])
+    × ((node_at nodes target).count ≡ (node_at nodes0 target).count)
+    × ((node_at nodes target).next ≡ (node_at nodes0 target).next)
+    × ((node_at nodes target).prev ≡ (node_at nodes0 target).prev)
+    × ((node_at nodes target).level ≡ (node_at nodes0 target).level)
+    × ((node_at nodes target).wide ≡ (node_at nodes0 target).wide)
+    × ((node_at nodes target).free_tags ≡ (node_at nodes0 target).free_tags)
+    × SlideLoop (node_at nodes0 moving).count cn last_m s (node_at nodes0 target).totals (node_at nodes0 target).tags
+        (node_at nodes target).totals (node_at nodes target).tags
+
+pub slide_pass_start : (nodes : List Node) (moving target cn last_m : ℕ)
+    → length (node_at nodes target).totals ≡ 16 → length (node_at nodes target).tags ≡ 16
+    → SlidePass nodes nodes moving target cn last_m cn
+slide_pass_start nodes moving target cn last_m total_length tag_length =
+    ( only_at_refl nodes (target ∷ []), refl, refl, refl, refl, refl, refl,
+      slide_loop_start (node_at nodes moving).count cn last_m (node_at nodes target).totals (node_at nodes target).tags total_length tag_length )
+
+pub slide_pass_step : (nodes0 nodes nodes' : List Node) (moving target cn last_m slot : ℕ) (value : Node) (read_total read_tag : ℕ)
+    → SlidePass nodes0 nodes moving target cn last_m (suc slot)
+    → cn + (node_at nodes0 moving).count ≤ 16 → slot < cn → target < length nodes0
+    → total_at (node_at nodes0 target).totals slot + last_m < 65536
+    → value ≡ node_at nodes target
+    → read_total ≡ total_at (node_at nodes target).totals slot → read_tag ≡ tag_at (node_at nodes target).tags slot
+    → nodes' ≡ set nodes target (slide_node value (slot + (node_at nodes0 moving).count) (read_total + last_m) read_tag)
+    → SlidePass nodes0 nodes' moving target cn last_m slot
+slide_pass_step nodes0 nodes nodes' moving target cn last_m slot value read_total read_tag pass room below target_in bound value_is total_is tag_is nodes_is0 =
+    let nodes_is : nodes' ≡ set nodes target (slide_node (node_at nodes target) (slot + (node_at nodes0 moving).count)
+                                               (total_at (node_at nodes target).totals slot + last_m) (tag_at (node_at nodes target).tags slot)) =
+        subst (λ tag. nodes' ≡ set nodes target (slide_node (node_at nodes target) (slot + (node_at nodes0 moving).count)
+                                                   (total_at (node_at nodes target).totals slot + last_m) tag)) tag_is
+          (subst (λ amount. nodes' ≡ set nodes target (slide_node (node_at nodes target) (slot + (node_at nodes0 moving).count) (amount + last_m) read_tag)) total_is
+            (subst (λ node. nodes' ≡ set nodes target (slide_node node (slot + (node_at nodes0 moving).count) (read_total + last_m) read_tag)) value_is nodes_is0)) in
+    let nodes_len : length nodes ≡ length nodes0 = pass.0.0 in
+    let target_in_now : target < length nodes = omega only (nodes_len, target_in) in
+    let new_node : Node = slide_node (node_at nodes target) (slot + (node_at nodes0 moving).count)
+        (total_at (node_at nodes target).totals slot + last_m) (tag_at (node_at nodes target).tags slot) in
+    let at_new : node_at nodes' target ≡ new_node =
+        ap (λ list. node_at list target) nodes_is ∙ node_at_set_same nodes target new_node target_in_now in
+    let step = slide_loop_step (node_at nodes0 moving).count cn last_m slot (node_at nodes0 target).totals (node_at nodes0 target).tags
+        (node_at nodes target).totals (node_at nodes target).tags room below bound pass.7 in
+    ( only_at_step nodes0 nodes nodes' target new_node pass.0 nodes_is,
+      ap (λ node. node.count) at_new ∙ pass.1,
+      ap (λ node. node.next) at_new ∙ pass.2,
+      ap (λ node. node.prev) at_new ∙ pass.3,
+      ap (λ node. node.level) at_new ∙ pass.4,
+      ap (λ node. node.wide) at_new ∙ pass.5,
+      ap (λ node. node.free_tags) at_new ∙ pass.6,
+      subst (λ node. SlideLoop (node_at nodes0 moving).count cn last_m slot (node_at nodes0 target).totals (node_at nodes0 target).tags node.totals node.tags)
+        (sym at_new) step )
+
+-- The slide has finished. Each pass now puts one moving order into the front
+-- of the target, changing its row and the ticket table as well as the node.
+abbrev pub FillPass : (original nodes : List Node) (original_rows rows : List IdRow)
+    (original_table table : Tab) (moving target target_count moving_total moved : ℕ) → Type 0
+FillPass original nodes original_rows rows original_table table moving target target_count moving_total moved =
+    OnlyAt original nodes (target ∷ [])
+    × ((node_at nodes target).count ≡ (node_at original target).count)
+    × ((node_at nodes target).next ≡ (node_at original target).next)
+    × ((node_at nodes target).prev ≡ (node_at original target).prev)
+    × ((node_at nodes target).level ≡ (node_at original target).level)
+    × FillLoop (node_at original moving).count target_count moving_total moved (node_at original target).free_tags
+        (node_at original target).totals (node_at original target).tags
+        (node_at original moving).totals (node_at original moving).tags
+        (row_at original_rows target) (row_at original_rows moving)
+        (node_at nodes target).totals (node_at nodes target).tags (node_at nodes target).free_tags (row_at rows target)
+    × OnlyAt original_rows rows (target ∷ [])
+    × FoldRows original_rows rows target (λ slot. slot_ticket original original_rows moving slot) (tag_at (node_at nodes target).tags) moved
+    × FoldTab original_table table (λ slot. slot_ticket original original_rows moving slot)
+        (λ slot. location_of target (tag_at (node_at nodes target).tags slot)) moved
+
+pub fill_pass_start : (original nodes : List Node) (rows : List IdRow) (table : Tab) (moving target target_count moving_total : ℕ)
+    → SlidePass original nodes moving target target_count moving_total 0
+    → (node_at original target).free_tags < 65536 → length (row_at rows target).entries ≡ 16
+    → FillPass original nodes rows rows table table moving target target_count moving_total 0
+fill_pass_start original nodes rows table moving target target_count moving_total slide free_small row_length =
+    ( slide.0, slide.1, slide.2, slide.3, slide.4,
+      subst (λ free. FillLoop (node_at original moving).count target_count moving_total 0 (node_at original target).free_tags
+        (node_at original target).totals (node_at original target).tags
+        (node_at original moving).totals (node_at original moving).tags
+        (row_at rows target) (row_at rows moving)
+        (node_at nodes target).totals (node_at nodes target).tags free (row_at rows target))
+        (sym slide.6)
+        (fill_loop_start (node_at original moving).count target_count moving_total (node_at original target).free_tags
+          (node_at original target).totals (node_at original target).tags
+          (node_at original moving).totals (node_at original moving).tags
+          (node_at nodes target).totals (node_at nodes target).tags (row_at rows target) (row_at rows moving)
+          free_small row_length slide.7),
+      only_at_refl rows (target ∷ []),
+      fold_rows_start rows target (λ slot. slot_ticket original rows moving slot) (tag_at (node_at nodes target).tags) row_length,
+      fold_tab_start table (λ slot. slot_ticket original rows moving slot) (λ slot. location_of target (tag_at (node_at nodes target).tags slot)) )
+
+pub next_free_tag : (original nodes : List Node) (original_rows rows : List IdRow)
+    (original_table table : Tab) (moving target target_count moving_total moved tag : ℕ)
+    → FillPass original nodes original_rows rows original_table table moving target target_count moving_total moved
+    → NodeSound target_count (node_at original target).totals (node_at original target).tags (node_at original target).free_tags
+    → target_count + moved < 16 → TrailingZeros 32 (node_at nodes target).free_tags tag → (0 < (node_at nodes target).free_tags) × (tag < 16)
+next_free_tag original nodes original_rows rows original_table table moving target target_count moving_total moved tag pass sound room trailing =
+    let positive = alloc_run_room (node_at original target).free_tags (tag_at (node_at nodes target).tags) moved
+        (node_at nodes target).free_tags target_count (node_at original target).totals (node_at original target).tags sound pass.5.5 room in
+    (positive, (alloc_step (node_at nodes target).free_tags tag positive pass.5.5.3 trailing).0)
+
+-- The next moving ticket still has its original live location.
+pub fold_pending_ticket : (original : List Node) (rows : List IdRow) (original_table table : Tab)
+    (moving target moved : ℕ) (new_tag : ℕ → ℕ)
+    → moved < (node_at original moving).count
+    → ((slot : ℕ) → slot < (node_at original moving).count → LiveTicket original_table (slot_ticket original rows moving slot))
+    → TicketsDistinct original rows
+    → FoldTab original_table table (λ slot. slot_ticket original rows moving slot) (λ slot. location_of target (new_tag slot)) moved
+    → Outside table (slot_ticket original rows moving moved)
+fold_pending_ticket original rows original_table table moving target moved new_tag below live distinct fold =
+    let ticket : ℕ = slot_ticket original rows moving moved in
+    let location_kept : ticket_location table ticket ≡ ticket_location original_table ticket =
+        fold.3 ticket (λ earlier earlier_below equal.
+          let same = distinct moving earlier moving moved (omega only (earlier_below, below)) below equal in
+          omega only (same.1, earlier_below)) in
+    outside_of_live table ticket (omega only ((live moved below).0, fold.0)) (omega only ((live moved below).1, location_kept))
+
+pub fill_pass_step : (original nodes updated : List Node) (original_rows rows updated_rows : List IdRow)
+    (original_table table updated_table : Tab) (moving target target_count moving_total moved tag : ℕ) (entry : RowEntry)
+    → FillPass original nodes original_rows rows original_table table moving target target_count moving_total moved
+    → NodeSound target_count (node_at original target).totals (node_at original target).tags (node_at original target).free_tags
+    → target_count + (node_at original moving).count ≤ 16 → moved < (node_at original moving).count
+    → target < length nodes → target < length rows → moving ≢ target
+    → Bounded original_table → LiveTicket original_table (slot_ticket original original_rows moving moved)
+    → TicketsDistinct original original_rows
+    → TrailingZeros 32 (node_at nodes target).free_tags tag
+    → updated ≡ set nodes target (step_node (node_at nodes target) (node_at nodes target).free_tags moved
+        (total_at (node_at original moving).totals moved) tag)
+    → entry ≡ entry_of (row_at rows moving) (tag_at (node_at original moving).tags moved)
+    → updated_rows ≡ set rows target (record { entries = set (row_at rows target).entries tag entry })
+    → updated_table ≡ located table entry.ticket (location_of target tag)
+    → FillPass original updated original_rows updated_rows original_table updated_table moving target target_count moving_total (moved + 1)
+fill_pass_step original nodes updated original_rows rows updated_rows original_table table updated_table moving target target_count moving_total moved tag entry
+    pass sound room below target_in_nodes target_in_rows apart bounded live distinct trailing nodes_written entry_read rows_written table_written =
+    let old_target : Node = node_at original target in
+    let moving_node : Node = node_at original moving in
+    let current : Node = node_at nodes target in
+    let next_target : Node = step_node current current.free_tags moved (total_at moving_node.totals moved) tag in
+    let target_written : node_at updated target ≡ next_target =
+        ap (λ list. node_at list target) nodes_written ∙ node_at_set_same nodes target next_target target_in_nodes in
+    let current_tags : ℕ → ℕ = tag_at current.tags in
+    let next_tags : ℕ → ℕ = tag_at (node_at updated target).tags in
+    let original_row : IdRow = row_at original_rows moving in
+    let entry_original : entry ≡ entry_of original_row (tag_at moving_node.tags moved) =
+        entry_read ∙ ap (λ row. entry_of row (tag_at moving_node.tags moved)) (pass.7.2 moving apart) in
+    let row_written : row_at updated_rows target ≡ record { entries = set (row_at rows target).entries tag entry } =
+        ap (λ list. row_at list target) rows_written ∙ get_or-set_same rows target _ blank_row target_in_rows in
+    let loop_step = fill_loop_step moving_node.count target_count moving_total moved old_target.free_tags tag
+        old_target.totals old_target.tags moving_node.totals moving_node.tags (row_at original_rows target) original_row
+        current.totals current.tags current.free_tags (row_at rows target) sound room below pass.5 trailing in
+    let next_loop : FillLoop moving_node.count target_count moving_total (moved + 1) old_target.free_tags
+        old_target.totals old_target.tags moving_node.totals moving_node.tags (row_at original_rows target) original_row
+        (node_at updated target).totals (node_at updated target).tags (node_at updated target).free_tags (row_at updated_rows target) =
+        let successor : moved + 1 ≡ suc moved = omega in
+        rw (successor, target_written, row_written, entry_original) loop_step in
+    let earlier_tags : (slot : ℕ) → slot < moved → next_tags slot ≡ current_tags slot =
+        λ slot earlier. ap (λ node. tag_at node.tags slot) target_written
+          ∙ get_or-set-ne current.tags moved slot tag 0 (λ equal. omega only (earlier, equal)) in
+    let latest_tag : next_tags moved ≡ tag =
+        ap (λ node. tag_at node.tags moved) target_written
+          ∙ get_or-set_same current.tags moved tag 0 (omega only (pass.5.1, room, below)) in
+    let earlier_tags_distinct : (slot : ℕ) → slot < moved → next_tags slot ≢ next_tags moved =
+        λ slot earlier same.
+          let same_slot = next_loop.5.1 slot moved (omega only (earlier)) (omega only (below)) same in
+          omega only (earlier, same_slot) in
+    let ticket_of : ℕ → ℕ = slot_ticket original original_rows moving in
+    let entry_ticket : entry.ticket ≡ ticket_of moved = ap (λ original_entry. original_entry.ticket) entry_original in
+    let updated_rows_is : updated_rows ≡ set rows target (record { entries = set (row_at rows target).entries (next_tags moved) entry }) =
+        rows_written ∙ ap (λ index. set rows target (record { entries = set (row_at rows target).entries index entry })) (sym latest_tag) in
+    let updated_table_is : updated_table ≡ located table (ticket_of moved) (location_of target (next_tags moved)) =
+        table_written ∙ ap₂ (λ ticket location. located table ticket (location_of target location)) entry_ticket (sym latest_tag) in
+    let row_fold = fold_rows_congr original_rows rows target moved ticket_of current_tags next_tags earlier_tags pass.7 in
+    let table_fold = fold_tab_congr original_table table ticket_of
+        (λ slot. location_of target (current_tags slot)) (λ slot. location_of target (next_tags slot)) moved
+        (λ slot earlier. ap (λ index. location_of target index) (earlier_tags slot earlier)) pass.8 in
+    let ticket_inside : ticket_of moved < length table.entries = omega only (bounded.0, live.0, pass.8.1) in
+    ( only_at_step original nodes updated target next_target pass.0 nodes_written,
+      ap (λ node. node.count) target_written ∙ pass.1,
+      ap (λ node. node.next) target_written ∙ pass.2,
+      ap (λ node. node.prev) target_written ∙ pass.3,
+      ap (λ node. node.level) target_written ∙ pass.4,
+      next_loop,
+      only_at_step original_rows rows updated_rows target _ pass.6 rows_written,
+      rw updated_rows_is (fold_rows_step original_rows rows target moved ticket_of next_tags entry row_fold target_in_rows
+        (next_loop.5.0 moved (omega only (below))).0 entry_ticket earlier_tags_distinct),
+      rw updated_table_is (fold_tab_step original_table table ticket_of (λ slot. location_of target (next_tags slot)) moved
+        table_fold ticket_inside (λ slot earlier equal.
+          let same = distinct moving slot moving moved (omega only (below, earlier)) below equal in
+          omega only (same.1, earlier))) )
+
+pub next_final : (original nodes updated : List Node) (original_rows rows : List IdRow)
+    (original_table table : Tab) (moving target target_count : ℕ)
+    → FillPass original nodes original_rows rows original_table table moving target target_count (node_last original moving) (node_at original moving).count
+    → target_count ≡ (node_at original target).count
+    → target_count + (node_at original moving).count ≤ 16
+    → NodeSound target_count (node_at original target).totals (node_at original target).tags (node_at original target).free_tags
+    → NodeSound (node_at original moving).count (node_at original moving).totals (node_at original moving).tags (node_at original moving).free_tags
+    → target < length original → Bounded original_table
+    → updated ≡ set nodes target (grown_node (node_at nodes target) (target_count + (node_at original moving).count))
+    → (NodeSound ((node_at original moving).count + target_count)
+          (node_at updated target).totals (node_at updated target).tags (node_at updated target).free_tags
+       × (orders_of_node (node_at updated target) (row_at rows target)
+          ≡ orders_of_node (node_at original moving) (row_at original_rows moving) ++ orders_of_node (node_at original target) (row_at original_rows target))
+       × (node_last updated target ≡ node_last original target + node_last original moving))
+      × ((index : ℕ) → index < target_count
+           → tag_at (node_at updated target).tags (index + (node_at original moving).count) ≡ tag_at (node_at original target).tags index)
+      × (OnlyAt original updated (target ∷ []) × OnlyAt original_rows rows (target ∷ [])
+          × ((node_at updated target).count ≡ target_count + (node_at original moving).count)
+          × ((node_at updated target).next ≡ (node_at original target).next)
+          × ((node_at updated target).prev ≡ (node_at original target).prev)
+          × ((node_at updated target).level ≡ (node_at original target).level))
+      × (FoldRows original_rows rows target (slot_ticket original original_rows moving) (tag_at (node_at updated target).tags) (node_at original moving).count
+          × FoldTab original_table table (slot_ticket original original_rows moving)
+              (λ slot. location_of target (tag_at (node_at updated target).tags slot)) (node_at original moving).count
+          × Bounded table)
+next_final original nodes updated original_rows rows original_table table moving target target_count
+    pass counted room sound_target sound_moving target_inside bounded nodes_written =
+    let moving_node : Node = node_at original moving in
+    let old_target : Node = node_at original target in
+    let current : Node = node_at nodes target in
+    let final_node : Node = grown_node current (target_count + moving_node.count) in
+    let new_target : node_at updated target ≡ final_node =
+        ap (λ list. node_at list target) nodes_written
+        ∙ node_at_set_same nodes target final_node (omega only (target_inside, pass.0.0)) in
+    let finished = next_fold_done moving_node.count target_count (node_last original moving) old_target.free_tags moving_node.free_tags
+        old_target.totals old_target.tags moving_node.totals moving_node.tags (row_at original_rows target) (row_at original_rows moving)
+        current.totals current.tags current.free_tags (row_at rows target)
+        sound_target sound_moving (omega only (room)) refl pass.5 in
+    let swapped_count : target_count + moving_node.count ≡ moving_node.count + target_count = omega in
+    let target_orders : orders_of_node old_target (row_at original_rows target)
+        ≡ run_of (row_at original_rows target) old_target.totals old_target.tags 0 target_count =
+        node_run old_target (row_at original_rows target)
+        ∙ ap (λ count. run_of (row_at original_rows target) old_target.totals old_target.tags 0 count) (sym counted) in
+    let new_orders : orders_of_node (node_at updated target) (row_at rows target)
+        ≡ orders_of_node moving_node (row_at original_rows moving) ++ orders_of_node old_target (row_at original_rows target) =
+        ap (λ node. orders_of_node node (row_at rows target)) new_target
+        ∙ node_run final_node (row_at rows target)
+        ∙ ap (λ count. run_of (row_at rows target) current.totals current.tags 0 count) swapped_count
+        ∙ finished.1
+        ∙ sym (ap₂ (λ front back. front ++ back) (node_run moving_node (row_at original_rows moving)) target_orders) in
+    let new_total : node_last updated target ≡ node_last original target + node_last original moving =
+        ap (λ node. total_at node.totals (node.count - 1)) new_target
+        ∙ ap (λ count. total_at current.totals (count - 1)) swapped_count
+        ∙ finished.2
+        ∙ ap (λ count. total_at old_target.totals (count - 1) + node_last original moving) counted in
+    let same_tags : tag_at (node_at updated target).tags ≡ tag_at current.tags = ap (λ node. tag_at node.tags) new_target in
+    ( (rw new_target finished.0, new_orders, new_total),
+      (λ index below. ap (λ tags. tags (index + moving_node.count)) same_tags ∙ (pass.5.3 index below).1),
+      ( only_at_step original nodes updated target final_node pass.0 nodes_written,
+        pass.6,
+        ap (λ node. node.count) new_target,
+        ap (λ node. node.next) new_target ∙ pass.2,
+        ap (λ node. node.prev) new_target ∙ pass.3,
+        ap (λ node. node.level) new_target ∙ pass.4 ),
+      ( subst (λ tags. FoldRows original_rows rows target (slot_ticket original original_rows moving) tags (node_at original moving).count)
+          (sym same_tags) pass.7,
+        subst (λ tags. FoldTab original_table table (slot_ticket original original_rows moving) (λ slot. location_of target (tags slot)) (node_at original moving).count)
+          (sym same_tags) pass.8,
+        (omega only (bounded.0, pass.8.0, pass.8.1), omega only (bounded.1, pass.8.1), omega only (bounded.2, pass.8.4)) ) )

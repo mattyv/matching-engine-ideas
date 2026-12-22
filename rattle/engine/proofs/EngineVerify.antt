@@ -1,0 +1,1293 @@
+from RattleGenerated.Prelude use ThisTarget
+from Prim.Native.Nat use zero, suc
+mod EngineVerify ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use ℕ, List, [], ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌<◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌+◌, length, refl, inl, inr
+from Rattle.level.types use LevelEntry
+from Rattle.engine.specs.Invariant use sum_lots, count_nodes
+from Rattle.level.specs use FreeChainOf, level_at, node_at, nil, blank_level, ChainLinks, Ends, sum_last
+from Rattle.engine.specs use InvAs, constants_of
+from Rattle.level.specs use no_ticket
+from Rattle.node.types use Node
+from Rattle.engine.crate.proofs.Shared_engine use read_at
+from Rattle.occupancy.contracts use Occupancy-read-Hidden
+from Rattle.ticket.contracts use TicketTable-read-Hidden
+from native.Nat use mod-eq_of_lt, mul-le-mul_right, add-mul, mul_comm
+from native.List use drop, get_or
+from std.Path use ap, ap₂, sym, subst, ◌∙◌
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-overflow_mul-level_index-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-overflow_add-level_index-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-in_bounds-value-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-overflow_add-free_length-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-count-ne0-goal
+
+from Rattle.level.specs use chain_at, member, last_of
+from Rattle.level.specs.Shape use first_or_nil
+from RattleGenerated.Prelude use ◌⊎◌, Bool, eqb, not, true, false, ◌++◌, ◌-◌
+from std.Bool use false≢true
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-head-is_set-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-head-tail-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-total-ne0-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-get-tail-requires-goal
+
+from Rattle.level.specs use SoundNode, orders_of_level
+from Rattle.engine.specs use Witness, Fields
+from Rattle.node.specs use before_total, total_at
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-free_index-preserved-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-overflow_add-steps-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-steps-truncating_cast-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-node_index-fresh-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-prev-previous-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-level-level_index-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-count-gt16-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-total-earlier_total-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-slot-preserved-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-previous-tail-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-total-level_lots-goal
+
+from Rattle.engine.crate.proofs.Shared_engine use TagsSeen, tag_mask_empty, tag_mask_add, tag_is_new, free_tags_from_scan
+from Rattle.node.specs use NodeSound, tag_at
+from Rattle.level.specs use row_at, entry_of, location_of
+from Rattle.level.specs.Pooled use blank_entry
+from Rattle.ticket.specs use LiveTicket, entry_at
+from native.Bits use two-pow-lt-two-pow
+from RattleGenerated.Prelude use bit_or, bit_and
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-slot-init-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-in_use-ne0-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-free_tags-in_use-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-location-pack_location-goal
+
+from native.List use length-map, length-append, drop-eq-get_or-cons, drop_of_length-le
+from Rattle.level.specs use orders_of_node, order_at, packed, node_last
+from Rattle.engine.specs.Invariant use count_orders
+from Rattle.node.specs use iota, orders_of, size_at
+from native.Nat use div-add-mod'
+from native.Bits use bit_or-eq-add, two-pow-mul-bit_and
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-last_total-requires-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-cache-pack_tail_cache-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-node_index-init-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-overflow_add-orders_counted-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-overflow_add-lots_counted-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-lots_counted-total_lots-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-nodes_live-fresh-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-node_index-preserved-goal
+
+from Rattle.engine.crate.proofs.Shared_engine use FirstPrefix, first_prefix_empty, first_prefix_here, first_prefix_keep
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-ladder-preserved-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-ladder-preserved-2-goal
+
+from Rattle.engine.crate.proofs.Shared_engine use count_marked, count_marked_step, count_marked_zero, live_mark, live_ticket_count
+from Rattle.ticket.specs use FreeLocation
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-ticket-init-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-ticket-preserved-goal
+from Rattle.engine.crate.needs use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-live_tickets-orders_counted-goal
+
+level_index_inside : (book books levels ladder : ℕ) →
+    book < books → ladder < levels → book * levels + ladder < books * levels
+level_index_inside book books levels ladder book_inside ladder_inside =
+    let next_book : book + 1 ≤ books = omega only (book_inside) in
+    let end = mul-le-mul_right levels next_book in
+    omega only (end, add-mul book 1 levels, ladder_inside)
+
+-- Both the first and the last node of a nonempty chain are pool indices.
+last_node_sound : (nodes : List Node) (level previous first : ℕ) (rest : List ℕ) →
+    ChainLinks nodes level previous (first ∷ rest) → (last_of first rest < length nodes)
+unfolding ChainLinks last_of
+last_node_sound nodes level previous first [] linked = linked.0.0
+last_node_sound nodes level previous first (next ∷ rest) linked =
+    last_node_sound nodes level first next rest linked.4
+
+ends_agree : (nodes : List Node) (index : ℕ) (level : LevelEntry) (chain : List ℕ) →
+    Ends level.head level.tail chain → ChainLinks nodes index nil chain → length nodes ≤ nil →
+    (eqb level.head nil ≡ eqb level.tail nil)
+unfolding ChainLinks
+ends_agree nodes index level [] ends linked small = grind_qf only (ends.0, ends.1)
+ends_agree nodes index level (first ∷ rest) ends linked small =
+    grind_qf only (ends.0, ends.1, linked.0.0, small, last_node_sound nodes index nil first rest linked)
+
+empty_level_total : (nodes : List Node) (index : ℕ) (level : LevelEntry) (chain : List ℕ) →
+    Ends level.head level.tail chain → ChainLinks nodes index nil chain → length nodes ≤ nil →
+    level.head ≡ nil → (level.total ≡ sum_last nodes chain) → level.total ≡ 0
+unfolding sum_last ChainLinks
+empty_level_total nodes index level [] ends linked small empty total = total
+empty_level_total nodes index level (first ∷ rest) ends linked small empty total =
+    absurd (omega only (linked.0.0, small, ends.0, empty))
+
+nonempty_tail : (nodes : List Node) (index : ℕ) (level : LevelEntry) (chain : List ℕ) →
+    Ends level.head level.tail chain → ChainLinks nodes index nil chain → level.head ≢ nil →
+    level.tail < length nodes
+nonempty_tail nodes index level [] ends linked nonempty = absurd (nonempty ends.0)
+nonempty_tail nodes index level (first ∷ rest) ends linked nonempty =
+    omega only (ends.1, last_node_sound nodes index nil first rest linked)
+
+abbrev FreeProgress : (nodes : List Node) → (fresh head counted total : ℕ) → Type 0
+FreeProgress nodes fresh head counted total =
+    (rest : List ℕ) × FreeChainOf nodes fresh head rest × (counted + length rest ≡ total)
+
+free_next : (nodes : List Node) (fresh head counted total : ℕ) → FreeProgress nodes fresh head counted total →
+    head ≢ nil → (counted + 1 ≤ total) × (head < fresh) × ((node_at nodes head).count ≡ 0)
+unfolding FreeChainOf
+free_next nodes fresh head counted total ([] , linked , tally) nonempty = absurd (nonempty linked)
+free_next nodes fresh head counted total (first ∷ rest , linked , tally) nonempty =
+    (omega only (tally), omega only (linked.0, linked.1),
+     subst (λ index. (node_at nodes index).count ≡ 0) (sym linked.0) linked.2)
+
+free_advance : (nodes : List Node) (fresh head counted total : ℕ) → FreeProgress nodes fresh head counted total →
+    head ≢ nil → FreeProgress nodes fresh (node_at nodes head).next (counted + 1) total
+unfolding FreeChainOf
+free_advance nodes fresh head counted total ([] , linked , tally) nonempty = absurd (nonempty linked)
+free_advance nodes fresh head counted total (first ∷ rest , linked , tally) nonempty =
+    (rest, subst (λ index. FreeChainOf nodes fresh (node_at nodes index).next rest) (sym linked.0) linked.4,
+      omega only (tally))
+
+free_finished : (nodes : List Node) (fresh head counted total : ℕ) → FreeProgress nodes fresh head counted total →
+    head ≡ nil → fresh ≤ nil → counted ≡ total
+unfolding FreeChainOf
+free_finished nodes fresh head counted total ([] , linked , tally) empty bounded = omega only (tally)
+free_finished nodes fresh head counted total (first ∷ rest , linked , tally) empty bounded =
+    absurd (omega only (empty, bounded, linked.0, linked.1))
+
+empty_chain_lots : (nodes : List Node) → sum_last nodes [] ≡ 0
+unfolding sum_last
+empty_chain_lots nodes = refl
+
+length_iota : (start count : ℕ) → length (iota start count) ≡ count
+unfolding iota
+length_iota start zero = refl
+length_iota start (suc count) = ap suc (length_iota (start + 1) count)
+
+node_order_count : (fields : Fields) (index : ℕ) →
+    length (orders_of_node (node_at fields.nodes index) (row_at fields.rows index)) ≡ (node_at fields.nodes index).count
+node_order_count fields index =
+    let node = node_at fields.nodes index in
+    let row = row_at fields.rows index in
+    length-map (orders_of node.count node.totals node.tags) (order_at row)
+        ∙ length-map (iota 0 node.count) (λ slot. (tag_at node.tags slot, size_at node.totals slot))
+        ∙ length_iota 0 node.count
+
+orders_in_chain : (fields : Fields) (head : ℕ) (rest : List ℕ) →
+    length (orders_of_level fields.nodes fields.rows (head ∷ rest)) ≡
+       (node_at fields.nodes head).count + length (orders_of_level fields.nodes fields.rows rest)
+unfolding orders_of_level
+orders_in_chain fields head rest =
+    length-append (orders_of_node (node_at fields.nodes head) (row_at fields.rows head))
+        (orders_of_level fields.nodes fields.rows rest)
+    ∙ ap (λ count. count + length (orders_of_level fields.nodes fields.rows rest)) (node_order_count fields head)
+
+level_ends : (level : LevelEntry) (chain : List ℕ) → Ends level.head level.tail chain →
+    (level.head ≡ first_or_nil chain) × (last_of nil chain ≡ level.tail)
+unfolding last_of
+level_ends level [] ends = (ends.0, sym ends.1)
+level_ends level (first ∷ rest) ends = (ends.0, sym ends.1)
+
+tail_sound : (nodes : List Node) (index : ℕ) (level : LevelEntry) (chain : List ℕ) →
+    Ends level.head level.tail chain → ChainLinks nodes index nil chain → level.head ≢ nil →
+    SoundNode nodes level.tail
+unfolding ChainLinks last_of
+tail_sound nodes index level [] ends linked nonempty = absurd (nonempty ends.0)
+tail_sound nodes index level (head ∷ rest) ends linked nonempty =
+    subst (SoundNode nodes) (sym ends.1) (last_sound nodes index nil head rest linked)
+  where
+    last_sound : (nodes : List Node) (index previous head : ℕ) (rest : List ℕ) →
+        ChainLinks nodes index previous (head ∷ rest) → SoundNode nodes (last_of head rest)
+    last_sound nodes index previous head [] linked = linked.0
+    last_sound nodes index previous head (next ∷ rest) linked = last_sound nodes index head next rest linked.4
+
+packed_cache_agrees : (cache last tags : ℕ) → cache < 4294967296 → tags < 65536 →
+    cache / 65536 ≡ last → cache % 65536 ≡ tags → cache ≡ packed last tags
+packed_cache_agrees cache last tags range tags_fit high low =
+    let split : last * 65536 + tags ≡ cache =
+        ap₂ (λ high low. high * 65536 + low) (sym high) (sym low) ∙ div-add-mod' cache 65536 in
+    let upper : last * 65536 < 4294967296 = omega only (range, split) in
+    let disjoint = two-pow-mul-bit_and 16 last tags tags_fit in
+    sym split ∙ sym (rw (mod-eq_of_lt upper) (bit_or-eq-add (last * 65536) tags (rw (mul_comm last 65536) disjoint)))
+
+abbrev LadderTotals : Fields → Witness → ℕ → ℕ → ℕ → ℕ → Type 0
+LadderTotals fields witness index lots nodes orders =
+    (lots + sum_lots (drop index fields.levels) ≡ fields.total_lots)
+    × (nodes + count_nodes (drop index witness.chains) ≡ count_nodes witness.chains)
+    × (orders + count_orders fields.nodes fields.rows (drop index witness.chains) ≡
+        count_orders fields.nodes fields.rows witness.chains)
+
+read_level_advance : (fields : Fields) (witness : Witness) (index lots nodes orders : ℕ) →
+    index < length fields.levels → length witness.chains ≡ length fields.levels →
+    LadderTotals fields witness index lots nodes orders →
+    let chain = chain_at witness.chains index in
+    LadderTotals fields witness (index + 1) (lots + (level_at fields.levels index).total)
+      (nodes + length chain) (orders + length (orders_of_level fields.nodes fields.rows chain))
+unfolding sum_lots count_nodes count_orders
+read_level_advance fields witness index lots nodes orders inside lengths before =
+    let levels = drop-eq-get_or-cons fields.levels index blank_level inside in
+    let chains = drop-eq-get_or-cons witness.chains index [] (omega only (inside, lengths)) in
+    let next : index + 1 ≡ suc index = omega in
+    rw next (omega only (before.0, ap sum_lots levels),
+     omega only (before.1, ap count_nodes chains),
+     omega only (before.2, ap (count_orders fields.nodes fields.rows) chains))
+
+empty_head_chain : (nodes : List Node) (index : ℕ) (level : LevelEntry) (chain : List ℕ) →
+    Ends level.head level.tail chain → ChainLinks nodes index nil chain → length nodes ≤ nil →
+    level.head ≡ nil → chain ≡ []
+unfolding ChainLinks
+empty_head_chain nodes index level [] ends linked small head = refl
+empty_head_chain nodes index level (first ∷ rest) ends linked small head =
+    absurd (omega only (ends.0, head, linked.0.0, small))
+
+empty_orders : (fields : Fields) → length (orders_of_level fields.nodes fields.rows []) ≡ 0
+unfolding orders_of_level
+empty_orders fields = refl
+
+-- The cursor is either nil at the end or names the next linked node.
+abbrev ChainCursor : (nodes : List Node) → (level previous current : ℕ) → List ℕ → Type 0
+ChainCursor nodes level previous current rest =
+    (current ≡ first_or_nil rest) × ChainLinks nodes level previous rest
+
+abbrev ChainNode : (nodes : List Node) → (level previous current : ℕ) → Type 0
+ChainNode nodes level previous current =
+    SoundNode nodes current × ((node_at nodes current).prev ≡ previous) × ((node_at nodes current).level ≡ level)
+
+chain_node : (nodes : List Node) (level previous current : ℕ) (rest : List ℕ) →
+    ChainCursor nodes level previous current rest → current ≢ nil → ChainNode nodes level previous current
+unfolding ChainLinks
+chain_node nodes level previous current [] cursor nonempty = absurd (nonempty cursor.0)
+chain_node nodes level previous current (first ∷ rest) cursor nonempty =
+    subst (ChainNode nodes level previous) (sym cursor.0) (cursor.1.0, cursor.1.1, cursor.1.2)
+
+chain_current_used : (current fresh : ℕ) (rest : List ℕ) →
+    current ≡ first_or_nil rest → ((node : ℕ) → member node rest ≡ true → node < fresh) →
+    current ≢ nil → current < fresh
+unfolding member
+chain_current_used current fresh [] head bound nonempty = absurd (nonempty head)
+chain_current_used current fresh (first ∷ rest) head bound nonempty =
+    omega only (head, bound first (grind_qf))
+
+chain_steps_fit : (current steps : ℕ) (rest : List ℕ) → current ≡ first_or_nil rest →
+    current ≢ nil → steps + 1 ≤ steps + length rest
+chain_steps_fit current steps [] head nonempty = absurd (nonempty head)
+chain_steps_fit current steps (_ ∷ _) head nonempty = omega
+
+chain_length_bound : (chains : List (List ℕ)) (index : ℕ) →
+    length (chain_at chains index) ≤ count_nodes chains
+unfolding count_nodes
+chain_length_bound [] index = omega
+chain_length_bound (first ∷ rest) zero = omega
+chain_length_bound (first ∷ rest) (suc index) =
+    omega only (chain_length_bound rest index)
+
+before_at_end : (totals : List ℕ) (count : ℕ) → 0 < count →
+    before_total totals count ≡ total_at totals (count - 1)
+before_at_end totals count positive = grind_qf only (positive)
+
+nonempty_cursor : (current : ℕ) (rest : List ℕ) → current ≡ first_or_nil rest → current ≢ nil →
+    (head : ℕ) × (tail : List ℕ) × (current ≡ head) × (rest ≡ head ∷ tail)
+nonempty_cursor current [] head nonempty = absurd (nonempty head)
+nonempty_cursor current (first ∷ rest) head nonempty = (first, rest, head, refl)
+
+chain_finished : (nodes : List Node) (level previous current : ℕ) (rest : List ℕ) →
+    ChainCursor nodes level previous current rest → current ≡ nil → length nodes ≤ nil → rest ≡ []
+unfolding ChainLinks
+chain_finished nodes level previous current [] cursor done small = refl
+chain_finished nodes level previous current (first ∷ rest) cursor done small =
+    absurd (omega only (cursor.0, done, small, cursor.1.0.0))
+
+before_after_slot : (totals : List ℕ) (slot : ℕ) → before_total totals (slot + 1) ≡ total_at totals slot
+before_after_slot totals slot =
+    let previous : slot + 1 - 1 ≡ slot = omega in
+    let positive : 0 < slot + 1 = omega in
+    grind_qf only (previous, positive)
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-overflow_mul-level_index {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-overflow_mul-level_index-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-overflow_mul-level_index generics known =
+    let shape = known.invariant_of-self.sound.1 in
+    let below = level_index_inside known.loop-book.book known.book_count.result (generics.LEVELS % (2 ^ 32))
+        known.loop-ladder.ladder known.loop-book-test.is known.loop-ladder-test.is in
+
+    grind only (below, known.book_count.is, known.ranges.generics-LEVELS, shape.params.13)
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-overflow_add-level_index {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-overflow_add-level_index-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-overflow_add-level_index generics known =
+    let shape = known.invariant_of-self.sound.1 in
+    let below = level_index_inside known.loop-book.book known.book_count.result (generics.LEVELS % (2 ^ 32))
+        known.loop-ladder.ladder known.loop-book-test.is known.loop-ladder-test.is in
+
+    grind only (below, known.book_count.is, known.ranges.generics-LEVELS, shape.params.13)
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-in_bounds-value {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-in_bounds-value-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-in_bounds-value generics known =
+    let shape = known.invariant_of-self.sound.1 in
+    let below = level_index_inside known.loop-book.book known.book_count.result (generics.LEVELS % (2 ^ 32))
+        known.loop-ladder.ladder known.loop-book-test.is known.loop-ladder-test.is in
+
+    grind only (below, known.book_count.is, known.ranges.generics-LEVELS, shape.level_count,
+        known.level_index.is, known.deref-level.ensures.value)
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-overflow_add-free_length {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-overflow_add-free_length-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-overflow_add-free_length generics known =
+    let witness = known.invariant_of-self.sound in
+    let frame = ap (λ model. model generics.LEVELS) known.fields_of-self.is in
+    let progress = subst (λ fields. FreeProgress fields.nodes fields.free.fresh
+          known.loop-free_index.free_index known.loop-free_index.free_length fields.free.count) frame
+        (known.loop-free_index.invariant witness.0
+        (subst (λ model. InvAs (constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+            generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS)
+            (model generics.LEVELS) no_ticket witness.0)
+          (sym known.fields_of-self.is) witness.1)) in
+
+    let next = free_next _ _ _ _ _ progress known.loop-free_index-test.is in
+    omega only (next.0, witness.1.node_capacity, witness.1.node_count, witness.1.pool.0.0, witness.1.params.7)
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-count-ne0 {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-count-ne0-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-count-ne0 generics known =
+    let witness = known.invariant_of-self.sound in
+    let frame = ap (λ model. model generics.LEVELS) known.fields_of-self.is in
+    let progress = subst (λ fields. FreeProgress fields.nodes fields.free.fresh
+          known.loop-free_index.free_index known.loop-free_index.free_length fields.free.count) frame
+        (known.loop-free_index.invariant witness.0
+        (subst (λ model. InvAs (constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+            generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS)
+            (model generics.LEVELS) no_ticket witness.0)
+          (sym known.fields_of-self.is) witness.1)) in
+
+    let next = free_next _ _ _ _ _ progress known.loop-free_index-test.is in
+    absurd (elim known.after-if-free_length-truncating_cast-2.branch [
+        inl more ↦ elim more.after-if-free_length-truncating_cast-3.branch [
+            inl long ↦ grind only (next.0, witness.1.node_capacity, witness.1.node_count, witness.1.pool.0.0,
+                long.if-free_length-truncating_cast.is, known.free_length.is, known.ranges.generics-NODE_CAPACITY)
+          | inr outside ↦ grind_qf only (next.1, outside.if-free_index-fresh.is)
+        ]
+      | inr used ↦ used.if-count-ne0.is
+          ((ap (λ node. node.count) used.get.ensures.value) ∙ next.2)
+    ])
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-head-is_set {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-head-is_set-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-head-is_set generics known =
+    let shape = known.invariant_of-self.sound in
+    let index = known.level_index.result in
+    let below = level_index_inside known.loop-book.book known.book_count.result (generics.LEVELS % (2 ^ 32))
+        known.loop-ladder.ladder known.loop-book-test.is known.loop-ladder-test.is in
+    let index_ok : index < length known.fields_of-self.levels =
+        grind only (below, known.book_count.is, known.ranges.generics-LEVELS, shape.1.level_count, known.level_index.is) in
+    let level = level_at known.fields_of-self.levels index in
+    let read : known.element-value.value ≡ level =
+        read_at known.deref-level.result.now index blank_level known.element-value.value known.element-value.is
+        ∙ ap (λ levels. level_at levels index) known.deref-level.ensures.value in
+    let linked = shape.1.pool.1 index index_ok in
+
+    let occupied = shape.1.occupied index in
+    let same = known.is_set.ensures.value ∙ occupied
+        ∙ ap (λ entry. not (eqb entry.head nil)) (sym read) in
+    absurd (grind_qf only (same, known.if-head-is_set.is))
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-head-tail {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-head-tail-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-head-tail generics known =
+    let shape = known.invariant_of-self.sound in
+    let index = known.level_index.result in
+    let below = level_index_inside known.loop-book.book known.book_count.result (generics.LEVELS % (2 ^ 32))
+        known.loop-ladder.ladder known.loop-book-test.is known.loop-ladder-test.is in
+    let index_ok : index < length known.fields_of-self.levels =
+        grind only (below, known.book_count.is, known.ranges.generics-LEVELS, shape.1.level_count, known.level_index.is) in
+    let level = level_at known.fields_of-self.levels index in
+    let read : known.element-value.value ≡ level =
+        read_at known.deref-level.result.now index blank_level known.element-value.value known.element-value.is
+        ∙ ap (λ levels. level_at levels index) known.deref-level.ensures.value in
+    let linked = shape.1.pool.1 index index_ok in
+
+    let same = ends_agree known.fields_of-self.nodes index level (chain_at shape.0.chains index) linked.0 linked.1
+        (omega only (shape.1.node_capacity, shape.1.params.7)) in
+    absurd (grind_qf only (same, known.if-head-tail.is, ap (λ entry. entry.head) read, ap (λ entry. entry.tail) read))
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-total-ne0 {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-total-ne0-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-total-ne0 generics known =
+    let shape = known.invariant_of-self.sound in
+    let index = known.level_index.result in
+    let below = level_index_inside known.loop-book.book known.book_count.result (generics.LEVELS % (2 ^ 32))
+        known.loop-ladder.ladder known.loop-book-test.is known.loop-ladder-test.is in
+    let index_ok : index < length known.fields_of-self.levels =
+        grind only (below, known.book_count.is, known.ranges.generics-LEVELS, shape.1.level_count, known.level_index.is) in
+    let level = level_at known.fields_of-self.levels index in
+    let read : known.element-value.value ≡ level =
+        read_at known.deref-level.result.now index blank_level known.element-value.value known.element-value.is
+        ∙ ap (λ levels. level_at levels index) known.deref-level.ensures.value in
+    let linked = shape.1.pool.1 index index_ok in
+
+    let head_empty : level.head ≡ nil = sym (ap (λ entry. entry.head) read) ∙ known.if-head-eq4294967295.is in
+    let zero_total = empty_level_total known.fields_of-self.nodes index level (chain_at shape.0.chains index) linked.0 linked.1
+        (omega only (shape.1.node_capacity, shape.1.params.7)) head_empty linked.3 in
+    absurd (known.if-total-ne0.is (ap (λ entry. entry.total) read ∙ zero_total))
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-get-tail-requires {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-get-tail-requires-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-get-tail-requires generics known =
+    let shape = known.invariant_of-self.sound in
+    let index = known.level_index.result in
+    let below = level_index_inside known.loop-book.book known.book_count.result (generics.LEVELS % (2 ^ 32))
+        known.loop-ladder.ladder known.loop-book-test.is known.loop-ladder-test.is in
+    let index_ok : index < length known.fields_of-self.levels =
+        grind only (below, known.book_count.is, known.ranges.generics-LEVELS, shape.1.level_count, known.level_index.is) in
+    let level = level_at known.fields_of-self.levels index in
+    let read : known.element-value.value ≡ level =
+        read_at known.deref-level.result.now index blank_level known.element-value.value known.element-value.is
+        ∙ ap (λ levels. level_at levels index) known.deref-level.ensures.value in
+    let linked = shape.1.pool.1 index index_ok in
+
+    let head_continues : level.head ≢ nil = λ empty.
+        known.if-head-eq4294967295.is (ap (λ entry. entry.head) read ∙ empty) in
+    let bound = nonempty_tail known.fields_of-self.nodes index level (chain_at shape.0.chains index)
+        linked.0 linked.1 head_continues in
+    omega only (bound, ap (λ entry. entry.tail) read)
+
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-free_index-preserved {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-free_index-preserved-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-free_index-preserved generics known =
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let frame = ap (λ model. model generics.LEVELS) known.fields_of-self.is in
+    λ witness shape.
+        let progress = subst (λ fields. FreeProgress fields.nodes fields.free.fresh
+            known.loop-free_index.free_index known.loop-free_index.free_length fields.free.count) frame
+            (known.loop-free_index.invariant witness shape) in
+        let advanced = free_advance known.fields_of-self.nodes known.fields_of-self.free.fresh known.loop-free_index.free_index
+            known.loop-free_index.free_length known.fields_of-self.free.count progress known.loop-free_index-test.is in
+        let output = subst (λ fields. FreeProgress fields.nodes fields.free.fresh known.get-free_index.result.now.next
+            known.free_length.result fields.free.count) (sym frame)
+            (rw (known.get-free_index.ensures.value, known.free_length.is) advanced) in
+        output
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-overflow_add-steps {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-overflow_add-steps-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-overflow_add-steps generics known =
+    let witness = known.invariant_of-self.sound in
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let frame = ap (λ model. model generics.LEVELS) known.fields_of-self.is in
+    let input_shape = subst (λ fields. InvAs constants fields no_ticket witness.0) (sym frame) witness.1 in
+
+    let scan = known.loop-node_index.invariant witness.0 input_shape in
+    let rest = scan.0 in
+    let current = known.loop-node_index.node_index in
+    let linked : ChainLinks known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous rest =
+        subst (λ fields. ChainLinks fields.nodes known.level_index.result known.loop-node_index.previous rest) frame scan.2 in
+    let cursor : ChainCursor known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous current rest =
+        (scan.1, linked) in
+
+    let lower = chain_steps_fit current known.loop-node_index.steps rest scan.1 known.loop-node_index-test.is in
+    let upper = chain_length_bound witness.0.chains known.level_index.result in
+    omega only (lower, upper, scan.4, witness.1.node_count, witness.1.node_capacity,
+        witness.1.pool.0.0, witness.1.params.7)
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-steps-truncating_cast {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-steps-truncating_cast-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-steps-truncating_cast generics known =
+    let witness = known.invariant_of-self.sound in
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let frame = ap (λ model. model generics.LEVELS) known.fields_of-self.is in
+    let input_shape = subst (λ fields. InvAs constants fields no_ticket witness.0) (sym frame) witness.1 in
+
+    let scan = known.loop-node_index.invariant witness.0 input_shape in
+    let rest = scan.0 in
+    let current = known.loop-node_index.node_index in
+    let linked : ChainLinks known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous rest =
+        subst (λ fields. ChainLinks fields.nodes known.level_index.result known.loop-node_index.previous rest) frame scan.2 in
+    let cursor : ChainCursor known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous current rest =
+        (scan.1, linked) in
+
+    let lower = chain_steps_fit current known.loop-node_index.steps rest scan.1 known.loop-node_index-test.is in
+    let upper = chain_length_bound witness.0.chains known.level_index.result in
+    absurd (omega only (lower, upper, scan.4, witness.1.node_count, witness.1.node_capacity,
+        witness.1.pool.0.0, known.steps.is, known.if-steps-truncating_cast.is,
+        mod-eq_of_lt known.ranges.generics-NODE_CAPACITY))
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-node_index-fresh {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-node_index-fresh-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-node_index-fresh generics known =
+    let witness = known.invariant_of-self.sound in
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let frame = ap (λ model. model generics.LEVELS) known.fields_of-self.is in
+    let input_shape = subst (λ fields. InvAs constants fields no_ticket witness.0) (sym frame) witness.1 in
+
+    let scan = known.loop-node_index.invariant witness.0 input_shape in
+    let rest = scan.0 in
+    let current = known.loop-node_index.node_index in
+    let linked : ChainLinks known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous rest =
+        subst (λ fields. ChainLinks fields.nodes known.level_index.result known.loop-node_index.previous rest) frame scan.2 in
+    let cursor : ChainCursor known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous current rest =
+        (scan.1, linked) in
+
+    let used = chain_current_used current known.fields_of-self.free.fresh rest scan.1
+        (subst (λ fields. (node : ℕ) → member node rest ≡ true → node < fields.free.fresh) frame scan.3)
+        known.loop-node_index-test.is in
+    absurd (omega only (used, known.if-node_index-fresh.is))
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-prev-previous {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-prev-previous-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-prev-previous generics known =
+    let witness = known.invariant_of-self.sound in
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let frame = ap (λ model. model generics.LEVELS) known.fields_of-self.is in
+    let input_shape = subst (λ fields. InvAs constants fields no_ticket witness.0) (sym frame) witness.1 in
+
+    let scan = known.loop-node_index.invariant witness.0 input_shape in
+    let rest = scan.0 in
+    let current = known.loop-node_index.node_index in
+    let linked : ChainLinks known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous rest =
+        subst (λ fields. ChainLinks fields.nodes known.level_index.result known.loop-node_index.previous rest) frame scan.2 in
+    let cursor : ChainCursor known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous current rest =
+        (scan.1, linked) in
+
+    let facts = chain_node known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous current rest
+        cursor known.loop-node_index-test.is in
+
+    absurd (known.if-prev-previous.is (ap (λ node. node.prev) known.get-node.ensures.value ∙ facts.1))
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-level-level_index {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-level-level_index-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-level-level_index generics known =
+    let witness = known.invariant_of-self.sound in
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let frame = ap (λ model. model generics.LEVELS) known.fields_of-self.is in
+    let input_shape = subst (λ fields. InvAs constants fields no_ticket witness.0) (sym frame) witness.1 in
+
+    let scan = known.loop-node_index.invariant witness.0 input_shape in
+    let rest = scan.0 in
+    let current = known.loop-node_index.node_index in
+    let linked : ChainLinks known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous rest =
+        subst (λ fields. ChainLinks fields.nodes known.level_index.result known.loop-node_index.previous rest) frame scan.2 in
+    let cursor : ChainCursor known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous current rest =
+        (scan.1, linked) in
+
+    let facts = chain_node known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous current rest
+        cursor known.loop-node_index-test.is in
+
+    absurd (known.if-level-level_index.is (ap (λ node. node.level) known.get-node.ensures.value ∙ facts.2))
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-count-gt16 {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-count-gt16-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-count-gt16 generics known =
+    let witness = known.invariant_of-self.sound in
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let frame = ap (λ model. model generics.LEVELS) known.fields_of-self.is in
+    let input_shape = subst (λ fields. InvAs constants fields no_ticket witness.0) (sym frame) witness.1 in
+
+    let scan = known.loop-node_index.invariant witness.0 input_shape in
+    let rest = scan.0 in
+    let current = known.loop-node_index.node_index in
+    let linked : ChainLinks known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous rest =
+        subst (λ fields. ChainLinks fields.nodes known.level_index.result known.loop-node_index.previous rest) frame scan.2 in
+    let cursor : ChainCursor known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous current rest =
+        (scan.1, linked) in
+
+    let facts = chain_node known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous current rest
+        cursor known.loop-node_index-test.is in
+
+    let count_is = known.count.is ∙ ap (λ node. node.count) known.get-node.ensures.value in
+    absurd (elim known.after-if-count-lt1-2.branch [
+        inl empty ↦ omega only (empty.if-count-lt1.is, count_is, facts.0.1.0)
+      | inr large ↦ omega only (large.if-count-gt16.is, count_is, facts.0.1.1)
+    ])
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-total-earlier_total {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-total-earlier_total-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-total-earlier_total generics known =
+    let witness = known.invariant_of-self.sound in
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let frame = ap (λ model. model generics.LEVELS) known.fields_of-self.is in
+    let input_shape = subst (λ fields. InvAs constants fields no_ticket witness.0) (sym frame) witness.1 in
+
+    let scan = known.loop-node_index.invariant witness.0 input_shape in
+    let rest = scan.0 in
+    let current = known.loop-node_index.node_index in
+    let linked : ChainLinks known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous rest =
+        subst (λ fields. ChainLinks fields.nodes known.level_index.result known.loop-node_index.previous rest) frame scan.2 in
+    let cursor : ChainCursor known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous current rest =
+        (scan.1, linked) in
+
+    let facts = chain_node known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous current rest
+        cursor known.loop-node_index-test.is in
+
+    let total = known.total.is ∙ read_at known.get-node.result.now.totals known.loop-slot.slot 0
+        known.element-node-totals.value known.element-node-totals.is in
+    let inside : known.loop-slot.slot < (node_at known.fields_of-self.nodes current).count =
+        grind_qf only (known.loop-slot-test.is, known.count.is, known.get-node.ensures.value) in
+    let running = (facts.0.1.4 known.loop-slot.slot inside).0 in
+    let compared = rw (known.loop-slot.invariant.1, total, known.get-node.ensures.value) at known.if-total-earlier_total.is in
+    absurd (omega only (compared, running))
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-slot-preserved {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-slot-preserved-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-slot-preserved generics known =
+    let total = known.total.is ∙ read_at known.get-node.result.now.totals known.loop-slot.slot 0
+        known.element-node-totals.value known.element-node-totals.is in
+    (omega only (known.slot.is, known.loop-slot-test.is),
+        total ∙ sym (before_after_slot known.get-node.result.now.totals known.loop-slot.slot)
+          ∙ ap (before_total known.get-node.result.now.totals) (sym known.slot.is),
+     let tag_read = known.tag.is ∙ read_at known.get-node.result.now.tags known.loop-slot.slot 0
+            known.element-node-tags.value known.element-node-tags.is in
+     let power_small : 1 * 2 ^ known.tag.result < 2 ^ 32 =
+         omega only (two-pow-lt-two-pow known.tag.result 32 (omega only (known.if-tag-ge16.is))) in
+     let written : known.in_use.result ≡ bit_or known.loop-slot.in_use
+          (2 ^ tag_at known.get-node.result.now.tags known.loop-slot.slot) =
+         known.in_use.is ∙ (rw (mod-eq_of_lt power_small, tag_read) (ap (bit_or known.loop-slot.in_use) (omega))) in
+     rw (known.slot.is, written) (tag_mask_add known.get-node.result.now.tags known.loop-slot.slot
+         known.loop-slot.in_use known.loop-slot.invariant.2))
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-previous-tail {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-previous-tail-goal {𝓁}
+unfolding last_of
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-previous-tail generics known =
+    let witness = known.invariant_of-self.sound in
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let frame = ap (λ model. model generics.LEVELS) known.fields_of-self.is in
+    let input_shape = subst (λ fields. InvAs constants fields no_ticket witness.0) (sym frame) witness.1 in
+
+    let scan = known.loop-node_index.invariant witness.0 input_shape in
+    let rest = scan.0 in
+    let current = known.loop-node_index.node_index in
+    let linked : ChainLinks known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous rest =
+        subst (λ fields. ChainLinks fields.nodes known.level_index.result known.loop-node_index.previous rest) frame scan.2 in
+    let cursor : ChainCursor known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous current rest =
+        (scan.1, linked) in
+
+    let done = chain_finished known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous
+        current rest cursor known.loop-node_index-test.is (omega only (witness.1.node_capacity,witness.1.params.7)) in
+    absurd (known.if-previous-tail.is (rw done at scan.6))
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-total-level_lots {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-total-level_lots-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-total-level_lots generics known =
+    let witness = known.invariant_of-self.sound in
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let frame = ap (λ model. model generics.LEVELS) known.fields_of-self.is in
+    let input_shape = subst (λ fields. InvAs constants fields no_ticket witness.0) (sym frame) witness.1 in
+
+    let scan = known.loop-node_index.invariant witness.0 input_shape in
+    let rest = scan.0 in
+    let current = known.loop-node_index.node_index in
+    let linked : ChainLinks known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous rest =
+        subst (λ fields. ChainLinks fields.nodes known.level_index.result known.loop-node_index.previous rest) frame scan.2 in
+    let cursor : ChainCursor known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous current rest =
+        (scan.1, linked) in
+
+    let done = chain_finished known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous
+        current rest cursor known.loop-node_index-test.is (omega only (witness.1.node_capacity,witness.1.params.7)) in
+    let lots = subst (λ fields. known.loop-node_index.level_lots + sum_last fields.nodes rest ≡ known.element-value.value.total)
+        frame scan.5 in
+    let total = rw done at lots in
+    absurd (known.if-total-level_lots.is (omega only (total, empty_chain_lots known.fields_of-self.nodes)))
+
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-slot-init {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-slot-init-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-slot-init generics known =
+    (omega, refl, tag_mask_empty known.get-node.result.now.tags)
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-in_use-ne0 {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-in_use-ne0-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-in_use-ne0 generics known =
+    let witness = known.invariant_of-self.sound in
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let frame = ap (λ model. model generics.LEVELS) known.fields_of-self.is in
+    let input_shape = subst (λ fields. InvAs constants fields no_ticket witness.0) (sym frame) witness.1 in
+
+    let scan = known.loop-node_index.invariant witness.0 input_shape in
+    let rest = scan.0 in
+    let current = known.loop-node_index.node_index in
+    let linked : ChainLinks known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous rest =
+        subst (λ fields. ChainLinks fields.nodes known.level_index.result known.loop-node_index.previous rest) frame scan.2 in
+    let cursor : ChainCursor known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous current rest =
+        (scan.1, linked) in
+
+    let facts = chain_node known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous current rest
+        cursor known.loop-node_index-test.is in
+
+
+    let node_model = node_at known.fields_of-self.nodes current in
+    let sound = subst (λ node. NodeSound node.count node.totals node.tags node.free_tags)
+        (sym known.get-node.ensures.value) facts.0.1 in
+
+    let tag_is = known.tag.is ∙ read_at known.get-node.result.now.tags known.loop-slot.slot 0
+        known.element-node-tags.value known.element-node-tags.is in
+
+    let inside : known.loop-slot.slot < known.get-node.result.now.count =
+        omega only (known.loop-slot-test.is, known.count.is) in
+    let tag_bound = sound.5 known.loop-slot.slot inside in
+    let power_small : 1 * 2 ^ known.tag.result < 2 ^ 32 =
+        omega only (two-pow-lt-two-pow known.tag.result 32 (omega only (tag_bound, tag_is))) in
+    let mask_clear = tag_is_new known.get-node.result.now known.loop-slot.slot known.loop-slot.in_use
+        sound inside known.loop-slot.invariant.2 in
+    let same : bit_and known.loop-slot.in_use ((1 * (2 ^ known.tag.result)) % (2 ^ 32)) ≡ 0 =
+        rw (mod-eq_of_lt power_small, tag_is)
+            (grind_qf only (mask_clear)) in
+    absurd (elim known.after-if-tag-ge16-2.branch [
+        inl outside ↦ omega only (outside.if-tag-ge16.is, tag_bound, tag_is)
+      | inr duplicate ↦ duplicate.if-in_use-ne0.is same
+    ])
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-free_tags-in_use {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-free_tags-in_use-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-free_tags-in_use generics known =
+    let witness = known.invariant_of-self.sound in
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let frame = ap (λ model. model generics.LEVELS) known.fields_of-self.is in
+    let input_shape = subst (λ fields. InvAs constants fields no_ticket witness.0) (sym frame) witness.1 in
+
+    let scan = known.loop-node_index.invariant witness.0 input_shape in
+    let rest = scan.0 in
+    let current = known.loop-node_index.node_index in
+    let linked : ChainLinks known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous rest =
+        subst (λ fields. ChainLinks fields.nodes known.level_index.result known.loop-node_index.previous rest) frame scan.2 in
+    let cursor : ChainCursor known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous current rest =
+        (scan.1, linked) in
+
+    let facts = chain_node known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous current rest
+        cursor known.loop-node_index-test.is in
+
+
+    let node_model = node_at known.fields_of-self.nodes current in
+    let sound = subst (λ node. NodeSound node.count node.totals node.tags node.free_tags)
+        (sym known.get-node.ensures.value) facts.0.1 in
+
+    let done : known.loop-slot.slot ≡ known.get-node.result.now.count =
+        omega only (known.loop-slot-test.is, known.loop-slot.invariant.0, known.count.is) in
+    let seen = subst (λ slot. TagsSeen known.get-node.result.now.tags slot known.loop-slot.in_use)
+        done known.loop-slot.invariant.2 in
+    absurd (known.if-free_tags-in_use.is
+        (free_tags_from_scan known.get-node.result.now known.loop-slot.in_use sound seen known.ranges-loop-slot.in_use))
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-location-pack_location {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-location-pack_location-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-location-pack_location generics known =
+    let witness = known.invariant_of-self.sound in
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let frame = ap (λ model. model generics.LEVELS) known.fields_of-self.is in
+    let input_shape = subst (λ fields. InvAs constants fields no_ticket witness.0) (sym frame) witness.1 in
+
+    let scan = known.loop-node_index.invariant witness.0 input_shape in
+    let rest = scan.0 in
+    let current = known.loop-node_index.node_index in
+    let linked : ChainLinks known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous rest =
+        subst (λ fields. ChainLinks fields.nodes known.level_index.result known.loop-node_index.previous rest) frame scan.2 in
+    let cursor : ChainCursor known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous current rest =
+        (scan.1, linked) in
+
+    let facts = chain_node known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous current rest
+        cursor known.loop-node_index-test.is in
+
+
+    let node_model = node_at known.fields_of-self.nodes current in
+    let sound = subst (λ node. NodeSound node.count node.totals node.tags node.free_tags)
+        (sym known.get-node.ensures.value) facts.0.1 in
+
+    let tag_is = known.tag.is ∙ read_at known.get-node.result.now.tags known.loop-slot.slot 0
+        known.element-node-tags.value known.element-node-tags.is in
+
+    let slot = known.loop-slot.slot in
+    let inside : slot < node_model.count = grind_qf only (known.loop-slot-test.is, known.count.is, known.get-node.ensures.value) in
+    let row = known.get-entry.result.now in
+    let entry_is = read_at row.entries known.tag.result blank_entry known.element-value-entries.value known.element-value-entries.is in
+    let tag_read = tag_is ∙ ap (λ model. tag_at model.tags slot) known.get-node.ensures.value in
+    let ticket_is = ap (λ entry. entry.ticket) entry_is
+        ∙ ap₂ (λ row tag. (entry_of row tag).ticket) known.get-entry.ensures.value tag_read in
+    let located = witness.1.pool.2.0 current slot inside in
+    let entry_live = subst (LiveTicket known.fields_of-self.tickets) (sym ticket_is) located.0 in
+    absurd (elim known.after-if-ticket-issued-2.branch [
+        inl missing ↦ elim missing.after-if-ticket-issued-3.branch [
+            inl too_new ↦ omega only (too_new.if-ticket-issued.is, known.issued.ensures.value, entry_live.0)
+          | inr freed ↦ omega only ((freed.is_free.ensures.value.0 freed.if-is_free.is).1, entry_live.1)
+        ]
+      | inr wrong ↦
+          let packed_is = wrong.location.ensures.value ∙
+              ap (λ ticket. (entry_at known.fields_of-self.tickets.entries ticket).location) ticket_is
+              ∙ located.1 ∙ ap (location_of current) (sym tag_read) in
+          wrong.if-location-pack_location.is (packed_is ∙ sym wrong.pack_location.ensures.value)
+    ])
+
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-last_total-requires {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-last_total-requires-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-last_total-requires generics known =
+    let shape = known.invariant_of-self.sound in
+    let index = known.level_index.result in
+    let below = level_index_inside known.loop-book.book known.book_count.result (generics.LEVELS % (2 ^ 32))
+        known.loop-ladder.ladder known.loop-book-test.is known.loop-ladder-test.is in
+    let index_ok : index < length known.fields_of-self.levels =
+        grind only (below, known.book_count.is, known.ranges.generics-LEVELS, shape.1.level_count, known.level_index.is) in
+    let level = level_at known.fields_of-self.levels index in
+    let read : known.element-value.value ≡ level =
+        read_at known.deref-level.result.now index blank_level known.element-value.value known.element-value.is
+        ∙ ap (λ levels. level_at levels index) known.deref-level.ensures.value in
+    let linked = shape.1.pool.1 index index_ok in
+
+
+    let head_continues : level.head ≢ nil = λ empty.
+        known.if-head-eq4294967295.is (ap (λ entry. entry.head) read ∙ empty) in
+    let sound = tail_sound known.fields_of-self.nodes index level (chain_at shape.0.chains index)
+        linked.0 linked.1 head_continues in
+    let tail_index = ap (λ entry. entry.tail) read in
+    let tail_read = known.get-tail.ensures.value ∙ ap (node_at known.fields_of-self.nodes) tail_index in
+
+    rw tail_read (record { unnamed-1 = sound.1.0; unnamed-2 = sound.1.1 })
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-cache-pack_tail_cache {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-cache-pack_tail_cache-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-cache-pack_tail_cache generics known =
+    let shape = known.invariant_of-self.sound in
+    let index = known.level_index.result in
+    let below = level_index_inside known.loop-book.book known.book_count.result (generics.LEVELS % (2 ^ 32))
+        known.loop-ladder.ladder known.loop-book-test.is known.loop-ladder-test.is in
+    let index_ok : index < length known.fields_of-self.levels =
+        grind only (below, known.book_count.is, known.ranges.generics-LEVELS, shape.1.level_count, known.level_index.is) in
+    let level = level_at known.fields_of-self.levels index in
+    let read : known.element-value.value ≡ level =
+        read_at known.deref-level.result.now index blank_level known.element-value.value known.element-value.is
+        ∙ ap (λ levels. level_at levels index) known.deref-level.ensures.value in
+    let linked = shape.1.pool.1 index index_ok in
+
+
+    let head_continues : level.head ≢ nil = λ empty.
+        known.if-head-eq4294967295.is (ap (λ entry. entry.head) read ∙ empty) in
+    let sound = tail_sound known.fields_of-self.nodes index level (chain_at shape.0.chains index)
+        linked.0 linked.1 head_continues in
+    let tail_index = ap (λ entry. entry.tail) read in
+    let tail_read = known.get-tail.ensures.value ∙ ap (node_at known.fields_of-self.nodes) tail_index in
+
+    let non_nil : level.tail ≢ nil =
+        λ equal. omega only (equal, sound.0, shape.1.params.7, shape.1.node_capacity) in
+    let cache = linked.5 non_nil in
+    let packed_is = packed_cache_agrees level.cache
+        (node_last known.fields_of-self.nodes level.tail)
+        (node_at known.fields_of-self.nodes level.tail).free_tags
+        (shape.1.ranges.levels index index_ok).3 sound.1.7 cache.0 cache.1 in
+    let total_is = known.last_total.ensures.value ∙ ap (λ node. total_at node.totals (node.count - 1)) tail_read in
+    let computed = known.pack_tail_cache.ensures.value ∙
+        ap₂ packed total_is (ap (λ node. node.free_tags) tail_read) in
+    absurd (known.if-cache-pack_tail_cache.is (ap (λ level. level.cache) read ∙ packed_is ∙ sym computed))
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-node_index-init {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-node_index-init-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-node_index-init generics known =
+    let shape = known.invariant_of-self.sound in
+    let index = known.level_index.result in
+    let below = level_index_inside known.loop-book.book known.book_count.result (generics.LEVELS % (2 ^ 32))
+        known.loop-ladder.ladder known.loop-book-test.is known.loop-ladder-test.is in
+    let index_ok : index < length known.fields_of-self.levels =
+        grind only (below, known.book_count.is, known.ranges.generics-LEVELS, shape.1.level_count, known.level_index.is) in
+    let level = level_at known.fields_of-self.levels index in
+    let read : known.element-value.value ≡ level =
+        read_at known.deref-level.result.now index blank_level known.element-value.value known.element-value.is
+        ∙ ap (λ levels. level_at levels index) known.deref-level.ensures.value in
+    let linked = shape.1.pool.1 index index_ok in
+
+
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let frame = ap (λ model. model generics.LEVELS) known.fields_of-self.is in
+    λ witness before.
+        let concrete = subst (λ fields. InvAs constants fields no_ticket witness) frame before in
+        let chain = chain_at witness.chains index in
+        let linked = concrete.pool.1 index index_ok in
+        let ends = level_ends level chain linked.0 in
+        (chain, ap (λ level. level.head) read ∙ ends.0,
+            subst (λ fields. ChainLinks fields.nodes index nil chain) (sym frame) linked.1,
+            (λ node found. subst (λ fields. node < fields.free.fresh) (sym frame)
+                (concrete.pool.0.5 index node index_ok found).0),
+            omega,
+            subst (λ fields. 0 + sum_last fields.nodes chain ≡ known.element-value.value.total) (sym frame)
+                (omega only (linked.3, ap (λ item. item.total) read)),
+            ends.1 ∙ sym (ap (λ item. item.tail) read),
+            omega, refl)
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-overflow_add-orders_counted {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-overflow_add-orders_counted-goal {𝓁}
+unfolding count_orders
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-overflow_add-orders_counted generics known =
+    let witness = known.invariant_of-self.sound in
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let frame = ap (λ model. model generics.LEVELS) known.fields_of-self.is in
+    let input_shape = subst (λ fields. InvAs constants fields no_ticket witness.0) (sym frame) witness.1 in
+
+    let scan = known.loop-node_index.invariant witness.0 input_shape in
+    let rest = scan.0 in
+    let current = known.loop-node_index.node_index in
+    let linked : ChainLinks known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous rest =
+        subst (λ fields. ChainLinks fields.nodes known.level_index.result known.loop-node_index.previous rest) frame scan.2 in
+    let cursor : ChainCursor known.fields_of-self.nodes known.level_index.result known.loop-node_index.previous current rest =
+        (scan.1, linked) in
+
+
+    let at = known.loop-book.book * generics.LEVELS + known.loop-ladder.ladder in
+    let index = known.level_index.result in
+    let levels = known.fields_of-self.levels in
+    let below = level_index_inside known.loop-book.book known.book_count.result (generics.LEVELS % (2 ^ 32))
+        known.loop-ladder.ladder known.loop-book-test.is known.loop-ladder-test.is in
+    let index_ok : index < length witness.0.chains =
+        grind only (below, known.book_count.is, known.ranges.generics-LEVELS, witness.1.level_count,
+            witness.1.pool.0.4, known.level_index.is) in
+    let index_is : index ≡ at = known.level_index.is ∙ ap (λ levels. known.loop-book.book * levels + known.loop-ladder.ladder) (mod-eq_of_lt known.ranges.generics-LEVELS) in
+    let fields = known.args.self.now generics.LEVELS in
+    let split = drop-eq-get_or-cons witness.0.chains index [] index_ok in
+    let outstanding = ap (count_orders fields.nodes fields.rows) (ap (λ position. drop position witness.0.chains) (sym index_is) ∙ split) in
+    let prior = known.loop-ladder.invariant.1.1 witness.0 input_shape in
+    let rest_nonempty : (head : ℕ) × (tail : List ℕ) × (current ≡ head) × (rest ≡ head ∷ tail) =
+        nonempty_cursor current rest scan.1 known.loop-node_index-test.is in
+    let first = rest_nonempty.0 in
+    let later = rest_nonempty.1 in
+    let rest_count = ap (λ tail. length (orders_of_level fields.nodes fields.rows tail)) rest_nonempty.3
+        ∙ orders_in_chain fields first later in
+    let count_is = known.count.is ∙ ap (λ node. node.count) known.get-node.ensures.value
+        ∙ ap (λ node. (node_at known.fields_of-self.nodes node).count) rest_nonempty.2
+        ∙ ap (λ fields. (node_at fields.nodes first).count) (sym frame) in
+    omega only (rest_count, count_is, scan.8, prior.2, outstanding, input_shape.ticket_count,
+        input_shape.fresh_bound, input_shape.params.9)
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-overflow_add-lots_counted {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-overflow_add-lots_counted-goal {𝓁}
+unfolding sum_lots
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-overflow_add-lots_counted generics known =
+    let witness = known.invariant_of-self.sound in
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let frame = ap (λ model. model generics.LEVELS) known.fields_of-self.is in
+    let input_shape = subst (λ fields. InvAs constants fields no_ticket witness.0) (sym frame) witness.1 in
+
+
+    let index = known.level_index.result in
+    let index_is : index ≡ known.loop-book.book * generics.LEVELS + known.loop-ladder.ladder =
+        known.level_index.is ∙ ap (λ levels. known.loop-book.book * levels + known.loop-ladder.ladder) (mod-eq_of_lt known.ranges.generics-LEVELS) in
+    let below = level_index_inside known.loop-book.book known.book_count.result (generics.LEVELS % (2 ^ 32))
+        known.loop-ladder.ladder known.loop-book-test.is known.loop-ladder-test.is in
+    let fields = known.args.self.now generics.LEVELS in
+    let index_ok : index < length fields.levels =
+        grind only (below, known.book_count.is, known.ranges.generics-LEVELS,
+            witness.1.level_count, ap (λ fields. length fields.levels) frame, known.level_index.is) in
+    let split = ap (λ position. drop position fields.levels) (sym index_is)
+        ∙ drop-eq-get_or-cons fields.levels index blank_level index_ok in
+    let read = read_at known.deref-level.result.now index blank_level known.element-value.value known.element-value.is
+        ∙ ap (λ levels. level_at levels index) known.deref-level.ensures.value
+        ∙ ap (λ fields. level_at fields.levels index) (sym frame) in
+    let prior = known.loop-ladder.invariant.1.1 witness.0 input_shape in
+    let outstanding = ap sum_lots split in
+    omega only (prior.0, outstanding, ap (λ item. item.total) read,
+        known.if-total-level_lots.is, input_shape.ranges.scalars.7)
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-lots_counted-total_lots {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-lots_counted-total_lots-goal {𝓁}
+unfolding sum_lots
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-lots_counted-total_lots generics known =
+    let witness = known.invariant_of-self.sound in
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let frame = ap (λ model. model generics.LEVELS) known.fields_of-self.is in
+    let input_shape = subst (λ fields. InvAs constants fields no_ticket witness.0) (sym frame) witness.1 in
+
+
+    let index = known.loop-book.book * generics.LEVELS in
+    let fields = known.args.self.now generics.LEVELS in
+    let book_end : known.loop-book.book ≡ known.book_count.result =
+        omega only (known.loop-book.invariant.0, known.loop-book-test.is) in
+    let done : length fields.levels ≤ index =
+        grind only (book_end, known.book_count.is, input_shape.level_count, ap (λ fields. fields.instrument_count) frame) in
+    let prior = known.loop-book.invariant.1 witness.0 input_shape in
+    let rest_empty = ap sum_lots (drop_of_length-le fields.levels done) in
+    absurd (known.if-lots_counted-total_lots.is (omega only (rest_empty, prior.0, ap (λ fields. fields.total_lots) frame)))
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-nodes_live-fresh {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-nodes_live-fresh-goal {𝓁}
+unfolding count_nodes
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-nodes_live-fresh generics known =
+    let witness = known.invariant_of-self.sound in
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let frame = ap (λ model. model generics.LEVELS) known.fields_of-self.is in
+    let input_shape = subst (λ fields. InvAs constants fields no_ticket witness.0) (sym frame) witness.1 in
+
+
+    let fields = known.args.self.now generics.LEVELS in
+    let index = known.loop-book.book * generics.LEVELS in
+    let book_end : known.loop-book.book ≡ known.book_count.result =
+        omega only (known.loop-book.invariant.0, known.loop-book-test.is) in
+    let chain_end : length witness.0.chains ≤ index = grind only
+        (book_end, known.book_count.is, input_shape.level_count, input_shape.pool.0.4,
+            ap (λ fields. fields.instrument_count) frame) in
+    let prior = known.loop-book.invariant.1 witness.0 input_shape in
+    let no_more = ap count_nodes (drop_of_length-le witness.0.chains chain_end) in
+    let scanned : known.loop-book.nodes_live + known.fields_of-self.free.count ≡ known.fields_of-self.free.fresh =
+        omega only (prior.1, no_more, witness.1.node_count) in
+    let free_done = subst (λ fields. FreeProgress fields.nodes fields.free.fresh known.loop-free_index.free_index
+        known.loop-free_index.free_length fields.free.count) frame (known.loop-free_index.invariant witness.0 input_shape) in
+    let counted = free_finished known.fields_of-self.nodes known.fields_of-self.free.fresh known.loop-free_index.free_index
+        known.loop-free_index.free_length known.fields_of-self.free.count free_done known.loop-free_index-test.is
+        (omega only (witness.1.pool.0.0, witness.1.node_capacity, witness.1.params.7)) in
+    absurd (elim known.after-if-free_length-count-2.branch [
+        inl length_wrong ↦ length_wrong.if-free_length-count.is counted
+      | inr count_wrong ↦ count_wrong.if-nodes_live-fresh.is scanned
+    ])
+
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-node_index-preserved {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-node_index-preserved-goal {𝓁}
+unfolding ChainLinks member sum_last last_of
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-node_index-preserved generics known =
+    let frame = ap (λ model. model generics.LEVELS) known.fields_of-self.is in
+    let fields = known.args.self.now generics.LEVELS in
+    let current = known.loop-node_index.node_index in
+    let index = known.level_index.result in
+    let count = known.count.result in
+    let earlier = known.loop-slot.earlier_total in
+    λ witness before.
+        let scan = known.loop-node_index.invariant witness before in
+        let node_part = nonempty_cursor current scan.0 scan.1 known.loop-node_index-test.is in
+        let first = node_part.0 in
+        let rest = node_part.1 in
+        let links = subst (ChainLinks fields.nodes index known.loop-node_index.previous) node_part.3 scan.2 in
+        let node_read = known.get-node.ensures.value
+            ∙ ap (node_at known.fields_of-self.nodes) node_part.2
+            ∙ ap (λ model. node_at model.nodes first) (sym frame) in
+        let count_is = known.count.is ∙ ap (λ node. node.count) node_read in
+        let slot_end : known.loop-slot.slot ≡ count =
+            omega only (known.loop-slot.invariant.0, known.loop-slot-test.is) in
+        let end_total : earlier ≡ node_last fields.nodes first =
+            known.loop-slot.invariant.1
+            ∙ ap (before_total known.get-node.result.now.totals) (slot_end ∙ known.count.is)
+            ∙ before_at_end known.get-node.result.now.totals known.get-node.result.now.count
+                (omega only (known.count.is, known.if-count-lt1.is))
+            ∙ ap (λ node. total_at node.totals (node.count - 1)) node_read in
+        let lots_split = ap (sum_last fields.nodes) node_part.3 in
+        let orders_split = ap (λ suffix. length (orders_of_level fields.nodes fields.rows suffix)) node_part.3
+            ∙ orders_in_chain fields first rest in
+        (rest, ap (λ node. node.next) node_read ∙ links.3,
+          subst (λ previous. ChainLinks fields.nodes index previous rest) (sym node_part.2) links.4,
+          (λ node remains. scan.3 node (rw node_part.3 (grind_qf only (remains)))),
+          omega only (known.steps.is, scan.4, ap length node_part.3),
+          omega only (lots_split, known.level_lots.is, end_total, scan.5),
+          subst (λ previous. last_of previous rest ≡ known.element-value.value.tail) (sym node_part.2)
+            (rw node_part.3 at scan.6),
+          omega only (known.nodes_live.is, known.steps.is, scan.7),
+          omega only (count_is, orders_split, known.orders_counted.is, scan.8))
+
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-ladder-preserved {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-ladder-preserved-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-ladder-preserved generics known =
+    let witness = known.invariant_of-self.sound in
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let frame = ap (λ model. model generics.LEVELS) known.fields_of-self.is in
+    let input_shape = subst (λ fields. InvAs constants fields no_ticket witness.0) (sym frame) witness.1 in
+
+
+    let fields = known.args.self.now generics.LEVELS in
+    let base = known.loop-book.book * generics.LEVELS in
+    let index = known.level_index.result in
+    let position = known.loop-ladder.ladder in
+    let at : index ≡ base + position =
+        known.level_index.is ∙ ap (λ levels. known.loop-book.book * levels + known.loop-ladder.ladder) (mod-eq_of_lt known.ranges.generics-LEVELS) in
+    let below = level_index_inside known.loop-book.book known.book_count.result (generics.LEVELS % (2 ^ 32))
+        position known.loop-book-test.is known.loop-ladder-test.is in
+    let inside : index < length fields.levels =
+        grind only (below, known.book_count.is, known.ranges.generics-LEVELS, witness.1.level_count,
+            ap (λ fields. length fields.levels) frame, known.level_index.is) in
+    let step : base + known.ladder.result ≡ index + 1 = omega only (known.ladder.is, at) in
+    let level = level_at fields.levels index in
+    let read : known.element-value.value ≡ level =
+        read_at known.deref-level.result.now index blank_level known.element-value.value known.element-value.is
+        ∙ ap (λ levels. level_at levels index) known.deref-level.ensures.value
+        ∙ ap (λ fields. level_at fields.levels index) (sym frame) in
+    let prefix = known.loop-ladder.invariant.1.0 in
+    let lots = known.loop-ladder.lots_counted in
+    let nodes = known.loop-ladder.nodes_live in
+    let orders = known.loop-ladder.orders_counted in
+
+    let occupied : fields.occ.occupied (base + position) ≡ false =
+        ap fields.occ.occupied (sym at) ∙ input_shape.occupied index
+        ∙ (grind_qf only (known.if-head-eq4294967295.is, ap (λ level. level.head) read)) in
+    let next = first_prefix_empty fields.occ.occupied base position known.loop-ladder.first_occupied prefix occupied in
+    (omega only (known.ladder.is, known.loop-ladder-test.is, mod-eq_of_lt known.ranges.generics-LEVELS),
+     (rw known.ladder.is next,
+     λ witness shape.
+        let chain = chain_at witness.chains index in
+        let linked = shape.pool.1 index inside in
+        let empty = empty_head_chain fields.nodes index level chain linked.0 linked.1
+            (omega only (shape.node_capacity, shape.params.7))
+            (sym (ap (λ entry. entry.head) read) ∙ known.if-head-eq4294967295.is) in
+        let prior = subst (λ index. LadderTotals fields witness index lots nodes orders)
+            (sym at) (known.loop-ladder.invariant.1.1 witness shape) in
+        let advanced = read_level_advance fields witness index lots nodes orders inside shape.pool.0.4 prior in
+        let no_lots = ap (λ entry. entry.total) (sym read) ∙ known.if-total-ne0.is in
+        let no_nodes = ap length empty in
+        let no_orders = ap (λ rest. length (orders_of_level fields.nodes fields.rows rest)) empty ∙ empty_orders fields in
+        (omega only (ap (λ index. sum_lots (drop index fields.levels)) step, advanced.0, no_lots),
+         omega only (ap (λ index. count_nodes (drop index witness.chains)) step, advanced.1, no_nodes),
+         omega only (ap (λ index. count_orders fields.nodes fields.rows (drop index witness.chains)) step, advanced.2, no_orders))))
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-ladder-preserved-2 {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-ladder-preserved-2-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-ladder-preserved-2 generics known =
+    let witness = known.invariant_of-self.sound in
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let frame = ap (λ model. model generics.LEVELS) known.fields_of-self.is in
+    let input_shape = subst (λ fields. InvAs constants fields no_ticket witness.0) (sym frame) witness.1 in
+
+
+    let fields = known.args.self.now generics.LEVELS in
+    let base = known.loop-book.book * generics.LEVELS in
+    let index = known.level_index.result in
+    let position = known.loop-ladder.ladder in
+    let at : index ≡ base + position =
+        known.level_index.is ∙ ap (λ levels. known.loop-book.book * levels + known.loop-ladder.ladder) (mod-eq_of_lt known.ranges.generics-LEVELS) in
+    let below = level_index_inside known.loop-book.book known.book_count.result (generics.LEVELS % (2 ^ 32))
+        position known.loop-book-test.is known.loop-ladder-test.is in
+    let inside : index < length fields.levels =
+        grind only (below, known.book_count.is, known.ranges.generics-LEVELS, witness.1.level_count,
+            ap (λ fields. length fields.levels) frame, known.level_index.is) in
+    let step : base + known.ladder.result ≡ index + 1 = omega only (known.ladder.is, at) in
+    let level = level_at fields.levels index in
+    let read : known.element-value.value ≡ level =
+        read_at known.deref-level.result.now index blank_level known.element-value.value known.element-value.is
+        ∙ ap (λ levels. level_at levels index) known.deref-level.ensures.value
+        ∙ ap (λ fields. level_at fields.levels index) (sym frame) in
+    let prefix = known.loop-ladder.invariant.1.0 in
+    let lots = known.loop-ladder.lots_counted in
+    let nodes = known.loop-ladder.nodes_live in
+    let orders = known.loop-ladder.orders_counted in
+
+    let occupied : fields.occ.occupied (base + position) ≡ true =
+        ap fields.occ.occupied (sym at) ∙ input_shape.occupied index
+        ∙ (grind_qf only (known.if-head-eq4294967295.is, ap (λ level. level.head) read)) in
+    let at_small : base + position ≤ nil =
+        omega only (known.level_index.range, at) in
+    let first = known.if-first_occupied-eq4294967295.first_occupied in
+    let next : FirstPrefix fields.occ.occupied base (position + 1) first =
+        elim known.if-first_occupied-eq4294967295.branch [
+            inl hit ↦ rw (hit.first_occupied-is, at)
+                (first_prefix_here fields.occ.occupied base position known.loop-ladder.first_occupied
+                    prefix hit.if-first_occupied-eq4294967295.is at_small occupied)
+          | inr kept ↦ rw kept.first_occupied-is
+                (first_prefix_keep fields.occ.occupied base position known.loop-ladder.first_occupied
+                    prefix kept.if-first_occupied-eq4294967295.is)
+        ] in
+    (omega only (known.ladder.is, known.loop-ladder-test.is, mod-eq_of_lt known.ranges.generics-LEVELS),
+     (rw known.ladder.is next,
+     λ witness shape.
+        let prior = subst (λ index. LadderTotals fields witness index lots nodes orders)
+            (sym at) (known.loop-ladder.invariant.1.1 witness shape) in
+        let advanced = read_level_advance fields witness index lots nodes orders inside shape.pool.0.4 prior in
+        let scan = known.loop-node_index.invariant witness shape in
+        let linked = subst (λ fields. ChainLinks fields.nodes index known.loop-node_index.previous scan.0)
+            frame scan.2 in
+        let empty = chain_finished known.fields_of-self.nodes index known.loop-node_index.previous
+            known.loop-node_index.node_index scan.0 (scan.1, linked) known.loop-node_index-test.is
+            (omega only (known.invariant_of-self.sound.1.node_capacity,
+                known.invariant_of-self.sound.1.params.7)) in
+        let no_nodes = ap length empty in
+        let no_orders = ap (λ rest. length (orders_of_level fields.nodes fields.rows rest)) empty ∙ empty_orders fields in
+        let total = ap (λ level. level.total) (sym read) ∙ known.if-total-level_lots.is in
+        (omega only (ap (λ index. sum_lots (drop index fields.levels)) step, advanced.0, total, known.lots_counted.is),
+         omega only (ap (λ index. count_nodes (drop index witness.chains)) step, advanced.1, no_nodes, scan.4, scan.7),
+         omega only (ap (λ index. count_orders fields.nodes fields.rows (drop index witness.chains)) step,
+            advanced.2, no_orders, scan.8))))
+
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-ticket-init {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-ticket-init-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-ticket-init generics known =
+    let witness = known.invariant_of-self.sound in
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let frame = ap (λ model. model generics.LEVELS) known.fields_of-self.is in
+    let input_shape = subst (λ fields. InvAs constants fields no_ticket witness.0) (sym frame) witness.1 in
+
+
+    (omega, omega, sym (count_marked_zero (live_mark (known.args.self.now generics.LEVELS).tickets)))
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-ticket-preserved {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-ticket-preserved-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-loop-ticket-preserved generics known =
+    let witness = known.invariant_of-self.sound in
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let frame = ap (λ model. model generics.LEVELS) known.fields_of-self.is in
+    let input_shape = subst (λ fields. InvAs constants fields no_ticket witness.0) (sym frame) witness.1 in
+
+
+    let fields = known.args.self.now generics.LEVELS in
+    let tab = fields.tickets in
+    let current = known.loop-ticket.ticket in
+    let frame_table = ap (λ fields. fields.tickets) frame in
+    let issued : known.issued-2.result ≡ tab.fresh =
+        known.issued-2.ensures.value ∙ sym (ap (λ fields. fields.tickets.fresh) frame) in
+    let tally = known.loop-ticket.invariant.2 in
+    let walked = known.ticket.is in
+    let next_count = ap (count_marked (live_mark tab)) walked ∙ count_marked_step (live_mark tab) current in
+    elim known.if-not-is_free.branch [
+        inl live ↦
+            let cases : (live_mark tab current ≡ true) ⊎ (live_mark tab current ≡ false) = grind_qf in
+            let mark : live_mark tab current ≡ true = elim cases [
+                inl marked ↦ marked
+              | inr wrong ↦
+                    let free_in_tab : FreeLocation (entry_at tab.entries current).location = grind_qf only (wrong) in
+                    let free = subst (λ table. FreeLocation (entry_at table.entries current).location) frame_table free_in_tab in
+                    absurd (false≢true (sym live.if-not-is_free.is ∙ known.is_free-2.ensures.value.1
+                        (omega only (known.loop-ticket-test.is, known.issued-2.ensures.value), free)))
+            ] in
+            (omega only (live.live_tickets-is, live.live_tickets.is, walked, known.loop-ticket.invariant.0),
+             omega only (walked, known.loop-ticket-test.is, issued),
+             grind_qf only (next_count, tally, mark, live.live_tickets-is, live.live_tickets.is))
+      | inr empty ↦
+          let free = (known.is_free-2.ensures.value.0 empty.if-not-is_free.is).1 in
+          let old_free = subst (λ table. FreeLocation (entry_at table.entries current).location) (sym frame_table) free in
+          let mark : live_mark tab current ≡ false = grind_qf only (old_free) in
+          (omega only (empty.live_tickets-is, walked, known.loop-ticket.invariant.0),
+            omega only (walked, known.loop-ticket-test.is, issued),
+            grind_qf only (next_count, tally, mark, empty.live_tickets-is))
+    ]
+
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-live_tickets-orders_counted {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-live_tickets-orders_counted-goal {𝓁}
+unfolding count_orders
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-returns-then-live_tickets-orders_counted generics known =
+    let witness = known.invariant_of-self.sound in
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let frame = ap (λ model. model generics.LEVELS) known.fields_of-self.is in
+    let input_shape = subst (λ fields. InvAs constants fields no_ticket witness.0) (sym frame) witness.1 in
+
+
+    let fields = known.args.self.now generics.LEVELS in
+    let index = known.loop-book.book * generics.LEVELS in
+    let issued : known.issued-2.result ≡ fields.tickets.fresh =
+        known.issued-2.ensures.value ∙ sym (ap (λ fields. fields.tickets.fresh) frame) in
+    let ticket_end : known.loop-ticket.ticket ≡ fields.tickets.fresh =
+        omega only (known.loop-ticket.invariant.1, known.loop-ticket-test.is, issued) in
+    let book_end : known.loop-book.book ≡ known.book_count.result =
+        omega only (known.loop-book.invariant.0, known.loop-book-test.is) in
+    let chain_end : length witness.0.chains ≤ index = grind only
+        (book_end, known.book_count.is, input_shape.level_count, input_shape.pool.0.4,
+            ap (λ fields. fields.instrument_count) frame) in
+    let remainder = ap (count_orders fields.nodes fields.rows) (drop_of_length-le witness.0.chains chain_end) in
+    let tally = known.loop-book.invariant.1 witness.0 input_shape in
+    let orders : known.loop-book.orders_counted ≡ count_orders fields.nodes fields.rows witness.0.chains =
+        omega only (remainder, tally.2) in
+    let live = known.loop-ticket.invariant.2 ∙ ap (count_marked (live_mark fields.tickets)) ticket_end
+        ∙ live_ticket_count constants fields witness.0 input_shape in
+    absurd (known.if-live_tickets-orders_counted.is (live ∙ sym orders))
+
+

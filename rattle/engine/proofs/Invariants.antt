@@ -1,0 +1,40 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+mod NodePoolInvariants
+mod MatchingInvariants
+mod RestInvariants
+mod AddInvariants
+mod EngineInvariants
+mod ProcessInvariants
+
+pub from Rattle.engine.crate.invariants.ProcessInvariants use
+    process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process
+
+pub from Rattle.engine.crate.invariants.EngineInvariants use
+    engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-new,
+    engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-add-add_impl-ghosts,
+    engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-cancel-cancel_located-ghosts,
+    engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-cancel_located-ghosts,
+    engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-add_impl-ghosts,
+    engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify
+
+pub from Rattle.engine.crate.invariants.AddInvariants use
+    add-add_impl,
+    add-add_impl-refuse_for_ticket-ghosts
+
+pub from Rattle.engine.crate.invariants.RestInvariants use
+    rest-rest_order-can_add_node-ghosts
+
+pub from Rattle.engine.crate.invariants.MatchingInvariants use
+    matching-match_orders
+
+pub from Rattle.engine.crate.invariants.NodePoolInvariants use helpers-node_pool_init-impl-NodePool-new
+from Rattle.engine.crate.given use helpers-impl-RowPool-new-given
+from RattleGenerated.Prelude use ◌≡◌, ◌≤◌
+from Rattle.level.specs use blank_row
+from native.List use replicate
+
+abbrev pub helpers-impl-RowPool-new {𝓁} : helpers-impl-RowPool-new-given {𝓁, _}
+helpers-impl-RowPool-new = record {
+    loop-at = λ now. (now.rows ≡ replicate now.at blank_row) × (now.at ≤ now.count);
+}

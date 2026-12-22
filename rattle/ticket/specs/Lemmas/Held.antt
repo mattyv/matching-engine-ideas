@@ -1,0 +1,176 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Held ⦃this_target : ThisTarget⦄ where
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, Some, [], bit_or, eqb, false, inl, inr, length, refl, true, ℕ, bit_and,
+    ◌%◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, sym, subst, ◌∙◌
+from native.Bits use bit_and-two-pow, bit_and_comm, bit_or-add-bit_and, test_bit_of_lt-two-pow
+from native.List use get_elem?, set
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other, at_set_same
+from Rattle.ticket.types use TicketEntry
+from Rattle.ticket.specs.Base use
+    Bounded, ChainOf, FreeLocation, HandleLive, LiveTicket, NotLive, Outside, Tab, entry_at, free_bit,
+    link_of, list_end, located, member, mk_tab, or_blank, released, ticket_of_handle
+
+-- Writing another ticket's entry leaves this ticket's entry as it was.
+pub entry_at_set_other : (entries : List TicketEntry) (written other : ℕ) (value : TicketEntry)
+    → other ≢ written → entry_at (set entries written value) other ≡ entry_at entries other
+entry_at_set_other entries written other value differs = ap or_blank (at_set_other entries written other value differs)
+
+-- A ticket in the free list is marked free.
+pub chain_members_free : (entries : List TicketEntry) (fresh head : ℕ) (tickets : List ℕ) (other : ℕ)
+    → ChainOf entries fresh head tickets → member other tickets ≡ true → FreeLocation (entry_at entries other).location
+unfolding ChainOf member
+chain_members_free entries fresh head [] other chain found = absurd grind_qf
+chain_members_free entries fresh head (ticket ∷ rest) other chain found =
+    let again = chain_members_free entries fresh (link_of (entry_at entries ticket).location) rest other chain.4 in
+    go (eqb ticket other) refl again
+  where
+    go : (flag : Bool) → eqb ticket other ≡ flag → (member other rest ≡ true → FreeLocation (entry_at entries other).location)
+      → FreeLocation (entry_at entries other).location
+    go true same again = let equal : ticket ≡ other = grind_qf in rw (← equal) chain.2
+    go false differs again = again grind_qf
+
+-- Two tables that agree on the entries of a free list's tickets read it the same way.
+pub chain_agree : (first second : List TicketEntry) (fresh head : ℕ) (tickets : List ℕ)
+    → ((ticket : ℕ) → member ticket tickets ≡ true → entry_at first ticket ≡ entry_at second ticket)
+    → ChainOf first fresh head tickets → ChainOf second fresh head tickets
+unfolding ChainOf member
+chain_agree first second fresh head [] same chain = chain
+chain_agree first second fresh head (front ∷ rest) same chain =
+    let is_member : member front (front ∷ rest) ≡ true = grind_qf in
+    let here : entry_at first front ≡ entry_at second front = same front is_member in
+    let tail_same : (ticket : ℕ) → member ticket rest ≡ true → entry_at first ticket ≡ entry_at second ticket =
+        λ ticket found. same ticket (grind_qf only (found)) in
+    rw (sym here) (chain.0, chain.1, chain.2, chain.3,
+      chain_agree first second fresh (link_of (entry_at first front).location) rest tail_same chain.4)
+
+-- A ticket whose location has no free mark is not in the free list.
+pub not_in_chain : (entries : List TicketEntry) (fresh head : ℕ) (tickets : List ℕ) (ticket : ℕ)
+    → ChainOf entries fresh head tickets → (entry_at entries ticket).location < free_bit → member ticket tickets ≡ false
+not_in_chain entries fresh head tickets ticket chain live = go (member ticket tickets) refl
+  where
+    go : (flag : Bool) → member ticket tickets ≡ flag → member ticket tickets ≡ false
+    go true found = absurd (omega only (chain_members_free entries fresh head tickets ticket chain found, live))
+    go false none = none
+
+-- A live ticket is Outside the free list.
+pub live_is_outside : (tab : Tab) (ticket : ℕ) → LiveTicket tab ticket → Outside tab ticket
+live_is_outside tab ticket live =
+    (live.0, λ tickets chain. not_in_chain tab.entries tab.fresh tab.free_head tickets ticket chain live.1)
+
+-- A ticket the table has not handed out, or one that is free, is not live.
+pub not_live_not_live : (tab : Tab) (ticket : ℕ) → NotLive tab ticket → LiveTicket tab ticket → ⊥
+not_live_not_live tab ticket gone live =
+    elim gone [
+      inl never ↦ omega only (never, live.0)
+    | inr free ↦ omega only (free, live.1) ]
+
+-- No handle with that ticket names a live order if the ticket is not live.
+pub not_live_no_handle : (tab : Tab) (ticket handle : ℕ)
+    → NotLive tab ticket → ticket_of_handle handle ≡ ticket → HandleLive tab handle → ⊥
+not_live_no_handle tab ticket handle gone named live =
+    not_live_not_live tab ticket gone (subst (λ x. LiveTicket tab x) named live.0)
+
+-- Giving another ticket a location keeps this ticket Outside the free list.
+pub outside_after_located : (tab : Tab) (ticket other location : ℕ)
+    → Bounded tab → Outside tab other → Outside tab ticket → ticket ≢ other → location < free_bit
+    → Outside (located tab other location) ticket
+unfolding member
+outside_after_located tab ticket other location bounded held outside differs small =
+    let value : TicketEntry = record { location = location; generation = (entry_at tab.entries other).generation } in
+    let inside : other < length tab.entries = omega only (held.0, bounded.0) in
+    let here : entry_at (set tab.entries other value) other ≡ value =
+        ap or_blank (at_set_same tab.entries other value inside) in
+    (outside.0,
+     λ tickets chain.
+       let absent : member other tickets ≡ false = go tickets chain (member other tickets) refl in
+       let old_chain : ChainOf tab.entries tab.fresh tab.free_head tickets =
+           chain_agree (set tab.entries other value) tab.entries tab.fresh tab.free_head tickets
+             (λ other_ticket found.
+                entry_at_set_other tab.entries other other_ticket value
+                  (λ same. absurd (grind_qf only (found, absent, same))))
+             chain in
+       outside.1 tickets old_chain)
+  where
+    go : (tickets : List ℕ) → ChainOf (set tab.entries other (record { location = location; generation = (entry_at tab.entries other).generation })) tab.fresh tab.free_head tickets
+      → (flag : Bool) → member other tickets ≡ flag → member other tickets ≡ false
+    go tickets chain true found =
+        let free = chain_members_free (set tab.entries other (record { location = location; generation = (entry_at tab.entries other).generation }))
+                     tab.fresh tab.free_head tickets other chain found in
+        let inside : other < length tab.entries = omega only (held.0, bounded.0) in
+        let here : (entry_at (set tab.entries other (record { location = location; generation = (entry_at tab.entries other).generation })) other).location ≡ location =
+            ap (λ entry. entry.location) (ap or_blank (at_set_same tab.entries other (record { location = location; generation = (entry_at tab.entries other).generation }) inside)) in
+        absurd (omega only (free, here, small))
+    go tickets chain false none = none
+
+pub or_free : (head : ℕ) → head < 2147483648 → bit_or 2147483648 head ≡ 2147483648 + head
+or_free head small =
+    let none : bit_and 2147483648 head ≡ 0 = grind_qf (bit_and_comm 2147483648 head, bit_and-two-pow 31 head, test_bit_of_lt-two-pow 31 head 31 small) in
+    omega only (bit_or-add-bit_and 2147483648 head, none)
+
+pub released_chain : (tab : Tab) (ticket other : ℕ)
+    → Bounded tab → LiveTicket tab other → Outside tab ticket → ticket ≢ other
+    → (tickets : List ℕ) → ChainOf (released tab other).entries (released tab other).fresh (released tab other).free_head tickets
+    → member ticket tickets ≡ false
+unfolding ChainOf member
+released_chain tab ticket other bounded live outside differs [] chain = absurd (omega only (chain, live.0, bounded.0, bounded.1))
+released_chain tab ticket other bounded live outside differs (front ∷ rest) chain =
+    let value : TicketEntry = record { location = bit_or 2147483648 tab.free_head; generation = (entry_at tab.entries other).generation } in
+    let inside : other < length tab.entries = omega only (live.0, bounded.0) in
+    let here : entry_at (set tab.entries other value) other ≡ value = ap or_blank (at_set_same tab.entries other value inside) in
+    let placed : bit_or 2147483648 tab.free_head ≡ 2147483648 + tab.free_head = or_free tab.free_head (omega only (bounded.2)) in
+    let link_other : link_of (entry_at (set tab.entries other value) other).location ≡ tab.free_head =
+        rw here (omega only (placed, bounded.2)) in
+    let same : front ≡ other = omega only (chain.0) in
+    let link : link_of (entry_at (set tab.entries other value) front).location ≡ tab.free_head =
+        subst (λ y. link_of (entry_at (set tab.entries other value) y).location ≡ tab.free_head) (sym same) link_other in
+    let rest_new : ChainOf (set tab.entries other value) tab.fresh tab.free_head rest =
+        subst (λ head. ChainOf (set tab.entries other value) tab.fresh head rest) link chain.4 in
+    let rest_old : ChainOf tab.entries tab.fresh tab.free_head rest =
+        chain_agree (set tab.entries other value) tab.entries tab.fresh tab.free_head rest
+          (λ other_ticket found.
+             entry_at_set_other tab.entries other other_ticket value
+               (λ equal. absurd (grind_qf only (found, chain.3, equal, same))))
+          rest_new in
+    let old = outside.1 rest rest_old in
+    go (eqb front ticket) refl old same
+  where
+    go : (flag : Bool) → eqb front ticket ≡ flag → member ticket rest ≡ false → front ≡ other
+      → member ticket (front ∷ rest) ≡ false
+    go true is old same =
+        let equal : front ≡ ticket = grind_qf in
+        absurd (differs (omega only (equal, same)))
+    go false is old same = grind_qf only (is, old)
+
+-- Releasing another ticket keeps this ticket Outside the free list: the free list only gained the other one.
+pub outside_after_released : (tab : Tab) (ticket other : ℕ)
+    → Bounded tab → LiveTicket tab other → Outside tab ticket → ticket ≢ other → Outside (released tab other) ticket
+outside_after_released tab ticket other bounded live outside differs =
+    (outside.0, λ tickets chain. released_chain tab ticket other bounded live outside differs tickets chain)
+
+
+-- Releasing a live ticket puts it at the front of the free list: the new list is the old one with the ticket added in
+-- front. Example: free list 7 3, ticket 5 live: after the release the free list is 5 7 3.
+pub released_chain_front : (tab : Tab) (ticket : ℕ) (tickets : List ℕ)
+    → Bounded tab → LiveTicket tab ticket → ChainOf tab.entries tab.fresh tab.free_head tickets
+    → ChainOf (released tab ticket).entries (released tab ticket).fresh (released tab ticket).free_head (ticket ∷ tickets)
+unfolding ChainOf member
+released_chain_front tab ticket tickets bounded live chain =
+    let value : TicketEntry = record { location = bit_or 2147483648 tab.free_head; generation = (entry_at tab.entries ticket).generation } in
+    let inside : ticket < length tab.entries = omega only (live.0, bounded.0) in
+    let here : entry_at (set tab.entries ticket value) ticket ≡ value = ap or_blank (at_set_same tab.entries ticket value inside) in
+    let placed : bit_or 2147483648 tab.free_head ≡ 2147483648 + tab.free_head = or_free tab.free_head (omega only (bounded.2)) in
+    let location : (entry_at (set tab.entries ticket value) ticket).location ≡ 2147483648 + tab.free_head = ap (λ entry. entry.location) here ∙ placed in
+    let flagged : FreeLocation (entry_at (set tab.entries ticket value) ticket).location = rw location omega in
+    let link : link_of (entry_at (set tab.entries ticket value) ticket).location ≡ tab.free_head = rw here (omega only (placed, bounded.2)) in
+    let absent : member ticket tickets ≡ false = not_in_chain tab.entries tab.fresh tab.free_head tickets ticket chain live.1 in
+    let agree : ChainOf (set tab.entries ticket value) tab.fresh tab.free_head tickets =
+        chain_agree tab.entries (set tab.entries ticket value) tab.fresh tab.free_head tickets
+          (λ other found. sym (entry_at_set_other tab.entries ticket other value (λ same. absurd (grind_qf only (found, absent, same)))))
+          chain in
+    (refl, live.0, flagged, absent, subst (λ head. ChainOf (set tab.entries ticket value) tab.fresh head tickets) (sym link) agree)

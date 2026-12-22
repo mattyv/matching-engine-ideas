@@ -1,0 +1,56 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Reduced ⦃this_target : ThisTarget⦄ where
+
+-- The pool after the node `n` has its running totals made smaller by `reduce_totals_slot`: what that node and every other one now holds.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.crate.proofs.Pool use node_at_set_ne, node_at_set_same
+from Rattle.level.specs use node_at
+from Rattle.node.specs use Runs, total_at
+from Rattle.node.types use Node
+from native.Bool use eqb, eqb-eq-false_iff, leb
+from native.List use length, length-set, set
+from RattleGenerated.Prelude use ◌≢◌
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The new pool, field by field, as `shape_after_reduce` takes it: the length, the other nodes, the node's own count, tags,
+-- free tags, links, its new totals (running, 16 lanes) and each lane's closed form.
+abbrev pub Reduced : List Node → List Node → ℕ → ℕ → ℕ → Type 0
+Reduced nodes nodes' n slot diff =
+    (length nodes' ≡ length nodes)
+    × ((other : ℕ) → eqb other n ≡ false → node_at nodes' other ≡ node_at nodes other)
+    × ((node_at nodes' n).count ≡ (node_at nodes n).count) × ((node_at nodes' n).tags ≡ (node_at nodes n).tags)
+    × ((node_at nodes' n).free_tags ≡ (node_at nodes n).free_tags)
+    × ((node_at nodes' n).prev ≡ (node_at nodes n).prev) × ((node_at nodes' n).level ≡ (node_at nodes n).level)
+    × ((node_at nodes' n).next ≡ (node_at nodes n).next)
+    × Runs (node_at nodes n).count (node_at nodes' n).totals × (length (node_at nodes' n).totals ≡ 16)
+    × ((at : ℕ) → at < (node_at nodes n).count
+        → total_at (node_at nodes' n).totals at ≡ total_at (node_at nodes n).totals at - cond (leb slot at) diff 0)
+
+-- The pool after writing `written` over node `n`, when `written` holds what `reduce_totals_slot` promises of the old node `old`.
+pub nodes_after : (nodes nodes' : List Node) (n slot diff : ℕ) (old written : Node)
+    → old ≡ node_at nodes n → n < length nodes → nodes' ≡ set nodes n written
+    → length written.totals ≡ 16 → Runs old.count written.totals → written.tags ≡ old.tags
+    → (written.next ≡ old.next) → (written.prev ≡ old.prev) → (written.level ≡ old.level) → (written.free_tags ≡ old.free_tags)
+    → (written.count ≡ old.count)
+    → ((at : ℕ) → at < old.count → total_at written.totals at ≡ total_at old.totals at - cond (leb slot at) diff 0)
+    → Reduced nodes nodes' n slot diff
+nodes_after nodes nodes' n slot diff old written value_is inside pool_new totals_length runs tags next prev level free_tags count lane =
+    let new_is : node_at nodes' n ≡ written =
+        ap (λ list. node_at list n) pool_new ∙ node_at_set_same nodes n written inside in
+    ( ap length pool_new ∙ length-set nodes n written,
+      (λ other different.
+        ap (λ list. node_at list other) pool_new
+        ∙ node_at_set_ne nodes n other written (λ same. (eqb-eq-false_iff other n).0 different (sym same))),
+      ap (λ node. node.count) new_is ∙ count ∙ ap (λ node. node.count) value_is,
+      ap (λ node. node.tags) new_is ∙ tags ∙ ap (λ node. node.tags) value_is,
+      ap (λ node. node.free_tags) new_is ∙ free_tags ∙ ap (λ node. node.free_tags) value_is,
+      ap (λ node. node.prev) new_is ∙ prev ∙ ap (λ node. node.prev) value_is,
+      ap (λ node. node.level) new_is ∙ level ∙ ap (λ node. node.level) value_is,
+      ap (λ node. node.next) new_is ∙ next ∙ ap (λ node. node.next) value_is,
+      rw (sym value_is, new_is) runs,
+      ap (λ node. length node.totals) new_is ∙ totals_length,
+      (λ at below. rw (new_is, sym value_is) (lane at (rw value_is below))) )

@@ -32,10 +32,9 @@ pub struct Occupancy<const LEVELS: u32> {
 }
 
 impl<const LEVELS: u32> Model for Occupancy<LEVELS> {
-    ghost Value = { specs.Model };
-    ghost given: { ℕ } = { LEVELS };
+    ghost Value = { ℕ → specs.Model };
     ghost Occupancy = { λ words best layers first_word words_per_book levels. specs.model_of words levels words_per_book (length best) };
-    ghost any = { specs.empty_model 0 };
+    ghost any = { λ levels. specs.empty_model 0 };
 }
 
 impl<const LEVELS: u32> Occupancy<LEVELS> {
@@ -43,7 +42,7 @@ impl<const LEVELS: u32> Occupancy<LEVELS> {
         requires { 0 < LEVELS }
         requires { LEVELS + 63 < 4294967296 }
         requires { book_count * LEVELS < 4294967296 }
-        ensures { result ≡ specs.empty_model book_count }
+        ensures { (result LEVELS) ≡ specs.empty_model book_count }
     {
         let mut first_word = [0u32; 6];
         let mut layers = 0u32;
@@ -79,9 +78,9 @@ impl<const LEVELS: u32> Occupancy<LEVELS> {
     /// Marks a level occupied: sets its bit in every layer, then lowers the book's best if this level is better.
     #[inline(always)]
     pub fn set(&mut self, level_index: u32)
-        requires { level_index < self.old.book_count * LEVELS }
-        ensures occupied { (level : ℕ) → self.new.occupied level ≡ cond (eqb level level_index) true (self.old.occupied level) }
-        ensures books { self.new.book_count ≡ self.old.book_count }
+        requires { level_index < (self.old LEVELS).book_count * LEVELS }
+        ensures occupied { (level : ℕ) → (self.new LEVELS).occupied level ≡ cond (eqb level level_index) true ((self.old LEVELS).occupied level) }
+        ensures books { (self.new LEVELS).book_count ≡ (self.old LEVELS).book_count }
     {
         let book = level_index / LEVELS;
         let base = (book * self.words_per_book) as usize;
@@ -103,9 +102,9 @@ impl<const LEVELS: u32> Occupancy<LEVELS> {
     /// If it was the best level, finds the next best (or NIL).
     #[inline(always)]
     pub fn clear(&mut self, level_index: u32)
-        requires { level_index < self.old.book_count * LEVELS }
-        ensures occupied { (level : ℕ) → self.new.occupied level ≡ cond (eqb level level_index) false (self.old.occupied level) }
-        ensures books { self.new.book_count ≡ self.old.book_count }
+        requires { level_index < (self.old LEVELS).book_count * LEVELS }
+        ensures occupied { (level : ℕ) → (self.new LEVELS).occupied level ≡ cond (eqb level level_index) false ((self.old LEVELS).occupied level) }
+        ensures books { (self.new LEVELS).book_count ≡ (self.old LEVELS).book_count }
     {
         let book = level_index / LEVELS;
         let base = (book * self.words_per_book) as usize;
@@ -131,8 +130,8 @@ impl<const LEVELS: u32> Occupancy<LEVELS> {
 
     /// Whether the level is marked occupied (its bit in layer 0).
     pub fn is_set(&self, level_index: u32) -> bool
-        requires { level_index < self.now.book_count * LEVELS }
-        ensures { result ≡ self.now.occupied level_index }
+        requires { level_index < (self.now LEVELS).book_count * LEVELS }
+        ensures { result ≡ (self.now LEVELS).occupied level_index }
     {
         let book = level_index / LEVELS;
         let local = level_index % LEVELS;
@@ -143,16 +142,16 @@ impl<const LEVELS: u32> Occupancy<LEVELS> {
     /// The level index of the book's best price, or NIL if the book is empty: the remembered value, one load.
     #[inline(always)]
     pub fn best_level(&self, book: u32) -> u32
-        requires { book < self.now.book_count }
-        ensures { specs.IsFirst LEVELS book self.now.occupied result }
+        requires { book < (self.now LEVELS).book_count }
+        ensures { specs.IsFirst LEVELS book (self.now LEVELS).occupied result }
     {
         self.best[book as usize]
     }
 
     /// The best level found afresh from the layers, ignoring the remembered one.
     pub fn recomputed_best(&self, book: u32) -> u32
-        requires { book < self.now.book_count }
-        ensures { specs.IsFirst LEVELS book self.now.occupied result }
+        requires { book < (self.now LEVELS).book_count }
+        ensures { specs.IsFirst LEVELS book (self.now LEVELS).occupied result }
     {
         Self::search(&self.words, &self.best, self.layers, &self.first_word, self.words_per_book, book)
     }

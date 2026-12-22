@@ -1,7 +1,8 @@
 # A formal specification of the order book, in Rattle/AnTT
 
 A specification of an exchange order book (add, cancel, amend, with matching inside), and machine-checked proofs that
-it trades fairly. `engine/` holds an engine in Rattle, matched to the C++ `rt16` by test but **not yet proved** against this specification.
+it trades fairly. The Rattle port of C++ `rt16` has checked proofs of its data structures, merging, and engine invariants
+for returning calls. Tests compare the implementations. The refinement from the engine to this specification is layer 5.
 
 ## What to read to trust it
 
@@ -34,14 +35,15 @@ the fuel of `trade` suffices; legal runs stay reachable. No axioms, no `unproved
 
 ## What is not proved, and what is trusted
 
-- **No proved engine yet.** No theorem says that the C++, or `engine/`, does this; that is the refinement still to be done.
+- **Specification refinement.** Layer 5 will connect the engine's request effects to `book/` and carry its fairness
+  theorems to the Rattle engine. C++ equivalence is checked by tests.
 - **The ticket table is open.** `Allowed` says what offers a table may make; every theorem holds for every allowed
   offer. **Before `generations` handles have been issued the refusal rule is exact**: an add is refused exactly when
   its price is outside the book, or it is a Rest order and no ticket is offered, and a `None` offer is allowed only
   when the table is full (`EarlyRefusal`). After that, the specification allows refusals on a bound (handles issued
   divided by `generations`), whether or not a ticket really retired. `Allowed` was checked against
   `include/lob/rt/engine.hpp` by reading.
-- **Assumption on the later engine:** it needs `node_capacity >= max_live`. The C++ default policy (2^20 nodes, 2^22
+- **Assumption for refinement:** it needs `node_capacity >= max_live`. The C++ default policy (2^20 nodes, 2^22
   tickets) does not meet it (a non-crossing add can be refused, and an amend can lose its order, for want of a node).
 - **The gateway's duty** (`Valid`): quantity at least 1, instrument in range, resting and amend sizes at most
   `max_qty`, Ioc sizes below 2^32. The specification does not check these.
@@ -57,13 +59,14 @@ cd rattle && taskset -c 4-11,16-23 bazel build --jobs=8 //book
 
 Fast loop while editing: `bazel run //book:book.dev` (about a second, says "book passes its trial").
 
-## The engine (unproved so far)
+## The engine (layers 1–4 proved)
 
-- `ticket/`, `node/`, `occupancy/`: the ticket table, the node's row operations and the price bitmap, **proved** (their `specs/` say what). The engine is built
-  from them. The order and state of the proof is in `PROOF_PLAN.md`. A plain build of `//engine` does not check their
-  proofs; `//engine:with_proofs` does, and `engine_check/run.sh` builds that first.
-- `engine/`: the rest of the C++ `rt16` design in Rattle (`engine.rt`), not proved. Built at O3 with
-  `proved = False`, so **no bounds or overflow checks**. Its prefetch is the patched compiler's `std::hint::prefetch`.
+- `ticket/`, `node/`, `occupancy/` implement the ticket table, node row operations and price bitmap. `level/` proves
+  queue edits, matching at one level and merging. `engine/` proves that the whole structure stays consistent and
+  relates returning calls to fills, results and queue changes.
+- Build `//engine:with_proofs` to check all five crates. The replay is a separate O3 whole-program build. Layer 4
+  applies under its contracts, including the gateway and sink obligations. The remaining termination, refinement and
+  exact block replay work is in the [proof plan](PROOF_PLAN.md).
 - `engine_check/run.sh`: random streams against a plain model, in that build and in one with every check on, then
   fills, results and merge counts against the C++ on both ES days and two stress streams (the ticket table runs out; the node pool does not).
 - `replay/run.sh`: the ES replay benchmark. Its header says which variants may be compared. Never time on the laptop.
@@ -72,15 +75,14 @@ Fast loop while editing: `bazel run //book:book.dev` (about a second, says "book
 source code can call. `patches/prefetch.patch` (48 added lines in the compiler and core library, on Rattle 3237c1496) adds
 `std::hint::prefetch`. The patched tree is
 expected at `../rattle-prefetch` beside this repo: a checkout of Matt's fork (`github.com/mattyv/rattle`), branch `prefetch`, commit `7e11d23b9`.
-On that commit the compiler's own proofs and tests (840), its reference tests and the core and std proofs all pass. So the proof will rest on a
-compiler we changed; no theorem covers the stock compiler either.
+On that commit the compiler's own proofs and tests (840), its reference tests and the core and std proofs all pass.
+The patched compiler is part of the proof's trust base.
 
 ## Performance runs
 
-On the perf box (i7-13700), never the laptop: one before the engine is proved and one after, to show what verification
-costs. **Before (20 Dec 2026, `results/rattle_local`):** 14.8 ns per message on ES and 34.7 on a synthetic 500-book stream,
-against 15.0 and 32.2 for the C++ `rt16` built by Clang 22. Memory is locked in both, after the engine is built: locking
-first costs both languages their huge pages.
+The layer 4 replay matches the executable and allocated sections of the 20 Dec `f2` binary when linked with the
+original host image. Its recorded perf-box medians are **14.65 ns/message on ES** and **34.64 ns/message on the
+synthetic 500-book stream**. The run locked memory after building the engine. [Performance record](../results/rattle_local/README.md)
 
 ## Wrong outcomes refuted, and planted bugs
 

@@ -1,0 +1,1058 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Rest ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use List, ℕ, Some, ◌≡◌, ◌≢◌, ◌<◌, ◌≤◌, inl, inr, length
+from Rattle.engine.crate.needs use
+    rest-rest_order-rest_in_tail-requires-clause-small-goal,
+    rest-rest_order-rest_in_tail-requires-clause-placed-goal,
+    rest-rest_order-rest_in_tail-requires-clause-tags_are-goal,
+    rest-rest_order-rest_in_tail-requires-clause-total_is-goal,
+    rest-rest_order-rest_in_tail-requires-clause-count_is-goal,
+    rest-rest_order-rest_in_new_node-requires-clause-placed-goal,
+    rest-rest_order-overflow_sub-count-goal,
+    rest-rest_order-overflow_sub-last_total-goal,
+    rest-rest_order-can_add_node-requires-clause-inv-goal,
+    rest-rest_order-can_add_node-requires-clause-capacity-goal,
+    rest-rest_order-returns-then-not-can_add_node-clause-effects-goal,
+    rest-rest_order-returns-then-fresh_handle-eq0-clause-effects-goal,
+    rest-rest_order-returns-then-fits_tail-clause-generations-goal,
+    rest-rest_order-returns-clause-generations-goal,
+    rest-rest_order-returns-then-not-can_add_node-clause-generations-goal,
+    rest-rest_order-returns-then-fresh_handle-eq0-clause-generations-goal,
+    rest-rest_order-rest_in_tail-requires-clause-lots-goal,
+    rest-rest_order-rest_in_tail-requires-clause-headroom-goal,
+    rest-rest_order-rest_in_tail-requires-clause-size-goal,
+    rest-rest_order-rest_in_tail-requires-clause-room-goal,
+    rest-rest_order-rest_in_tail-requires-clause-fits-goal,
+    rest-rest_order-rest_in_new_node-requires-clause-lots-goal,
+    rest-rest_order-rest_in_new_node-requires-clause-headroom-goal,
+    rest-rest_order-rest_in_new_node-requires-clause-size-goal,
+    rest-rest_order-rest_in_new_node-requires-clause-in_pool-goal,
+    rest-rest_order-rest_in_new_node-requires-clause-small-goal,
+    rest-rest_order-rest_in_new_node-requires-clause-in_books-goal,
+    rest-rest_order-rest_in_new_node-requires-clause-tail_is-goal,
+    rest-rest_order-rest_in_new_node-requires-clause-room-goal
+from Rattle.occupancy.contracts use Occupancy-read-Hidden
+from Rattle.ticket.contracts use TicketTable-read-Hidden
+from Rattle.engine.crate.proofs.Shared_rest use zero_popcount_mask, free_tag_population_bound, level_lot_headroom, engine_lot_headroom, read_level_entry, count_from_free_tags, level_tail
+from native.List use get_elem?
+from Rattle.core.specs.Numbers.Bits use count_ones
+from native.Bits use bit_and-two-pow-sub-one
+from RattleGenerated.Prelude use ◌%◌, ◌/◌, ◌-◌
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_same, same_or_not
+from Rattle.engine.specs.Effects use GenerationsExcept, KeepsGenerations
+from Rattle.engine.specs.Invariant use Generation
+from Rattle.ticket.specs use Allocated, Bounded, Handed, LiveTicket, NotLive, Outside, Tab, entry_at, located, or_blank, ticket_of_handle
+from Rattle.ticket.specs.Lemmas.Held use entry_at_set_other, live_is_outside, not_live_not_live
+from Rattle.ticket.types use TicketEntry
+from Rattle.level.specs use SoundNode, NotPlaced, WholeAs, chain_at, level_at, nil, node_last, no_ticket, slot_ticket, node_at, ticket_location
+from Rattle.level.types use FreeNodes, IdRow, LevelEntry
+from Rattle.node.types use Node
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+from RattleGenerated.Prelude use Bool, false, true, eqb, leb, not, ◌&&◌, ◌||◌, [], ◌∷◌
+from Rattle.engine.specs.Invariant use Constants, Fields, Witness, InvAs, FieldsInRange, TicketRanges, with_book, reserved
+from Rattle.engine.specs.Effects use RestEffect, node_room, tail_room, with_tickets
+from Rattle.ticket.specs use AllRetired, ChainOf, gen_max, list_end, member
+
+
+from Rattle.engine.crate.needs use rest-rest_order-returns-then-fits_tail-clause-effects-goal, rest-rest_order-returns-clause-effects-goal
+from Rattle.engine.crate.proofs.RestTicket use RestTicket, allocate_rest_ticket, reuse_rest_ticket
+from Rattle.engine.crate.proofs.RestPlacement use placement_queue, placed_node_count, rest_shape
+from Rattle.engine.crate.proofs.Shared_matching use occupied_after_trade
+from Rattle.engine.specs.Effects use AppendOrder
+from Rattle.level.specs use OnlyAt, FreeChainOf, location_of, tag_at, LeastFreeTag
+from Rattle.ticket.specs use HandleLive, make_handle, generation_of_handle, free_bit
+from native.List use set, get_or-set_same, get_or-set-ne, length-set
+from native.Nat use div-add-mod'
+from RattleGenerated.Prelude use ◌⊎◌, ◌++◌, ◌+◌, ltb, cond
+
+-- Placement writes a location and preserves every generation.
+located_preserves_generations : (table : Tab) (ticket location : ℕ)
+    → ticket < length table.entries → KeepsGenerations table (located table ticket location)
+located_preserves_generations table ticket location inside other =
+    let written : TicketEntry = record { generation = Generation table ticket; location = location } in
+    let same : (other ≡ ticket) → Generation (located table ticket location) other ≡ Generation table other =
+        λ equal. rw equal (ap (λ entry. entry.generation) (ap or_blank (at_set_same table.entries ticket written inside))) in
+    let different : (other ≢ ticket) → Generation (located table ticket location) other ≡ Generation table other =
+        λ apart. ap (λ entry. entry.generation) (entry_at_set_other table.entries ticket other written apart) in
+    elim (same_or_not other ticket) [ inl equal ↦ same equal | inr apart ↦ different apart ]
+
+-- Allocation either leaves the entries alone or changes only the ticket in the returned handle.
+allocated_preserves_other_generations : (bits max : ℕ) (old allocated : Tab) (handle : ℕ)
+    → old.fresh ≤ max → max ≤ 4294967296 → Allocated bits max old allocated handle
+    → GenerationsExcept old allocated handle
+unfolding Allocated
+allocated_preserves_other_generations bits max old allocated handle fresh_bound max_bound allocation other protected =
+    elim allocation [
+      inl failed ↦ ap (λ entries. (entry_at entries other).generation) failed.1
+    | inr issued ↦
+        let ticket = issued.0 in
+        let generation = issued.1 in
+        let small : ticket < 4294967296 = elim issued.5 [
+            inl reused ↦ omega only (reused.0, fresh_bound, max_bound)
+          | inr fresh ↦ omega only (fresh.0, fresh.1, max_bound) ] in
+        let nonzero : handle ≢ 0 = omega only (issued.2, issued.3) in
+        let names : ticket_of_handle handle ≡ ticket = omega only (issued.2, small) in
+        let apart : other ≢ ticket = λ equal. protected nonzero (equal ∙ sym names) in
+        let written : TicketEntry = record { location = (entry_at old.entries ticket).location; generation = generation } in
+        ap (λ entries. (entry_at entries other).generation) issued.4
+        ∙ ap (λ entry. entry.generation) (entry_at_set_other old.entries ticket other written apart) ]
+
+-- Between allocation and placement, the callee sees the same pool with the handed-out ticket exempted.
+placement_pool_after_allocation : (nodes : List Node) (rows : List IdRow) (levels : List LevelEntry)
+    (free : FreeNodes) (old allocated : Tab) (chains : List (List ℕ)) (free_chain : List ℕ) (ticket : ℕ)
+    → WholeAs nodes rows old free levels no_ticket chains free_chain
+    → Bounded old
+    → NotLive old ticket
+    → ((other : ℕ) → other ≢ ticket → (other < allocated.fresh → other < old.fresh)
+          × (other < old.fresh → other < allocated.fresh)
+          × (ticket_location allocated other ≡ ticket_location old other))
+    → WholeAs nodes rows allocated free levels ticket chains free_chain × NotPlaced nodes rows ticket
+placement_pool_after_allocation nodes rows levels free old allocated chains free_chain ticket whole bounded gone agrees =
+    let unplaced : NotPlaced nodes rows ticket =
+        λ node slot inside equal.
+            not_live_not_live old ticket gone
+              (subst (λ name. LiveTicket old name) equal (whole.2.0 node slot inside).0) in
+    ( (whole.0, whole.1,
+        ( (λ node slot inside.
+            let placed = whole.2.0 node slot inside in
+            let kept = agrees (slot_ticket nodes rows node slot) (unplaced node slot inside) in
+            ( (kept.1 placed.0.0, rw kept.2 placed.0.1), kept.2 ∙ placed.1 )),
+          (λ other apart live.
+            let kept = agrees other apart in
+            let issued : other < old.fresh = kept.0 live.0 in
+            let old_live : LiveTicket old other = (issued, rw (sym kept.2) live.1) in
+            let regular : other ≢ no_ticket = omega only (issued, bounded.0, bounded.1) in
+            rw kept.2 (whole.2.1 other regular old_live)) ),
+        whole.3, whole.4),
+      unplaced )
+
+-- Arithmetic and bounds up to the room decision.
+
+deref_level_entry : (levels slice : List LevelEntry) (level : ℕ) (entry : LevelEntry)
+    → slice ≡ levels → level < length levels → get_elem? slice level ≡ Some entry → entry ≡ level_at levels level
+deref_level_entry levels slice level entry same inside read =
+    read_level_entry levels level entry inside (rw (← same) read)
+
+pub rest-rest_order-overflow_sub-count {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-overflow_sub-count-goal {𝓁}
+rest-rest_order-overflow_sub-count generics ghosts known =
+    let mask_is : known.free_tags.result ≡ known.element-value-2.value.cache % 65536 =
+        known.free_tags.is ∙ bit_and-two-pow-sub-one 16 known.element-value-2.value.cache in
+    let small : known.free_tags.result < 65536 = omega only (mask_is) in
+    rw known.count_ones.ensures.value.0 (free_tag_population_bound known.free_tags.result small)
+
+pub rest-rest_order-overflow_sub-last_total {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-overflow_sub-last_total-goal {𝓁}
+rest-rest_order-overflow_sub-last_total generics ghosts known =
+    omega only (known.last_total.is, known.ranges-cache.cache)
+
+pub rest-rest_order-can_add_node-requires-clause-inv {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-can_add_node-requires-clause-inv-goal {𝓁}
+rest-rest_order-can_add_node-requires-clause-inv generics ghosts known =
+    known.requires.inv
+
+pub rest-rest_order-can_add_node-requires-clause-capacity {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-can_add_node-requires-clause-capacity-goal {𝓁}
+rest-rest_order-can_add_node-requires-clause-capacity generics ghosts known =
+    known.requires.input.3
+
+pub rest-rest_order-returns-then-not-can_add_node-clause-generations {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-returns-then-not-can_add_node-clause-generations-goal {𝓁}
+rest-rest_order-returns-then-not-can_add_node-clause-generations generics ghosts known =
+    λ ticket protected. ap (λ table. Generation table ticket) known.end-tickets
+
+pub rest-rest_order-returns-then-fresh_handle-eq0-clause-generations {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-returns-then-fresh_handle-eq0-clause-generations-goal {𝓁}
+rest-rest_order-returns-then-fresh_handle-eq0-clause-generations generics ghosts known =
+    let invariant = known.requires.inv.1 in
+    let frames = allocated_preserves_other_generations generics.GENERATION_BITS generics.MAX_LIVE
+        known.args.tickets.old known.borrow-alloc.new known.alloc-fresh_handle.result
+        (omega only (invariant.fresh_bound, known.requires.input.1)) (omega only (known.ranges.generics-MAX_LIVE))
+        known.alloc-fresh_handle.ensures.value in
+    rw known.end-tickets
+        (subst (λ handle. GenerationsExcept known.args.tickets.old known.borrow-alloc.new handle)
+            known.if-fresh_handle-eq0.is frames)
+
+pub rest-rest_order-rest_in_tail-requires-clause-lots {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-rest_in_tail-requires-clause-lots-goal {𝓁}
+rest-rest_order-rest_in_tail-requires-clause-lots generics ghosts known =
+    level_lot_headroom ghosts.constants _ ghosts.exempt known.requires.inv.0 known.args.level_index known.args.qty
+        known.requires.inv.1 known.requires.input.4 known.requires.input.6
+
+pub rest-rest_order-rest_in_tail-requires-clause-headroom {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-rest_in_tail-requires-clause-headroom-goal {𝓁}
+rest-rest_order-rest_in_tail-requires-clause-headroom generics ghosts known =
+    engine_lot_headroom ghosts.constants _ ghosts.exempt known.requires.inv.0 known.args.qty
+        known.requires.inv.1 known.requires.input.6
+
+pub rest-rest_order-rest_in_tail-requires-clause-size {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-rest_in_tail-requires-clause-size-goal {𝓁}
+rest-rest_order-rest_in_tail-requires-clause-size generics ghosts known =
+    (known.requires.input.5, known.requires.input.6)
+
+pub rest-rest_order-rest_in_new_node-requires-clause-lots {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-rest_in_new_node-requires-clause-lots-goal {𝓁}
+rest-rest_order-rest_in_new_node-requires-clause-lots generics ghosts known =
+    level_lot_headroom ghosts.constants _ ghosts.exempt known.requires.inv.0 known.args.level_index known.args.qty
+        known.requires.inv.1 known.requires.input.4 known.requires.input.6
+
+pub rest-rest_order-rest_in_new_node-requires-clause-headroom {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-rest_in_new_node-requires-clause-headroom-goal {𝓁}
+rest-rest_order-rest_in_new_node-requires-clause-headroom generics ghosts known =
+    engine_lot_headroom ghosts.constants _ ghosts.exempt known.requires.inv.0 known.args.qty
+        known.requires.inv.1 known.requires.input.6
+
+pub rest-rest_order-rest_in_new_node-requires-clause-size {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-rest_in_new_node-requires-clause-size-goal {𝓁}
+rest-rest_order-rest_in_new_node-requires-clause-size generics ghosts known =
+    (known.requires.input.5, known.requires.input.6)
+
+pub rest-rest_order-rest_in_tail-requires-clause-room {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-rest_in_tail-requires-clause-room-goal {𝓁}
+rest-rest_order-rest_in_tail-requires-clause-room generics ghosts known =
+    elim known.if-tail_index-ne4294967295.branch [
+      inl tail_way ↦ elim tail_way.after-if-count-lt16.branch [
+        inl fits ↦ omega only (fits.if-count-lt16.is, tail_way.count-is)
+      | inr fails ↦ absurd (grind_qf only (known.if-fits_tail.is, tail_way.fits_tail-is, fails.value-is)) ]
+    | inr empty ↦ absurd (grind_qf only (known.if-fits_tail.is, empty.fits_tail-is)) ]
+
+pub rest-rest_order-rest_in_tail-requires-clause-fits {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-rest_in_tail-requires-clause-fits-goal {𝓁}
+rest-rest_order-rest_in_tail-requires-clause-fits generics ghosts known =
+    elim known.if-tail_index-ne4294967295.branch [
+      inl tail_way ↦ elim tail_way.after-if-count-lt16.branch [
+        inl fits ↦ omega only (fits.if-qty-last_total.is, tail_way.last_total-is, tail_way.last_total.is, tail_way.ranges-cache.cache)
+      | inr fails ↦ absurd (grind_qf only (known.if-fits_tail.is, tail_way.fits_tail-is, fails.value-is)) ]
+    | inr empty ↦ absurd (grind_qf only (known.if-fits_tail.is, empty.fits_tail-is)) ]
+
+pub rest-rest_order-rest_in_new_node-requires-clause-in_pool {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-rest_in_new_node-requires-clause-in_pool-goal {𝓁}
+rest-rest_order-rest_in_new_node-requires-clause-in_pool generics ghosts known =
+    known.requires.input.4
+
+pub rest-rest_order-rest_in_new_node-requires-clause-small {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-rest_in_new_node-requires-clause-small-goal {𝓁}
+rest-rest_order-rest_in_new_node-requires-clause-small generics ghosts known =
+    let invariant = known.requires.inv.1 in
+    omega only (invariant.node_capacity, invariant.params.7)
+
+pub rest-rest_order-rest_in_new_node-requires-clause-in_books {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-rest_in_new_node-requires-clause-in_books-goal {𝓁}
+rest-rest_order-rest_in_new_node-requires-clause-in_books generics ghosts known =
+    let invariant = known.requires.inv.1 in
+    grind_qf only (invariant.level_count, invariant.book_count, known.requires.input.0, known.requires.input.4)
+
+pub rest-rest_order-rest_in_new_node-requires-clause-tail_is {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-rest_in_new_node-requires-clause-tail_is-goal {𝓁}
+rest-rest_order-rest_in_new_node-requires-clause-tail_is generics ghosts known =
+    ap (λ entry. entry.tail) (sym
+        (deref_level_entry known.args.levels.old known.deref-tail_index.result.now known.args.level_index
+            known.element-value.value known.deref-tail_index.ensures.value known.requires.input.4 known.element-value.is))
+
+pub rest-rest_order-rest_in_new_node-requires-clause-room {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-rest_in_new_node-requires-clause-room-goal {𝓁}
+rest-rest_order-rest_in_new_node-requires-clause-room generics ghosts known =
+    elim known.not-then-not-fits_tail.branch [
+      inl fits ↦ absurd (grind_qf only (fits.if-not-fits_tail.is, known.if-fits_tail.is))
+    | inr adds ↦ elim (same_or_not known.args.free.old.head 4294967295) [
+        inl none ↦ inr (grind_qf only (none, adds.can_add_node.ensures.value, adds.if-not-can_add_node.is,
+            known.requires.inv.1.node_capacity, known.requires.input.3))
+      | inr available ↦ inl available ] ]
+
+-- A fresh allocation extends the issued prefix by its own ticket. Reuse keeps that prefix.
+allocation_other_ticket : (bits max : ℕ) (old allocated : Tab) (handle : ℕ)
+    → old.fresh ≤ max → max ≤ 4294967296 → handle ≢ 0 → Allocated bits max old allocated handle
+    → (other : ℕ) → other ≢ ticket_of_handle handle
+    → (other < allocated.fresh → other < old.fresh) × (other < old.fresh → other < allocated.fresh)
+      × (ticket_location allocated other ≡ ticket_location old other)
+unfolding Allocated
+allocation_other_ticket bits max old allocated handle fresh_bound max_bound present allocation other apart =
+    elim allocation [
+      inl failed ↦ absurd (present failed.0)
+    | inr issued ↦
+        let ticket = issued.0 in
+        let small : ticket < 4294967296 = elim issued.5 [
+            inl reused ↦ omega only (reused.0, fresh_bound, max_bound)
+          | inr fresh ↦ omega only (fresh.0, fresh.1, max_bound) ] in
+        let names : ticket_of_handle handle ≡ ticket = omega only (issued.2, small) in
+        let different : other ≢ ticket = λ equal. apart (equal ∙ sym names) in
+        let written : TicketEntry = record { location = (entry_at old.entries ticket).location; generation = issued.1 } in
+        ( (λ inside. elim issued.5 [
+              inl reused ↦ omega only (reused.1, inside)
+            | inr fresh ↦ omega only (fresh.0, fresh.2, different, inside) ]),
+          (λ inside. elim issued.5 [
+              inl reused ↦ omega only (reused.1, inside)
+            | inr fresh ↦ omega only (fresh.2, inside) ]),
+          ( ap (λ entries. (entry_at entries other).location) issued.4
+            ∙ ap (λ entry. entry.location) (entry_at_set_other old.entries ticket other written different) ) ) ]
+
+abbrev PlacementReady : List Node → List IdRow → List LevelEntry → FreeNodes → Tab → List (List ℕ) → List ℕ → ℕ → Type 0
+PlacementReady nodes rows levels free table chains free_chain ticket =
+    Outside table ticket × Bounded table × NotPlaced nodes rows ticket
+    × WholeAs nodes rows table free levels ticket chains free_chain
+
+ready_after_allocation : (nodes : List Node) (rows : List IdRow) (levels : List LevelEntry) (free : FreeNodes)
+    (old allocated : Tab) (chains : List (List ℕ)) (free_chain : List ℕ) (bits max handle : ℕ)
+    → WholeAs nodes rows old free levels no_ticket chains free_chain → Bounded old
+    → old.fresh ≤ max → max ≤ 4294967296 → handle ≢ 0
+    → Allocated bits max old allocated handle → Handed max old allocated handle
+    → PlacementReady nodes rows levels free allocated chains free_chain (ticket_of_handle handle)
+ready_after_allocation nodes rows levels free old allocated chains free_chain bits max handle pool bounded fresh_bound max_bound present decision handed =
+    elim handed.1 [
+      inl failed ↦ absurd (present failed)
+    | inr chosen ↦
+        let portable = placement_pool_after_allocation nodes rows levels free old allocated chains free_chain
+            (ticket_of_handle handle) pool bounded chosen.1
+            (allocation_other_ticket bits max old allocated handle fresh_bound max_bound present decision) in
+        (chosen.0, handed.0.1, portable.1, portable.0) ]
+
+pub rest-rest_order-rest_in_tail-requires-clause-small {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-rest_in_tail-requires-clause-small-goal {𝓁}
+rest-rest_order-rest_in_tail-requires-clause-small generics ghosts known =
+    let before = known.requires.inv.0 in
+    let invariant = known.requires.inv.1 in
+    let level = known.args.level_index in
+    let inside = known.requires.input.4 in
+    let stored = level_at known.args.levels.old level in
+    let runtime_tail = known.element-value.value.tail in
+    let tail_is = ap (λ entry. entry.tail)
+        (deref_level_entry known.args.levels.old known.deref-tail_index.result.now level known.element-value.value
+            known.deref-tail_index.ensures.value inside known.element-value.is) in
+    elim known.if-tail_index-ne4294967295.branch [
+      inl tail_way ↦
+        let nonempty : stored.tail ≢ nil = λ equal. tail_way.if-tail_index-ne4294967295.is (tail_is ∙ equal) in
+        let tail = level_tail ghosts.constants _ ghosts.exempt before level invariant inside nonempty in
+        omega only (tail.2.0, invariant.node_capacity, invariant.params.7, tail_is)
+    | inr empty ↦ absurd (grind_qf only (known.if-fits_tail.is, empty.fits_tail-is)) ]
+
+pub rest-rest_order-rest_in_tail-requires-clause-tags_are {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-rest_in_tail-requires-clause-tags_are-goal {𝓁}
+rest-rest_order-rest_in_tail-requires-clause-tags_are generics ghosts known =
+    let before = known.requires.inv.0 in
+    let invariant = known.requires.inv.1 in
+    let level = known.args.level_index in
+    let inside = known.requires.input.4 in
+    let stored = level_at known.args.levels.old level in
+    let runtime_tail = known.element-value.value.tail in
+    let tail_is = ap (λ entry. entry.tail)
+        (deref_level_entry known.args.levels.old known.deref-tail_index.result.now level known.element-value.value
+            known.deref-tail_index.ensures.value inside known.element-value.is) in
+    elim known.if-tail_index-ne4294967295.branch [
+      inl tail_way ↦
+        let nonempty : stored.tail ≢ nil = λ equal. tail_way.if-tail_index-ne4294967295.is (tail_is ∙ equal) in
+        let cache_is = ap (λ entry. entry.cache)
+            (deref_level_entry known.args.levels.old tail_way.deref-cache.result.now level tail_way.element-value-2.value
+                tail_way.deref-cache.ensures.value inside tail_way.element-value-2.is) in
+        let cache = (invariant.pool.1 level inside).5 nonempty in
+        let tags_here = tail_way.free_tags.is ∙ bit_and-two-pow-sub-one 16 tail_way.element-value-2.value.cache
+            ∙ ap (λ value. value % 65536) cache_is ∙ cache.1
+            ∙ ap (λ index. (node_at known.args.nodes.old index).free_tags) (sym tail_is) in
+        tail_way.free_tags-is ∙ tags_here
+    | inr empty ↦ absurd (grind_qf only (known.if-fits_tail.is, empty.fits_tail-is)) ]
+
+pub rest-rest_order-rest_in_tail-requires-clause-total_is {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-rest_in_tail-requires-clause-total_is-goal {𝓁}
+rest-rest_order-rest_in_tail-requires-clause-total_is generics ghosts known =
+    let before = known.requires.inv.0 in
+    let invariant = known.requires.inv.1 in
+    let level = known.args.level_index in
+    let inside = known.requires.input.4 in
+    let stored = level_at known.args.levels.old level in
+    let runtime_tail = known.element-value.value.tail in
+    let tail_is = ap (λ entry. entry.tail)
+        (deref_level_entry known.args.levels.old known.deref-tail_index.result.now level known.element-value.value
+            known.deref-tail_index.ensures.value inside known.element-value.is) in
+    elim known.if-tail_index-ne4294967295.branch [
+      inl tail_way ↦
+        let nonempty : stored.tail ≢ nil = λ equal. tail_way.if-tail_index-ne4294967295.is (tail_is ∙ equal) in
+        let cache_is = ap (λ entry. entry.cache)
+            (deref_level_entry known.args.levels.old tail_way.deref-cache.result.now level tail_way.element-value-2.value
+                tail_way.deref-cache.ensures.value inside tail_way.element-value-2.is) in
+        let cache = (invariant.pool.1 level inside).5 nonempty in
+        tail_way.last_total-is ∙ tail_way.last_total.is ∙ ap (λ value. value / 65536) cache_is ∙ cache.0
+            ∙ ap (node_last known.args.nodes.old) (sym tail_is)
+    | inr empty ↦ absurd (grind_qf only (known.if-fits_tail.is, empty.fits_tail-is)) ]
+
+pub rest-rest_order-rest_in_tail-requires-clause-count_is {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-rest_in_tail-requires-clause-count_is-goal {𝓁}
+rest-rest_order-rest_in_tail-requires-clause-count_is generics ghosts known =
+    let before = known.requires.inv.0 in
+    let invariant = known.requires.inv.1 in
+    let level = known.args.level_index in
+    let inside = known.requires.input.4 in
+    let stored = level_at known.args.levels.old level in
+    let runtime_tail = known.element-value.value.tail in
+    let tail_is = ap (λ entry. entry.tail)
+        (deref_level_entry known.args.levels.old known.deref-tail_index.result.now level known.element-value.value
+            known.deref-tail_index.ensures.value inside known.element-value.is) in
+    elim known.if-tail_index-ne4294967295.branch [
+      inl tail_way ↦
+        let nonempty : stored.tail ≢ nil = λ equal. tail_way.if-tail_index-ne4294967295.is (tail_is ∙ equal) in
+        let cache_is = ap (λ entry. entry.cache)
+            (deref_level_entry known.args.levels.old tail_way.deref-cache.result.now level tail_way.element-value-2.value
+                tail_way.deref-cache.ensures.value inside tail_way.element-value-2.is) in
+        let cache = (invariant.pool.1 level inside).5 nonempty in
+        let tags_here = tail_way.free_tags.is ∙ bit_and-two-pow-sub-one 16 tail_way.element-value-2.value.cache
+            ∙ ap (λ value. value % 65536) cache_is ∙ cache.1
+            ∙ ap (λ index. (node_at known.args.nodes.old index).free_tags) (sym tail_is) in
+        let tail = level_tail ghosts.constants _ ghosts.exempt before level invariant inside nonempty in
+        let sound = subst (λ index. SoundNode known.args.nodes.old index) (sym tail_is) tail.2 in
+        let node = node_at known.args.nodes.old runtime_tail in
+        let computed = count_from_free_tags node.count node.totals node.tags node.free_tags sound.1 in
+        tail_way.count-is ∙ tail_way.count.is
+          ∙ ap (λ ones. 16 - ones)
+              (tail_way.count_ones.ensures.value.0 ∙ ap (count_ones 32) tags_here)
+          ∙ computed
+    | inr empty ↦ absurd (grind_qf only (known.if-fits_tail.is, empty.fits_tail-is)) ]
+
+pub rest-rest_order-rest_in_tail-requires-clause-placed {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-rest_in_tail-requires-clause-placed-goal {𝓁}
+rest-rest_order-rest_in_tail-requires-clause-placed generics ghosts known =
+    let before = known.requires.inv.0 in
+    let invariant = known.requires.inv.1 in
+    let level = known.args.level_index in
+    let inside = known.requires.input.4 in
+    let stored = level_at known.args.levels.old level in
+    let runtime_tail = known.element-value.value.tail in
+    let tail_is = ap (λ entry. entry.tail)
+        (deref_level_entry known.args.levels.old known.deref-tail_index.result.now level known.element-value.value
+            known.deref-tail_index.ensures.value inside known.element-value.is) in
+    let ready : PlacementReady known.args.nodes.old known.args.rows.old known.args.levels.old known.args.free.old
+        known.if-reuse-eq0.tickets before.chains before.free_chain known.if-reuse-eq0.ticket =
+        elim known.if-reuse-eq0.branch [
+          inl fresh ↦
+            let no_exemption = known.requires.input.7.0.0 fresh.if-reuse-eq0.is in
+            let pool : WholeAs known.args.nodes.old known.args.rows.old known.args.tickets.old known.args.free.old
+                known.args.levels.old no_ticket before.chains before.free_chain =
+                subst (λ held. WholeAs known.args.nodes.old known.args.rows.old known.args.tickets.old known.args.free.old
+                    known.args.levels.old held before.chains before.free_chain) no_exemption invariant.pool in
+            rw fresh.tickets-is (rw (fresh.ticket-is ∙ fresh.ticket_of-ticket-then-reuse-eq0.ensures.value)
+                (ready_after_allocation known.args.nodes.old known.args.rows.old known.args.levels.old known.args.free.old
+                    known.args.tickets.old fresh.borrow-alloc.new before.chains before.free_chain
+                    generics.GENERATION_BITS generics.MAX_LIVE fresh.alloc-fresh_handle.result pool invariant.ticket_bounds
+                    (omega only (invariant.fresh_bound, known.requires.input.1)) (omega only (known.ranges.generics-MAX_LIVE))
+                    fresh.if-fresh_handle-eq0.is fresh.alloc-fresh_handle.ensures.value fresh.alloc-fresh_handle.ensures.unnamed-2))
+        | inr reuse ↦
+            let held = known.requires.input.7.1 reuse.if-reuse-eq0.is in
+            rw reuse.tickets-is (rw (reuse.ticket-is ∙ known.ticket_of-ticket.ensures.value ∙ sym held.0)
+                (live_is_outside known.args.tickets.old ghosts.exempt held.1, invariant.ticket_bounds, held.2, invariant.pool)) ] in
+    elim known.if-tail_index-ne4294967295.branch [
+      inl tail_way ↦
+        let nonempty : stored.tail ≢ nil = λ equal. tail_way.if-tail_index-ne4294967295.is (tail_is ∙ equal) in
+        let tail = level_tail ghosts.constants _ ghosts.exempt before level invariant inside nonempty in
+        (before.chains, before.free_chain, tail.0, ready.3, rw tail_is tail.1)
+    | inr empty ↦ absurd (grind_qf only (known.if-fits_tail.is, empty.fits_tail-is)) ]
+
+pub rest-rest_order-rest_in_new_node-requires-clause-placed {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-rest_in_new_node-requires-clause-placed-goal {𝓁}
+rest-rest_order-rest_in_new_node-requires-clause-placed generics ghosts known =
+    let before = known.requires.inv.0 in
+    let invariant = known.requires.inv.1 in
+    let ready : PlacementReady known.args.nodes.old known.args.rows.old known.args.levels.old known.args.free.old
+        known.if-reuse-eq0.tickets before.chains before.free_chain known.if-reuse-eq0.ticket =
+        elim known.if-reuse-eq0.branch [
+          inl fresh ↦
+            let no_exemption = known.requires.input.7.0.0 fresh.if-reuse-eq0.is in
+            let pool : WholeAs known.args.nodes.old known.args.rows.old known.args.tickets.old known.args.free.old
+                known.args.levels.old no_ticket before.chains before.free_chain =
+                subst (λ held. WholeAs known.args.nodes.old known.args.rows.old known.args.tickets.old known.args.free.old
+                    known.args.levels.old held before.chains before.free_chain) no_exemption invariant.pool in
+            rw fresh.tickets-is (rw (fresh.ticket-is ∙ fresh.ticket_of-ticket-then-reuse-eq0.ensures.value)
+                (ready_after_allocation known.args.nodes.old known.args.rows.old known.args.levels.old known.args.free.old
+                    known.args.tickets.old fresh.borrow-alloc.new before.chains before.free_chain
+                    generics.GENERATION_BITS generics.MAX_LIVE fresh.alloc-fresh_handle.result pool invariant.ticket_bounds
+                    (omega only (invariant.fresh_bound, known.requires.input.1)) (omega only (known.ranges.generics-MAX_LIVE))
+                    fresh.if-fresh_handle-eq0.is fresh.alloc-fresh_handle.ensures.value fresh.alloc-fresh_handle.ensures.unnamed-2))
+        | inr reuse ↦
+            let held = known.requires.input.7.1 reuse.if-reuse-eq0.is in
+            rw reuse.tickets-is (rw (reuse.ticket-is ∙ known.ticket_of-ticket.ensures.value ∙ sym held.0)
+                (live_is_outside known.args.tickets.old ghosts.exempt held.1, invariant.ticket_bounds, held.2, invariant.pool)) ] in
+    (before.chains, before.free_chain, chain_at before.chains known.args.level_index, ready.3, refl)
+
+pub rest-rest_order-returns-then-fits_tail-clause-generations {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-returns-then-fits_tail-clause-generations-goal {𝓁}
+rest-rest_order-returns-then-fits_tail-clause-generations generics ghosts known =
+    let invariant = known.requires.inv.1 in
+    let old = known.args.tickets.old in
+    let allocated = known.if-reuse-eq0.tickets in
+    let final = known.args.tickets.new in
+    let ticket = known.if-reuse-eq0.ticket in
+    elim known.if-reuse-eq0.branch [
+      inl fresh ↦
+        let issued = fresh.alloc-fresh_handle.result in
+        let handed = fresh.alloc-fresh_handle.ensures.unnamed-2 in
+        let inside : ticket < length allocated.entries =
+            elim handed.1 [
+              inl failed ↦ absurd (fresh.if-fresh_handle-eq0.is failed)
+            | inr chosen ↦ omega only (chosen.0.0, handed.0.1.0, fresh.ticket-is,
+                fresh.ticket_of-ticket-then-reuse-eq0.ensures.value, ap (λ table. length table.entries) fresh.tickets-is) ] in
+        let kept : KeepsGenerations allocated final =
+            rw known.rest_in_tail.ensures.placed_at.0 (located_preserves_generations allocated ticket _ inside) in
+        let alloc_frame = allocated_preserves_other_generations generics.GENERATION_BITS generics.MAX_LIVE
+            old fresh.borrow-alloc.new issued (omega only (invariant.fresh_bound, known.requires.input.1))
+            (omega only (known.ranges.generics-MAX_LIVE)) fresh.alloc-fresh_handle.ensures.value in
+        let result_is : known.make_handle.result ≡ issued =
+            omega only (known.make_handle.ensures.value, fresh.ticket-is, fresh.generation-is,
+                fresh.ticket_of-ticket-then-reuse-eq0.ensures.value, fresh.generation_of-generation-then-reuse-eq0.ensures.value) in
+        rw result_is (λ other protected. kept other
+            ∙ ap (λ table. Generation table other) fresh.tickets-is ∙ alloc_frame other protected)
+    | inr reuse ↦
+        let held = known.requires.input.7.1 reuse.if-reuse-eq0.is in
+        let inside : ticket < length allocated.entries =
+            omega only (held.0, held.1.0, invariant.ticket_bounds.0, reuse.ticket-is,
+                known.ticket_of-ticket.ensures.value, ap (λ table. length table.entries) reuse.tickets-is) in
+        let kept : KeepsGenerations allocated final =
+            rw known.rest_in_tail.ensures.placed_at.0 (located_preserves_generations allocated ticket _ inside) in
+        λ other protected. kept other ∙ ap (λ table. Generation table other) reuse.tickets-is ]
+
+pub rest-rest_order-returns-clause-generations {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-returns-clause-generations-goal {𝓁}
+rest-rest_order-returns-clause-generations generics ghosts known =
+    let invariant = known.requires.inv.1 in
+    let old = known.args.tickets.old in
+    let allocated = known.if-reuse-eq0.tickets in
+    let final = known.args.tickets.new in
+    let ticket = known.if-reuse-eq0.ticket in
+    elim known.if-reuse-eq0.branch [
+      inl fresh ↦
+        let issued = fresh.alloc-fresh_handle.result in
+        let handed = fresh.alloc-fresh_handle.ensures.unnamed-2 in
+        let inside : ticket < length allocated.entries =
+            elim handed.1 [
+              inl failed ↦ absurd (fresh.if-fresh_handle-eq0.is failed)
+            | inr chosen ↦ omega only (chosen.0.0, handed.0.1.0, fresh.ticket-is,
+                fresh.ticket_of-ticket-then-reuse-eq0.ensures.value, ap (λ table. length table.entries) fresh.tickets-is) ] in
+        let kept : KeepsGenerations allocated final =
+            rw known.rest_in_new_node.ensures.placed_at (located_preserves_generations allocated ticket _ inside) in
+        let alloc_frame = allocated_preserves_other_generations generics.GENERATION_BITS generics.MAX_LIVE
+            old fresh.borrow-alloc.new issued (omega only (invariant.fresh_bound, known.requires.input.1))
+            (omega only (known.ranges.generics-MAX_LIVE)) fresh.alloc-fresh_handle.ensures.value in
+        let result_is : known.make_handle-2.result ≡ issued =
+            omega only (known.make_handle-2.ensures.value, fresh.ticket-is, fresh.generation-is,
+                fresh.ticket_of-ticket-then-reuse-eq0.ensures.value, fresh.generation_of-generation-then-reuse-eq0.ensures.value) in
+        rw result_is (λ other protected. kept other
+            ∙ ap (λ table. Generation table other) fresh.tickets-is ∙ alloc_frame other protected)
+    | inr reuse ↦
+        let held = known.requires.input.7.1 reuse.if-reuse-eq0.is in
+        let inside : ticket < length allocated.entries =
+            omega only (held.0, held.1.0, invariant.ticket_bounds.0, reuse.ticket-is,
+                known.ticket_of-ticket.ensures.value, ap (λ table. length table.entries) reuse.tickets-is) in
+        let kept : KeepsGenerations allocated final =
+            rw known.rest_in_new_node.ensures.placed_at (located_preserves_generations allocated ticket _ inside) in
+        λ other protected. kept other ∙ ap (λ table. Generation table other) reuse.tickets-is ]
+
+-- The count check tests whether the cached mask has any free tag.
+mask_room : (mask : ℕ) → mask < 65536
+    → (16 - count_ones 32 mask < 16 → mask ≢ 0)
+      × (16 ≤ 16 - count_ones 32 mask → mask ≡ 0)
+mask_room mask small =
+    ( (λ room zero_mask. omega only (room, ap (count_ones 32) zero_mask)),
+      (λ full. zero_popcount_mask mask small (omega only (full))) )
+
+-- Compare the executable decision with the entry's tail and cache.
+abbrev cached_room : (entry : LevelEntry) (qty : ℕ) → Bool
+cached_room entry qty =
+    not (eqb entry.tail nil) && not (eqb (entry.cache % 65536) 0) && leb qty (65535 - entry.cache / 65536)
+
+cached_room_nonempty : (entry : LevelEntry) (tail cache qty count total mask : ℕ)
+    → tail ≢ nil → tail ≡ entry.tail → cache ≡ entry.cache
+    → count ≡ 16 - count_ones 32 mask → total ≡ cache / 65536 → mask ≡ cache % 65536
+    → ((count < 16 → qty ≤ 65535 - total → cached_room entry qty ≡ true)
+      × (16 ≤ count → cached_room entry qty ≡ false)
+      × ((65535 - total) < qty → cached_room entry qty ≡ false))
+cached_room_nonempty entry tail cache qty count total mask nonempty tail_is cache_is count_is total_is mask_is =
+    let check = mask_room mask (omega only (mask_is)) in
+    let entry_tail : entry.tail ≢ nil = λ equal. nonempty (tail_is ∙ equal) in
+    let mask_is_cached = mask_is ∙ ap (λ value. value % 65536) cache_is in
+    let total_is_cached = total_is ∙ ap (λ value. value / 65536) cache_is in
+    ( (λ room fits.
+        let available = check.0 (omega only (room, count_is)) in
+        grind_qf only (entry_tail, mask_is_cached, total_is_cached, available, fits)),
+      (λ full.
+        let no_tag = check.1 (omega only (full, count_is)) in
+        grind_qf only (mask_is_cached, no_tag)),
+      (λ too_many. grind_qf only (total_is_cached, too_many)) )
+
+pub rest-rest_order-returns-then-not-can_add_node-clause-effects {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-returns-then-not-can_add_node-clause-effects-goal {𝓁}
+rest-rest_order-returns-then-not-can_add_node-clause-effects generics ghosts known =
+    let level = known.args.level_index in
+    let inside = known.requires.input.4 in
+    let stored = level_at known.args.levels.old level in
+    let tail_is = ap (λ entry. entry.tail)
+        (deref_level_entry known.args.levels.old known.deref-tail_index.result.now level known.element-value.value
+            known.deref-tail_index.ensures.value inside known.element-value.is) in
+    let no_tail_room : cached_room stored known.args.qty ≡ false =
+        elim known.if-tail_index-ne4294967295.branch [
+          inl tail_way ↦
+            let cache_is = ap (λ entry. entry.cache)
+                (deref_level_entry known.args.levels.old tail_way.deref-cache.result.now level tail_way.element-value-2.value
+                    tail_way.deref-cache.ensures.value inside tail_way.element-value-2.is) in
+            let decided = cached_room_nonempty stored known.element-value.value.tail tail_way.element-value-2.value.cache
+                known.args.qty tail_way.count.result tail_way.last_total.result tail_way.free_tags.result
+                tail_way.if-tail_index-ne4294967295.is tail_is cache_is
+                (tail_way.count.is ∙ ap (λ ones. 16 - ones) tail_way.count_ones.ensures.value.0)
+                tail_way.last_total.is
+                (tail_way.free_tags.is ∙ bit_and-two-pow-sub-one 16 tail_way.element-value-2.value.cache) in
+            elim tail_way.after-if-count-lt16.branch [
+              inl fits ↦ absurd (grind_qf only (known.if-not-fits_tail.is, tail_way.fits_tail-is, fits.value-is))
+            | inr fails ↦ elim fails.not-then-count-lt16.branch [
+                inl full ↦ decided.1 full.if-count-lt16.is
+              | inr too_many ↦ decided.2 too_many.if-qty-last_total.is ] ]
+        | inr empty ↦ grind_qf only (tail_is, empty.if-tail_index-ne4294967295.is) ] in
+    let no_node_room = ap (λ capacity. node_room capacity known.args.free.old.head known.args.free.old.fresh) known.requires.input.3
+        ∙ sym known.can_add_node.ensures.value ∙ known.if-not-can_add_node.is in
+    rw (known.end-nodes, known.end-rows, known.end-levels, known.end-free, known.end-tickets, known.end-occ, known.end-total_lots)
+        (λ before invariant.
+             (before, invariant, (invariant.ranges, inl
+                 (grind_qf only (no_tail_room, no_node_room), refl, (λ other. refl), refl, (refl, refl, refl)))))
+
+retired_member : (entries : List TicketEntry) (limit ticket : ℕ) (chain : List ℕ)
+    → AllRetired entries limit chain → member ticket chain ≡ true
+    → limit ≤ (entry_at entries ticket).generation
+unfolding AllRetired member
+retired_member entries limit ticket [] retired found = absurd (grind_qf only (found))
+retired_member entries limit ticket (first ∷ rest) retired found =
+    elim (same_or_not first ticket) [
+      inl equal ↦ rw (sym equal) retired.0
+    | inr apart ↦ retired_member entries limit ticket rest retired.1 (grind_qf only (apart, found)) ]
+
+-- A failed allocation only clears the retired free list.
+failed_rest_invariant : (constants : Constants) (old : Fields) (allocated : Tab) (before : Witness) (exempt : ℕ)
+    → InvAs constants old exempt before → exempt ≡ no_ticket
+    → Allocated constants.generation_bits constants.max_live old.tickets allocated 0 → Bounded allocated
+    → InvAs constants (with_tickets old allocated) exempt
+        (record { chains = before.chains; free_chain = before.free_chain; tchain = [] })
+unfolding Allocated ChainOf
+failed_rest_invariant constants old allocated before exempt invariant no_exemption decision bounded =
+    elim decision [
+      inl failed ↦
+        let retired = failed.5 before.tchain invariant.ticket_chain in
+        let ranges : FieldsInRange (with_tickets old allocated) = record {
+            nodes = invariant.ranges.nodes; rows = invariant.ranges.rows; levels = invariant.ranges.levels;
+            tickets = (omega only (failed.4), rw failed.2 invariant.ranges.tickets.1,
+                rw failed.1 invariant.ranges.tickets.2);
+            pending = invariant.ranges.pending; scalars = invariant.ranges.scalars } in
+        record {
+          params = invariant.params; node_capacity = invariant.node_capacity; level_count = invariant.level_count;
+          book_count = invariant.book_count; ring_size = invariant.ring_size; ranges = ranges;
+          pool = rw (failed.1, failed.2) invariant.pool;
+          held = λ apart. absurd (apart no_exemption);
+          ticket_capacity = rw failed.1 invariant.ticket_capacity; ticket_bounds = bounded;
+          generations = rw (failed.1, failed.2) invariant.generations;
+          generation_bounds = rw (failed.1, failed.2) invariant.generation_bounds;
+          ticket_chain = failed.4; occupied = invariant.occupied; lots = invariant.lots;
+          ticket_count = omega only (invariant.ticket_count, failed.2);
+          fresh_bound = rw failed.2 invariant.fresh_bound;
+          ticket_coverage = rw (failed.1, failed.2) (λ ticket issued free.
+              elim (invariant.ticket_coverage ticket issued free) [
+                inl found ↦ inr (inl (retired_member old.tickets.entries (gen_max constants.generation_bits)
+                    ticket before.tchain retired found))
+              | inr retired_or_exempt ↦ inr retired_or_exempt ]);
+          ring = invariant.ring; node_count = invariant.node_count; node_orders = invariant.node_orders }
+    | inr issued ↦ absurd (omega only (issued.2, issued.3)) ]
+
+pub rest-rest_order-returns-then-fresh_handle-eq0-clause-effects {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-returns-then-fresh_handle-eq0-clause-effects-goal {𝓁}
+rest-rest_order-returns-then-fresh_handle-eq0-clause-effects generics ghosts known =
+    let level = known.args.level_index in
+    let inside = known.requires.input.4 in
+    let stored = level_at known.args.levels.old level in
+    let tail_is = ap (λ entry. entry.tail)
+        (deref_level_entry known.args.levels.old known.deref-tail_index.result.now level known.element-value.value
+            known.deref-tail_index.ensures.value inside known.element-value.is) in
+    let tail_test : cached_room stored known.args.qty ≡ known.if-tail_index-ne4294967295.fits_tail =
+        elim known.if-tail_index-ne4294967295.branch [
+          inl tail_way ↦
+            let cache_is = ap (λ entry. entry.cache)
+                (deref_level_entry known.args.levels.old tail_way.deref-cache.result.now level tail_way.element-value-2.value
+                    tail_way.deref-cache.ensures.value inside tail_way.element-value-2.is) in
+            let decided = cached_room_nonempty stored known.element-value.value.tail tail_way.element-value-2.value.cache
+                known.args.qty tail_way.count.result tail_way.last_total.result tail_way.free_tags.result
+                tail_way.if-tail_index-ne4294967295.is tail_is cache_is
+                (tail_way.count.is ∙ ap (λ ones. 16 - ones) tail_way.count_ones.ensures.value.0)
+                tail_way.last_total.is
+                (tail_way.free_tags.is ∙ bit_and-two-pow-sub-one 16 tail_way.element-value-2.value.cache) in
+            elim tail_way.after-if-count-lt16.branch [
+              inl fits ↦ decided.0 fits.if-count-lt16.is fits.if-qty-last_total.is ∙ sym (tail_way.fits_tail-is ∙ fits.value-is)
+            | inr fails ↦
+                let no_room : cached_room stored known.args.qty ≡ false =
+                    elim fails.not-then-count-lt16.branch [
+                      inl full ↦ decided.1 full.if-count-lt16.is
+                    | inr too_many ↦ decided.2 too_many.if-qty-last_total.is ] in
+                no_room ∙ sym (tail_way.fits_tail-is ∙ fails.value-is) ]
+        | inr empty ↦ (grind_qf only (tail_is, empty.if-tail_index-ne4294967295.is)) ∙ sym empty.fits_tail-is ] in
+    let old = with_book ghosts.frame known.args.nodes.old known.args.rows.old known.args.tickets.old
+        known.args.levels.old (known.args.occ.old generics.LEVELS) known.args.free.old known.args.total_lots.old in
+    let allocated = known.borrow-alloc.new in
+    let room : (tail_room old level known.args.qty || node_room ghosts.constants.node_capacity old.free.head old.free.fresh) ≡ true =
+        elim known.not-then-not-fits_tail.branch [
+          inl tail_way ↦ grind_qf only (tail_test, tail_way.if-not-fits_tail.is)
+        | inr node_way ↦
+            let node_test = ap (λ capacity. node_room capacity old.free.head old.free.fresh) known.requires.input.3
+                ∙ sym node_way.can_add_node.ensures.value ∙ node_way.if-not-can_add_node.is in
+            grind_qf only (node_test) ] in
+    let decision : Allocated ghosts.constants.generation_bits ghosts.constants.max_live old.tickets allocated 0 =
+        rw (known.requires.input.2, known.requires.input.1, ← known.if-fresh_handle-eq0.is)
+            known.alloc-fresh_handle.ensures.value in
+    let no_exemption = known.requires.input.7.0.0 known.if-reuse-eq0.is in
+    rw (known.end-nodes, known.end-rows, known.end-levels, known.end-free, known.end-tickets, known.end-occ, known.end-total_lots)
+        (λ before invariant.
+            let kept = failed_rest_invariant ghosts.constants old allocated before ghosts.exempt invariant no_exemption
+                decision known.alloc-fresh_handle.ensures.unnamed-2.0.1 in
+            (_, kept, (kept.ranges, inr (room, allocated, kept.ranges.tickets,
+                inl (known.if-reuse-eq0.is, decision), inl (refl, (λ other. refl), refl, (refl, refl, refl))))))
+
+
+pub rest-rest_order-returns-then-fits_tail-clause-effects {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-returns-then-fits_tail-clause-effects-goal {𝓁}
+rest-rest_order-returns-then-fits_tail-clause-effects generics ghosts known =
+    let level = known.args.level_index in
+    let inside = known.requires.input.4 in
+    let stored = level_at known.args.levels.old level in
+    let tail_is = ap (λ entry. entry.tail)
+        (deref_level_entry known.args.levels.old known.deref-tail_index.result.now level known.element-value.value
+            known.deref-tail_index.ensures.value inside known.element-value.is) in
+    let tail_test : cached_room stored known.args.qty ≡ known.if-tail_index-ne4294967295.fits_tail =
+        elim known.if-tail_index-ne4294967295.branch [
+          inl tail_way ↦
+            let cache_is = ap (λ entry. entry.cache)
+                (deref_level_entry known.args.levels.old tail_way.deref-cache.result.now level tail_way.element-value-2.value
+                    tail_way.deref-cache.ensures.value inside tail_way.element-value-2.is) in
+            let decided = cached_room_nonempty stored known.element-value.value.tail tail_way.element-value-2.value.cache
+                known.args.qty tail_way.count.result tail_way.last_total.result tail_way.free_tags.result
+                tail_way.if-tail_index-ne4294967295.is tail_is cache_is
+                (tail_way.count.is ∙ ap (λ ones. 16 - ones) tail_way.count_ones.ensures.value.0)
+                tail_way.last_total.is
+                (tail_way.free_tags.is ∙ bit_and-two-pow-sub-one 16 tail_way.element-value-2.value.cache) in
+            elim tail_way.after-if-count-lt16.branch [
+              inl fits ↦ decided.0 fits.if-count-lt16.is fits.if-qty-last_total.is ∙ sym (tail_way.fits_tail-is ∙ fits.value-is)
+            | inr fails ↦
+                let no_room : cached_room stored known.args.qty ≡ false =
+                    elim fails.not-then-count-lt16.branch [
+                      inl full ↦ decided.1 full.if-count-lt16.is
+                    | inr too_many ↦ decided.2 too_many.if-qty-last_total.is ] in
+                no_room ∙ sym (tail_way.fits_tail-is ∙ fails.value-is) ]
+        | inr empty ↦ (grind_qf only (tail_is, empty.if-tail_index-ne4294967295.is)) ∙ sym empty.fits_tail-is ] in
+    let old = with_book ghosts.frame known.args.nodes.old known.args.rows.old known.args.tickets.old
+        known.args.levels.old (known.args.occ.old generics.LEVELS) known.args.free.old known.args.total_lots.old in
+    let allocated = known.if-reuse-eq0.tickets in
+    let ticket = known.if-reuse-eq0.ticket in
+    let handle = known.make_handle.result in
+    let qty = known.args.qty in
+    let owner = known.args.owner in
+    let constants = ghosts.constants in
+    let placed_call = known.rest_in_tail.ensures in
+    let runtime_tail = known.element-value.value.tail in
+    let new = with_book ghosts.frame known.args.nodes.new known.args.rows.new known.args.tickets.new
+        known.args.levels.new old.occ old.free known.args.total_lots.new in
+    let fit = tail_test ∙ known.if-fits_tail.is in
+    let room : (tail_room old level qty || node_room constants.node_capacity old.free.head old.free.fresh) ≡ true =
+        grind_qf only (fit) in
+    rw (known.end-occ, known.end-free)
+        (λ before shape.
+    let issued : (handle ≢ 0) × (ticket ≡ ticket_of_handle handle)
+        × RestTicket constants old before allocated handle
+        × (((known.args.reuse ≡ 0) × Allocated constants.generation_bits constants.max_live old.tickets allocated handle)
+           ⊎ ((known.args.reuse ≢ 0) × (handle ≡ known.args.reuse) × (allocated ≡ old.tickets)))
+        × PlacementReady old.nodes old.rows old.levels old.free allocated before.chains before.free_chain ticket =
+        elim known.if-reuse-eq0.branch [
+          inl fresh ↦
+            let orig = fresh.alloc-fresh_handle.result in
+            let no_exemption = known.requires.input.7.0.0 fresh.if-reuse-eq0.is in
+            let prior : InvAs constants old no_ticket before =
+                subst (λ held. InvAs constants old held before) no_exemption shape in
+            let names = fresh.ticket-is ∙ fresh.ticket_of-ticket-then-reuse-eq0.ensures.value in
+            let generation = fresh.generation-is ∙ fresh.generation_of-generation-then-reuse-eq0.ensures.value in
+            let made : handle ≡ orig =
+                known.make_handle.ensures.value ∙ ap (λ named. make_handle named known.if-reuse-eq0.generation) names
+                ∙ ap (make_handle (ticket_of_handle orig)) generation
+                ∙ (omega only (div-add-mod' orig 4294967296)) in
+            let allocation : Allocated constants.generation_bits constants.max_live old.tickets fresh.borrow-alloc.new orig =
+                rw (known.requires.input.2, known.requires.input.1) fresh.alloc-fresh_handle.ensures.value in
+            let handed : Handed constants.max_live old.tickets fresh.borrow-alloc.new orig =
+                rw known.requires.input.1 fresh.alloc-fresh_handle.ensures.unnamed-2 in
+            let receipt = allocate_rest_ticket constants old before fresh.borrow-alloc.new orig prior
+                fresh.if-fresh_handle-eq0.is allocation handed in
+            let ready = ready_after_allocation old.nodes old.rows old.levels old.free old.tickets fresh.borrow-alloc.new
+                before.chains before.free_chain constants.generation_bits constants.max_live orig prior.pool prior.ticket_bounds
+                prior.fresh_bound (omega only (prior.params.9)) fresh.if-fresh_handle-eq0.is allocation handed in
+            rw (made, fresh.tickets-is)
+                (fresh.if-fresh_handle-eq0.is, names, receipt, inl (fresh.if-reuse-eq0.is, allocation), rw names ready)
+        | inr reuse ↦
+            let orig = known.args.reuse in
+            let held = known.requires.input.7.1 reuse.if-reuse-eq0.is in
+            let names = reuse.ticket-is ∙ known.ticket_of-ticket.ensures.value in
+            let generation = reuse.generation-is ∙ known.generation_of-generation.ensures.value in
+            let made : handle ≡ orig =
+                known.make_handle.ensures.value ∙ ap (λ named. make_handle named known.if-reuse-eq0.generation) names
+                ∙ ap (make_handle (ticket_of_handle orig)) generation
+                ∙ (omega only (div-add-mod' orig 4294967296)) in
+            let original_shape : InvAs constants old (ticket_of_handle orig) before =
+                subst (λ exempt. InvAs constants old exempt before) held.0 shape in
+            let original_live : HandleLive old.tickets orig =
+                (subst (LiveTicket old.tickets) held.0 held.1,
+                 omega only (ap (Generation old.tickets) held.0, held.3, held.1.0, shape.ticket_bounds.0, shape.ticket_bounds.1)) in
+            let receipt = reuse_rest_ticket constants old before orig original_shape original_live in
+            rw (made, reuse.tickets-is)
+                (reuse.if-reuse-eq0.is, names, receipt, inr (reuse.if-reuse-eq0.is, refl, refl),
+                 rw (names, ← held.0) (live_is_outside old.tickets ghosts.exempt held.1, shape.ticket_bounds, held.2, shape.pool)) ] in
+    let nonempty : stored.tail ≢ nil = λ empty. absurd (grind_qf only (empty, fit)) in
+    let tail = level_tail constants old ghosts.exempt before level shape inside nonempty in
+    let placed = placed_call.effect before.chains before.free_chain tail.0 issued.4.3
+        (subst (λ index. chain_at before.chains level ≡ tail.0 ++ [ index ]) (sym tail_is) tail.1) in
+    let after : Witness = record { chains = before.chains; free_chain = before.free_chain; tchain = issued.2.chain } in
+    let appended = placement_queue old new before after level ticket owner qty shape.pool.0.4 refl placed.1 placed.2 in
+    let count_is : known.if-tail_index-ne4294967295.count ≡ (node_at old.nodes runtime_tail).count =
+        elim known.if-tail_index-ne4294967295.branch [
+          inl tail_way ↦
+            let cache_is = ap (λ entry. entry.cache)
+                (deref_level_entry old.levels tail_way.deref-cache.result.now level tail_way.element-value-2.value
+                    tail_way.deref-cache.ensures.value inside tail_way.element-value-2.is) in
+            let cache = (shape.pool.1 level inside).5 nonempty in
+            let tags_here = tail_way.free_tags.is ∙ bit_and-two-pow-sub-one 16 tail_way.element-value-2.value.cache
+                ∙ ap (λ value. value % 65536) cache_is ∙ cache.1
+                ∙ ap (λ index. (node_at old.nodes index).free_tags) (sym tail_is) in
+            let sound = subst (λ index. SoundNode old.nodes index) (sym tail_is) tail.2 in
+            let node = node_at old.nodes runtime_tail in
+            tail_way.count-is ∙ tail_way.count.is
+                ∙ ap (λ ones. 16 - ones) (tail_way.count_ones.ensures.value.0 ∙ ap (count_ones 32) tags_here)
+                ∙ count_from_free_tags node.count node.totals node.tags node.free_tags sound.1
+        | inr empty ↦ absurd (grind_qf only (known.if-fits_tail.is, empty.fits_tail-is)) ] in
+    let tag = tag_at (node_at new.nodes runtime_tail).tags known.if-tail_index-ne4294967295.count in
+    let tag_small = placed_call.placed_at.1.0 in
+    let tail_small : runtime_tail < 134217728 = omega only (tail.2.0, tail_is, shape.node_capacity, shape.params.7) in
+    let located_at : new.tickets ≡ located allocated (ticket_of_handle handle) (location_of runtime_tail tag) =
+        rw (← issued.1) placed_call.placed_at.0 in
+    let ranges : FieldsInRange new = record {
+        nodes = placed_call.nodes_range; rows = placed_call.rows_range; levels = placed_call.levels_range;
+        tickets = placed_call.tickets_range issued.2.ranges; pending = shape.ranges.pending;
+        scalars = (shape.ranges.scalars.0, shape.ranges.scalars.1, shape.ranges.scalars.2, shape.ranges.scalars.3,
+            shape.ranges.scalars.4, shape.ranges.scalars.5, shape.ranges.scalars.6, placed_call.total_lots_range);
+    } in
+    let occupied = occupied_after_trade old new level shape.occupied placed_call.frame.2
+        (rw (ap (λ entry. entry.head) placed_call.entry) (shape.occupied level)) (λ other apart. refl) in
+    let ready = rest_shape constants old new before after ghosts.exempt level qty owner handle allocated
+        (location_of runtime_tail tag) shape inside issued.2 refl located_at
+        (omega only (tail_small, tag_small)) ranges placed.0 placed_call.frame.0.0 placed_call.frame.2
+        (ap (λ entry. entry.total) placed_call.entry) placed_call.lots (rw (← issued.1) appended)
+        shape.node_count occupied refl refl refl refl in
+    let tail_effect : let tag = tag_at (node_at new.nodes stored.tail).tags (node_at old.nodes stored.tail).count in
+        LeastFreeTag (node_at old.nodes stored.tail).free_tags tag
+        × (new.tickets ≡ located allocated (ticket_of_handle handle) (location_of stored.tail tag)) =
+        rw (← tail_is, ← count_is) (placed_call.placed_at.1, located_at) in
+    let exempt_after : cond (eqb handle 0) ghosts.exempt no_ticket ≡ no_ticket = grind_qf only (issued.0) in
+    (after, rw exempt_after ready.0,
+     (ranges, inr (room, allocated, issued.2.ranges, issued.3,
+        inr (issued.0, placed_call.lots, rw (← issued.1) appended, ready.1, refl, (refl, refl, (refl, refl)),
+             placed_call.frame.2, inl (fit, (refl, refl, refl), refl,
+                rw (← tail_is) placed_call.frame.0, rw (← tail_is) placed_call.frame.1, tail_effect))))))
+
+
+pub rest-rest_order-returns-clause-effects {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    rest-rest_order-returns-clause-effects-goal {𝓁}
+unfolding FreeChainOf
+rest-rest_order-returns-clause-effects generics ghosts known =
+    let level = known.args.level_index in
+    let inside = known.requires.input.4 in
+    let stored = level_at known.args.levels.old level in
+    let tail_is = ap (λ entry. entry.tail)
+        (deref_level_entry known.args.levels.old known.deref-tail_index.result.now level known.element-value.value
+            known.deref-tail_index.ensures.value inside known.element-value.is) in
+    let tail_test : cached_room stored known.args.qty ≡ known.if-tail_index-ne4294967295.fits_tail =
+        elim known.if-tail_index-ne4294967295.branch [
+          inl tail_way ↦
+            let cache_is = ap (λ entry. entry.cache)
+                (deref_level_entry known.args.levels.old tail_way.deref-cache.result.now level tail_way.element-value-2.value
+                    tail_way.deref-cache.ensures.value inside tail_way.element-value-2.is) in
+            let decided = cached_room_nonempty stored known.element-value.value.tail tail_way.element-value-2.value.cache
+                known.args.qty tail_way.count.result tail_way.last_total.result tail_way.free_tags.result
+                tail_way.if-tail_index-ne4294967295.is tail_is cache_is
+                (tail_way.count.is ∙ ap (λ ones. 16 - ones) tail_way.count_ones.ensures.value.0)
+                tail_way.last_total.is
+                (tail_way.free_tags.is ∙ bit_and-two-pow-sub-one 16 tail_way.element-value-2.value.cache) in
+            elim tail_way.after-if-count-lt16.branch [
+              inl fits ↦ decided.0 fits.if-count-lt16.is fits.if-qty-last_total.is ∙ sym (tail_way.fits_tail-is ∙ fits.value-is)
+            | inr fails ↦
+                let no_room : cached_room stored known.args.qty ≡ false =
+                    elim fails.not-then-count-lt16.branch [
+                      inl full ↦ decided.1 full.if-count-lt16.is
+                    | inr too_many ↦ decided.2 too_many.if-qty-last_total.is ] in
+                no_room ∙ sym (tail_way.fits_tail-is ∙ fails.value-is) ]
+        | inr empty ↦ (grind_qf only (tail_is, empty.if-tail_index-ne4294967295.is)) ∙ sym empty.fits_tail-is ] in
+    let old = with_book ghosts.frame known.args.nodes.old known.args.rows.old known.args.tickets.old
+        known.args.levels.old (known.args.occ.old generics.LEVELS) known.args.free.old known.args.total_lots.old in
+    let allocated = known.if-reuse-eq0.tickets in
+    let ticket = known.if-reuse-eq0.ticket in
+    let handle = known.make_handle-2.result in
+    let qty = known.args.qty in
+    let owner = known.args.owner in
+    let constants = ghosts.constants in
+    let placed_call = known.rest_in_new_node.ensures in
+    let runtime_tail = known.element-value.value.tail in
+    let new = with_book ghosts.frame known.args.nodes.new known.args.rows.new known.args.tickets.new
+        known.args.levels.new (known.args.occ.new generics.LEVELS) known.args.free.new known.args.total_lots.new in
+    let fit = tail_test ∙ known.if-fits_tail.is in
+    let room : (tail_room old level qty || node_room constants.node_capacity old.free.head old.free.fresh) ≡ true =
+        elim known.not-then-not-fits_tail.branch [
+          inl tail_way ↦ grind_qf only (tail_test, tail_way.if-not-fits_tail.is)
+        | inr node_way ↦
+            let node_test = ap (λ capacity. node_room capacity old.free.head old.free.fresh) known.requires.input.3
+                ∙ sym node_way.can_add_node.ensures.value ∙ node_way.if-not-can_add_node.is in
+            grind_qf only (node_test) ] in
+    λ before shape.
+    let issued : (handle ≢ 0) × (ticket ≡ ticket_of_handle handle)
+        × RestTicket constants old before allocated handle
+        × (((known.args.reuse ≡ 0) × Allocated constants.generation_bits constants.max_live old.tickets allocated handle)
+           ⊎ ((known.args.reuse ≢ 0) × (handle ≡ known.args.reuse) × (allocated ≡ old.tickets)))
+        × PlacementReady old.nodes old.rows old.levels old.free allocated before.chains before.free_chain ticket =
+        elim known.if-reuse-eq0.branch [
+          inl fresh ↦
+            let orig = fresh.alloc-fresh_handle.result in
+            let no_exemption = known.requires.input.7.0.0 fresh.if-reuse-eq0.is in
+            let prior : InvAs constants old no_ticket before =
+                subst (λ held. InvAs constants old held before) no_exemption shape in
+            let names = fresh.ticket-is ∙ fresh.ticket_of-ticket-then-reuse-eq0.ensures.value in
+            let generation = fresh.generation-is ∙ fresh.generation_of-generation-then-reuse-eq0.ensures.value in
+            let made : handle ≡ orig =
+                known.make_handle-2.ensures.value ∙ ap (λ named. make_handle named known.if-reuse-eq0.generation) names
+                ∙ ap (make_handle (ticket_of_handle orig)) generation
+                ∙ (omega only (div-add-mod' orig 4294967296)) in
+            let allocation : Allocated constants.generation_bits constants.max_live old.tickets fresh.borrow-alloc.new orig =
+                rw (known.requires.input.2, known.requires.input.1) fresh.alloc-fresh_handle.ensures.value in
+            let handed : Handed constants.max_live old.tickets fresh.borrow-alloc.new orig =
+                rw known.requires.input.1 fresh.alloc-fresh_handle.ensures.unnamed-2 in
+            let receipt = allocate_rest_ticket constants old before fresh.borrow-alloc.new orig prior
+                fresh.if-fresh_handle-eq0.is allocation handed in
+            let ready = ready_after_allocation old.nodes old.rows old.levels old.free old.tickets fresh.borrow-alloc.new
+                before.chains before.free_chain constants.generation_bits constants.max_live orig prior.pool prior.ticket_bounds
+                prior.fresh_bound (omega only (prior.params.9)) fresh.if-fresh_handle-eq0.is allocation handed in
+            rw (made, fresh.tickets-is)
+                (fresh.if-fresh_handle-eq0.is, names, receipt, inl (fresh.if-reuse-eq0.is, allocation), rw names ready)
+        | inr reuse ↦
+            let orig = known.args.reuse in
+            let held = known.requires.input.7.1 reuse.if-reuse-eq0.is in
+            let names = reuse.ticket-is ∙ known.ticket_of-ticket.ensures.value in
+            let generation = reuse.generation-is ∙ known.generation_of-generation.ensures.value in
+            let made : handle ≡ orig =
+                known.make_handle-2.ensures.value ∙ ap (λ named. make_handle named known.if-reuse-eq0.generation) names
+                ∙ ap (make_handle (ticket_of_handle orig)) generation
+                ∙ (omega only (div-add-mod' orig 4294967296)) in
+            let original_shape : InvAs constants old (ticket_of_handle orig) before =
+                subst (λ exempt. InvAs constants old exempt before) held.0 shape in
+            let original_live : HandleLive old.tickets orig =
+                (subst (LiveTicket old.tickets) held.0 held.1,
+                 omega only (ap (Generation old.tickets) held.0, held.3, held.1.0, shape.ticket_bounds.0, shape.ticket_bounds.1)) in
+            let receipt = reuse_rest_ticket constants old before orig original_shape original_live in
+            rw (made, reuse.tickets-is)
+                (reuse.if-reuse-eq0.is, names, receipt, inr (reuse.if-reuse-eq0.is, refl, refl),
+                 rw (names, ← held.0) (live_is_outside old.tickets ghosts.exempt held.1, shape.ticket_bounds, held.2, shape.pool)) ] in
+    let node = known.rest_in_new_node.result in
+    let placed = placed_call.effect before.chains before.free_chain (chain_at before.chains level) issued.4.3 refl in
+    let chains = set before.chains level (chain_at before.chains level ++ [ node ]) in
+    let after : Witness = record { chains = chains; free_chain = placed.0; tchain = issued.2.chain } in
+    let chain_inside : level < length before.chains = omega only (inside, shape.pool.0.4) in
+    let appended = placement_queue old new before after level ticket owner qty shape.pool.0.4
+        (length-set before.chains level (chain_at before.chains level ++ [ node ]))
+        (rw (get_or-set_same before.chains level (chain_at before.chains level ++ [ node ]) [] chain_inside) placed.3)
+        (λ other below apart. rw (get_or-set-ne before.chains level other (chain_at before.chains level ++ [ node ]) []
+            (λ same. apart (sym same))) (placed.4 other below apart)) in
+    let node_inside : node < length old.nodes =
+        elim placed.1 [
+          inl recycled ↦
+            let linked = subst (λ chain. FreeChainOf old.nodes old.free.fresh old.free.head chain) recycled.0 shape.pool.0.2 in
+            omega only (linked.1, shape.pool.0.0)
+        | inr fresh ↦ omega only (fresh.2, ap (λ free. free.fresh) fresh.3, placed.2.0.0, placed_call.frame.0.0) ] in
+    let located_at : new.tickets ≡ located allocated (ticket_of_handle handle) (location_of node 0) =
+        rw (← issued.1) placed_call.placed_at in
+    let ranges : FieldsInRange new = record {
+        nodes = placed_call.nodes_range; rows = placed_call.rows_range; levels = placed_call.levels_range;
+        tickets = placed_call.tickets_range issued.2.ranges; pending = shape.ranges.pending;
+        scalars = (shape.ranges.scalars.0, shape.ranges.scalars.1, placed_call.free_range.0, placed_call.free_range.1,
+            placed_call.free_range.2, shape.ranges.scalars.5, shape.ranges.scalars.6, placed_call.total_lots_range);
+    } in
+    let marked : (other : ℕ) → new.occ.occupied other ≡
+            cond (eqb stored.tail nil && eqb other level) true (old.occ.occupied other) =
+        λ other. grind_qf only (placed_call.marked other, tail_is) in
+    let head = ap (λ entry. entry.head) placed_call.entry in
+    let occupied_here : new.occ.occupied level ≡ not (eqb (level_at new.levels level).head nil) =
+        grind_qf only (marked level, head, tail_is, shape.occupied level, node_inside, shape.node_capacity, shape.params.7) in
+    let occupied = occupied_after_trade old new level shape.occupied placed_call.frame.2 occupied_here
+        (λ other apart. grind_qf only (marked other, apart)) in
+    let node_count = placed_node_count old new before after level node chain_inside shape.pool.0.1 shape.node_count placed.1 refl in
+    let ready = rest_shape constants old new before after ghosts.exempt level qty owner handle allocated
+        (location_of node 0) shape inside issued.2 refl located_at
+        (omega only (node_inside, shape.node_capacity, shape.params.7)) ranges placed.2 placed_call.frame.0.0 placed_call.frame.2
+        (ap (λ entry. entry.total) placed_call.entry) placed_call.lots (rw (← issued.1) appended)
+        node_count occupied placed_call.books refl refl refl in
+    let exempt_after : cond (eqb handle 0) ghosts.exempt no_ticket ≡ no_ticket = grind_qf only (issued.0) in
+    (after, rw exempt_after ready.0,
+     (ranges, inr (room, allocated, issued.2.ranges, issued.3,
+        inr (issued.0, placed_call.lots, rw (← issued.1) appended, ready.1, refl, (refl, refl, (refl, refl)),
+            placed_call.frame.2, inr (fit, node, placed.1, refl,
+                rw (← tail_is) placed_call.frame.0, placed_call.frame.1, placed_call.books, marked, located_at)))))

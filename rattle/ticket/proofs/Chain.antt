@@ -204,6 +204,12 @@ sound_released max entries head fresh ticket entry sound below found live =
       absurd (omega only (flag, live))
     go false none = none
 
+-- A ticket that was handed out has a generation of at least 1.
+pub sound_generation : (max : ℕ) (entries : List TicketEntry) (head fresh ticket : ℕ)
+    → Sound max entries head fresh → ticket < fresh → 1 ≤ (entry_at entries ticket).generation
+unfolding Sound
+sound_generation max entries head fresh ticket sound below = sound.4 ticket below
+
 -- A ticket that is not in the list gets a new location (a live one).
 pub sound_located : (max : ℕ) (entries : List TicketEntry) (head fresh ticket : ℕ) (entry : TicketEntry) (location : ℕ)
     → Sound max entries head fresh → get_elem? entries ticket ≡ Some entry

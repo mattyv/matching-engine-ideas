@@ -1,0 +1,559 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Matching {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.engine.crate.needs {𝓁} as goal
+from RattleGenerated.Prelude use refl, ℕ, Some, ◌≡◌, ◌≢◌, ◌*◌, ◌<◌, ◌≤◌, ◌%◌, ◌+◌, ◌-◌, length, inl, inr
+from Rattle.ticket.contracts use TicketTable-read-Hidden
+from Rattle.occupancy.contracts use Occupancy-read-Hidden
+from Rattle.occupancy.specs use IsFirst
+from Rattle.engine.specs.Invariant use with_book, Fields, Witness, Inv, InvAs, U32, NodeRanges, LevelRanges, ReuseWindow, count_nodes
+from Rattle.engine.specs.Effects use KeepsGenerations, EditLevel, orders_at, fill_lots, fully_filled, ladder, can_trade_level, push_nodes, MatchEffect
+from Rattle.level.types use LevelEntry
+from Rattle.node.types use Node
+from RattleGenerated.Prelude use List, [], ◌∷◌, ◌⊎◌, ◌^◌, ◌++◌, cond, eqb, not, true, false
+from native.List use get_elem?-eq-get_or, get_or, set
+from Rattle.level.specs use member, chain_at, orders_of_node, row_at, orders_of_level, trade_front, whole_tickets, released_all, OnlyAt
+from Rattle.engine.crate.proofs.Shared_matching use TradeUpdate, trade_edit, trade_invariant, occupied_after_trade,
+    occupied_kept_level, occupied_cleared_level, queue_after_whole, chain_count_after_drop, front_lots_in_level
+from RattleChecker.Terms {𝓁} use EachItem, BothFacts
+from Rattle.alloc.specs.Vec use All
+from Rattle.engine.crate.proofs.Shared_matching use book_base_fits, book_level_inside, best_in_book, matching_front, chosen_level_inside, level_read
+from Rattle.level.specs use SoundNode, nil, node_at, node_last, level_at, or_blank, blank_node, Fill, fills_of_trade
+from Rattle.node.specs use total_at
+from native.Bits use bit_and-two-pow-sub-one
+from native.List use get_elem?
+from std.Path use ap, ap₂, sym, ◌∙◌
+from std.List use append_assoc, append-nil
+from Rattle.engine.crate.proofs.Shared_matching use MatchProgress, progress_init, progress_step, progress_storage, node_witness_unique,
+    selected_coordinates, empty_before_best, whole_head_trade, partial_head_trade, scan_on_fields, whole_drop_step, partial_drop_step,
+    node_orders_accounting, order_lots, order_lots_append, selected_fill, live_entries_after_trade, trade_accounting,
+    MatchStopped, stopped_at_zero, stopped_at_price, finish_matching
+
+pub matching-match_orders-overflow_mul-book_base :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.matching-match_orders-overflow_mul-book_base-goal
+matching-match_orders-overflow_mul-book_base generics ghosts known =
+    let invariant = known.requires.inv.1 in
+    let levels_is = known.requires.input.0 in
+    let books_fit : (known.args.occ.old generics.LEVELS).book_count * generics.LEVELS < 4294967296 =
+        rw (invariant.book_count, ← levels_is) invariant.params.13 in
+    let levels_cast : generics.LEVELS % 4294967296 ≡ generics.LEVELS = omega only (known.ranges.generics-LEVELS) in
+    rw levels_cast (book_base_fits generics.LEVELS known.args.book (known.args.occ.old generics.LEVELS).book_count
+        (rw (← levels_is) invariant.params.0) known.requires.input.3 books_fit)
+
+pub matching-match_orders-loop-remaining-init :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.matching-match_orders-loop-remaining-init-goal
+matching-match_orders-loop-remaining-init generics ghosts known =
+    let initial = with_book ghosts.frame known.args.nodes.old known.args.rows.now known.args.tickets.old
+        known.args.levels.old (known.args.occ.old generics.LEVELS) known.args.free.old known.args.total_lots.old in
+    let state = known.requires.inv in
+    (state, omega, refl, known.requires.window, (λ ticket. refl), refl, λ before invariant.
+        let same = node_witness_unique ghosts.constants initial ghosts.exempt state.0 before state.1 invariant in
+        ([], progress_init ghosts.constants initial before known.args.book known.args.limit_ladder known.args.qty state.0 same.0 same.1,
+         sym (append-nil _)))
+
+pub matching-match_orders-in_bounds-value-2 :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.matching-match_orders-in_bounds-value-2-goal
+matching-match_orders-in_bounds-value-2 generics ghosts known =
+    let before = known.loop-remaining.invariant.0 in
+    let current = with_book ghosts.frame known.loop-remaining.nodes known.args.rows.now known.loop-remaining.tickets
+        known.loop-remaining.levels (known.loop-remaining.occ generics.LEVELS) known.loop-remaining.free known.loop-remaining.total_lots in
+    let best = known.best_level-best_level.result in
+    let book_inside : known.args.book < current.occ.book_count =
+        omega only (known.requires.input.3, known.loop-remaining.invariant.2) in
+    let selected = chosen_level_inside ghosts.constants current ghosts.exempt before.0 before.1
+        generics.LEVELS known.args.book best known.requires.input.0 book_inside
+        known.best_level-best_level.ensures.value known.if-best_level-eq4294967295.is in
+    let front = matching_front ghosts.constants current ghosts.exempt before.0 before.1 best selected.0 selected.1 in
+    let level_is : known.element-value.value ≡ level_at current.levels best =
+        level_read current.levels best known.element-value.value selected.0
+            (rw (← known.deref-node_index.ensures.value) known.element-value.is) in
+    let head_is = ap (λ entry. entry.head) level_is in
+    rw (known.deref.ensures.value, head_is) front.sound.0
+
+pub matching-match_orders-in_bounds-value-3 :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.matching-match_orders-in_bounds-value-3-goal
+matching-match_orders-in_bounds-value-3 generics ghosts known =
+    let before = known.loop-remaining.invariant.0 in
+    let current = with_book ghosts.frame known.loop-remaining.nodes known.args.rows.now known.loop-remaining.tickets
+        known.loop-remaining.levels (known.loop-remaining.occ generics.LEVELS) known.loop-remaining.free known.loop-remaining.total_lots in
+    let best = known.best_level-best_level.result in
+    let book_inside : known.args.book < current.occ.book_count =
+        omega only (known.requires.input.3, known.loop-remaining.invariant.2) in
+    let selected = chosen_level_inside ghosts.constants current ghosts.exempt before.0 before.1
+        generics.LEVELS known.args.book best known.requires.input.0 book_inside
+        known.best_level-best_level.ensures.value known.if-best_level-eq4294967295.is in
+    let front = matching_front ghosts.constants current ghosts.exempt before.0 before.1 best selected.0 selected.1 in
+    let level_is : known.element-value.value ≡ level_at current.levels best =
+        level_read current.levels best known.element-value.value selected.0
+            (rw (← known.deref-node_index.ensures.value) known.element-value.is) in
+    let head_is = ap (λ entry. entry.head) level_is in
+    rw (known.deref-2.ensures.value, head_is) front.sound.0
+
+pub matching-match_orders-last_total-total-requires :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.matching-match_orders-last_total-total-requires-goal
+matching-match_orders-last_total-total-requires generics ghosts known =
+    let before = known.loop-remaining.invariant.0 in
+    let current = with_book ghosts.frame known.loop-remaining.nodes known.args.rows.now known.loop-remaining.tickets
+        known.loop-remaining.levels (known.loop-remaining.occ generics.LEVELS) known.loop-remaining.free known.loop-remaining.total_lots in
+    let best = known.best_level-best_level.result in
+    let book_inside : known.args.book < current.occ.book_count =
+        omega only (known.requires.input.3, known.loop-remaining.invariant.2) in
+    let selected = chosen_level_inside ghosts.constants current ghosts.exempt before.0 before.1
+        generics.LEVELS known.args.book best known.requires.input.0 book_inside
+        known.best_level-best_level.ensures.value known.if-best_level-eq4294967295.is in
+    let front = matching_front ghosts.constants current ghosts.exempt before.0 before.1 best selected.0 selected.1 in
+    let level_is : known.element-value.value ≡ level_at current.levels best =
+        level_read current.levels best known.element-value.value selected.0
+            (rw (← known.deref-node_index.ensures.value) known.element-value.is) in
+    let head_is = ap (λ entry. entry.head) level_is in
+    let read : get_elem? current.nodes known.element-value.value.head ≡ Some known.element-value-3.value =
+        rw (← known.deref-2.ensures.value) known.element-value-3.is in
+    let last_node = ap or_blank (sym read) in
+
+    let node_is = last_node ∙ ap (node_at current.nodes) head_is in
+    rw node_is (record { unnamed-1 = front.sound.1.0; unnamed-2 = front.sound.1.1 })
+
+pub matching-match_orders-match_whole_node-requires-clause-whole :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.matching-match_orders-match_whole_node-requires-clause-whole-goal
+matching-match_orders-match_whole_node-requires-clause-whole generics ghosts known =
+    let before = known.loop-remaining.invariant.0 in
+    let current = with_book ghosts.frame known.loop-remaining.nodes known.args.rows.now known.loop-remaining.tickets
+        known.loop-remaining.levels (known.loop-remaining.occ generics.LEVELS) known.loop-remaining.free known.loop-remaining.total_lots in
+    let best = known.best_level-best_level.result in
+    let book_inside : known.args.book < current.occ.book_count =
+        omega only (known.requires.input.3, known.loop-remaining.invariant.2) in
+    let selected = chosen_level_inside ghosts.constants current ghosts.exempt before.0 before.1
+        generics.LEVELS known.args.book best known.requires.input.0 book_inside
+        known.best_level-best_level.ensures.value known.if-best_level-eq4294967295.is in
+    let front = matching_front ghosts.constants current ghosts.exempt before.0 before.1 best selected.0 selected.1 in
+    let level_is : known.element-value.value ≡ level_at current.levels best =
+        level_read current.levels best known.element-value.value selected.0
+            (rw (← known.deref-node_index.ensures.value) known.element-value.is) in
+    let head_is = ap (λ entry. entry.head) level_is in
+
+    (before.0.chains, before.0.free_chain, front.rest, ghosts.exempt, before.1.pool,
+        rw head_is front.chain)
+
+pub matching-match_orders-match_whole_node-requires-clause-held :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.matching-match_orders-match_whole_node-requires-clause-held-goal
+matching-match_orders-match_whole_node-requires-clause-held generics ghosts known =
+    let before = known.loop-remaining.invariant.0 in
+    let current = with_book ghosts.frame known.loop-remaining.nodes known.args.rows.now known.loop-remaining.tickets
+        known.loop-remaining.levels (known.loop-remaining.occ generics.LEVELS) known.loop-remaining.free known.loop-remaining.total_lots in
+    let best = known.best_level-best_level.result in
+    let book_inside : known.args.book < current.occ.book_count =
+        omega only (known.requires.input.3, known.loop-remaining.invariant.2) in
+    let selected = chosen_level_inside ghosts.constants current ghosts.exempt before.0 before.1
+        generics.LEVELS known.args.book best known.requires.input.0 book_inside
+        known.best_level-best_level.ensures.value known.if-best_level-eq4294967295.is in
+    let front = matching_front ghosts.constants current ghosts.exempt before.0 before.1 best selected.0 selected.1 in
+    let level_is : known.element-value.value ≡ level_at current.levels best =
+        level_read current.levels best known.element-value.value selected.0
+            (rw (← known.deref-node_index.ensures.value) known.element-value.is) in
+    let head_is = ap (λ entry. entry.head) level_is in
+    let read : get_elem? current.nodes known.element-value.value.head ≡ Some known.element-value-3.value =
+        rw (← known.deref-2.ensures.value) known.element-value-3.is in
+    let last_node = ap or_blank (sym read) in
+    let total_is : known.last_total-total.result ≡ node_last current.nodes (level_at current.levels best).head =
+        known.last_total-total.ensures.value
+        ∙ ap (λ node. total_at node.totals (node.count - 1)) last_node
+        ∙ ap (node_last current.nodes) head_is in
+    omega only (total_is, front.held)
+
+pub matching-match_orders-match_part_node-requires-clause-whole :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.matching-match_orders-match_part_node-requires-clause-whole-goal
+matching-match_orders-match_part_node-requires-clause-whole generics ghosts known =
+    let before = known.loop-remaining.invariant.0 in
+    let current = with_book ghosts.frame known.loop-remaining.nodes known.args.rows.now known.loop-remaining.tickets
+        known.loop-remaining.levels (known.loop-remaining.occ generics.LEVELS) known.loop-remaining.free known.loop-remaining.total_lots in
+    let best = known.best_level-best_level.result in
+    let book_inside : known.args.book < current.occ.book_count =
+        omega only (known.requires.input.3, known.loop-remaining.invariant.2) in
+    let selected = chosen_level_inside ghosts.constants current ghosts.exempt before.0 before.1
+        generics.LEVELS known.args.book best known.requires.input.0 book_inside
+        known.best_level-best_level.ensures.value known.if-best_level-eq4294967295.is in
+    let front = matching_front ghosts.constants current ghosts.exempt before.0 before.1 best selected.0 selected.1 in
+    let level_is : known.element-value.value ≡ level_at current.levels best =
+        level_read current.levels best known.element-value.value selected.0
+            (rw (← known.deref-node_index.ensures.value) known.element-value.is) in
+    let head_is = ap (λ entry. entry.head) level_is in
+
+    (before.0.chains, before.0.free_chain, front.rest, ghosts.exempt, before.1.pool,
+        rw head_is front.chain)
+
+pub matching-match_orders-match_part_node-requires-clause-held :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.matching-match_orders-match_part_node-requires-clause-held-goal
+matching-match_orders-match_part_node-requires-clause-held generics ghosts known =
+    let before = known.loop-remaining.invariant.0 in
+    let current = with_book ghosts.frame known.loop-remaining.nodes known.args.rows.now known.loop-remaining.tickets
+        known.loop-remaining.levels (known.loop-remaining.occ generics.LEVELS) known.loop-remaining.free known.loop-remaining.total_lots in
+    let best = known.best_level-best_level.result in
+    let book_inside : known.args.book < current.occ.book_count =
+        omega only (known.requires.input.3, known.loop-remaining.invariant.2) in
+    let selected = chosen_level_inside ghosts.constants current ghosts.exempt before.0 before.1
+        generics.LEVELS known.args.book best known.requires.input.0 book_inside
+        known.best_level-best_level.ensures.value known.if-best_level-eq4294967295.is in
+    let front = matching_front ghosts.constants current ghosts.exempt before.0 before.1 best selected.0 selected.1 in
+    let level_is : known.element-value.value ≡ level_at current.levels best =
+        level_read current.levels best known.element-value.value selected.0
+            (rw (← known.deref-node_index.ensures.value) known.element-value.is) in
+    let head_is = ap (λ entry. entry.head) level_is in
+    let read : get_elem? current.nodes known.element-value.value.head ≡ Some known.element-value-3.value =
+        rw (← known.deref-2.ensures.value) known.element-value-3.is in
+    let last_node = ap or_blank (sym read) in
+    let total_is : known.last_total-total.result ≡ node_last current.nodes (level_at current.levels best).head =
+        known.last_total-total.ensures.value
+        ∙ ap (λ node. total_at node.totals (node.count - 1)) last_node
+        ∙ ap (node_last current.nodes) head_is in
+    omega only (total_is, front.held, known.if-remaining-total.is)
+
+pub matching-match_orders-match_whole_node-requires-clause-named :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.matching-match_orders-match_whole_node-requires-clause-named-goal
+matching-match_orders-match_whole_node-requires-clause-named generics ghosts known =
+    let before = known.loop-remaining.invariant.0 in
+    let current = with_book ghosts.frame known.loop-remaining.nodes known.args.rows.now known.loop-remaining.tickets
+        known.loop-remaining.levels (known.loop-remaining.occ generics.LEVELS) known.loop-remaining.free known.loop-remaining.total_lots in
+    let best = known.best_level-best_level.result in
+    let book_inside : known.args.book < current.occ.book_count =
+        omega only (known.requires.input.3, known.loop-remaining.invariant.2) in
+    let selected = chosen_level_inside ghosts.constants current ghosts.exempt before.0 before.1
+        generics.LEVELS known.args.book best known.requires.input.0 book_inside
+        known.best_level-best_level.ensures.value known.if-best_level-eq4294967295.is in
+    let front = matching_front ghosts.constants current ghosts.exempt before.0 before.1 best selected.0 selected.1 in
+    let level_is : known.element-value.value ≡ level_at current.levels best =
+        level_read current.levels best known.element-value.value selected.0
+            (rw (← known.deref-node_index.ensures.value) known.element-value.is) in
+    let head_is = ap (λ entry. entry.head) level_is in
+
+    omega only (head_is, front.sound.0, before.1.node_capacity, before.1.params.7)
+
+pub matching-match_orders-in_bounds-value-4 :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.matching-match_orders-in_bounds-value-4-goal
+matching-match_orders-in_bounds-value-4 generics ghosts known =
+    let before = known.loop-remaining.invariant.0 in
+    let current = with_book ghosts.frame known.loop-remaining.nodes known.args.rows.now known.loop-remaining.tickets
+        known.loop-remaining.levels (known.loop-remaining.occ generics.LEVELS) known.loop-remaining.free known.loop-remaining.total_lots in
+    let best = known.best_level-best_level.result in
+    let book_inside : known.args.book < current.occ.book_count =
+        omega only (known.requires.input.3, known.loop-remaining.invariant.2) in
+    let selected = chosen_level_inside ghosts.constants current ghosts.exempt before.0 before.1
+        generics.LEVELS known.args.book best known.requires.input.0 book_inside
+        known.best_level-best_level.ensures.value known.if-best_level-eq4294967295.is in
+
+    let length_is = (known.match_whole_node.ensures.frame.1).0 in
+    omega only (length_is, selected.0, ap length known.deref-then-remaining-total.ensures.value)
+
+
+node_ranges_from_items : (nodes : List Node) →
+    All nodes (λ item.
+        BothFacts (item.next < (2 ^ 32)) (BothFacts (item.prev < (2 ^ 32)) (BothFacts (item.level < (2 ^ 32))
+        (BothFacts (item.free_tags < (2 ^ 16)) (BothFacts (item.count < (2 ^ 8)) (BothFacts (item.wide < (2 ^ 8))
+        (BothFacts (length item.totals ≡ 16) (BothFacts (EachItem ℕ (λ value. value < (2 ^ 16)) item.totals)
+        (BothFacts (length item.tags ≡ 16) (EachItem ℕ (λ value. value < (2 ^ 8)) item.tags))))))))))
+    → (index : ℕ) → index < length nodes → NodeRanges (node_at nodes index)
+node_ranges_from_items nodes items index inside =
+    let node = node_at nodes index in
+    let got = get_elem?-eq-get_or nodes blank_node {n = index} inside in
+    let is_default : node ≡ get_or nodes index blank_node = ap or_blank got in
+    let read : get_elem? nodes index ≡ Some node = got ∙ ap Some (sym is_default) in
+    let facts = items index node read in
+    let after_links = facts.1.1.1 in
+    let lanes = after_links.1.1.1 in
+    let totals_length = lanes.0 in
+    let totals_items = lanes.1.0 in
+    let tags_length = lanes.1.1.0 in
+    let tags_items = lanes.1.1.1 in
+    (facts.0, facts.1.0, facts.1.1.0, after_links.0, after_links.1.0, after_links.1.1.0,
+     (totals_length, λ slot short. totals_items slot (get_or node.totals slot 0)
+         (get_elem?-eq-get_or node.totals 0 {n = slot} (omega only (totals_length, short)))),
+     (tags_length, λ slot short. tags_items slot (get_or node.tags slot 0)
+         (get_elem?-eq-get_or node.tags 0 {n = slot} (omega only (tags_length, short)))))
+
+level_ranges_from_items : (levels : List LevelEntry) →
+    All levels (λ item. BothFacts (item.head < (2 ^ 32)) (BothFacts (item.tail < (2 ^ 32))
+        (BothFacts (item.total < (2 ^ 32)) (item.cache < (2 ^ 32)))))
+    → (index : ℕ) → index < length levels → LevelRanges (level_at levels index)
+level_ranges_from_items levels items index inside =
+    let facts = items index (level_at levels index) (get_elem?-eq-get_or levels _ {n = index} inside) in
+    (facts.0, facts.1.0, facts.1.1.0, facts.1.1.1)
+
+pub matching-match_orders-loop-remaining-preserved :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.matching-match_orders-loop-remaining-preserved-goal
+unfolding member orders_of_level
+matching-match_orders-loop-remaining-preserved generics ghosts known =
+    let state = known.loop-remaining.invariant in
+    let before = state.0.0 in
+    let inv = state.0.1 in
+    let old = with_book ghosts.frame known.loop-remaining.nodes known.args.rows.now known.loop-remaining.tickets
+        known.loop-remaining.levels (known.loop-remaining.occ generics.LEVELS) known.loop-remaining.free known.loop-remaining.total_lots in
+    let level = known.best_level-best_level.result in
+    let book_inside : known.args.book < old.occ.book_count = omega only (known.requires.input.3, state.2) in
+    let selected = chosen_level_inside ghosts.constants old ghosts.exempt before inv
+        generics.LEVELS known.args.book level known.requires.input.0 book_inside
+        known.best_level-best_level.ensures.value known.if-best_level-eq4294967295.is in
+    let front = matching_front ghosts.constants old ghosts.exempt before inv level selected.0 selected.1 in
+    let entry_is : known.element-value.value ≡ level_at old.levels level =
+        level_read old.levels level known.element-value.value selected.0
+            (rw (← known.deref-node_index.ensures.value) known.element-value.is) in
+    let node = known.element-value.value.head in
+    let head_is : node ≡ (level_at old.levels level).head = ap (λ entry. entry.head) entry_is in
+    let read : get_elem? old.nodes node ≡ Some known.element-value-3.value =
+        rw (← known.deref-2.ensures.value) known.element-value-3.is in
+    let total_is : known.last_total-total.result ≡ node_last old.nodes node =
+        known.last_total-total.ensures.value
+            ∙ ap (λ current. total_at current.totals (current.count - 1)) (ap or_blank (sym read)) in
+    let chain : chain_at before.chains level ≡ node ∷ front.rest = rw head_is front.chain in
+    let chain_inside : level < length before.chains = omega only (selected.0, inv.pool.0.4) in
+    let initial = with_book ghosts.frame known.args.nodes.old known.args.rows.now known.args.tickets.old
+        known.args.levels.old (known.args.occ.old generics.LEVELS) known.args.free.old known.args.total_lots.old in
+    let constants = ghosts.constants in
+    let book = known.args.book in
+    let limit = known.args.limit_ladder in
+    let quantity = known.loop-remaining.remaining in
+    let best : IsFirst constants.levels book old.occ.occupied level =
+        rw known.requires.input.0 known.best_level-best_level.ensures.value in
+    let on_ladder = best_in_book constants.levels book level old.occ.occupied best known.if-best_level-eq4294967295.is in
+    let geometry = selected_coordinates constants.levels book level on_ladder.0 inv.params.0 on_ladder.2 on_ladder.1 in
+    let levels_cast : generics.LEVELS % 4294967296 ≡ generics.LEVELS = omega only (known.ranges.generics-LEVELS) in
+    let base_is : known.book_base.result ≡ book * constants.levels =
+        known.book_base.is ∙ ap (λ levels. book * levels) (levels_cast ∙ sym known.requires.input.0) in
+    let position : level - known.book_base.result ≡ level % constants.levels =
+        omega only (geometry.1, base_is, on_ladder.1) in
+    let within : level % constants.levels ≤ limit = omega only (position, known.if-best_level-limit_ladder.is) in
+    let active : can_trade_level constants.levels book limit level ≡ true =
+        grind_qf only (within, geometry.0) in
+    let earlier = empty_before_best constants old ghosts.exempt before inv book limit level best known.if-best_level-eq4294967295.is in
+    let price = ladder constants.levels (book % 2) (level % constants.levels) in
+    let parity : known.book_side.result ≡ book % 2 = known.book_side.is ∙ bit_and-two-pow-sub-one 1 book in
+    let price_is : known.ladder_position-price.result ≡ price =
+        known.ladder_position-price.ensures.value.0
+            ∙ (rw (← known.requires.input.0, parity, position) refl) in
+    let sound : SoundNode old.nodes node = rw head_is front.sound in
+    let front_orders = orders_of_node (node_at old.nodes node) (row_at old.rows node) in
+    let rest_orders = orders_of_level old.nodes old.rows front.rest in
+    let orders : orders_at old before level ≡ front_orders ++ rest_orders =
+        ap (orders_of_level old.nodes old.rows) chain in
+    let accounting = node_orders_accounting (node_at old.nodes node) (row_at old.rows node) sound.1.0 sound.1.4 in
+    let next = known.if-remaining-total in
+    let new = with_book ghosts.frame next.nodes known.args.rows.now next.tickets next.levels (next.occ generics.LEVELS) next.free next.total_lots in
+    let node_ranges = node_ranges_from_items new.nodes known.ranges-if-remaining-total.nodes-facts.1 in
+    let level_ranges = level_ranges_from_items new.levels known.ranges-if-remaining-total.levels-facts.1 in
+    let scalar_ranges : U32 new.free.head × U32 new.free.count × U32 new.free.fresh × (new.total_lots < 18446744073709551616) =
+        (known.ranges-if-remaining-total.free-head, known.ranges-if-remaining-total.free-count,
+         known.ranges-if-remaining-total.free-fresh, known.ranges-if-remaining-total.total_lots) in
+    elim next.branch [
+      inl whole ↦
+        let amount = known.last_total-total.result in
+        let call = whole.match_whole_node.ensures in
+        let result = call.effect before.chains before.free_chain front.rest ghosts.exempt inv.pool chain in
+        let chains = set before.chains level front.rest in
+        let free_chain = node ∷ before.free_chain in
+        let frame : OnlyAt old.levels new.levels (level ∷ []) = rw whole.levels-is call.frame.1 in
+        let length_inside : level < length new.levels = omega only (frame.0, selected.0) in
+        let after_read : get_elem? new.levels level ≡ Some whole.element-value-4.value =
+            rw (whole.levels-is, ← whole.deref-then-remaining-total.ensures.value) whole.element-value-4.is in
+        let books : new.occ.book_count ≡ old.occ.book_count =
+            rw whole.occ-is (elim whole.if-head-eq4294967295.branch [
+              inl empty ↦ rw empty.occ-is empty.clear.ensures.books
+            | inr survives ↦ rw survives.occ-is refl ]) in
+        let occupied : (index : ℕ) → new.occ.occupied index ≡ not (eqb (level_at new.levels index).head 4294967295) =
+            λ index. elim whole.if-head-eq4294967295.branch [
+              inl empty ↦ occupied_cleared_level old new level whole.element-value-4.value index after_read length_inside
+                  inv.occupied frame (λ other. rw (whole.occ-is, empty.occ-is) (empty.clear.ensures.occupied other)) empty.if-head-eq4294967295.is
+            | inr survives ↦ occupied_kept_level old new level whole.element-value-4.value index after_read length_inside
+                  inv.occupied frame (ap (λ model. model generics.LEVELS) (whole.occ-is ∙ survives.occ-is)) survives.if-head-eq4294967295.is selected.1 ] in
+        let free_is = whole.free-is ∙ call.freed in
+        let updated : TradeUpdate old new before ghosts.exempt level amount chains free_chain = record {
+            pool = rw (whole.nodes-is, whole.tickets-is, whole.free-is, whole.levels-is) result.0;
+            edit = queue_after_whole old new before level node front.rest amount chain_inside chain
+                (rw whole.nodes-is result.1)
+                (λ other indexed apart. rw whole.nodes-is (result.4 other (omega only (indexed, inv.pool.0.4)) apart));
+            released = rw (whole.tickets-is, chain) result.3;
+            unplaced = rw whole.nodes-is (call.unplaced ghosts.exempt);
+            entry_kept = rw whole.tickets-is (call.kept.0 ghosts.exempt);
+            ticket_bounds = rw whole.tickets-is call.kept.1;
+            ticket_capacity = rw whole.tickets-is call.kept.2;
+            nodes_length = rw whole.nodes-is (call.frame.0).0;
+            levels_frame = frame;
+            level_total = rw whole.levels-is call.frame.2;
+            total = rw whole.total_lots-is call.frame.3;
+            book_count = books;
+            occupied = occupied;
+            node_count = omega only (chain_count_after_drop before.chains level node front.rest chain_inside chain,
+                ap (λ free. free.count) free_is);
+            free_fresh = ap (λ free. free.fresh) free_is;
+        } in
+        let preserved = trade_invariant ghosts.constants ghosts.frame old new.nodes new.tickets new.levels new.free new.total_lots new.occ
+            before ghosts.exempt ghosts.reuse level amount chains free_chain refl refl inv state.3 selected.0 updated
+            node_ranges level_ranges scalar_ranges inv.ranges.scalars.1 inv.ranges.scalars.5 inv.ranges.scalars.6 in
+        let after = preserved.0.0 in
+        let chunk = fills_of_trade (orders_at old before level) amount price in
+        let filled = whole_head_trade constants.levels book limit level quantity amount front_orders rest_orders accounting.0
+            (total_is ∙ sym accounting.1) whole.if-remaining-total.is active in
+        let length_is = preserved.0.1.pool.0.4 ∙ frame.0 ∙ sym inv.pool.0.4 in
+        let edits : EditLevel old before new after level (trade_front (orders_at old before level) amount) =
+            rw preserved.3 updated.edit in
+        let scan = scan_on_fields constants old new before after book limit quantity amount level chunk length_is chain_inside edits
+            (rw orders filled) earlier in
+        let node_frame : OnlyAt old.nodes new.nodes (node ∷ (node_at old.nodes node).next ∷ []) =
+            rw whole.nodes-is call.frame.0 in
+        let free_is : new.free ≡ push_nodes old.free (node ∷ []) = free_is in
+        let drops = whole_drop_step constants old new before after ghosts.exempt book limit quantity amount level node front.rest chunk
+            inv preserved.0.1 selected.0 chain preserved.3 preserved.4 free_is node_frame total_is
+            whole.if-remaining-total.is updated.level_total active earlier edits scan in
+        let chunk_accounting : fill_lots chunk ≡ amount = rw orders filled.1 in
+        let ticket_update : new.tickets ≡ released_all old.tickets (fully_filled chunk) =
+            rw (trade_accounting (orders_at old before level) amount price).3 updated.released in
+        let append_sink : generics.S-FillSink.fills next.sink ≡ generics.S-FillSink.fills known.loop-remaining.sink ++ chunk =
+            rw (chain, ← price_is) (ap generics.S-FillSink.fills whole.sink-is ∙ result.2) in
+        let positive : 0 < amount = omega only (total_is, head_is, front.positive,
+            ap (node_last old.nodes) head_is) in
+        let starter = selected_fill constants old ghosts.exempt before inv level node amount price front.rest selected.0 chain positive in
+        let left : next.remaining ≡ quantity - amount = whole.remaining-is ∙ whole.remaining.is in
+        (preserved.0, omega only (whole.remaining-is, whole.remaining.is, state.1), books ∙ state.2, preserved.1,
+         (λ ticket. preserved.2 ticket ∙ state.4 ticket),
+         ap generics.S-FillSink.completed whole.sink-is ∙ call.completions_kept ∙ state.5,
+         λ origin original_inv.
+            let previous = state.6 origin original_inv in
+            let storage = progress_storage constants initial old new origin before ghosts.exempt book limit known.args.qty quantity
+                level node front.rest (node ∷ []) previous.0 chunk previous.1 original_inv inv selected.0 chain (inr refl) node_frame frame starter in
+            (previous.0 ++ chunk,
+             rw left (progress_step constants initial old new origin before after book limit known.args.qty quantity amount level (node ∷ [])
+                 previous.0 chunk previous.1 chunk_accounting whole.if-remaining-total.is updated.total ticket_update
+                 (live_entries_after_trade constants old new before ghosts.exempt level amount inv selected.0 updated.released)
+                 length_is scan drops storage),
+             append_sink ∙ ap (λ fills. fills ++ chunk) previous.2 ∙ append_assoc (generics.S-FillSink.fills known.args.sink.old) previous.0 chunk))
+    | inr part ↦
+        let amount = known.loop-remaining.remaining in
+        let call = part.match_part_node.ensures in
+        let result = call.effect before.chains before.free_chain front.rest ghosts.exempt inv.pool chain in
+        let frame : OnlyAt old.levels new.levels (level ∷ []) = rw part.levels-is call.frame.1 in
+        let head_kept : (level_at new.levels level).head ≡ (level_at old.levels level).head =
+            rw part.levels-is (ap (λ entry. entry.head) call.frame.2) in
+        let occupied = occupied_after_trade old new level inv.occupied frame
+            (rw (part.occ-is, head_kept) (inv.occupied level))
+            (λ other apart. ap (λ occ. (occ generics.LEVELS).occupied other) part.occ-is) in
+        let updated : TradeUpdate old new before ghosts.exempt level amount before.chains before.free_chain = record {
+            pool = rw (part.nodes-is, part.tickets-is, part.free-is, part.levels-is) result.0;
+            edit = trade_edit old new before (record { chains = before.chains; free_chain = before.free_chain; tchain = [] })
+                level amount refl chain_inside
+                (rw (part.nodes-is, chain) result.1)
+                (λ other indexed apart. rw part.nodes-is (result.4 other (omega only (indexed, inv.pool.0.4)) apart));
+            released = rw (part.tickets-is, chain) result.3;
+            unplaced = rw part.nodes-is (call.unplaced ghosts.exempt);
+            entry_kept = rw part.tickets-is (call.kept.0 ghosts.exempt);
+            ticket_bounds = rw part.tickets-is call.kept.1;
+            ticket_capacity = rw part.tickets-is call.kept.2;
+            nodes_length = rw part.nodes-is (call.frame.0).0;
+            levels_frame = frame;
+            level_total = let reduced = ap (λ entry. entry.total) call.frame.2 in
+                let bound = front_lots_in_level old before level node front.rest (inv.pool.1 level selected.0) chain in
+                rw part.levels-is (omega only (reduced, total_is, part.if-remaining-total.is, bound));
+            total = rw part.total_lots-is call.frame.3;
+            book_count = ap (λ occ. (occ generics.LEVELS).book_count) part.occ-is;
+            occupied = occupied;
+            node_count = rw part.free-is refl;
+            free_fresh = ap (λ free. free.fresh) part.free-is;
+        } in
+        let preserved = trade_invariant ghosts.constants ghosts.frame old new.nodes new.tickets new.levels new.free new.total_lots new.occ
+            before ghosts.exempt ghosts.reuse level amount before.chains before.free_chain refl refl inv state.3 selected.0 updated
+            node_ranges level_ranges scalar_ranges inv.ranges.scalars.1 inv.ranges.scalars.5 inv.ranges.scalars.6 in
+        let after = preserved.0.0 in
+        let chunk = fills_of_trade (orders_at old before level) amount price in
+        let sum : amount ≤ order_lots (orders_at old before level) =
+            omega only (ap order_lots orders, order_lots_append front_orders rest_orders, accounting.1, total_is, part.if-remaining-total.is) in
+        let filled = partial_head_trade constants.levels book limit level amount (orders_at old before level) sum active in
+        let length_is = ap length preserved.3 in
+        let edits : EditLevel old before new after level (trade_front (orders_at old before level) amount) =
+            rw preserved.3 updated.edit in
+        let scan = scan_on_fields constants old new before after book limit quantity amount level chunk length_is chain_inside edits filled earlier in
+        let node_frame : OnlyAt old.nodes new.nodes (node ∷ []) = rw part.nodes-is call.frame.0 in
+        let partial : amount < node_last old.nodes node = omega only (total_is, part.if-remaining-total.is) in
+        let drops = partial_drop_step constants old new before after ghosts.exempt book limit quantity level node front.rest chunk
+            inv preserved.0.1 chain preserved.3 preserved.4 part.free-is partial earlier scan in
+        let ticket_update : new.tickets ≡ released_all old.tickets (fully_filled chunk) =
+            rw (trade_accounting (orders_at old before level) amount price).3 updated.released in
+        let append_sink : generics.S-FillSink.fills next.sink ≡ generics.S-FillSink.fills known.loop-remaining.sink ++ chunk =
+            rw (chain, ← price_is) (ap generics.S-FillSink.fills part.sink-is ∙ result.2) in
+        let positive : 0 < amount = omega only (known.loop-remaining-test.is) in
+        let starter = selected_fill constants old ghosts.exempt before inv level node amount price front.rest selected.0 chain positive in
+        let left : next.remaining ≡ quantity - amount = omega only (part.remaining-is) in
+        (preserved.0, omega only (part.remaining-is), updated.book_count ∙ state.2, preserved.1,
+         (λ ticket. preserved.2 ticket ∙ state.4 ticket),
+         ap generics.S-FillSink.completed part.sink-is ∙ call.completions_kept ∙ state.5,
+         λ origin original_inv.
+            let previous = state.6 origin original_inv in
+            let storage = progress_storage constants initial old new origin before ghosts.exempt book limit known.args.qty quantity
+                level node front.rest [] previous.0 chunk previous.1 original_inv inv selected.0 chain (inl refl) node_frame frame starter in
+            (previous.0 ++ chunk,
+             rw left (progress_step constants initial old new origin before after book limit known.args.qty quantity amount level []
+                 previous.0 chunk previous.1 filled.1 (omega) updated.total ticket_update
+                 (live_entries_after_trade constants old new before ghosts.exempt level amount inv selected.0 updated.released)
+                 length_is scan drops storage),
+             append_sink ∙ ap (λ fills. fills ++ chunk) previous.2 ∙ append_assoc (generics.S-FillSink.fills known.args.sink.old) previous.0 chunk)) ]
+
+
+pub matching-match_orders-returns-clause-effects :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    goal.matching-match_orders-returns-clause-effects-goal
+matching-match_orders-returns-clause-effects generics ghosts known =
+    let state = known.loop-remaining.invariant in
+    let shape = state.0.0 in
+    let inv = state.0.1 in
+    let constants = ghosts.constants in
+    let old = with_book ghosts.frame known.args.nodes.old known.args.rows.now known.args.tickets.old
+        known.args.levels.old (known.args.occ.old generics.LEVELS) known.args.free.old known.args.total_lots.old in
+    let current = with_book ghosts.frame known.loop-remaining.nodes known.args.rows.now known.loop-remaining.tickets
+        known.loop-remaining.levels (known.loop-remaining.occ generics.LEVELS) known.loop-remaining.free known.loop-remaining.total_lots in
+    let book = known.args.book in
+    let limit = known.args.limit_ladder in
+    let left = known.loop-remaining.remaining in
+    let book_inside : book < current.occ.book_count = omega only (known.requires.input.3, state.2) in
+    let levels_cast : generics.LEVELS % 4294967296 ≡ generics.LEVELS = omega only (known.ranges.generics-LEVELS) in
+    let base_is : known.book_base.result ≡ book * constants.levels =
+        known.book_base.is ∙ ap (λ levels. book * levels) (levels_cast ∙ sym known.requires.input.0) in
+    let stop : MatchStopped constants current shape book limit left =
+        elim known.after-loop-remaining.branch [
+          inl broke ↦
+            let best = broke.best_level-best_level.result in
+            let first : IsFirst constants.levels book current.occ.occupied best =
+                rw known.requires.input.0 broke.best_level-best_level.ensures.value in
+            let reason : (best ≡ nil) ⊎ (best ≢ nil × (limit < best - book * constants.levels)) =
+                elim broke.after-if-best_level-eq4294967295-2.branch [
+                  inl empty ↦ inl empty.if-best_level-eq4294967295.is
+                | inr later ↦ inr (later.if-best_level-eq4294967295.is,
+                    omega only (later.if-best_level-limit_ladder.is, base_is)) ] in
+            stopped_at_price constants current ghosts.exempt shape inv book limit left best book_inside first reason
+        | inr exhausted ↦ rw exhausted.loop-remaining-test.is (stopped_at_zero constants current ghosts.exempt shape inv book limit) ] in
+    rw (known.end-nodes, known.end-levels, known.end-tickets, known.end-free, known.end-total_lots, known.end-occ, known.end-sink)
+        (λ before invariant.
+            let previous = state.6 before invariant in
+            (shape, inv, (previous.0,
+             finish_matching constants old current before shape book limit known.args.qty left previous.0 previous.1 stop refl refl
+                (refl, refl, (refl, refl)),
+             previous.2, state.5)))

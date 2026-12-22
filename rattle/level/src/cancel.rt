@@ -1,0 +1,195 @@
+//! Taking an order out (engine.rt `drop_node` and the part of `cancel_located` before the merge trigger). The caller keeps
+//! the rest: it clears the level's occupancy bit if the level has no head afterwards (the engine did that in the middle of
+//! `drop_node`; it moves to after the call), and the merge ring (`pending_cursor`, the half-full trigger).
+
+use node::Node;
+use ticket::TicketTable;
+use crate::{pack_tail_cache, FreeNodes, IdRow, LevelEntry, NIL};
+
+ghost { from Rattle.ticket.specs use Tab, released, located, Bounded };
+ghost { from native.List use set, get_elem? };
+
+/// Unlinks a node from its level and puts it on the free list. If the node was the tail and there is a node before it, the
+/// level's tail cache is taken from that node. The node's orders are gone with it (its count is set to 0); the caller has
+/// taken their lots off the level's total already. Example: chain A B C, drop B: A's `next` is C, C's `prev` is A, B
+/// is the new head of the free list with count 0; the level's head and tail stay.
+#[inline(always)]
+pub fn drop_node(
+    nodes: &mut Vec<Node>,
+    rows: &Vec<IdRow>,
+    levels: &mut Vec<LevelEntry>,
+    free: &mut FreeNodes,
+    node_index: u32,
+)
+    requires ready {
+        (chains : List (List ℕ)) × (free_chain : List ℕ) × (before : List ℕ) × (after : List ℕ)
+        × specs.BeforeDrop nodes.old levels.old free.old (specs.node_at nodes.old node_index).level node_index chains free_chain before after
+    }
+    requires named { node_index < specs.nil }
+    requires counted { free.old.count < 4294967295 }
+    requires small { length nodes.old ≤ 134217728 }
+    ensures dropped {
+        (chains : List (List ℕ)) → (free_chain before after : List ℕ)
+        → specs.BeforeDrop nodes.old levels.old free.old (specs.node_at nodes.old node_index).level node_index chains free_chain before after
+        → specs.AfterDrop nodes.new levels.new free.new (specs.node_at nodes.old node_index).level node_index chains free_chain before after
+    }
+    ensures listed {
+        (chains : List (List ℕ)) → (free_chain before after : List ℕ)
+        → specs.BeforeDrop nodes.old levels.old free.old (specs.node_at nodes.old node_index).level node_index chains free_chain before after
+        → (specs.orders_of_level nodes.new rows.now (before ++ after)
+             ≡ specs.orders_of_level nodes.old rows.now before ++ specs.orders_of_level nodes.old rows.now after)
+          × ((other : ℕ) → other < length levels.old → other ≢ (specs.node_at nodes.old node_index).level
+               → specs.orders_of_level nodes.new rows.now (specs.chain_at chains other)
+                   ≡ specs.orders_of_level nodes.old rows.now (specs.chain_at chains other))
+    }
+    ensures frame {
+        specs.OnlyAt nodes.old nodes.new
+          (node_index ∷ (specs.node_at nodes.old node_index).prev ∷ (specs.node_at nodes.old node_index).next ∷ [])
+        × specs.OnlyAt levels.old levels.new ((specs.node_at nodes.old node_index).level ∷ [])
+        × ((specs.level_at levels.new (specs.node_at nodes.old node_index).level).total
+             ≡ (specs.level_at levels.old (specs.node_at nodes.old node_index).level).total)
+    }
+    ensures freed {
+        free.new ≡ record { head = node_index; count = free.old.count + 1; fresh = free.old.fresh }
+    }
+    ensures totals_kept {
+        (other : ℕ) → other ≢ node_index
+        → (specs.node_at nodes.new other).totals ≡ (specs.node_at nodes.old other).totals
+    }
+    ensures slots {
+        ((other : ℕ) → other ≢ node_index
+            → ((specs.node_at nodes.new other).count ≡ (specs.node_at nodes.old other).count)
+              × ((specs.node_at nodes.new other).tags ≡ (specs.node_at nodes.old other).tags))
+        × ((specs.node_at nodes.new node_index).count ≡ 0)
+        × ((specs.node_at nodes.new node_index).tags ≡ (specs.node_at nodes.old node_index).tags)
+    }
+    ensures nodes_range { specs.NodesInRange nodes.new }
+    ensures levels_range { specs.LevelsInRange levels.new }
+    ensures free_range { specs.FreeNodesInRange free.new }
+{
+    let prev = nodes[node_index as usize].prev;
+    let next = nodes[node_index as usize].next;
+    let level_index = nodes[node_index as usize].level;
+    if prev != NIL {
+        nodes[prev as usize].next = next;
+    } else {
+        levels[level_index as usize].head = next;
+    }
+    if next != NIL {
+        nodes[next as usize].prev = prev;
+    } else {
+        levels[level_index as usize].tail = prev;
+    }
+    if next == NIL && prev != NIL {
+        let prev_last_total = nodes[prev as usize].last_total();
+        let prev_free_tags = nodes[prev as usize].free_tags as u32;
+        levels[level_index as usize].cache = pack_tail_cache(prev_last_total, prev_free_tags);
+    }
+    let node = &mut nodes[node_index as usize];
+    node.count = 0;
+    node.next = free.head;
+    free.head = node_index;
+    free.count += 1;
+}
+
+/// Removes the order at (node, tag) from the book, down to the id row it leaves behind and its ticket, which stays
+/// handed out (the caller frees it, or an amend puts the order back with it). Returns whether the node had only that order
+/// and was dropped; the caller then clears the occupancy bit if the level is empty. Example: node holding orders of 5, 3
+/// and 4 lots (totals 5 8 12), cancel the 3: the sizes become 5 4, so the totals become 5 9; the node's tag is
+/// free again, the level's total drops by 3, and the tail cache follows if this is the tail.
+#[inline(always)]
+pub fn cancel_located_core<const MAX_LIVE: u32, const GENERATION_BITS: u32>(
+    nodes: &mut Vec<Node>,
+    rows: &Vec<IdRow>,
+    levels: &mut Vec<LevelEntry>,
+    free: &mut FreeNodes,
+    tickets: &TicketTable<MAX_LIVE, GENERATION_BITS>,
+    total_lots: &mut u64,
+    node_index: u32,
+    tag: u32,
+) -> bool
+    requires whole {
+        (chains : List (List ℕ)) × (free_chain : List ℕ) × (before : List ℕ) × (after : List ℕ)
+        × specs.WholeAs nodes.old rows.now tickets.now free.old levels.old specs.no_ticket chains free_chain
+        × (specs.chain_at chains (specs.node_at nodes.old node_index).level ≡ before ++ node_index ∷ after)
+    }
+    requires found { (slot : ℕ) × (slot < (specs.node_at nodes.old node_index).count) × (specs.tag_at (specs.node_at nodes.old node_index).tags slot ≡ tag) }
+    requires tagged { tag < 16 }
+    requires named { node_index < specs.nil }
+    requires counted { free.old.count < 4294967295 }
+    requires small { length nodes.old ≤ 134217728 }
+    requires bounded { Bounded tickets.now }
+    requires held {
+        (slot : ℕ) → slot < (specs.node_at nodes.old node_index).count
+        → specs.tag_at (specs.node_at nodes.old node_index).tags slot ≡ tag
+        → specs.size_at (specs.node_at nodes.old node_index).totals slot ≤ total_lots.old
+    }
+    ensures effect {
+        (chains : List (List ℕ)) → (free_chain before after : List ℕ)
+        → specs.WholeAs nodes.old rows.now tickets.now free.old levels.old specs.no_ticket chains free_chain
+        → (specs.chain_at chains (specs.node_at nodes.old node_index).level ≡ before ++ node_index ∷ after)
+        → (slot : ℕ) → slot < (specs.node_at nodes.old node_index).count
+        → specs.tag_at (specs.node_at nodes.old node_index).tags slot ≡ tag
+        → (get_elem? (specs.orders_of_level nodes.old rows.now (before ++ node_index ∷ after))
+               (length (specs.orders_of_level nodes.old rows.now before) + slot)
+               ≡ Some (record { ticket = specs.ticket_at rows.now node_index tag;
+                                owner = (specs.entry_of (specs.row_at rows.now node_index) tag).owner;
+                                size = specs.size_at (specs.node_at nodes.old node_index).totals slot }))
+          × (((result ≡ true) × ((specs.node_at nodes.old node_index).count ≡ 1)
+                × (free.new ≡ record { head = node_index; count = free.old.count + 1; fresh = free.old.fresh })
+                × specs.WholeAs nodes.new rows.now tickets.now free.new levels.new (specs.ticket_at rows.now node_index tag)
+                    (set chains (specs.node_at nodes.old node_index).level (before ++ after)) (node_index ∷ free_chain)
+                × specs.NotPlaced nodes.new rows.now (specs.ticket_at rows.now node_index tag)
+                × (specs.orders_of_level nodes.new rows.now (before ++ after)
+                     ≡ specs.remove_at (length (specs.orders_of_level nodes.old rows.now before) + slot)
+                         (specs.orders_of_level nodes.old rows.now (before ++ node_index ∷ after))))
+             ⊎ ((result ≡ false) × (2 ≤ (specs.node_at nodes.old node_index).count) × (free.new ≡ free.old)
+                × specs.WholeAs nodes.new rows.now tickets.now free.new levels.new (specs.ticket_at rows.now node_index tag) chains free_chain
+                × specs.NotPlaced nodes.new rows.now (specs.ticket_at rows.now node_index tag)
+                × (specs.orders_of_level nodes.new rows.now (before ++ node_index ∷ after)
+                     ≡ specs.remove_at (length (specs.orders_of_level nodes.old rows.now before) + slot)
+                         (specs.orders_of_level nodes.old rows.now (before ++ node_index ∷ after)))))
+          × ((other : ℕ) → other < length levels.old → other ≢ (specs.node_at nodes.old node_index).level
+               → specs.orders_of_level nodes.new rows.now (specs.chain_at chains other)
+                   ≡ specs.orders_of_level nodes.old rows.now (specs.chain_at chains other))
+    }
+    ensures frame {
+        specs.OnlyAt nodes.old nodes.new
+          (node_index ∷ (specs.node_at nodes.old node_index).prev ∷ (specs.node_at nodes.old node_index).next ∷ [])
+        × specs.OnlyAt levels.old levels.new ((specs.node_at nodes.old node_index).level ∷ [])
+    }
+    ensures lots {
+        (slot : ℕ) → slot < (specs.node_at nodes.old node_index).count
+        → specs.tag_at (specs.node_at nodes.old node_index).tags slot ≡ tag
+        → ((total_lots.new + specs.size_at (specs.node_at nodes.old node_index).totals slot ≡ total_lots.old)
+             × ((specs.level_at levels.new (specs.node_at nodes.old node_index).level).total
+                  + specs.size_at (specs.node_at nodes.old node_index).totals slot
+                ≡ (specs.level_at levels.old (specs.node_at nodes.old node_index).level).total))
+    }
+    ensures nodes_range { specs.NodesInRange nodes.new }
+    ensures levels_range { specs.LevelsInRange levels.new }
+    ensures free_range { specs.FreeNodesInRange free.new }
+    ensures total_lots_range { specs.LotsInRange total_lots.new }
+{
+    let level_index = nodes[node_index as usize].level;
+    let count = nodes[node_index as usize].count as u32;
+    let slot = nodes[node_index as usize].find_tag_slot(tag);
+    let qty = nodes[node_index as usize].slot_qty(slot);
+    let node = &mut nodes[node_index as usize];
+    node.remove_totals_slot(slot, qty);
+    node.remove_tag_slot(slot);
+    node.count = (count - 1) as u8;
+    node.free_tags |= 1u16 << tag;
+    let free_tags = node.free_tags as u32;
+    let level = &mut levels[level_index as usize];
+    level.total -= qty;
+    *total_lots -= qty as u64;
+    let is_tail = level.tail == node_index && count > 1;
+    let updated = pack_tail_cache((level.cache >> 16).wrapping_sub(qty), free_tags);
+    level.cache = if is_tail { updated } else { level.cache };
+    if count == 1 {
+        drop_node(nodes, rows, levels, free, node_index);
+        return true;
+    }
+    false
+}

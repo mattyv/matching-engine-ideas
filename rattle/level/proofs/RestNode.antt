@@ -1,0 +1,268 @@
+from RattleGenerated.Prelude use ThisTarget
+mod RestNode ⦃this_target : ThisTarget⦄ where
+
+-- rest_in_tail, the node: the tag the code takes (the lowest free one), and the node that holds the new order is sound again.
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Numbers.Bits use TrailingZeros
+from Rattle.node.specs use NodeSound, Runs, is_free, size_at, total_at, before_total, tag_at
+from Rattle.node.specs.Sound use eqb_false
+from native.Bits use bit_and-le_left, test_bit, test_bit-bit_and, test_bit-mod-two-pow, test_bit-suc, test_bit-zero, test_bit_def, test_bit_of_lt-two-pow, zero-test_bit
+from native.Bool use eqb, eqb-eq-true_iff, ltb
+from native.List use get_or, get_or-set-ne, get_or-set_same, length, length-set, set
+from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- The lowest free tag ---------------------------------------------------------------------------------------------
+
+-- Taking 1 away borrows from the lowest set bit, and leaves those above it alone.
+borrowed : (k j n : ℕ)
+    → ((i : ℕ) → i < k → test_bit n i ≡ false)
+    → test_bit n k ≡ true
+    → (test_bit n j && test_bit (n - 1) j) ≡ cond (eqb j k) false (test_bit n j)
+borrowed zero zero n _ lowest = grind_qf (test_bit-zero n, test_bit-zero (n - 1))
+borrowed zero (suc j) n _ lowest =
+    grind_qf (test_bit-zero n, test_bit-suc n j, test_bit-suc (n - 1) j)
+borrowed (suc k) zero n below _ = grind_qf (below 0)
+borrowed (suc k) (suc j) n below lowest =
+    let half =
+      borrowed k j (n / 2) (λ i _h. grind_qf (below (suc i), test_bit-suc n i))
+        (grind_qf (test_bit-suc n k)) in
+    grind_qf (below 0, test_bit-zero n, test_bit-suc n j, test_bit-suc (n - 1) j)
+
+-- A set bit of a number below 2^16 is a place below 16.
+pub high_bit_false : (free tag : ℕ) → free < 65536 → test_bit free tag ≡ true → tag < 16
+high_bit_false free tag small has = go (ltb tag 16) refl
+  where
+    go : (flag : Bool) → ltb tag 16 ≡ flag → tag < 16
+    go true is = grind_qf only (is)
+    go false is = absurd (grind_qf only (has, test_bit_of_lt-two-pow 16 free tag small (grind_qf only (is))))
+
+-- The code's `trailing_zeros` and `free_tags & (free_tags - 1)`: the tag is a free tag below 16; afterwards it is not free
+-- and every other tag is as free as before.
+pub take_lowest : (free tag : ℕ) → free < 65536 → 0 < free → TrailingZeros 32 free tag
+    → (tag < 16) × (is_free free tag ≡ true) × (is_free (bit_and free (free - 1)) tag ≡ false)
+      × ((other : ℕ) → other ≢ tag → is_free (bit_and free (free - 1)) other ≡ is_free free other)
+      × (bit_and free (free - 1) < 65536)
+take_lowest free tag small positive zeros =
+    let has : test_bit free tag ≡ true = grind_qf only ((zeros.below_one positive).1, test_bit_def free tag) in
+    let zero_mod : free % 2 ^ tag ≡ 0 = zeros.zeros in
+    let below : (i : ℕ) → i < tag → test_bit free i ≡ false =
+        λ i lower.
+          let step : test_bit (free % 2 ^ tag) i ≡ (ltb i tag && test_bit free i) = test_bit-mod-two-pow tag free i in
+          let step_zero : test_bit (free % 2 ^ tag) i ≡ false = ap (λ number. test_bit number i) zero_mod ∙ zero-test_bit i in
+          grind_qf only (step, step_zero, lower) in
+    let clear : (j : ℕ) → test_bit (bit_and free (free - 1)) j ≡ cond (eqb j tag) false (test_bit free j) =
+        λ j. test_bit-bit_and free (free - 1) j ∙ borrowed tag j free below has in
+    ( high_bit_false free tag small has,
+      sym (test_bit_def free tag) ∙ has,
+      sym (test_bit_def (bit_and free (free - 1)) tag) ∙ clear tag
+        ∙ ap (λ flag. cond flag false (test_bit free tag)) ((eqb-eq-true_iff tag tag).1 refl),
+      (λ other differ.
+        sym (test_bit_def (bit_and free (free - 1)) other) ∙ clear other
+        ∙ ap (λ flag. cond flag false (test_bit free other)) (eqb_false other tag differ) ∙ test_bit_def free other),
+      omega only (bit_and-le_left free (free - 1), small) )
+
+-- ---- A node with room has a free tag ----------------------------------------------------------------------------------
+
+-- A slot that hits a target below the top one is not the top slot, and lands in the list with the top slot taken out.
+shift_found : (h : ℕ → ℕ) (m n u top_slot : ℕ) → top_slot < n → h top_slot ≡ m → u < m
+    → (s : ℕ) × (s < n) × (h s ≡ u)
+    → (s : ℕ) × (s < n - 1) × (h (s + cond (ltb s top_slot) 0 1) ≡ u)
+shift_found h m n u top_slot top_below top_is below found = go (ltb found.0 top_slot) refl
+  where
+    go : (flag : Bool) → ltb found.0 top_slot ≡ flag → (s : ℕ) × (s < n - 1) × (h (s + cond (ltb s top_slot) 0 1) ≡ u)
+    go true is =
+        let same : found.0 + cond (ltb found.0 top_slot) 0 1 ≡ found.0 = grind_qf only (is) in
+        let low : found.0 < top_slot = grind_qf only (is) in
+        (found.0, omega only (low, found.1, top_below), ap h same ∙ found.2)
+    go false is =
+        let differ : found.0 ≢ top_slot =
+            λ same. absurd (omega only (found.2, top_is, ap h same, below)) in
+        let high : top_slot < found.0 = grind_qf only (is, differ) in
+        let moved : found.0 - 1 + cond (ltb (found.0 - 1) top_slot) 0 1 ≡ found.0 = grind_qf only (high) in
+        (found.0 - 1, omega only (high, found.1), ap h moved ∙ found.2)
+
+-- If every target below `m` is hit by some slot below `n`, then m ≤ n (the slots cannot hit more targets than there are slots).
+pub surj_bound : (h : ℕ → ℕ) (m n : ℕ) → ((u : ℕ) → u < m → (s : ℕ) × (s < n) × (h s ≡ u)) → m ≤ n
+surj_bound h zero n cover = omega
+surj_bound h (suc m) n cover =
+    let top = cover m (omega) in
+    let skip : ℕ → ℕ = λ s. s + cond (ltb s top.0) 0 1 in
+    let shifted : ℕ → ℕ = λ s. h (skip s) in
+    let smaller = surj_bound shifted m (n - 1)
+        (λ u below. shift_found h m n u top.0 top.1 top.2 below (cover u (omega only (below)))) in
+    omega only (smaller, top.1)
+
+-- No free tag in a node of fewer than 16 orders is impossible.
+pub free_nonzero : (count : ℕ) (totals tags : List ℕ) (free : ℕ) → NodeSound count totals tags free → count < 16 → 0 < free
+free_nonzero count totals tags free sound room = go (eqb free 0) refl
+  where
+    go : (flag : Bool) → eqb free 0 ≡ flag → 0 < free
+    go false is = grind_qf only (is)
+    go true is =
+        let zero_free : free ≡ 0 = (eqb-eq-true_iff free 0).0 is in
+        let none_free : (u : ℕ) → is_free free u ≡ false =
+            λ u. ap (λ number. is_free number u) zero_free ∙ sym (test_bit_def 0 u) ∙ zero-test_bit u in
+        let covered = surj_bound (λ slot. get_or tags slot 0) 16 count (λ u below. sound.9 u below (none_free u)) in
+        absurd (omega only (covered, room))
+
+-- ---- The node after the order is put at its back ---------------------------------------------------------------------
+
+pub apart_get : (list : List ℕ) (at other value : ℕ) → other ≢ at → get_or (set list at value) other 0 ≡ get_or list other 0
+apart_get list at other value differ = get_or-set-ne list at other value 0 (λ same. differ (sym same))
+
+-- The running total before a slot is as it was, up to and including the new slot.
+pub before_kept : (count : ℕ) (totals : List ℕ) (value slot : ℕ) → slot ≤ count
+    → before_total (set totals count value) slot ≡ before_total totals slot
+before_kept count totals value slot within = go (ltb 0 slot) refl
+  where
+    go : (flag : Bool) → ltb 0 slot ≡ flag → before_total (set totals count value) slot ≡ before_total totals slot
+    go true is =
+        let positive : 0 < slot = grind_qf only (is) in
+        let same = apart_get totals count (slot - 1) value (λ equal. absurd (omega only (equal, within, positive))) in
+        grind_qf only (is, same)
+    go false is = grind_qf only (is)
+
+pub runs_after_rest : (count : ℕ) (totals : List ℕ) (last qty : ℕ)
+    → length totals ≡ 16 → count < 16 → 1 ≤ count → Runs count totals
+    → last ≡ total_at totals (count - 1) → last + qty < 65536 → (1 ≤ qty) × (qty < 4096)
+    → Runs (count + 1) (set totals count (last + qty))
+runs_after_rest count totals last qty totals_length room one runs last_is fits size =
+    λ slot below. go slot (eqb slot count) refl below
+  where
+    go : (slot : ℕ) → (flag : Bool) → eqb slot count ≡ flag → slot < count + 1
+        → (before_total (set totals count (last + qty)) slot < total_at (set totals count (last + qty)) slot)
+          × (size_at (set totals count (last + qty)) slot ≤ 4095)
+    go slot true is below =
+        let same : slot ≡ count = (eqb-eq-true_iff slot count).0 is in
+        let here : total_at (set totals count (last + qty)) count ≡ last + qty =
+            get_or-set_same totals count (last + qty) 0 (omega only (totals_length, room)) in
+        let positive : ltb 0 count ≡ true = grind_qf only (one) in
+        let kept = before_kept count totals (last + qty) count (omega) in
+        let old_before : before_total totals count ≡ last =
+            ap (λ flag. cond flag (get_or totals (count - 1) 0) 0) positive ∙ sym last_is in
+        let result : (before_total (set totals count (last + qty)) count < total_at (set totals count (last + qty)) count)
+            × (size_at (set totals count (last + qty)) count ≤ 4095) =
+            (omega only (here, kept, old_before, fits, size.0, size.1), omega only (here, kept, old_before, fits, size.0, size.1)) in
+        rw same result
+    go slot false is below =
+        let differ : slot ≢ count = λ same. absurd (grind_qf only (is, (eqb-eq-true_iff slot count).1 same)) in
+        let low : slot < count = grind_qf only (below, differ) in
+        let kept_total = apart_get totals count slot (last + qty) differ in
+        let kept_before = before_kept count totals (last + qty) slot (omega only (low)) in
+        rw (kept_total, kept_before) (runs slot low)
+
+-- A slot below count + 1 that is not `count` is below count.
+pub low_of_apart : (slot count : ℕ) → slot < count + 1 → eqb slot count ≡ false → slot < count
+low_of_apart slot count below is = go (ltb slot count) refl
+  where
+    go : (flag : Bool) → ltb slot count ≡ flag → slot < count
+    go true is_low = grind_qf only (is_low)
+    go false is_low =
+        let above : count ≤ slot = grind_qf only (is_low) in
+        let same : slot ≡ count = omega only (above, below) in
+        absurd (grind_qf only (is, (eqb-eq-true_iff slot count).1 same))
+
+pub tag_after : (count : ℕ) (tags : List ℕ) (tag slot : ℕ) → length tags ≡ 16 → count < 16
+    → tag_at (set tags count tag) slot ≡ cond (eqb slot count) tag (tag_at tags slot)
+tag_after count tags tag slot len room = go (eqb slot count) refl
+  where
+    go : (flag : Bool) → eqb slot count ≡ flag → tag_at (set tags count tag) slot ≡ cond flag tag (tag_at tags slot)
+    go true is =
+        ap (λ at. get_or (set tags count tag) at 0) ((eqb-eq-true_iff slot count).0 is)
+        ∙ get_or-set_same tags count tag 0 (omega only (len, room))
+    go false is =
+        apart_get tags count slot tag (λ same. absurd (grind_qf only (is, (eqb-eq-true_iff slot count).1 same)))
+
+pub rest_tags_small : (count : ℕ) (tags : List ℕ) (tag : ℕ) → length tags ≡ 16 → count < 16 → tag < 16
+    → ((slot : ℕ) → slot < count → tag_at tags slot < 16)
+    → (slot : ℕ) → slot < count + 1 → tag_at (set tags count tag) slot < 16
+rest_tags_small count tags tag len room tag_small old slot below = go (eqb slot count) refl
+  where
+    go : (flag : Bool) → eqb slot count ≡ flag → tag_at (set tags count tag) slot < 16
+    go true is = grind_qf only (tag_after count tags tag slot len room, is, tag_small)
+    go false is =
+        let low : slot < count = low_of_apart slot count below is in
+        grind_qf only (tag_after count tags tag slot len room, is, old slot low)
+
+pub rest_tags_distinct : (count : ℕ) (tags : List ℕ) (free tag : ℕ) → length tags ≡ 16 → count < 16
+    → ((first second : ℕ) → first < count → second < count → tag_at tags first ≡ tag_at tags second → first ≡ second)
+    → ((slot : ℕ) → slot < count → is_free free (tag_at tags slot) ≡ false) → is_free free tag ≡ true
+    → (first second : ℕ) → first < count + 1 → second < count + 1
+    → tag_at (set tags count tag) first ≡ tag_at (set tags count tag) second → first ≡ second
+rest_tags_distinct count tags free tag len room old_distinct old_free tag_free first second first_below second_below equal =
+    go (eqb first count) (eqb second count) refl refl
+  where
+    go : (first_flag second_flag : Bool) → eqb first count ≡ first_flag → eqb second count ≡ second_flag → first ≡ second
+    go true true first_is second_is =
+        omega only ((eqb-eq-true_iff first count).0 first_is, (eqb-eq-true_iff second count).0 second_is)
+    go true false first_is second_is =
+        let low : second < count = low_of_apart second count second_below second_is in
+        absurd (grind_qf only (equal, tag_after count tags tag first len room, tag_after count tags tag second len room,
+                               first_is, second_is, old_free second low, tag_free))
+    go false true first_is second_is =
+        let low : first < count = low_of_apart first count first_below first_is in
+        absurd (grind_qf only (equal, tag_after count tags tag first len room, tag_after count tags tag second len room,
+                               first_is, second_is, old_free first low, tag_free))
+    go false false first_is second_is =
+        let first_low : first < count = low_of_apart first count first_below first_is in
+        let second_low : second < count = low_of_apart second count second_below second_is in
+        old_distinct first second first_low second_low
+          (grind_qf only (equal, tag_after count tags tag first len room, tag_after count tags tag second len room, first_is, second_is))
+
+pub rest_free_marks : (count : ℕ) (tags : List ℕ) (free free_after tag : ℕ) → length tags ≡ 16 → count < 16
+    → ((slot : ℕ) → slot < count → is_free free (tag_at tags slot) ≡ false) → is_free free tag ≡ true
+    → is_free free_after tag ≡ false
+    → ((other : ℕ) → other ≢ tag → is_free free_after other ≡ is_free free other)
+    → (slot : ℕ) → slot < count + 1 → is_free free_after (tag_at (set tags count tag) slot) ≡ false
+rest_free_marks count tags free free_after tag len room old_free tag_free after_tag after_other slot below = go (eqb slot count) refl
+  where
+    go : (flag : Bool) → eqb slot count ≡ flag → is_free free_after (tag_at (set tags count tag) slot) ≡ false
+    go true is = grind_qf only (tag_after count tags tag slot len room, is, after_tag)
+    go false is =
+        let low : slot < count = low_of_apart slot count below is in
+        let used : tag_at tags slot ≢ tag =
+            λ same. absurd (grind_qf only (same, old_free slot low, tag_free)) in
+        grind_qf only (tag_after count tags tag slot len room, is, after_other (tag_at tags slot) used, old_free slot low)
+
+pub rest_tags_used : (count : ℕ) (tags : List ℕ) (free free_after tag : ℕ) → length tags ≡ 16 → count < 16
+    → ((other : ℕ) → other < 16 → is_free free other ≡ false → (slot : ℕ) × (slot < count) × (tag_at tags slot ≡ other))
+    → ((other : ℕ) → other ≢ tag → is_free free_after other ≡ is_free free other)
+    → (other : ℕ) → other < 16 → is_free free_after other ≡ false
+    → (slot : ℕ) × (slot < count + 1) × (tag_at (set tags count tag) slot ≡ other)
+rest_tags_used count tags free free_after tag len room old_used after_other other small unused = go (eqb other tag) refl
+  where
+    go : (flag : Bool) → eqb other tag ≡ flag → (slot : ℕ) × (slot < count + 1) × (tag_at (set tags count tag) slot ≡ other)
+    go true is =
+        let same : other ≡ tag = (eqb-eq-true_iff other tag).0 is in
+        (count, omega, grind_qf only (tag_after count tags tag count len room, same, (eqb-eq-true_iff count count).1 refl))
+    go false is =
+        let differ : other ≢ tag = λ same. absurd (grind_qf only (is, (eqb-eq-true_iff other tag).1 same)) in
+        let old = old_used other small (grind_qf only (after_other other differ, unused)) in
+        let apart : eqb old.0 count ≡ false = eqb_false old.0 count (λ same. absurd (omega only (same, old.1))) in
+        (old.0, omega only (old.1), grind_qf only (tag_after count tags tag old.0 len room, apart, old.2))
+
+-- The node after the new order: still sound.
+pub sound_after_rest : (count : ℕ) (totals tags : List ℕ) (free free_after last qty tag : ℕ)
+    → NodeSound count totals tags free → count < 16
+    → last ≡ total_at totals (count - 1) → last + qty < 65536 → (1 ≤ qty) × (qty < 4096)
+    → tag < 16 → is_free free tag ≡ true
+    → free_after < 65536 → is_free free_after tag ≡ false
+    → ((other : ℕ) → other ≢ tag → is_free free_after other ≡ is_free free other)
+    → NodeSound (count + 1) (set totals count (last + qty)) (set tags count tag) free_after
+sound_after_rest count totals tags free free_after last qty tag sound room last_is fits size tag_small tag_free after_small after_tag after_other =
+    ( omega only (sound.0),
+      omega only (room),
+      length-set totals count (last + qty) ∙ sound.2,
+      length-set tags count tag ∙ sound.3,
+      runs_after_rest count totals last qty sound.2 room sound.0 sound.4 last_is fits size,
+      rest_tags_small count tags tag sound.3 room tag_small sound.5,
+      rest_tags_distinct count tags free tag sound.3 room sound.6 sound.8 tag_free,
+      after_small,
+      rest_free_marks count tags free free_after tag sound.3 room sound.8 tag_free after_tag after_other,
+      rest_tags_used count tags free free_after tag sound.3 room sound.9 after_other )

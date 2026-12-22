@@ -1,0 +1,99 @@
+from RattleGenerated.Prelude use ThisTarget
+mod EngineInvariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use ◌≡◌, ◌≤◌
+from native.List use replicate, drop
+
+
+from Rattle.engine.crate.given use
+    engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-new-given,
+    engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-add-add_impl-ghosts-given,
+    engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-cancel-cancel_located-ghosts-given,
+    engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-cancel_located-ghosts-given,
+    engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-add_impl-ghosts-given
+from Rattle.engine.specs use constants_of, InvAs, count_nodes, sum_lots, count_orders
+from RattleGenerated.Prelude use ◌⊎◌, true, false
+from Rattle.node.specs use before_total
+from Rattle.level.specs use FreeChainOf, ChainLinks, node_at, chain_at, last_of, sum_last, member, orders_of_level
+from Rattle.level.specs.Shape use first_or_nil
+from RattleGenerated.Prelude use ⊤
+from Rattle.engine.crate.given use engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-given
+from Rattle.engine.crate.proofs.Shared_engine use frame_after_pending_merge, TagsSeen, FirstPrefix, count_marked, live_mark
+from Rattle.level.specs use blank_level, nil, no_ticket
+from Rattle.ticket.specs use ticket_of_handle
+from Rattle.occupancy.contracts use Occupancy-read-Hidden
+from Rattle.ticket.contracts use TicketTable-read-Hidden
+from RattleGenerated.Prelude use ℕ, List, ◌^◌, ◌%◌, ◌+◌, ◌-◌, ◌*◌, ◌<◌, length
+
+abbrev pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-new {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → (generics : _) → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-new-given {𝓁, _} generics
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-new generics = record {
+    loop-at = λ now. (now.levels ≡ replicate now.at blank_level) × (now.at ≤ now.level_count);
+    loop-slot = λ now. (now.pending ≡ replicate now.slot nil) × (now.slot ≤ generics.MERGE_DELAY % (2 ^ 32));
+}
+
+abbrev pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-add-add_impl-ghosts {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → (generics : _) → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-add-add_impl-ghosts-given {𝓁} generics
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-add-add_impl-ghosts generics args =
+    record { constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS
+           ; frame = args.self.old generics.LEVELS; exempt = no_ticket }
+
+abbrev pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-cancel-cancel_located-ghosts {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → (generics : _) → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-cancel-cancel_located-ghosts-given {𝓁} generics
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-cancel-cancel_located-ghosts generics args =
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    record { constants = constants; frame = frame_after_pending_merge constants (args.self.old generics.LEVELS) }
+
+abbrev pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-cancel_located-ghosts {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → (generics : _) → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-cancel_located-ghosts-given {𝓁} generics
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-cancel_located-ghosts generics args =
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    record { constants = constants; frame = frame_after_pending_merge constants (args.self.old generics.LEVELS) }
+
+abbrev pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-add_impl-ghosts {𝓁} : ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → (generics : _) → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-add_impl-ghosts-given {𝓁} generics
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-add_impl-ghosts generics args =
+    record { constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS
+           ; frame = args.self.old generics.LEVELS; exempt = ticket_of_handle args.handle }
+
+abbrev pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ → ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    (generics : _) → engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify-given {𝓁, _} generics
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-verify generics =
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    record {
+      loop-book = λ now. (now.book ≤ now.book_count) ×
+        (let current = now.self.now generics.LEVELS in
+         (witness : _) → InvAs constants current no_ticket witness →
+            (now.lots_counted + sum_lots (drop (now.book * generics.LEVELS) current.levels) ≡ current.total_lots)
+            × (now.nodes_live + count_nodes (drop (now.book * generics.LEVELS) witness.chains) ≡ count_nodes witness.chains)
+            × (now.orders_counted + count_orders current.nodes current.rows (drop (now.book * generics.LEVELS) witness.chains)
+                ≡ count_orders current.nodes current.rows witness.chains));
+      loop-ladder = λ now. (now.ladder ≤ generics.LEVELS) ×
+        (let current = now.self.now generics.LEVELS in
+         let at = now.book * generics.LEVELS + now.ladder in
+         FirstPrefix current.occ.occupied (now.book * generics.LEVELS) now.ladder now.first_occupied
+         × ((witness : _) → InvAs constants current no_ticket witness →
+            (now.lots_counted + sum_lots (drop at current.levels) ≡ current.total_lots)
+            × (now.nodes_live + count_nodes (drop at witness.chains) ≡ count_nodes witness.chains)
+            × (now.orders_counted + count_orders current.nodes current.rows (drop at witness.chains)
+                ≡ count_orders current.nodes current.rows witness.chains)));
+      loop-node_index = λ now.
+        let current = now.self.now generics.LEVELS in
+        (witness : _) → InvAs constants current no_ticket witness →
+            let original = chain_at witness.chains now.level_index in
+            (rest : List ℕ) × (now.node_index ≡ first_or_nil rest)
+            × ChainLinks current.nodes now.level_index now.previous rest
+            × ((node : ℕ) → member node rest ≡ true → node < current.free.fresh)
+            × (now.steps + length rest ≡ length original)
+            × (now.level_lots + sum_last current.nodes rest ≡ now.level.total)
+            × (last_of now.previous rest ≡ now.level.tail)
+            × (now.nodes_live ≡ now.nodes_live-initial + now.steps)
+            × (now.orders_counted + length (orders_of_level current.nodes current.rows rest)
+                ≡ now.orders_counted-initial + length (orders_of_level current.nodes current.rows original));
+      loop-ticket = λ now. (now.live_tickets ≤ now.ticket) × (now.ticket ≤ (now.self.now generics.LEVELS).tickets.fresh)
+        × (now.live_tickets ≡ count_marked (live_mark (now.self.now generics.LEVELS).tickets) now.ticket);
+      loop-free_index = λ now.
+        let current = now.self.now generics.LEVELS in
+        (witness : _) → InvAs constants current no_ticket witness →
+            (rest : List ℕ) × FreeChainOf current.nodes current.free.fresh now.free_index rest
+            × (now.free_length + length rest ≡ current.free.count);
+      loop-slot = λ now. (now.slot ≤ now.count) ×
+          (now.earlier_total ≡ before_total now.node.totals now.slot) × TagsSeen now.node.tags now.slot now.in_use;
+    }

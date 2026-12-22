@@ -1,16 +1,6 @@
 #![targets("x86_64-linux")]
 
-//! The 64-byte node of the rt16 engine (lob/rt/node.hpp, `rt16_node`) and its row operations, in AVX2 form.
-//!
-//! A node holds a run of orders at one price level, up to 16. Its rows, by slot (an order's place in the node):
-//!   totals  running size up to and including each slot, strictly increasing over the first `count` slots
-//!   tags    the tag of the order in each slot; the order's id row entry is indexed by tag, so orders can shuffle
-//!           down a slot without its ticket's entry changing
-//! Example: orders of 5, 3 and 10 lots in tags 4, 0 and 9: totals 5 8 18, tags 4 0 9, count 3.
-//! `free_tags` has a bit set for each tag not in use. There are no wide nodes in this port.
-//!
-//! Every row operation works on the whole 16 lanes, as the C++ does, so the lanes past `count` hold whatever they
-//! hold; nothing reads them (`count_at_or_below` masks them, the rest never look past `count`).
+//! The 64-byte node of the rt16 engine, trial copy: only the two row operations being proved.
 
 use std::simd::prelude::*;
 use std::simd::ToBytes;
@@ -18,14 +8,11 @@ use std::simd::ToBytes;
 #[derive(Copy, Clone)]
 #[repr(C, align(64))]
 pub struct Node {
-    /// The next and previous node of the same level, or NIL (u32::MAX). A free node's `next` is the free list's link.
     pub next: u32,
     pub prev: u32,
-    /// The index of the level this node belongs to.
     pub level: u32,
     pub free_tags: u16,
     pub count: u8,
-    /// Always 0: this port has no wide nodes. Kept so the node is the C++ node.
     pub wide: u8,
     pub totals: [u16; 16],
     pub tags: [u8; 16],
@@ -70,7 +57,16 @@ fn slide_down_u16(row: u16x16, by: u32) -> u16x16
 }
 
 impl Node {
-    pub fn empty() -> Node {
+    pub fn empty() -> Node
+        ensures { result.next ≡ 0 }
+        ensures { result.prev ≡ 0 }
+        ensures { result.level ≡ 0 }
+        ensures { result.free_tags ≡ 0 }
+        ensures { result.count ≡ 0 }
+        ensures { result.totals ≡ specs.zero_row }
+        ensures { result.tags ≡ specs.zero_row }
+        ensures wide { result.wide ≡ 0 }
+    {
         Node { next: 0, prev: 0, level: 0, free_tags: 0, count: 0, wide: 0, totals: [0; 16], tags: [0; 16] }
     }
 
@@ -98,6 +94,55 @@ impl Node {
         } else {
             total
         }
+    }
+
+    /// Makes the order in `slot` smaller by `diff`: that total and every later one drop by `diff`.
+    #[inline(always)]
+    pub fn reduce_totals_slot(&mut self, slot: u32, diff: u32)
+        requires { slot < self.old.count }
+        requires { self.old.count ≤ 16 }
+        requires { specs.Runs self.old.count self.old.totals }
+        requires { diff < specs.size_at self.old.totals slot }
+        ensures { specs.Runs self.old.count self.new.totals }
+        ensures { specs.orders_of self.old.count self.new.totals self.old.tags ≡ specs.shrunk self.old.count self.old.totals self.old.tags slot diff }
+        ensures { self.new.tags ≡ self.old.tags }
+        ensures { specs.Frame self.old.next self.old.prev self.old.level self.old.free_tags self.old.count self.old.wide self.new.next self.new.prev self.new.level self.new.free_tags self.new.count self.new.wide }
+        ensures { (at : ℕ) → at < self.old.count → specs.total_at self.new.totals at ≡ specs.total_at self.old.totals at - cond (leb slot at) diff 0 }
+    {
+        let numbers = i16x16::from_array(SLOT_NUMBERS_SIGNED);
+        let from_slot = numbers.simd_ge(i16x16::splat(slot as i16));
+        let row = u16x16::from_array(self.totals);
+        self.totals = (row - from_slot.select(u16x16::splat(diff as u16), u16x16::splat(0))).to_array();
+    }
+
+    /// Closes the gap that removing `slot` leaves in the tag row. Example: tags 2 0 7 5, remove slot 1: 2 7 5 0.
+    #[inline(always)]
+    pub fn remove_tag_slot(&mut self, slot: u32)
+        requires { slot < self.old.count }
+        requires { self.old.count ≤ 16 }
+        ensures { specs.tags_of (self.old.count - 1) self.new.tags ≡ specs.remove_at slot (specs.tags_of self.old.count self.old.tags) }
+        ensures { self.new.totals ≡ self.old.totals }
+        ensures { specs.Frame self.old.next self.old.prev self.old.level self.old.free_tags self.old.count self.old.wide self.new.next self.new.prev self.new.level self.new.free_tags self.new.count self.new.wide }
+    {
+        let numbers = i8x16::from_array(TAG_NUMBERS_SIGNED);
+        let from_slot = numbers.simd_ge(i8x16::splat(slot as i8));
+        let row = u8x16::from_array(self.tags);
+        self.tags = from_slot.select(shift_down_one_u8(row), row).to_array();
+    }
+
+    /// How many of the first `count` totals are at or below `qty`: the orders a trade of `qty` fills whole.
+    #[inline(always)]
+    pub fn count_at_or_below(&self, qty: u32) -> u32
+        requires { self.now.count ≤ 16 }
+        requires { qty ≤ 65535 }
+        requires { specs.Runs self.now.count self.now.totals }
+        ensures { result ≡ specs.count_le qty (take self.now.count self.now.totals) }
+        ensures { specs.WholeFilled self.now.count self.now.totals qty result }
+    {
+        let row = u16x16::from_array(self.totals);
+        let at_or_below = row.simd_le(u16x16::splat(qty as u16));
+        let counted = (1u64 << (self.count as u64)) - 1;
+        (at_or_below.to_bitmask() & counted).count_ones()
     }
 
     /// The slot that holds `tag`. Needs the tag to be in use.
@@ -134,54 +179,6 @@ impl Node {
         let row = row - after_slot.select(u16x16::splat(qty as u16), u16x16::splat(0));
         let from_slot = numbers.simd_ge(slot_row);
         self.totals = from_slot.select(shift_down_one_u16(row), row).to_array();
-    }
-
-    /// Makes the order in `slot` smaller by `diff`: that total and every later one drop by `diff`.
-    #[inline(always)]
-    pub fn reduce_totals_slot(&mut self, slot: u32, diff: u32)
-        requires { slot < self.old.count }
-        requires { self.old.count ≤ 16 }
-        requires { specs.Runs self.old.count self.old.totals }
-        requires { diff < specs.size_at self.old.totals slot }
-        ensures { specs.Runs self.old.count self.new.totals }
-        ensures { specs.orders_of self.old.count self.new.totals self.old.tags ≡ specs.shrunk self.old.count self.old.totals self.old.tags slot diff }
-        ensures { self.new.tags ≡ self.old.tags }
-        ensures { specs.Frame self.old.next self.old.prev self.old.level self.old.free_tags self.old.count self.old.wide self.new.next self.new.prev self.new.level self.new.free_tags self.new.count self.new.wide }
-    {
-        let numbers = i16x16::from_array(SLOT_NUMBERS_SIGNED);
-        let from_slot = numbers.simd_ge(i16x16::splat(slot as i16));
-        let row = u16x16::from_array(self.totals);
-        self.totals = (row - from_slot.select(u16x16::splat(diff as u16), u16x16::splat(0))).to_array();
-    }
-
-    /// Closes the gap that removing `slot` leaves in the tag row. Example: tags 2 0 7 5, remove slot 1: 2 7 5 0.
-    #[inline(always)]
-    pub fn remove_tag_slot(&mut self, slot: u32)
-        requires { slot < self.old.count }
-        requires { self.old.count ≤ 16 }
-        ensures { specs.tags_of (self.old.count - 1) self.new.tags ≡ specs.remove_at slot (specs.tags_of self.old.count self.old.tags) }
-        ensures { self.new.totals ≡ self.old.totals }
-        ensures { specs.Frame self.old.next self.old.prev self.old.level self.old.free_tags self.old.count self.old.wide self.new.next self.new.prev self.new.level self.new.free_tags self.new.count self.new.wide }
-    {
-        let numbers = i8x16::from_array(TAG_NUMBERS_SIGNED);
-        let from_slot = numbers.simd_ge(i8x16::splat(slot as i8));
-        let row = u8x16::from_array(self.tags);
-        self.tags = from_slot.select(shift_down_one_u8(row), row).to_array();
-    }
-
-    /// How many of the first `count` totals are at or below `qty`: the orders a trade of `qty` fills whole.
-    #[inline(always)]
-    pub fn count_at_or_below(&self, qty: u32) -> u32
-        requires { self.now.count ≤ 16 }
-        requires { qty ≤ 65535 }
-        requires { specs.Runs self.now.count self.now.totals }
-        ensures { result ≡ specs.count_le qty (take self.now.count self.now.totals) }
-        ensures { specs.WholeFilled self.now.count self.now.totals qty result }
-    {
-        let row = u16x16::from_array(self.totals);
-        let at_or_below = row.simd_le(u16x16::splat(qty as u16));
-        let counted = (1u64 << (self.count as u64)) - 1;
-        (at_or_below.to_bitmask() & counted).count_ones()
     }
 
     /// After a trade of `qty` lots that fills the first `whole_slots` orders whole: every total drops by `qty`

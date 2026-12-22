@@ -1,0 +1,124 @@
+mod node_pool_init;
+
+use crate::engine::EngineResult;
+use level::{IdRow, RowEntry};
+use node::Node;
+use std::marker::Model;
+
+ghost { from Rattle.level.specs use blank_row, node_at, row_at };
+ghost { from Rattle.level.types use IdRow };
+ghost { from Rattle.node.types use Node };
+ghost { from native.List use replicate, set };
+
+/// A node's row has 16 slots, so a tag fits 4 bits.
+const TAG_BITS: u32 = 4;
+const TAG_MASK: u32 = 15;
+
+/// All nodes, behind one accessor, so a chunked pool can replace the Vec.
+#[derive(Drop)]
+pub struct NodePool {
+    pub nodes: Vec<Node>,
+}
+
+impl Model for NodePool {
+    ghost Value = { List Node };
+    ghost NodePool = { λ nodes. nodes };
+    ghost any = { [] };
+}
+
+impl NodePool {
+    #[inline(always)]
+    pub fn get(&self, index: u32) -> &Node
+        requires { index < length self.now }
+        ensures { result.now ≡ node_at self.now index }
+    {
+        &self.nodes[index as usize]
+    }
+
+    #[inline(always)]
+    pub fn get_mut(&mut self, index: u32) -> &mut Node
+        requires { index < length self.old }
+        ensures { result.old ≡ node_at self.old index }
+        ensures frame { self.new ≡ set self.old index result.new }
+    {
+        &mut self.nodes[index as usize]
+    }
+}
+
+/// All id rows, one per node, behind one accessor.
+#[derive(Drop)]
+pub struct RowPool {
+    pub rows: Vec<IdRow>,
+}
+
+impl Model for RowPool {
+    ghost Value = { List IdRow };
+    ghost RowPool = { λ rows. rows };
+    ghost any = { [] };
+}
+
+impl RowPool {
+    pub fn new(count: u32) -> RowPool
+        ensures { result ≡ replicate count blank_row }
+    {
+        let mut rows = Vec::with_capacity(count as usize);
+        let mut at = 0;
+        while at < count {
+            rows.push(IdRow { entries: [RowEntry { ticket: 0, owner: 0 }; 16] });
+            at += 1;
+        }
+        RowPool { rows }
+    }
+
+    #[inline(always)]
+    pub fn get(&self, index: u32) -> &IdRow
+        requires { index < length self.now }
+        ensures { result.now ≡ row_at self.now index }
+    {
+        &self.rows[index as usize]
+    }
+
+    #[inline(always)]
+    pub fn get_mut(&mut self, index: u32) -> &mut IdRow
+        requires { index < length self.old }
+        ensures { result.old ≡ row_at self.old index }
+        ensures frame { self.new ≡ set self.old index result.new }
+    {
+        &mut self.rows[index as usize]
+    }
+}
+
+#[inline(always)]
+pub(crate) fn unpack_node(packed: u32) -> u32
+    ensures { result ≡ packed / 16 }
+{
+    packed >> TAG_BITS
+}
+
+#[inline(always)]
+pub(crate) fn unpack_tag(packed: u32) -> u32
+    ensures { result ≡ packed % 16 }
+{
+    packed & TAG_MASK
+}
+
+#[inline(always)]
+pub(crate) fn refused_bad_price(qty: u32, still_resting: u64) -> EngineResult
+    ensures { result ≡ specs.bad_price qty still_resting }
+{
+    EngineResult { resting: still_resting, filled: 0, remaining: qty, rejected: true, stale: false }
+}
+
+/// A book's ladder position of a price: the sell side stores price p at p, the buy side upside down.
+#[inline(always)]
+pub(crate) fn ladder_position<const LEVELS: u32>(side: u32, price: u32) -> u32
+    requires { (side ≤ 1) × (price < LEVELS) }
+    ensures { (result ≡ specs.ladder LEVELS side price) × (result < LEVELS) }
+    ensures inverse { specs.ladder LEVELS side result ≡ price }
+{
+    if side == 1 {
+        price
+    } else {
+        LEVELS - 1 - price
+    }
+}

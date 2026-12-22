@@ -1,0 +1,463 @@
+from RattleGenerated.Prelude use ThisTarget
+from Prim.Native.Nat use zero, suc
+mod Shared_cancel ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use ℕ, List, Option, Some, None, Bool, true, false, eqb, ltb, cond, not, length, ◌/◌, ◌&&◌, [], ◌∷◌, ◌++◌, ◌≡◌, ◌≢◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌⊎◌, inl, inr
+from native.Bool use eqb-eq-true_iff, eqb-eq-false_iff
+from native.List use get_elem?, get_elem?-eq-get_or, get_or-eq_default, get_or, get_or-set_same, get_or-set-ne, length-append, length-map, length-set, set
+from std.Option use some-injective, none-ne-some
+from std.Path use refl, sym, ap, subst, ◌∙◌
+from Rattle.engine.specs.Invariant use Constants, Fields, Witness, InvAs, sum_lots, count_nodes, count_orders, U32
+from Rattle.engine.specs.Effects use AtTag, delete_ticket, ring_slot
+from Rattle.level.specs use AllShaped, ChainLinks, Ends, OnlyAt, nil, no_ticket, member, chain_at, level_at, node_at, node_last, sum_last, first_or_nil, size_at, Order, Located, location_of, order_at, ticket_location, slot_ticket, tag_at, orders_of, row_at, orders_of_node, orders_of_level, Distinct, tickets_of, remove_at, FreeChainOf
+from Rattle.level.specs.Shape use or_blank
+from Rattle.level.specs.Pooled use blank_level
+from Rattle.level.types use LevelEntry, IdRow
+from Rattle.node.types use Node
+from Rattle.ticket.specs use Tab
+from native.Bits use bit_and-le_right
+from Prim.Native.Nat use bit_and
+from Rattle.node.specs use total_at, iota
+from Rattle.node.specs.Totals use total_before
+from Rattle.level.specs.Lemmas.Placed use placed_bool_cases, ticket_member_head, ticket_member_tail, tickets_of_append, node_ticket_placed
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+pub node_read : (nodes view : List Node) (index : ℕ) (value : Node)
+    → view ≡ nodes → get_elem? view index ≡ Some value → value ≡ node_at nodes index
+node_read nodes view index value same read =
+    sym (ap or_blank read) ∙ ap (λ pool. node_at pool index) same
+
+unwrap_level : Option LevelEntry → LevelEntry
+unwrap_level None = blank_level
+unwrap_level (Some entry) = entry
+
+pub level_read : (levels view : List LevelEntry) (index : ℕ) (value : LevelEntry)
+    → view ≡ levels → index < length levels → get_elem? view index ≡ Some value → value ≡ level_at levels index
+unfolding unwrap_level
+level_read levels view index value same inside read =
+    let in_view : index < length view = omega only (inside, ap length same) in
+    ap unwrap_level (sym read ∙ get_elem?-eq-get_or view blank_level {n = index} in_view)
+        ∙ ap (λ pool. level_at pool index) same
+
+split_member : (chain : List ℕ) (node : ℕ) → member node chain ≡ true
+    → (prefix suffix : List ℕ) × (chain ≡ prefix ++ node ∷ suffix)
+unfolding member
+split_member [] node found = absurd (grind_qf only (found))
+split_member (head ∷ rest) node found =
+    choose (placed_bool_cases (eqb node head)) (λ in_rest. split_member rest node in_rest)
+  where
+    choose : (eqb node head ≡ true) ⊎ (eqb node head ≡ false)
+        → (member node rest ≡ true → (prefix suffix : List ℕ) × (rest ≡ prefix ++ node ∷ suffix))
+        → (prefix suffix : List ℕ) × (head ∷ rest ≡ prefix ++ node ∷ suffix)
+    choose (inl here) _ = ([], rest, ap (λ index. index ∷ rest) (sym ((eqb-eq-true_iff node head).0 here)))
+    choose (inr later) split =
+        let parts = split (grind_qf only (found, later)) in
+        (head ∷ parts.0, parts.1, ap (λ chain. head ∷ chain) parts.2)
+
+pub chain_member_at : (nodes : List Node) (level prior node : ℕ) (prefix suffix : List ℕ)
+    → ChainLinks nodes level prior (prefix ++ node ∷ suffix)
+    → (previous : ℕ) × ChainLinks nodes level previous (node ∷ suffix)
+unfolding ChainLinks
+chain_member_at nodes level prior node [] suffix links = (prior, links)
+chain_member_at nodes level prior node (head ∷ rest) suffix links =
+    chain_member_at nodes level head node rest suffix links.4
+
+pub chain_neighbours : (nodes : List Node) (level prior node : ℕ) (prefix suffix : List ℕ)
+    → (prior ≡ nil) ⊎ (prior < length nodes)
+    → ChainLinks nodes level prior (prefix ++ node ∷ suffix)
+    → (((node_at nodes node).prev ≢ nil) → (node_at nodes node).prev < length nodes)
+      × (((node_at nodes node).next ≢ nil) → (node_at nodes node).next < length nodes)
+unfolding ChainLinks
+chain_neighbours nodes level prior node [] suffix previous links =
+    ( (λ present. omega only (links.1, prior_inside prior previous (λ same. present (links.1 ∙ same)))),
+      (λ present. omega only (links.3, next_inside suffix links.4 (λ same. present (links.3 ∙ same)))) )
+  where
+    prior_inside : (index : ℕ) → (index ≡ nil) ⊎ (index < length nodes) → index ≢ nil → index < length nodes
+    prior_inside index (inl absent) present = absurd (present absent)
+    prior_inside index (inr inside) present = inside
+    next_inside : (rest : List ℕ) → ChainLinks nodes level node rest → first_or_nil rest ≢ nil → first_or_nil rest < length nodes
+    next_inside [] tail present = absurd (present refl)
+    next_inside (head ∷ rest) tail present = tail.0.0
+chain_neighbours nodes level prior node (head ∷ rest) suffix previous links =
+    chain_neighbours nodes level head node rest suffix (inr links.0.0) links.4
+
+pub record CancelInput (fields : Fields) (witness : Witness) (node : ℕ) : Type 0 where
+    pub level_inside : (node_at fields.nodes node).level < length fields.levels
+    pub prefix : List ℕ
+    pub suffix : List ℕ
+    pub split : chain_at witness.chains (node_at fields.nodes node).level ≡ prefix ++ node ∷ suffix
+
+pub locate_input : (constants : Constants) (fields : Fields) (witness : Witness) (node tag : ℕ)
+    → InvAs constants fields no_ticket witness → AtTag fields node tag → CancelInput fields witness node
+unfolding FreeChainOf member
+locate_input constants fields witness node tag inv input =
+    let used : node < fields.free.fresh = by_bound (placed_bool_cases (ltb node fields.free.fresh)) in
+    find_chain (inv.pool.0.7 node used)
+  where
+    by_bound : (ltb node fields.free.fresh ≡ true) ⊎ (ltb node fields.free.fresh ≡ false)
+        → node < fields.free.fresh
+    by_bound (inl less) = grind_qf only (less)
+    by_bound (inr large) =
+        let zero_count = inv.pool.0.3 node (grind_qf only (large)) in
+        absurd (omega only (zero_count, input.2.1))
+    free_has_no_orders : (head : ℕ) (chain : List ℕ)
+        → FreeChainOf fields.nodes fields.free.fresh head chain → member node chain ≡ true
+        → (node_at fields.nodes node).count ≡ 0
+    free_has_no_orders head [] free found = absurd (grind_qf only (found))
+    free_has_no_orders head (first ∷ rest) free found =
+        choose (placed_bool_cases (eqb node first))
+            (λ in_rest. free_has_no_orders (node_at fields.nodes first).next rest free.4 in_rest)
+      where
+        choose : (eqb node first ≡ true) ⊎ (eqb node first ≡ false)
+            → (member node rest ≡ true → (node_at fields.nodes node).count ≡ 0)
+            → (node_at fields.nodes node).count ≡ 0
+        choose (inl same) _ = rw ((eqb-eq-true_iff node first).0 same) free.2
+        choose (inr apart) descend = descend (grind_qf only (found, apart))
+    find_chain : (member node witness.free_chain ≡ true)
+        ⊎ (((node_at fields.nodes node).level < length fields.levels)
+           × (member node (chain_at witness.chains (node_at fields.nodes node).level) ≡ true))
+        → CancelInput fields witness node
+    find_chain (inl on_free) =
+        let zero_count = free_has_no_orders fields.free.head witness.free_chain inv.pool.0.2 on_free in
+        absurd (omega only (zero_count, input.2.1))
+    find_chain (inr live) =
+        let parts = split_member (chain_at witness.chains (node_at fields.nodes node).level) node live.1 in
+        record { level_inside = live.0; prefix = parts.0; suffix = parts.1; split = parts.2 }
+
+level_lots_cover_node : (nodes : List Node) (prefix suffix : List ℕ) (node : ℕ)
+    → node_last nodes node ≤ sum_last nodes (prefix ++ node ∷ suffix)
+unfolding sum_last
+level_lots_cover_node nodes [] suffix node = omega
+level_lots_cover_node nodes (head ∷ rest) suffix node =
+    omega only (level_lots_cover_node nodes rest suffix node)
+
+level_lots_cover_level : (levels : List LevelEntry) (level : ℕ) → (level_at levels level).total ≤ sum_lots levels
+unfolding sum_lots
+level_lots_cover_level [] level = omega
+level_lots_cover_level (first ∷ rest) zero = omega
+level_lots_cover_level (first ∷ rest) (suc level) =
+    omega only (level_lots_cover_level rest level)
+
+pub cancel_size_covered : (constants : Constants) (fields : Fields) (witness : Witness) (node slot : ℕ)
+    → InvAs constants fields no_ticket witness → CancelInput fields witness node → slot < (node_at fields.nodes node).count
+    → size_at (node_at fields.nodes node).totals slot ≤ fields.total_lots
+unfolding ChainLinks
+cancel_size_covered constants fields witness node slot inv located inside =
+    let entry = node_at fields.nodes node in
+    let shape = inv.pool.1 entry.level located.level_inside in
+    let linked = chain_member_at fields.nodes entry.level nil node located.prefix located.suffix (rw (sym located.split) shape.1) in
+    let sound = linked.1.0.1 in
+    let runs = total_before entry.count entry.totals sound.4 slot (entry.count - 1) (omega only (inside)) (omega only (inside)) in
+    let node_lots : node_last fields.nodes node ≤ sum_last fields.nodes (chain_at witness.chains entry.level) = rw located.split (level_lots_cover_node fields.nodes located.prefix located.suffix node) in
+    let below_run : size_at entry.totals slot ≤ total_at entry.totals slot = omega in
+    omega only (below_run, runs, node_lots, shape.3, inv.lots, level_lots_cover_level fields.levels entry.level)
+
+pub order_count_of_node : (node : Node) (row : IdRow)
+    → length (orders_of_node node row) ≡ node.count
+unfolding iota
+order_count_of_node node row =
+    length-map (orders_of node.count node.totals node.tags) (order_at row)
+    ∙ length-map (iota 0 node.count) (λ slot. (tag_at node.tags slot, size_at node.totals slot))
+    ∙ iota_count 0 node.count
+  where
+    iota_count : (start count : ℕ) → length (iota start count) ≡ count
+    iota_count start zero = refl
+    iota_count start (suc count) = ap suc (iota_count (start + 1) count)
+
+pub order_count_of_chain : (nodes : List Node) (rows : List IdRow) (chain : List ℕ) (level prior : ℕ)
+    → ChainLinks nodes level prior chain → length chain ≤ length (orders_of_level nodes rows chain)
+unfolding orders_of_level ChainLinks
+order_count_of_chain nodes rows [] level prior links = omega
+order_count_of_chain nodes rows (node ∷ rest) level prior links =
+    omega only (length-append (orders_of_node (node_at nodes node) (row_at rows node)) (orders_of_level nodes rows rest),
+        order_count_of_node (node_at nodes node) (row_at rows node), links.0.1.0,
+        order_count_of_chain nodes rows rest level node links.4)
+
+pub record RemovedFrom (orders : List Order) (position : ℕ) (order : Order) : Type 0 where
+    pub prefix : List Order
+    pub suffix : List Order
+    pub split : orders ≡ prefix ++ order ∷ suffix
+    pub remainder : remove_at position orders ≡ prefix ++ suffix
+    pub removed : remove_at position orders ≡ delete_ticket order.ticket orders
+    pub shorter : length (remove_at position orders) + 1 ≡ length orders
+
+ticket_read_is_member : (orders : List Order) (position : ℕ) (order : Order) → get_elem? orders position ≡ Some order
+    → member order.ticket (tickets_of orders) ≡ true
+ticket_read_is_member [] position order read = absurd (none-ne-some order read)
+ticket_read_is_member (first ∷ rest) zero order read =
+    let same = ap (λ found. found.ticket) (some-injective order first (sym read)) in
+    rw same (ticket_member_head first.ticket (tickets_of rest))
+ticket_read_is_member (first ∷ rest) (suc position) order read =
+    ticket_member_tail order.ticket first.ticket (tickets_of rest) (ticket_read_is_member rest position order read)
+
+pub remove_read_order : (orders : List Order) (position : ℕ) (order : Order)
+    → get_elem? orders position ≡ Some order → Distinct (tickets_of orders) → RemovedFrom orders position order
+unfolding remove_at delete_ticket Distinct
+remove_read_order [] position order read distinct = absurd (none-ne-some order read)
+remove_read_order (first ∷ rest) zero order read distinct =
+    let same = some-injective order first (sym read) in
+    record { prefix = []; suffix = rest; split = ap (λ found. found ∷ rest) (sym same);
+             remainder = refl; removed = grind_qf only (ap (λ found. found.ticket) same); shorter = omega }
+remove_read_order (first ∷ rest) (suc position) order read distinct =
+    let removed = remove_read_order rest position order read distinct.1 in
+    let apart : eqb first.ticket order.ticket ≡ false =
+        choose (placed_bool_cases (eqb first.ticket order.ticket)) in
+    record { prefix = first ∷ removed.prefix; suffix = removed.suffix;
+             split = ap (λ orders. first ∷ orders) removed.split;
+             remainder = ap (λ orders. first ∷ orders) removed.remainder;
+             removed = rw apart (ap (λ orders. first ∷ orders) removed.removed);
+             shorter = omega only (removed.shorter) }
+  where
+    choose : (eqb first.ticket order.ticket ≡ true) ⊎ (eqb first.ticket order.ticket ≡ false)
+        → eqb first.ticket order.ticket ≡ false
+    choose (inr apart) = apart
+    choose (inl here) =
+        let same = (eqb-eq-true_iff first.ticket order.ticket).0 here in
+        absurd (grind_qf only (distinct.0, ap (λ ticket. member ticket (tickets_of rest)) same,
+            ticket_read_is_member rest position order read))
+
+-- Compare sums of vectors of the same length when all entries except one
+-- keep their weight. The weight may use the old or new pool.
+sum_of : {A : Type 0} → (A → ℕ) → List A → ℕ
+sum_of weight [] = 0
+sum_of weight (entry ∷ rest) = weight entry + sum_of weight rest
+
+sum_of_equal : {A : Type 0} (weight_before weight_after : A → ℕ) (before after : List A) (blank : A)
+    → length after ≡ length before
+    → ((index : ℕ) → index < length before →
+        weight_after (get_or after index blank) ≡ weight_before (get_or before index blank))
+    → sum_of weight_after after ≡ sum_of weight_before before
+unfolding sum_of
+sum_of_equal weight_before weight_after [] [] blank same each = refl
+sum_of_equal weight_before weight_after [] (next ∷ after) blank same each = absurd (omega only (same))
+sum_of_equal weight_before weight_after (prior ∷ before) [] blank same each = absurd (omega only (same))
+sum_of_equal weight_before weight_after (prior ∷ before) (next ∷ after) blank same each =
+    omega only (each 0 (omega),
+        sum_of_equal weight_before weight_after before after blank (omega only (same))
+            (λ index inside. each (suc index) (omega only (inside))))
+
+sum_of_removed : {A : Type 0} (weight_before weight_after : A → ℕ) (before after : List A) (blank : A)
+    (changed removed : ℕ) → length after ≡ length before → changed < length before
+    → (weight_after (get_or after changed blank) + removed ≡ weight_before (get_or before changed blank))
+    → ((index : ℕ) → index < length before → index ≢ changed →
+        weight_after (get_or after index blank) ≡ weight_before (get_or before index blank))
+    → sum_of weight_after after + removed ≡ sum_of weight_before before
+unfolding sum_of
+sum_of_removed weight_before weight_after [] after blank changed removed same inside edit each = absurd (omega only (inside))
+sum_of_removed weight_before weight_after (prior ∷ before) [] blank changed removed same inside edit each = absurd (omega only (same))
+sum_of_removed weight_before weight_after (prior ∷ before) (next ∷ after) blank zero removed same inside edit each =
+    omega only (edit, sum_of_equal weight_before weight_after before after blank (omega only (same))
+        (λ index below. each (suc index) (omega only (below)) (λ equal. absurd (omega only (equal)))))
+sum_of_removed weight_before weight_after (prior ∷ before) (next ∷ after) blank (suc changed) removed same inside edit each =
+    omega only (each 0 (omega) (λ equal. absurd (omega only (equal))),
+        sum_of_removed weight_before weight_after before after blank changed removed (omega only (same))
+            (omega only (inside)) edit (λ index below apart. each (suc index) (omega only (below)) (λ same_index. apart (omega only (same_index)))))
+
+lots_are_sum : (levels : List LevelEntry) → sum_lots levels ≡ sum_of (λ entry. entry.total) levels
+unfolding sum_lots sum_of
+lots_are_sum [] = refl
+lots_are_sum (entry ∷ rest) = ap (λ total. entry.total + total) (lots_are_sum rest)
+
+pub lots_after_removal : (before after : List LevelEntry) (changed removed : ℕ)
+    → length after ≡ length before → changed < length before
+    → ((level_at after changed).total + removed ≡ (level_at before changed).total)
+    → ((index : ℕ) → index ≢ changed → level_at after index ≡ level_at before index)
+    → sum_lots after + removed ≡ sum_lots before
+lots_after_removal before after changed removed same inside edit each =
+    rw (lots_are_sum before, lots_are_sum after)
+        (sum_of_removed (λ entry. entry.total) (λ entry. entry.total) before after blank_level changed removed same inside edit
+            (λ index below apart. ap (λ entry. entry.total) (each index apart)))
+
+orders_are_sum : (fields : Fields) (chains : List (List ℕ))
+    → count_orders fields.nodes fields.rows chains ≡ sum_of (λ chain. length (orders_of_level fields.nodes fields.rows chain)) chains
+unfolding count_orders sum_of
+orders_are_sum fields [] = refl
+orders_are_sum fields (chain ∷ rest) =
+    ap (λ count. length (orders_of_level fields.nodes fields.rows chain) + count) (orders_are_sum fields rest)
+
+pub order_count_after_removal : (old new : Fields) (before after : Witness) (changed : ℕ)
+    → length after.chains ≡ length before.chains → changed < length before.chains
+    → (length (orders_of_level new.nodes new.rows (chain_at after.chains changed)) + 1
+        ≡ length (orders_of_level old.nodes old.rows (chain_at before.chains changed)))
+    → ((index : ℕ) → index < length before.chains → index ≢ changed →
+        orders_of_level new.nodes new.rows (chain_at after.chains index)
+        ≡ orders_of_level old.nodes old.rows (chain_at before.chains index))
+    → count_orders new.nodes new.rows after.chains + 1 ≡ count_orders old.nodes old.rows before.chains
+order_count_after_removal old new before after changed same inside edit each =
+    rw (orders_are_sum old before.chains, orders_are_sum new after.chains)
+        (sum_of_removed (λ chain. length (orders_of_level old.nodes old.rows chain))
+            (λ chain. length (orders_of_level new.nodes new.rows chain)) before.chains after.chains [] changed 1 same inside edit
+            (λ index below apart. ap length (each index below apart)))
+
+count_where : {A : Type 0} → (A → Bool) → List A → ℕ
+count_where accepts [] = 0
+count_where accepts (item ∷ rest) = cond (accepts item) 1 0 + count_where accepts rest
+
+count_where_append : {A : Type 0} (accepts : A → Bool) (prefix suffix : List A)
+    → count_where accepts (prefix ++ suffix) ≡ count_where accepts prefix + count_where accepts suffix
+unfolding count_where
+count_where_append accepts [] suffix = omega
+count_where_append accepts (item ∷ rest) suffix =
+    omega only (count_where_append accepts rest suffix)
+
+abbrev ticket_counts_at : (tab : Tab) (node ticket : ℕ) → Bool
+ticket_counts_at tab node ticket = eqb (ticket_location tab ticket / 16) node
+
+count_at_if_uniform : (tickets : List ℕ) (accepts : ℕ → Bool) (flag : Bool)
+    → ((ticket : ℕ) → member ticket tickets ≡ true → accepts ticket ≡ flag)
+    → count_where accepts tickets ≡ cond flag (length tickets) 0
+unfolding count_where
+count_at_if_uniform [] accepts flag uniform = grind_qf
+count_at_if_uniform (first ∷ rest) accepts flag uniform =
+    grind_qf only (uniform first (ticket_member_head first rest),
+        count_at_if_uniform rest accepts flag (λ ticket found. uniform ticket (ticket_member_tail ticket first rest found)))
+
+count_at_in_chain : (nodes : List Node) (rows : List IdRow) (tab : Tab) (exempt level prior target : ℕ)
+    (chain : List ℕ) → ChainLinks nodes level prior chain → Distinct chain → Located nodes rows tab exempt
+    → count_where (ticket_counts_at tab target) (tickets_of (orders_of_level nodes rows chain))
+        ≡ cond (member target chain) (node_at nodes target).count 0
+unfolding ChainLinks member orders_of_level Distinct count_where
+count_at_in_chain nodes rows tab exempt level prior target [] links distinct locations = refl
+count_at_in_chain nodes rows tab exempt level prior target (head ∷ rest) links distinct locations =
+    let entry = node_at nodes head in
+    let orders = orders_of_node entry (row_at rows head) in
+    let first = tickets_of orders in
+    let later = tickets_of (orders_of_level nodes rows rest) in
+    let uniform : (ticket : ℕ) → member ticket first ≡ true → ticket_counts_at tab target ticket ≡ eqb target head =
+        λ ticket found.
+            let slot = node_ticket_placed entry (row_at rows head) ticket found in
+            let placed = (locations.0 head slot.0 slot.1).1 in
+            let tagged = links.0.1.5 slot.0 slot.1 in
+            let home : ticket_location tab ticket / 16 ≡ head = omega only
+                (ap (λ id. ticket_location tab id) slot.2, placed, tagged) in
+            grind_qf only (home) in
+    let count_first = count_at_if_uniform first (ticket_counts_at tab target) (eqb target head) uniform in
+    let count_later = count_at_in_chain nodes rows tab exempt level head target rest links.4 distinct.1 locations in
+    let appended = ap (count_where (ticket_counts_at tab target)) (tickets_of_append orders (orders_of_level nodes rows rest))
+        ∙ count_where_append (ticket_counts_at tab target) first later in
+    let count_tickets = length-map orders (λ order. order.ticket) ∙ order_count_of_node entry (row_at rows head) in
+    choose (placed_bool_cases (eqb target head)) appended count_first count_later count_tickets
+  where
+    choose : (eqb target head ≡ true) ⊎ (eqb target head ≡ false)
+        → (count_where (ticket_counts_at tab target) (tickets_of (orders_of_level nodes rows (head ∷ rest)))
+           ≡ count_where (ticket_counts_at tab target) (tickets_of (orders_of_node (node_at nodes head) (row_at rows head)))
+              + count_where (ticket_counts_at tab target) (tickets_of (orders_of_level nodes rows rest)))
+        → (count_where (ticket_counts_at tab target) (tickets_of (orders_of_node (node_at nodes head) (row_at rows head)))
+           ≡ cond (eqb target head) (length (tickets_of (orders_of_node (node_at nodes head) (row_at rows head)))) 0)
+        → (count_where (ticket_counts_at tab target) (tickets_of (orders_of_level nodes rows rest))
+           ≡ cond (member target rest) (node_at nodes target).count 0)
+        → (length (tickets_of (orders_of_node (node_at nodes head) (row_at rows head))) ≡ (node_at nodes head).count)
+        → count_where (ticket_counts_at tab target) (tickets_of (orders_of_level nodes rows (head ∷ rest)))
+            ≡ cond (member target (head ∷ rest)) (node_at nodes target).count 0
+    choose (inl here) total first later length_first =
+        let same = (eqb-eq-true_iff target head).0 here in
+        grind_qf only (total, first, later, length_first, here, ap (λ node. (node_at nodes node).count) same,
+            ap (λ node. member node rest) same, distinct.0)
+    choose (inr apart) total first later length_first = grind_qf only (total, first, later, apart)
+
+pub remaining_node_count : (old new : Fields) (node level : ℕ) (chain : List ℕ) (order : Order)
+    → ChainLinks old.nodes level nil chain → ChainLinks new.nodes level nil chain → Distinct chain
+    → Located old.nodes old.rows old.tickets no_ticket → Located new.nodes new.rows old.tickets order.ticket
+    → member node chain ≡ true → ticket_location old.tickets order.ticket / 16 ≡ node
+    → (prefix suffix : List Order) → orders_of_level old.nodes old.rows chain ≡ prefix ++ order ∷ suffix
+    → orders_of_level new.nodes new.rows chain ≡ prefix ++ suffix
+    → (node_at new.nodes node).count ≡ (node_at old.nodes node).count - 1
+unfolding count_where
+remaining_node_count old new node level chain order old_links new_links distinct old_locations new_locations present home prefix suffix before after =
+    let old_count = count_at_in_chain old.nodes old.rows old.tickets no_ticket level nil node chain old_links distinct old_locations in
+    let new_count = count_at_in_chain new.nodes new.rows old.tickets order.ticket level nil node chain new_links distinct new_locations in
+    let accepts = ticket_counts_at old.tickets node in
+    let front = tickets_of prefix in
+    let rest = tickets_of suffix in
+    let before_count = ap (λ orders. count_where accepts (tickets_of orders)) before
+        ∙ ap (count_where accepts) (tickets_of_append prefix (order ∷ suffix))
+        ∙ count_where_append accepts front (order.ticket ∷ rest) in
+    let after_count = ap (λ orders. count_where accepts (tickets_of orders)) after
+        ∙ ap (count_where accepts) (tickets_of_append prefix suffix)
+        ∙ count_where_append accepts front rest in
+    grind_qf only (old_count, new_count, present, before_count, after_count, ap (λ index. eqb index node) home)
+
+pub ring_slot_inside : (constants : Constants) (fields : Fields) (witness : Witness)
+    → InvAs constants fields no_ticket witness → ring_slot constants fields.pending_cursor < length fields.pending
+ring_slot_inside constants fields witness inv =
+    omega only (bit_and-le_right fields.pending_cursor (constants.delay - 1), inv.ring_size, inv.params.2)
+
+pub level_outside_write : (before after : List LevelEntry) (changed other : ℕ)
+    → OnlyAt before after (changed ∷ []) → other ≢ changed → level_at after other ≡ level_at before other
+unfolding member unwrap_level
+level_outside_write before after changed other frame apart =
+    let ignored : member other (changed ∷ []) ≡ false = grind_qf only ((eqb-eq-false_iff other changed).1 apart) in
+    read_both (placed_bool_cases (ltb other (length before))) (frame.1 other ignored)
+  where
+    read_both : (ltb other (length before) ≡ true) ⊎ (ltb other (length before) ≡ false)
+        → get_elem? after other ≡ get_elem? before other → level_at after other ≡ level_at before other
+    read_both (inl below) equal =
+        let inside : other < length before = grind_qf only (below) in
+        let inside_after : other < length after = omega only (inside, frame.0) in
+        ap unwrap_level
+            (sym (get_elem?-eq-get_or after blank_level {n = other} inside_after) ∙ equal
+               ∙ get_elem?-eq-get_or before blank_level {n = other} inside)
+    read_both (inr beyond) equal =
+        let outside : length before ≤ other = grind_qf only (beyond) in
+        let outside_after : length after ≤ other = omega only (frame.0, outside) in
+        get_or-eq_default after blank_level {n = other} outside_after
+            ∙ sym (get_or-eq_default before blank_level {n = other} outside)
+
+pub nonempty_level_head : (nodes : List Node) (level head tail : ℕ) (prefix suffix : List ℕ) (node : ℕ)
+    → length nodes ≤ nil → Ends head tail (prefix ++ node ∷ suffix)
+    → ChainLinks nodes level nil (prefix ++ node ∷ suffix) → head ≢ nil
+unfolding ChainLinks
+nonempty_level_head nodes level head tail [] suffix node small ends links equal = absurd (omega only (small, ends.0, links.0.0, equal))
+nonempty_level_head nodes level head tail (first ∷ prefix) suffix node small ends links equal = absurd (omega only (small, ends.0, links.0.0, equal))
+
+pub ring_update_at : (constants : Constants) (old : Fields) (before : Witness) (node slot other : ℕ)
+    → InvAs constants old no_ticket before → node < length old.nodes → slot < length old.pending
+    → other < length old.pending
+    → (get_or (set old.pending slot node) other nil ≡ nil)
+        ⊎ (get_or (set old.pending slot node) other nil < constants.node_capacity)
+ring_update_at constants old before node slot other inv in_pool in_ring other_inside =
+    choose (placed_bool_cases (eqb other slot))
+  where
+    choose : (eqb other slot ≡ true) ⊎ (eqb other slot ≡ false)
+        → (get_or (set old.pending slot node) other nil ≡ nil)
+          ⊎ (get_or (set old.pending slot node) other nil < constants.node_capacity)
+    choose (inl here) =
+        let at_slot = (eqb-eq-true_iff other slot).0 here in
+        inr (rw (at_slot, get_or-set_same old.pending slot node nil in_ring) (omega only (in_pool, inv.node_capacity)))
+    choose (inr apart_slot) =
+        rw (get_or-set-ne old.pending slot other node nil (λ same. (eqb-eq-false_iff other slot).0 apart_slot (sym same))) (inv.ring other other_inside)
+
+nodes_are_sum : (chains : List (List ℕ)) → count_nodes chains ≡ sum_of length chains
+unfolding count_nodes sum_of
+nodes_are_sum [] = refl
+nodes_are_sum (chain ∷ rest) = ap (λ total. length chain + total) (nodes_are_sum rest)
+
+pub node_count_after_drop : (chains : List (List ℕ)) (changed node : ℕ) (prefix suffix : List ℕ)
+    → changed < length chains → chain_at chains changed ≡ prefix ++ node ∷ suffix
+    → count_nodes (set chains changed (prefix ++ suffix)) + 1 ≡ count_nodes chains
+node_count_after_drop chains changed node prefix suffix inside split =
+    let changed_chain = get_or-set_same chains changed (prefix ++ suffix) [] inside in
+    let sizes : length (chain_at (set chains changed (prefix ++ suffix)) changed) + 1 ≡ length (chain_at chains changed) =
+        omega only (ap length split, ap length changed_chain, length-append prefix suffix, length-append prefix (node ∷ suffix)) in
+    rw (nodes_are_sum chains, nodes_are_sum (set chains changed (prefix ++ suffix)))
+        (sum_of_removed length length chains (set chains changed (prefix ++ suffix)) [] changed 1
+            (length-set chains changed (prefix ++ suffix)) inside sizes
+            (λ index below apart. ap length (get_or-set-ne chains changed index (prefix ++ suffix) [] (λ same. apart (sym same)))))
+
+orders_cover_nodes : (fields : Fields) (chains : List (List ℕ))
+    → ((index : ℕ) → index < length chains →
+        length (chain_at chains index) ≤ length (orders_of_level fields.nodes fields.rows (chain_at chains index)))
+    → count_nodes chains ≤ count_orders fields.nodes fields.rows chains
+unfolding count_nodes count_orders
+orders_cover_nodes fields [] each = omega
+orders_cover_nodes fields (chain ∷ rest) each =
+    omega only (each 0 (omega), orders_cover_nodes fields rest (λ index inside. each (suc index) (omega only (inside))))
+
+pub shaped_orders_cover_nodes : (fields : Fields) (chains : List (List ℕ))
+    → length chains ≡ length fields.levels → AllShaped fields.nodes fields.levels chains
+    → count_nodes chains ≤ count_orders fields.nodes fields.rows chains
+shaped_orders_cover_nodes fields chains geometry shaped =
+    orders_cover_nodes fields chains
+        (λ index inside. order_count_of_chain fields.nodes fields.rows (chain_at chains index) index nil
+            (shaped index (omega only (inside, geometry))).1)

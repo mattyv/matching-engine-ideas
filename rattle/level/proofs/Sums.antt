@@ -1,0 +1,34 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Sums ⦃this_target : ThisTarget⦄ where
+
+-- The lots of a chain, taken apart and put back.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.crate.proofs.Chain use member_append_left, member_append_right
+from Rattle.level.specs use node_last, sum_last, member
+from RattleGenerated.Prelude use ◌⊎◌
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from Rattle.node.types use Node
+
+-- The lots of a chain with a node in the middle.
+pub sum_split : (nodes : List Node) (before : List ℕ) (node : ℕ) (after : List ℕ)
+    → sum_last nodes (before ++ node ∷ after) ≡ sum_last nodes before + node_last nodes node + sum_last nodes after
+unfolding sum_last
+sum_split nodes [] node after = grind_qf
+sum_split nodes (head ∷ rest) node after = grind_qf only (sum_split nodes rest node after)
+
+-- Two pools that agree on the lots of each node of a chain give the chain the same lots.
+pub sum_congr : (nodes nodes' : List Node) (chain : List ℕ)
+    → ((other : ℕ) → member other chain ≡ true → node_last nodes' other ≡ node_last nodes other)
+    → sum_last nodes' chain ≡ sum_last nodes chain
+unfolding sum_last member
+sum_congr nodes nodes' [] same = refl
+sum_congr nodes nodes' (head ∷ rest) same =
+    let here = same head (grind_qf) in
+    let later = sum_congr nodes nodes' rest (λ other found. same other (grind_qf only (found))) in
+    grind_qf only (here, later)

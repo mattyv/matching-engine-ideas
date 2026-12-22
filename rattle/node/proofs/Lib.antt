@@ -10,7 +10,6 @@ pub mod Find
 pub mod Whole
 pub mod Slide
 pub mod Drop
-pub mod Sound
 
 from Prim.Native.Nat use bit_and, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
@@ -33,11 +32,12 @@ from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
 from Rattle.node.crate.needs use impl-Node-last_total-returns-goal, impl-Node-slot_qty-overflow_sub-result-goal, impl-Node-slot_qty-returns-goal, shift_down_one_u8-returns-goal
 from Rattle.node.crate.proofs.Lists use get_or_of_elem
 from Rattle.node.specs use total_at, size_at, before_total
-from Rattle.node.crate.needs use impl-Node-reduce_totals_slot-returns-goal, impl-Node-reduce_totals_slot-returns-clause-unnamed-2-goal
+from Rattle.node.crate.needs use impl-Node-reduce_totals_slot-returns-goal, impl-Node-reduce_totals_slot-returns-clause-unnamed-2-goal, impl-Node-reduce_totals_slot-returns-clause-unnamed-5-goal
 from Rattle.node.crate.proofs.Reduce use reduce_effect, reduce_lane
 from Rattle.node.specs use total_at, slide_one
 from Rattle.core.specs.Numbers.Simd use select_lanes
 from Rattle.node.crate.needs use impl-Node-remove_tag_slot-returns-goal
+from Rattle.node.specs.Totals use total_before
 from Rattle.node.crate.proofs.Lists use remove_map
 from Rattle.node.crate.proofs.Reduce use tag_lane
 from Rattle.node.specs use tag_at
@@ -184,6 +184,25 @@ impl-Node-reduce_totals_slot-returns-clause-unnamed-2 known =
               (known.sub.ensures.value ∙ ap₂ (zip_with _) known.from_array-row.ensures.value refl) i (omega only (below, known.requires.unnamed-2)) in
     (reduce_effect known.args.self.old.count known.args.slot known.args.diff known.args.self.old.totals known.args.self.new.totals known.args.self.old.tags
       known.requires.unnamed-1 known.requires.unnamed-3 known.requires.unnamed-4 bound lane).1
+
+pub impl-Node-reduce_totals_slot-returns-clause-unnamed-5 {𝓁} : impl-Node-reduce_totals_slot-returns-clause-unnamed-5-goal {𝓁}
+unfolding iota
+impl-Node-reduce_totals_slot-returns-clause-unnamed-5 known =
+    let bound : (i : ℕ) → i < known.args.self.old.count → total_at known.args.self.old.totals i < 65536 =
+        λ i below. known.ranges.self-totals-items i (get_or known.args.self.old.totals i 0)
+          (get_elem?-eq-get_or known.args.self.old.totals 0 (omega only (below, known.requires.unnamed-2, known.ranges.self-totals-length))) in
+    let new_is = ap (λ node. node.totals) known.end-self ∙ known.to_array-totals.ensures.value in
+    λ i below.
+      let lane : total_at known.args.self.new.totals i ≡ (total_at known.args.self.old.totals i + 2 ^ 16 - cond (leb known.args.slot i) known.args.diff 0) % 2 ^ 16 =
+          ap (λ list. get_or list i 0) new_is
+          ∙ reduce_lane known.args.slot known.args.diff known.args.self.old.totals _ _ _ _ _ _ _ known.ranges.self-totals-length
+              known.from_array-numbers.ensures.value known.splat.ensures.value known.simd_ge-from_slot.ensures.value
+              known.splat-2.ensures.value known.splat-3.ensures.value known.select.ensures.value
+              (known.sub.ensures.value ∙ ap₂ (zip_with _) known.from_array-row.ensures.value refl) i (omega only (below, known.requires.unnamed-2)) in
+      let here = (known.requires.unnamed-3 known.args.slot known.requires.unnamed-1).0 in
+      let order : known.args.slot ≤ i → total_at known.args.self.old.totals known.args.slot ≤ total_at known.args.self.old.totals i =
+          λ ordered. total_before known.args.self.old.count known.args.self.old.totals known.requires.unnamed-3 known.args.slot i ordered below in
+      grind_qf only (lane, bound i below, here, known.requires.unnamed-4, order)
 
 -- ---- remove_tag_slot
 

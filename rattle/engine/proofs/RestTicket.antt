@@ -1,0 +1,158 @@
+from RattleGenerated.Prelude use ThisTarget
+mod RestTicket ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use ℕ, List, [], ◌∷◌, ◌++◌, ◌≡◌, ◌≢◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌^◌, ◌⊎◌, inl, inr, length, cond, eqb, true, false, refl
+from Rattle.engine.specs.Invariant use Constants, Fields, Witness, InvAs, FreeTicketCoverage, Generation, TicketRanges, count_orders, reserved
+from Rattle.ticket.specs use Tab, Allocated, Handed, Bounded, ChainOf, AllRetired, gen_max, Outside, HandleLive, member, make_handle,
+    generation_of_handle, ticket_of_handle, entry_at, or_blank, located, FreeLocation, Generations
+from Rattle.ticket.specs.Lemmas.Held use entry_at_set_other, chain_agree, live_is_outside
+from Rattle.ticket.types use TicketEntry
+from Rattle.level.specs use no_ticket
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_same, same_or_not
+from native.Bits use two-pow-le-two-pow
+from native.List use length-set, length-append
+from std.Path use ap, sym, ◌∙◌
+from std.List use append-nil
+
+pub record RestTicket (constants : Constants) (old : Fields) (before : Witness) (allocated : Tab) (handle : ℕ) : Type 0 where
+    pub chain : List ℕ
+    pub linked : ChainOf allocated.entries allocated.fresh allocated.free_head chain
+    pub bounds : Bounded allocated
+    pub capacity : length allocated.entries ≡ constants.max_live
+    pub ranges : TicketRanges allocated
+    pub held : Outside allocated (ticket_of_handle handle)
+    pub identifies : Generation allocated (ticket_of_handle handle) ≡ generation_of_handle handle
+    pub generations : Generations allocated.entries allocated.fresh
+    pub generation_bounds : (other : ℕ) →
+        (other < allocated.fresh → Generation allocated other ≤ gen_max constants.generation_bits)
+        × (allocated.fresh ≤ other → Generation allocated other ≡ 0)
+    pub coverage : FreeTicketCoverage constants allocated chain (ticket_of_handle handle)
+    pub room : count_orders old.nodes old.rows before.chains + length chain + 1 ≤ allocated.fresh
+
+retired_or_kept : (entries : List TicketEntry) (limit ticket : ℕ) (dropped kept : List ℕ) →
+    AllRetired entries limit dropped → member ticket (dropped ++ kept) ≡ true →
+    (member ticket kept ≡ true) ⊎ (limit ≤ (entry_at entries ticket).generation)
+unfolding AllRetired member
+retired_or_kept entries limit ticket [] kept retired found = inl found
+retired_or_kept entries limit ticket (head ∷ rest) kept retired found =
+    elim (same_or_not head ticket) [
+      inl same ↦ inr (rw (← same) retired.0)
+    | inr apart ↦ retired_or_kept entries limit ticket rest kept retired.1 (grind_qf only (apart, found)) ]
+
+pub reuse_rest_ticket : (constants : Constants) (old : Fields) (before : Witness) (handle : ℕ) →
+    InvAs constants old (ticket_of_handle handle) before → HandleLive old.tickets handle →
+    RestTicket constants old before old.tickets handle
+reuse_rest_ticket constants old before handle shape live =
+    let different : ticket_of_handle handle ≢ no_ticket = omega only (live.0.0, shape.fresh_bound, shape.params.9) in
+    record {
+      chain = before.tchain; linked = shape.ticket_chain; bounds = shape.ticket_bounds; capacity = shape.ticket_capacity;
+      ranges = shape.ranges.tickets; held = live_is_outside old.tickets (ticket_of_handle handle) live.0; identifies = live.1;
+      generations = shape.generations; generation_bounds = shape.generation_bounds;
+      coverage = shape.ticket_coverage; room = grind_qf only (different, shape.ticket_count);
+    }
+
+pub allocate_rest_ticket : (constants : Constants) (old : Fields) (before : Witness) (allocated : Tab) (handle : ℕ) →
+    InvAs constants old no_ticket before → handle ≢ 0 →
+    Allocated constants.generation_bits constants.max_live old.tickets allocated handle →
+    Handed constants.max_live old.tickets allocated handle →
+    RestTicket constants old before allocated handle
+unfolding Allocated ChainOf member
+allocate_rest_ticket constants old before allocated handle shape present decision handed =
+    elim decision [
+      inl failed ↦ absurd (present failed.0)
+    | inr issued ↦
+        let ticket = issued.0 in
+        let generation = issued.1 in
+        let small : ticket < 4294967296 = elim issued.5 [
+            inl reused ↦ omega only (reused.0, shape.fresh_bound, shape.params.9)
+          | inr fresh ↦ omega only (fresh.0, fresh.1, shape.params.9) ] in
+        let named : ticket_of_handle handle ≡ ticket = omega only (issued.2, small) in
+        let gen : generation_of_handle handle ≡ generation = omega only (issued.2, small) in
+        let held : Outside allocated (ticket_of_handle handle) =
+            elim handed.1 [ inl failed ↦ absurd (present failed) | inr selected ↦ selected.0 ] in
+        let inside : ticket < length old.tickets.entries = elim issued.5 [
+            inl reused ↦ omega only (reused.0, shape.ticket_bounds.0)
+          | inr fresh ↦ omega only (fresh.0, fresh.1, shape.ticket_capacity) ] in
+        let written : TicketEntry = record { location = (entry_at old.tickets.entries ticket).location; generation = generation } in
+        let at_ticket = ap (λ entries. entry_at entries ticket) issued.4
+            ∙ ap or_blank (at_set_same old.tickets.entries ticket written inside) in
+        let unchanged : (other : ℕ) → other ≢ ticket → entry_at allocated.entries other ≡ entry_at old.tickets.entries other =
+            λ other apart. ap (λ entries. entry_at entries other) issued.4
+                ∙ entry_at_set_other old.tickets.entries ticket other written apart in
+        let ceiling = gen_max constants.generation_bits in
+        let at_least_one : 1 ≤ ceiling =
+            grind_qf only (two-pow-le-two-pow 1 constants.generation_bits shape.params.10) in
+        let ceiling_small : ceiling < 4294967296 =
+            grind_qf only (two-pow-le-two-pow constants.generation_bits 32 shape.params.11) in
+        let gen_fits : generation ≤ ceiling = elim issued.5 [
+            inl reused ↦ omega only (reused.2, reused.3)
+          | inr fresh ↦ omega only (fresh.3, at_least_one) ] in
+        let prior : (other : ℕ) → other ≢ ticket → other < allocated.fresh → other < old.tickets.fresh =
+            λ other apart below. elim issued.5 [
+                inl reused ↦ omega only (reused.1, below)
+              | inr fresh ↦ omega only (fresh.0, fresh.2, below, apart) ] in
+        let fresh_kept : old.tickets.fresh ≤ allocated.fresh =
+            elim issued.5 [ inl reused ↦ omega only (reused.1) | inr fresh ↦ omega only (fresh.2) ] in
+        let table_ranges : TicketRanges allocated =
+            (omega only (handed.0.1.2), omega only (handed.0.1.0, handed.0.1.1),
+             λ other below. elim (same_or_not other ticket) [
+                inl same ↦ rw (same, at_ticket) ((shape.ranges.tickets.2 ticket inside).0, omega only (gen_fits, ceiling_small))
+              | inr apart ↦ rw (unchanged other apart) (shape.ranges.tickets.2 other
+                    (omega only (below, handed.0.0, shape.ticket_capacity))) ]) in
+        let generations : Generations allocated.entries allocated.fresh =
+            λ other below. elim (same_or_not other ticket) [
+                inl same ↦ rw (same, at_ticket) issued.3
+              | inr apart ↦ rw (unchanged other apart) (shape.generations other (prior other apart below)) ] in
+        let generation_bounds : (other : ℕ) →
+            (other < allocated.fresh → Generation allocated other ≤ ceiling)
+            × (allocated.fresh ≤ other → Generation allocated other ≡ 0) =
+            λ other. elim (same_or_not other ticket) [
+                inl same ↦ (λ below. rw (same, at_ticket) gen_fits,
+                    λ above. absurd (omega only (above, same, named, held.0)))
+              | inr apart ↦
+                  (λ below. rw (unchanged other apart) ((shape.generation_bounds other).0 (prior other apart below)),
+                   λ above. rw (unchanged other apart) ((shape.generation_bounds other).1 (omega only (above, fresh_kept)))) ] in
+        let coverage : (kept : List ℕ) → ((other : ℕ) → member other before.tchain ≡ true →
+              (member other kept ≡ true) ⊎ (ceiling ≤ Generation allocated other) ⊎ (other ≡ ticket)) →
+              FreeTicketCoverage constants allocated kept (ticket_of_handle handle) =
+            λ kept found other below free. elim (same_or_not other ticket) [
+                inl same ↦ inr (inr (same ∙ sym named))
+              | inr apart ↦
+                  let was_free : FreeLocation (entry_at old.tickets.entries other).location = rw (← unchanged other apart) free in
+                  elim (shape.ticket_coverage other (prior other apart below) was_free) [
+                    inl linked ↦ rw named (found other linked)
+                  | inr (inl retired) ↦ inr (inl (rw (unchanged other apart) retired))
+                  | inr (inr sentinel) ↦ absurd (omega only (sentinel, below, handed.0.1.0, handed.0.1.1)) ] ] in
+        let finish : (kept : List ℕ) → ChainOf allocated.entries allocated.fresh allocated.free_head kept →
+              FreeTicketCoverage constants allocated kept (ticket_of_handle handle) →
+              count_orders old.nodes old.rows before.chains + length kept + 1 ≤ allocated.fresh →
+              RestTicket constants old before allocated handle =
+            λ kept linked covers room. record {
+                chain = kept; linked = linked; bounds = handed.0.1; capacity = handed.0.0;
+                ranges = table_ranges; held = held;
+                identifies = ap (Generation allocated) named ∙ ap (λ entry. entry.generation) at_ticket ∙ sym gen;
+                generations = generations; generation_bounds = generation_bounds; coverage = covers; room = room;
+            } in
+        elim issued.5 [
+          inl reused ↦
+            let dropped = reused.4 before.tchain shape.ticket_chain in
+            let covers = coverage dropped.1 (λ other found.
+                elim (same_or_not other ticket) [
+                  inl same ↦ inr (inr same)
+                | inr apart ↦
+                    elim (retired_or_kept old.tickets.entries ceiling other dropped.0 (ticket ∷ dropped.1) dropped.3
+                        (rw (← dropped.2) found)) [
+                      inl kept ↦ inl (grind_qf only (kept, apart))
+                    | inr retired ↦ inr (inl (rw (unchanged other apart) retired)) ] ]) in
+            finish dropped.1 dropped.4 covers
+                (omega only (shape.ticket_count, ap length dropped.2, length-append dropped.0 (ticket ∷ dropped.1), reused.1))
+        | inr fresh ↦
+            let retired = fresh.5 before.tchain shape.ticket_chain in
+            let covers = coverage [] (λ other found.
+                elim (same_or_not other ticket) [
+                  inl same ↦ inr (inr same)
+                | inr apart ↦ elim (retired_or_kept old.tickets.entries ceiling other before.tchain [] retired
+                      (rw (append-nil before.tchain) found)) [
+                    inl absent ↦ absurd (grind_qf only (absent))
+                  | inr retired ↦ inr (inl (rw (unchanged other apart) retired)) ] ]) in
+            finish [] fresh.4 covers (omega only (shape.ticket_count, fresh.2)) ] ]

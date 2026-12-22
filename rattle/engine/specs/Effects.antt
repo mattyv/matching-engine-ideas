@@ -1,0 +1,462 @@
+from Prim.Native.Nat use bit_and, zero, suc
+from RattleGenerated.Prelude use ℕ, List, Bool, [], ◌∷◌, ◌++◌, ◌≡◌, ◌≢◌, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌, ◌^◌, ◌%◌, ◌/◌, ◌⊎◌, ◌&&◌, ◌||◌, length, eqb, leb, ltb, not, cond, false, true
+from native.List use get_or, set
+from std.List use map, reverse
+from Rattle.node.types use Node
+from Rattle.level.types use FreeNodes
+from Rattle.engine.types use engine-EngineResult as EngineResult, engine-Request as Request
+from Rattle.engine.specs.Invariant use Constants, Fields, Witness, InvAs, FieldsInRange, TicketRanges, Generation, ReuseWindow, with_ticket_check
+from Rattle.level.specs use Order, Fill, nil, no_ticket, node_at, level_at, chain_at, orders_of_level, trade_front, fills_of_trade, Completion, Popped, OnlyAt, node_last, location_of, row_at, order_at, tag_at, size_at, ticket_at
+from Rattle.level.specs.Effects use released_all
+from Rattle.level.specs.Fold use can_fold_prev, can_fold_next, node_orders, FoldSurvivors
+from Rattle.level.specs use LeastFreeTag
+from Rattle.ticket.specs use Tab, entry_at, Bounded, FreeLocation, LiveTicket, HandleLive, Allocated, CanAllocated, gen_max, located, released, ticket_of_handle
+
+abbrev pub ladder : ℕ → ℕ → ℕ → ℕ
+ladder levels side price = cond (eqb side 1) price (levels - 1 - price)
+
+abbrev pub own_level : ℕ → ℕ → ℕ → ℕ → ℕ
+own_level levels instrument side price = (instrument * 2 + side) * levels + ladder levels side price
+
+abbrev pub level_hint : Constants → Fields → Request → ℕ
+level_hint constants fields request = own_level constants.levels
+    (cond (ltb request.instrument fields.instrument_count) request.instrument 0) (request.side % 2)
+    (cond (ltb request.price constants.levels) request.price 0)
+
+abbrev pub ring_slot : Constants → ℕ → ℕ
+ring_slot constants cursor = bit_and cursor (constants.delay - 1)
+
+abbrev pub node_room : ℕ → ℕ → ℕ → Bool
+node_room capacity head fresh = not (eqb head nil) || ltb fresh capacity
+
+abbrev pub tail_room : Fields → ℕ → ℕ → Bool
+tail_room fields level qty =
+    let entry = level_at fields.levels level in
+    not (eqb entry.tail nil) && not (eqb (entry.cache % 65536) 0) && leb qty (65535 - entry.cache / 65536)
+
+abbrev pub AddInput : ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+AddInput instrument_count instrument side tif qty =
+    (instrument < instrument_count) × (side ≤ 1) × (tif ≤ 1) × (1 ≤ qty) × (tif ≡ 0 → qty < 4096)
+
+abbrev pub AmendInput : ℕ → Type 0
+AmendInput qty = (1 ≤ qty) × (qty < 4096)
+
+abbrev pub ValidRequest : Fields → Request → Type 0
+ValidRequest fields request = (request.kind ≤ 2)
+    × (request.kind ≡ 0 → AddInput fields.instrument_count request.instrument request.side request.tif request.qty)
+    × (request.kind ≡ 2 → AmendInput request.qty)
+
+abbrev pub outcome : ℕ → ℕ → ℕ → Bool → Bool → EngineResult
+outcome resting filled remaining rejected stale =
+    record { resting = resting; filled = filled; remaining = remaining; rejected = rejected; stale = stale }
+
+abbrev pub bad_price : ℕ → ℕ → EngineResult
+bad_price qty resting = outcome resting 0 qty true false
+
+abbrev pub orders_at : Fields → Witness → ℕ → List Order
+orders_at fields witness level = orders_of_level fields.nodes fields.rows (chain_at witness.chains level)
+
+abbrev pub SameOrders : Fields → Witness → Fields → Witness → Type 0
+SameOrders old before new after = (level : ℕ) → orders_at new after level ≡ orders_at old before level
+
+abbrev pub EditLevel : Fields → Witness → Fields → Witness → ℕ → List Order → Type 0
+EditLevel old before new after changed orders =
+    (level : ℕ) → orders_at new after level ≡ cond (eqb level changed) orders (orders_at old before level)
+
+abbrev pub AppendOrder : Fields → Witness → Fields → Witness → ℕ → ℕ → ℕ → ℕ → Type 0
+AppendOrder old before new after level ticket owner qty =
+    EditLevel old before new after level (orders_at old before level ++ (record { ticket = ticket; owner = owner; size = qty } ∷ []))
+
+unfoldable pub delete_ticket : ℕ → List Order → List Order
+delete_ticket ticket [] = []
+delete_ticket ticket (order ∷ rest) =
+    cond (eqb order.ticket ticket) rest (order ∷ delete_ticket ticket rest)
+
+unfoldable pub resize_ticket : ℕ → ℕ → List Order → List Order
+resize_ticket ticket qty [] = []
+resize_ticket ticket qty (order ∷ rest) =
+    cond (eqb order.ticket ticket) (record { ticket = ticket; owner = order.owner; size = qty } ∷ rest)
+      (order ∷ resize_ticket ticket qty rest)
+
+abbrev pub OrderAt : Fields → Witness → ℕ → ℕ → Order → Type 0
+OrderAt fields witness level ticket order =
+    (prefix suffix : List Order) × (orders_at fields witness level ≡ prefix ++ order ∷ suffix) × (order.ticket ≡ ticket)
+
+abbrev pub AtTag : Fields → ℕ → ℕ → Type 0
+AtTag fields node tag = (node < length fields.nodes) × (tag < 16)
+    × ((slot : ℕ) × (slot < (node_at fields.nodes node).count)
+         × (get_or (node_at fields.nodes node).tags slot 0 ≡ tag))
+
+abbrev pub KeepsGenerations : Tab → Tab → Type 0
+KeepsGenerations old new = (ticket : ℕ) → Generation new ticket ≡ Generation old ticket
+
+abbrev pub GenerationsExcept : Tab → Tab → ℕ → Type 0
+GenerationsExcept old new handle =
+    (ticket : ℕ) → (handle ≢ 0 → ticket ≢ ticket_of_handle handle) → Generation new ticket ≡ Generation old ticket
+
+abbrev pub with_tickets : Fields → Tab → Fields
+with_tickets fields tickets = with_ticket_check fields fields.nodes fields.rows tickets fields.levels
+
+abbrev pub SameNodePool : Fields → Witness → Fields → Witness → Type 0
+SameNodePool old before new after =
+    (new.free ≡ old.free) × (after.chains ≡ before.chains) × (after.free_chain ≡ before.free_chain)
+
+abbrev pub MergeCountsKept : Fields → Fields → Type 0
+MergeCountsKept old new = (new.merged_before ≡ old.merged_before) × (new.merged_after ≡ old.merged_after)
+
+abbrev pub MergeScheduleKept : Fields → Fields → Type 0
+MergeScheduleKept old new =
+    (new.pending ≡ old.pending) × (new.pending_cursor ≡ old.pending_cursor) × MergeCountsKept old new
+
+abbrev pub MergeTicketFrame : Tab → Tab → Type 0
+MergeTicketFrame old new =
+    Bounded new × (length new.entries ≡ length old.entries)
+    × (new.fresh ≡ old.fresh) × (new.free_head ≡ old.free_head)
+    × KeepsGenerations old new
+    × ((ticket : ℕ) → LiveTicket old ticket → LiveTicket new ticket)
+    × ((ticket : ℕ) → ticket < old.fresh → FreeLocation (entry_at old.entries ticket).location
+         → entry_at new.entries ticket ≡ entry_at old.entries ticket)
+    × ((handle : ℕ) → HandleLive old handle → HandleLive new handle)
+
+abbrev pub push_nodes : FreeNodes → List ℕ → FreeNodes
+push_nodes free newest_first =
+    record { head = get_or newest_first 0 free.head; count = free.count + length newest_first; fresh = free.fresh }
+
+abbrev pub DropFromLevel : Fields → Witness → Fields → Witness → ℕ → Type 0
+DropFromLevel old before new after node =
+    let level = (node_at old.nodes node).level in
+    (prefix suffix : List ℕ)
+    × (chain_at before.chains level ≡ prefix ++ node ∷ suffix)
+    × (after.chains ≡ set before.chains level (prefix ++ suffix))
+    × (after.free_chain ≡ node ∷ before.free_chain)
+    × (new.free ≡ push_nodes old.free (node ∷ []))
+
+abbrev pub MergeDrop : Fields → Witness → Fields → Witness → ℕ → Type 0
+MergeDrop old before new after moving =
+    let node = node_at old.nodes moving in
+    DropFromLevel old before new after moving
+    × OnlyAt old.nodes new.nodes (moving ∷ node.prev ∷ node.next ∷ [])
+    × OnlyAt old.rows new.rows (node.prev ∷ node.next ∷ [])
+    × OnlyAt old.levels new.levels (node.level ∷ [])
+
+abbrev pub MergeEffect : Constants → Fields → Witness → Fields → Witness → Type 0
+MergeEffect constants old before new after =
+    let slot = ring_slot constants old.pending_cursor in
+    let due = get_or old.pending slot nil in
+    let moving = node_at old.nodes due in
+    let eligible = not (eqb due nil) && ltb 0 moving.count && leb moving.count 8 in
+    let previous = eligible && can_fold_prev old.nodes due in
+    let next = eligible && not previous && can_fold_next old.nodes due in
+    (new.pending ≡ set old.pending slot nil) × (new.pending_cursor ≡ old.pending_cursor)
+    × (new.instrument_count ≡ old.instrument_count) × (new.occ ≡ old.occ)
+    × SameOrders old before new after × (new.total_lots ≡ old.total_lots)
+    × MergeTicketFrame old.tickets new.tickets × (after.tchain ≡ before.tchain)
+    × (new.free.fresh ≡ old.free.fresh)
+    × (new.merged_before ≡ (old.merged_before + cond previous 1 0) % (2 ^ 32))
+    × (new.merged_after ≡ (old.merged_after + cond next 1 0) % (2 ^ 32))
+    × (((previous ≡ true) × MergeDrop old before new after due
+         × (node_orders new.nodes new.rows moving.prev
+              ≡ node_orders old.nodes old.rows moving.prev ++ node_orders old.nodes old.rows due)
+         × FoldSurvivors old.nodes new.nodes old.rows new.rows old.tickets new.tickets due moving.prev)
+      ⊎ ((next ≡ true) × MergeDrop old before new after due
+         × (node_orders new.nodes new.rows moving.next
+              ≡ node_orders old.nodes old.rows due ++ node_orders old.nodes old.rows moving.next)
+         × FoldSurvivors old.nodes new.nodes old.rows new.rows old.tickets new.tickets due moving.next)
+      ⊎ (((previous || next) ≡ false)
+         × SameNodePool old before new after
+         × (new.nodes ≡ old.nodes) × (new.rows ≡ old.rows) × (new.levels ≡ old.levels) × (new.tickets ≡ old.tickets)))
+
+-- Matching is a scan of this engine's ladder and the FIFO lists of its levels.
+abbrev pub can_trade_level : ℕ → ℕ → ℕ → ℕ → Bool
+can_trade_level levels book limit level = eqb (level / levels) book && leb (level % levels) limit
+
+unfoldable pub fill_lots : List Fill → ℕ
+fill_lots [] = 0
+fill_lots (fill ∷ rest) = fill.size + fill_lots rest
+
+unfoldable pub fully_filled : List Fill → List ℕ
+fully_filled [] = []
+fully_filled (fill ∷ rest) = cond (eqb fill.leaves 0) (fill.ticket ∷ fully_filled rest) (fully_filled rest)
+
+abbrev pub fills_at : ℕ → ℕ → ℕ → ℕ → ℕ → List Order → List Fill
+fills_at levels book limit level qty orders =
+    cond (can_trade_level levels book limit level)
+      (fills_of_trade orders qty (ladder levels (book % 2) (level % levels))) []
+
+unfoldable pub sweep : ℕ → ℕ → ℕ → ℕ → ℕ → List (List Order) → List Fill
+sweep levels book limit level qty [] = []
+sweep levels book limit level qty (orders ∷ rest) =
+    let fills = fills_at levels book limit level qty orders in
+    fills ++ sweep levels book limit (level + 1) (qty - fill_lots fills) rest
+
+unfoldable pub lots_before : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → List (List Order) → ℕ
+lots_before levels book limit level qty zero queues = 0
+lots_before levels book limit level qty (suc count) [] = 0
+lots_before levels book limit level qty (suc count) (orders ∷ rest) =
+    let filled = fill_lots (fills_at levels book limit level qty orders) in
+    filled + lots_before levels book limit (level + 1) (qty - filled) count rest
+
+abbrev pub queues_of : Fields → Witness → List (List Order)
+queues_of fields witness = map (orders_of_level fields.nodes fields.rows) witness.chains
+
+-- In each traded level, drop the maximal prefix of whole nodes reached by the available lots.
+unfoldable pub emptied_prefix : List Node → ℕ → List ℕ → List ℕ
+emptied_prefix nodes qty [] = []
+emptied_prefix nodes qty (node ∷ rest) =
+    let total = node_last nodes node in
+    cond (leb total qty) (node ∷ emptied_prefix nodes (qty - total) rest) []
+
+abbrev pub emptied_at : Constants → Fields → Witness → List (List Order) → ℕ → ℕ → ℕ → ℕ → List ℕ
+emptied_at constants fields witness queues book limit qty level =
+    cond (can_trade_level constants.levels book limit level)
+      (emptied_prefix fields.nodes (qty - lots_before constants.levels book limit 0 qty level queues)
+        (chain_at witness.chains level)) []
+
+-- Matching walks the ladder in increasing order and pushes each emptied node at the head.
+unfoldable pub pushed_by_match : (ℕ → List ℕ) → ℕ → List (List ℕ) → List ℕ → List ℕ
+pushed_by_match emptied level [] free_chain = free_chain
+pushed_by_match emptied level (chain ∷ rest) free_chain =
+    pushed_by_match emptied (level + 1) rest (reverse (emptied level) ++ free_chain)
+
+abbrev pub MatchNodePool : Constants → Fields → Witness → Fields → Witness → List (List Order) → ℕ → ℕ → ℕ → Type 0
+MatchNodePool constants old before new after queues book limit qty =
+    let emptied = emptied_at constants old before queues book limit qty in
+    let pushed = pushed_by_match emptied 0 before.chains [] in
+    (length after.chains ≡ length before.chains)
+    × ((level : ℕ) → chain_at before.chains level ≡ emptied level ++ chain_at after.chains level)
+    × (after.free_chain ≡ pushed ++ before.free_chain) × (new.free ≡ push_nodes old.free pushed)
+
+-- Each fill names a maker in its old node. Each whole-node drop can also
+-- clear the previous link of the old successor.
+abbrev pub maker_node : Fields → Fill → ℕ
+maker_node old fill = (entry_at old.tickets.entries fill.ticket).location / 16
+
+abbrev pub MatchStorage : Fields → Fields → List Fill → List ℕ → Type 0
+MatchStorage old new fills dropped =
+    OnlyAt old.nodes new.nodes
+      (map (maker_node old) fills ++ map (λ node. (node_at old.nodes node).next) dropped)
+    × OnlyAt old.levels new.levels (map (λ fill. (node_at old.nodes (maker_node old fill)).level) fills)
+    × (fills ≡ [] → new ≡ old)
+
+abbrev pub MatchEffect : Constants → Fields → Witness → Fields → Witness → ℕ → ℕ → ℕ → List Fill → ℕ → Type 0
+MatchEffect constants old before new after book limit qty fills filled =
+    let queues = queues_of old before in
+    (fills ≡ sweep constants.levels book limit 0 qty queues) × (filled ≡ fill_lots fills) × (filled ≤ qty)
+    × MatchNodePool constants old before new after queues book limit qty
+    × MatchStorage old new fills
+        (pushed_by_match (emptied_at constants old before queues book limit qty) 0 before.chains [])
+    × (new.rows ≡ old.rows) × (new.instrument_count ≡ old.instrument_count) × MergeScheduleKept old new
+    × (new.tickets ≡ released_all old.tickets (fully_filled fills))
+    × (new.total_lots ≡ old.total_lots - filled)
+    × ((level : ℕ) → orders_at new after level ≡
+         cond (can_trade_level constants.levels book limit level)
+           (trade_front (orders_at old before level) (qty - lots_before constants.levels book limit 0 qty level queues))
+           (orders_at old before level))
+
+abbrev pub RefuseCheck : Constants → Tab → Tab → ℕ → ℕ → ℕ → Bool → Type 0
+RefuseCheck constants old new first_ticket first_qty qty refused =
+    (can_alloc : Bool) × CanAllocated constants.generation_bits constants.max_live old new can_alloc
+    × (refused ≡ (not can_alloc && ltb first_qty qty && leb (gen_max constants.generation_bits) (Generation old first_ticket)))
+
+abbrev pub entry_location : Tab → ℕ → ℕ
+entry_location tab ticket = (entry_at tab.entries ticket).location
+
+-- A successful rest uses either the existing handle or the one alloc just handed out.
+abbrev pub RestEffect : Constants → Fields → Witness → Fields → Witness → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+RestEffect constants old before new after level qty owner reuse placed =
+    let room = tail_room old level qty || node_room constants.node_capacity old.free.head old.free.fresh in
+    FieldsInRange new
+    × (((room ≡ false) × (placed ≡ 0) × SameOrders old before new after
+        × (new ≡ old) × SameNodePool old before new after)
+    ⊎ ((room ≡ true) × (allocated : Tab) × TicketRanges allocated
+        × (((reuse ≡ 0) × Allocated constants.generation_bits constants.max_live old.tickets allocated placed)
+           ⊎ ((reuse ≢ 0) × (placed ≡ reuse) × (allocated ≡ old.tickets)))
+        × (((placed ≡ 0) × SameOrders old before new after × (new ≡ with_tickets old allocated)
+               × SameNodePool old before new after)
+           ⊎ ((placed ≢ 0) × (new.total_lots ≡ old.total_lots + qty)
+               × AppendOrder old before new after level (ticket_of_handle placed) owner qty
+               × HandleLive new.tickets placed
+               × (new.instrument_count ≡ old.instrument_count) × MergeScheduleKept old new
+               × OnlyAt old.levels new.levels (level ∷ [])
+               × (let tail = (level_at old.levels level).tail in
+                  let ticket = ticket_of_handle placed in
+                  (((tail_room old level qty ≡ true) × SameNodePool old before new after
+                       × (new.occ ≡ old.occ)
+                       × OnlyAt old.nodes new.nodes (tail ∷ []) × OnlyAt old.rows new.rows (tail ∷ [])
+                       × (let tag = tag_at (node_at new.nodes tail).tags (node_at old.nodes tail).count in
+                          LeastFreeTag (node_at old.nodes tail).free_tags tag
+                          × (new.tickets ≡ located allocated ticket (location_of tail tag))))
+                   ⊎ ((tail_room old level qty ≡ false) × (node : ℕ)
+                       × Popped old.free new.free before.free_chain node after.free_chain old.nodes
+                       × (after.chains ≡ set before.chains level (chain_at before.chains level ++ node ∷ []))
+                       × OnlyAt old.nodes new.nodes (node ∷ tail ∷ []) × OnlyAt old.rows new.rows (node ∷ [])
+                       × (new.occ.book_count ≡ old.occ.book_count)
+                       × ((other : ℕ) → new.occ.occupied other ≡
+                            cond (eqb tail nil && eqb other level) true (old.occ.occupied other))
+                       × (new.tickets ≡ located allocated ticket (location_of node 0)))))))))
+
+abbrev pub AddCheck : Constants → Fields → Witness → ℕ → ℕ → ℕ → ℕ → ℕ → Tab → Bool → Type 0
+AddCheck constants old before book limit qty tif reuse checked refused =
+    let planned = sweep constants.levels book limit 0 qty (queues_of old before) in
+    let needed = (not (eqb (length planned) 0) && eqb tif 0 && eqb reuse 0 && not (ltb old.tickets.fresh constants.max_live)) in
+    ((needed ≡ false) × (checked ≡ old.tickets) × (refused ≡ false))
+    ⊎ ((needed ≡ true) × (first : Fill) × (rest : List Fill) × (planned ≡ first ∷ rest)
+        × RefuseCheck constants old.tickets checked first.ticket (first.size + first.leaves) qty refused)
+
+abbrev pub FinishAdd : Constants → Fields → Witness → Fields → Witness → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → EngineResult → Type 0
+FinishAdd constants matched middle new after level remaining owner tif reuse filled result =
+    let must_rest = not (eqb remaining 0) && eqb tif 0 in
+    let leave : Tab → Tab = λ tab. cond (eqb reuse 0) tab (released tab (ticket_of_handle reuse)) in
+    ((must_rest ≡ false) × (result ≡ outcome 0 filled remaining false false)
+      × SameOrders matched middle new after × (new.tickets ≡ leave matched.tickets)
+      × (new ≡ with_tickets matched (leave matched.tickets)) × SameNodePool matched middle new after)
+    ⊎ ((must_rest ≡ true) × (rested : Fields) × (placed : ℕ)
+        × RestEffect constants matched middle rested after level remaining owner reuse placed
+        × (new ≡ with_ticket_check rested rested.nodes rested.rows
+             (cond (eqb placed 0) (leave rested.tickets) rested.tickets) rested.levels)
+        × (result ≡ outcome placed filled remaining (eqb placed 0) false))
+
+abbrev pub AddEffect : Constants → Fields → Witness → Fields → Witness → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → List Fill → EngineResult → Type 0
+AddEffect constants old before new after instrument side price qty owner tif reuse fills result =
+    let own = own_level constants.levels instrument side price in
+    let opposite = instrument * 2 + (1 - side) in
+    let limit = ladder constants.levels (1 - side) price in
+    MergeScheduleKept old new × GenerationsExcept old.tickets new.tickets result.resting
+    × (((constants.levels ≤ price) × (new ≡ old) × SameOrders old before new after
+        × SameNodePool old before new after
+        × (fills ≡ []) × (result ≡ bad_price qty 0))
+    ⊎ ((price < constants.levels) × (checked : Tab) × (refused : Bool)
+        × TicketRanges checked × AddCheck constants old before opposite limit qty tif reuse checked refused
+        × (((refused ≡ true) × (fills ≡ []) × (result ≡ outcome 0 0 qty true false)
+             × (new ≡ with_tickets old checked) × SameOrders old before new after × SameNodePool old before new after)
+           ⊎ ((refused ≡ false) × (matched : Fields) × (middle : Witness) × (filled : ℕ)
+               × InvAs constants matched (cond (eqb reuse 0) no_ticket (ticket_of_handle reuse)) middle
+               -- The availability check may unlink a retired prefix of the ticket chain.
+               -- Call match_orders with the post-check invariant witness and transport
+               -- MatchEffect by equality of its node chains and free-node chain.
+               × MatchEffect constants (with_ticket_check old old.nodes old.rows checked old.levels)
+                   before matched middle opposite limit qty fills filled
+               × FinishAdd constants matched middle new after own (qty - filled) owner tif reuse filled result))))
+
+-- Removal keeps the ticket in hand and changes the ring at the old cursor only.
+abbrev pub RemoveLocated : Constants → Fields → Witness → Fields → Witness → ℕ → ℕ → Order → Type 0
+RemoveLocated constants old before new after node tag order =
+    let entry = node_at old.nodes node in
+    let level = entry.level in
+    OrderAt old before level (ticket_at old.rows node tag) order
+    × ((slot : ℕ) × (slot < entry.count) × (tag_at entry.tags slot ≡ tag)
+         × (order ≡ order_at (row_at old.rows node) (tag, size_at entry.totals slot)))
+    × (entry_location old.tickets order.ticket ≡ location_of node tag)
+    × EditLevel old before new after level (delete_ticket order.ticket (orders_at old before level))
+    × (new.total_lots ≡ old.total_lots - order.size)
+    × (new.tickets ≡ old.tickets) × (new.rows ≡ old.rows) × (new.instrument_count ≡ old.instrument_count)
+    × MergeCountsKept old new
+    × (new.pending_cursor ≡ (old.pending_cursor + 1) % 4294967296)
+    × (new.pending ≡ cond (eqb entry.count 9) (set old.pending (ring_slot constants old.pending_cursor) node) old.pending)
+    × OnlyAt old.nodes new.nodes (node ∷ entry.prev ∷ entry.next ∷ [])
+    × OnlyAt old.levels new.levels (level ∷ [])
+    × (new.occ.book_count ≡ old.occ.book_count)
+    × ((other : ℕ) → new.occ.occupied other ≡
+         cond (eqb entry.count 1 && eqb (level_at new.levels level).head nil && eqb other level)
+           false (old.occ.occupied other))
+    × (new.free.fresh ≡ old.free.fresh)
+    × (((entry.count ≡ 1) × DropFromLevel old before new after node)
+      ⊎ ((2 ≤ entry.count) × SameNodePool old before new after
+           × ((node_at new.nodes node).count ≡ entry.count - 1)))
+
+abbrev pub RemovedOrder : Constants → Fields → Witness → Fields → Witness → ℕ → ℕ → Order → Type 0
+RemovedOrder constants old before removed middle handle level order =
+    let packed = entry_location old.tickets (ticket_of_handle handle) in
+    let node = packed / 16 in
+    let tag = packed % 16 in
+    (level ≡ (node_at old.nodes node).level) × (order.ticket ≡ ticket_of_handle handle)
+    × RemoveLocated constants old before removed middle node tag order
+    × InvAs constants removed order.ticket middle × ReuseWindow removed order.ticket handle
+
+abbrev pub CancelEffect : Constants → Fields → Witness → Fields → Witness → ℕ → Bool → Type 0
+CancelEffect constants old before new after handle cancelled =
+    ((cancelled ≡ false) × (HandleLive old.tickets handle → ⊥) × (new ≡ old) × SameOrders old before new after)
+    ⊎ ((cancelled ≡ true) × HandleLive old.tickets handle
+        × (merged removed : Fields) × (merged_shape removed_shape : Witness)
+        × InvAs constants merged no_ticket merged_shape × MergeEffect constants old before merged merged_shape
+        × (level : ℕ) × (order : Order) × OrderAt old before level (ticket_of_handle handle) order
+        × RemovedOrder constants merged merged_shape removed removed_shape handle level order
+        × EditLevel old before new after level (delete_ticket order.ticket (orders_at old before level))
+        × (new.total_lots ≡ old.total_lots - order.size)
+        × (new ≡ with_tickets removed (released merged.tickets order.ticket))
+        × SameNodePool removed removed_shape new after
+        × (new.tickets.free_head ≡ order.ticket) × (new.tickets.fresh ≡ old.tickets.fresh)
+        × (HandleLive new.tickets handle → ⊥) × KeepsGenerations old.tickets new.tickets)
+
+abbrev pub ResizeEffect : Fields → Witness → Fields → Witness → ℕ → ℕ → Order → ℕ → Type 0
+ResizeEffect merged middle new after handle level order qty =
+    let node = entry_location merged.tickets (ticket_of_handle handle) / 16 in
+    EditLevel merged middle new after level (resize_ticket order.ticket qty (orders_at merged middle level))
+    × (new.total_lots ≡ merged.total_lots - (order.size - qty))
+    × SameNodePool merged middle new after × MergeScheduleKept merged new
+    × (new.instrument_count ≡ merged.instrument_count) × (new.occ ≡ merged.occ)
+    × (new.tickets ≡ merged.tickets) × (new.rows ≡ merged.rows)
+    × OnlyAt merged.nodes new.nodes (node ∷ []) × OnlyAt merged.levels new.levels (level ∷ [])
+    × (qty ≡ order.size → new ≡ merged)
+
+abbrev pub AmendEffect : Constants → Fields → Witness → Fields → Witness → ℕ → ℕ → ℕ → List Fill → EngineResult → Type 0
+AmendEffect constants old before new after handle price qty fills result =
+    KeepsGenerations old.tickets new.tickets × (new.tickets.fresh ≡ old.tickets.fresh)
+    × (result.resting ≢ 0 → HandleLive new.tickets result.resting)
+    × (((HandleLive old.tickets handle → ⊥) × (new ≡ old) × SameOrders old before new after
+          × (fills ≡ []) × (result ≡ outcome 0 0 0 false true))
+       ⊎ (HandleLive old.tickets handle
+           × (((constants.levels ≤ price) × (new ≡ old) × SameOrders old before new after
+                 × (fills ≡ []) × (result ≡ bad_price qty handle))
+              ⊎ ((price < constants.levels) × (level : ℕ) × (order : Order)
+                  × OrderAt old before level (ticket_of_handle handle) order
+                  × (merged : Fields) × (middle : Witness)
+                  × InvAs constants merged no_ticket middle × MergeEffect constants old before merged middle
+                  × (let book = level / constants.levels in
+                     let side = book % 2 in
+                     let current_price = ladder constants.levels side (level % constants.levels) in
+                     (((price ≡ current_price) × (qty ≤ order.size) × (fills ≡ [])
+                          × (result ≡ outcome handle 0 qty false false)
+                          × EditLevel old before new after level (resize_ticket order.ticket qty (orders_at old before level))
+                          × (new.total_lots ≡ old.total_lots - (order.size - qty))
+                          × ResizeEffect merged middle new after handle level order qty)
+                      ⊎ (((price ≢ current_price) ⊎ (order.size < qty))
+                           × (removed : Fields) × (removed_shape : Witness)
+                           × RemovedOrder constants merged middle removed removed_shape handle level order
+                           × EditLevel old before removed removed_shape level (delete_ticket order.ticket (orders_at old before level))
+                           × (removed.total_lots ≡ old.total_lots - order.size)
+                           × AddEffect constants removed removed_shape new after (book / 2) side price qty order.owner 0 handle fills result)))))))
+
+abbrev pub Applied : Constants → Fields → Witness → Fields → Witness → Request → List Fill → EngineResult → Type 0
+Applied constants old before new after request fills result =
+    (new.instrument_count ≡ old.instrument_count)
+    × (((request.kind ≡ 0)
+         × AddEffect constants old before new after request.instrument request.side request.price request.qty request.owner request.tif 0 fills result)
+      ⊎ ((request.kind ≡ 1) × (cancelled : Bool)
+         × CancelEffect constants old before new after request.handle cancelled × (fills ≡ [])
+         × (result ≡ outcome 0 0 0 false (not cancelled)))
+      ⊎ ((request.kind ≡ 2)
+         × AmendEffect constants old before new after request.handle request.price request.qty fills result))
+
+abbrev pub completion_of : ℕ → ℕ → EngineResult → Completion
+completion_of index fill_end result =
+    record { index = index; resting = result.resting; filled = result.filled; remaining = result.remaining
+           ; rejected = result.rejected; stale = result.stale; fill_end = fill_end }
+
+-- The incoming fill count includes earlier calls on the same sink.
+-- Each completion records the cumulative count after that request's fills.
+unfoldable pub Processed : Constants → Fields → Witness → Fields → Witness → ℕ → ℕ → List Request →
+    List Fill → List Completion → Type 0
+Processed constants old before new after index fill_count [] fills done =
+    (new ≡ old) × SameOrders old before new after × (fills ≡ []) × (done ≡ [])
+Processed constants old before new after index fill_count (request ∷ rest) fills done =
+    (next : Fields) × (middle : Witness) × (first_fills rest_fills : List Fill) × (result : EngineResult)
+    × (rest_done : List Completion)
+    × InvAs constants next no_ticket middle × Applied constants old before next middle request first_fills result
+    × (let fill_end = fill_count + length first_fills in
+       Processed constants next middle new after (index + 1) fill_end rest rest_fills rest_done
+       × (fills ≡ first_fills ++ rest_fills) × (done ≡ completion_of index fill_end result ∷ rest_done))
+
+abbrev pub request_at : List Request → ℕ → Request
+request_at requests index = get_or requests index
+    (record { handle = 0; owner = 0; reserved = 0; instrument = 0; price = 0; qty = 0; kind = 0; side = 0; tif = 0; flags = 0 })

@@ -1,0 +1,516 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Rest ⦃this_target : ThisTarget⦄ where
+
+-- rest_in_tail: the order goes at the back of the level's tail node.
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Numbers.Bits use TrailingZeros
+from Rattle.level.crate.needs use rest-rest_in_tail-returns-clause-tickets_range-goal
+from Rattle.level.crate.proofs.Ranges use located_in_range
+from Rattle.level.crate.needs use rest-rest_in_tail-in_bounds-value-goal, rest-rest_in_tail-overflow_add-total-goal, rest-rest_in_tail-overflow_sub-free_tags-goal, rest-rest_in_tail-in_bounds-value-2-goal, rest-rest_in_tail-in_bounds-value-3-goal, rest-rest_in_tail-in_bounds-value-entries-goal, rest-rest_in_tail-in_bounds-value-4-goal, rest-rest_in_tail-pack_location-requires-goal, rest-rest_in_tail-set_location-requires-clause-fits-goal, rest-rest_in_tail-returns-clause-frame-goal, rest-rest_in_tail-returns-clause-effect-goal, rest-rest_in_tail-returns-clause-entry-goal, rest-rest_in_tail-returns-clause-placed_at-goal
+from Rattle.level.crate.proofs.Cache use packed_parts
+from Rattle.level.crate.proofs.Chain use distinct_split, member_append_left, member_middle
+from Rattle.level.crate.proofs.Entries use elem_set_other, entry_ext, not_listed, only_at_set
+from Rattle.level.crate.proofs.Levels use all_shaped_after, apart_node, level_at_of_elem, levels_after, unwrap
+from Rattle.level.crate.proofs.Links use links_sound
+from Rattle.level.crate.proofs.Pool use node_at_set_ne, node_at_set_same
+from Rattle.level.crate.proofs.Reduce use node_at_of_elem, reshape
+from Rattle.level.crate.proofs.RestNode use apart_get, free_nonzero, sound_after_rest, take_lowest
+from Rattle.level.crate.proofs.RestShape use level_in_range, node_orders_after_rest, pool_frame_tail, shape_after_rest
+from Rattle.level.crate.proofs.Shared use SameOrders, SameSlots, distinct_placed, located_placed, orders_grown, orders_same_on_rows, same_orders_of_equal, same_slots_of_equal
+from Rattle.level.specs.Pooled use blank_entry
+from Rattle.level.specs use OnlyAt, LevelShape, Order, SoundNode, WholeAs, blank_level, blank_row, chain_at, entry_of, level_at, location_of, member, nil, no_ticket, node_at, node_last, NotPlaced, orders_of_level, packed, row_at, tag_at
+from Rattle.level.types use FreeNodes, IdRow, LevelEntry
+from Rattle.node.specs.Sound use eqb_false
+from Rattle.node.specs use NodeSound, is_free, total_at
+from Rattle.node.types use Node
+from Rattle.ticket.contracts use TicketTable-read-Hidden
+from Rattle.ticket.specs use Bounded, Outside, Tab, located
+from native.Bool use eqb, eqb-eq-true_iff
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, get_or-set-ne, get_or-set_same, length, length-set, set
+from RattleGenerated.Prelude use ◌≢◌, Some, inl, inr
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Reading the pool ---------------------------------------------------------------------------------------------------
+
+-- The level of the call is a level of the pool.
+pub levels_in_range : (nodes : List Node) (rows : List IdRow) (tab : Tab) (free : FreeNodes) (levels : List LevelEntry) (exempt : ℕ)
+    (chains : List (List ℕ)) (free_chain : List ℕ) (level tail : ℕ) (before : List ℕ)
+    → WholeAs nodes rows tab free levels exempt chains free_chain → chain_at chains level ≡ before ++ tail ∷ []
+    → level < length levels
+levels_in_range nodes rows tab free levels exempt chains free_chain level tail before whole split =
+    omega only (level_in_range chains level tail before split, whole.0.4)
+
+-- The tail node is a sound node of the pool.
+pub tail_sound : (nodes : List Node) (rows : List IdRow) (tab : Tab) (free : FreeNodes) (levels : List LevelEntry) (exempt : ℕ)
+    (chains : List (List ℕ)) (free_chain : List ℕ) (level tail : ℕ) (before : List ℕ)
+    → WholeAs nodes rows tab free levels exempt chains free_chain → chain_at chains level ≡ before ++ tail ∷ []
+    → SoundNode nodes tail
+tail_sound nodes rows tab free levels exempt chains free_chain level tail before whole split =
+    let shape = reshape _ _ _ _ _ nodes (chain_at chains level) (before ++ tail ∷ []) split
+        (whole.1 level (levels_in_range nodes rows tab free levels exempt chains free_chain level tail before whole split)) in
+    (links_sound nodes level nil (before ++ tail ∷ []) shape.1 tail (member_middle tail before [])).0
+
+-- An id row read out of the vector is the pool's row there.
+pub row_at_of_elem : (rows : List IdRow) (index : ℕ) (found : IdRow) → index < length rows
+    → get_elem? rows index ≡ Some found → row_at rows index ≡ found
+row_at_of_elem rows index found inside is =
+    ap (λ option. unwrap option found) (sym (get_elem?-eq-get_or rows blank_row {n = index} inside) ∙ is)
+
+-- ---- The level entry, after its two writes ---------------------------------------------------------------------------------
+
+-- The code's two writes to one level entry: the total goes up by `qty`, then the entry is read again and written with the cache `cache`.
+pub levels_steps_add : (levels first_old first_new middle second_old second_new levels_new : List LevelEntry) (index qty cache : ℕ)
+    (value read : LevelEntry)
+    → index < length levels
+    → first_old ≡ levels → first_new ≡ middle
+    → first_new ≡ set first_old index (record { head = value.head; tail = value.tail; total = value.total + qty; cache = value.cache })
+    → get_elem? first_old index ≡ Some value
+    → second_old ≡ middle → second_new ≡ levels_new
+    → get_elem? second_old index ≡ Some read
+    → second_new ≡ set second_old index (record { head = read.head; tail = read.tail; total = read.total; cache = cache })
+    → (level_at levels_new index
+         ≡ record { head = (level_at levels index).head; tail = (level_at levels index).tail;
+                    total = (level_at levels index).total + qty; cache = cache })
+      × ((other : ℕ) → other ≢ index → level_at levels_new other ≡ level_at levels other)
+      × (length levels_new ≡ length levels)
+      × OnlyAt levels levels_new (index ∷ [])
+levels_steps_add levels first_old first_new middle second_old second_new levels_new index qty cache value read inside
+    first_before first_after first_end first_elem second_before second_after second_elem second_end =
+    let record_one : LevelEntry = record { head = value.head; tail = value.tail; total = value.total + qty; cache = value.cache } in
+    let record_two : LevelEntry = record { head = read.head; tail = read.tail; total = read.total; cache = cache } in
+    let middle_is : middle ≡ set levels index record_one = sym first_after ∙ first_end ∙ ap (λ list. set list index record_one) first_before in
+    let value_is : value ≡ level_at levels index =
+        sym (level_at_of_elem first_old index value (rw first_before inside) first_elem)
+        ∙ ap (λ list. level_at list index) first_before in
+    let middle_length : length middle ≡ length levels = ap length middle_is ∙ length-set levels index record_one in
+    let read_is : level_at middle index ≡ read =
+        level_at_of_elem middle index read (omega only (inside, middle_length)) (rw (← second_before) second_elem) in
+    let second_is : levels_new ≡ set middle index record_two = sym second_after ∙ second_end ∙ ap (λ list. set list index record_two) second_before in
+    let parts = levels_after levels middle levels_new index record_one record_two inside middle_is second_is in
+    let at_first : level_at middle index ≡ record_one =
+        ap (λ list. get_or list index blank_level) middle_is ∙ get_or-set_same levels index record_one blank_level inside in
+    let read_one : read ≡ record_one = sym read_is ∙ at_first in
+    let head : read.head ≡ (level_at levels index).head = ap (λ entry. entry.head) read_one ∙ ap (λ entry. entry.head) value_is in
+    let tail : read.tail ≡ (level_at levels index).tail = ap (λ entry. entry.tail) read_one ∙ ap (λ entry. entry.tail) value_is in
+    let total : read.total ≡ (level_at levels index).total + qty =
+        ap (λ entry. entry.total) read_one ∙ ap (λ total. total + qty) (ap (λ entry. entry.total) value_is) in
+    ( parts.0 ∙ entry_ext record_two (record { head = (level_at levels index).head; tail = (level_at levels index).tail;
+                                                total = (level_at levels index).total + qty; cache = cache }) head tail total refl,
+      parts.1, parts.2,
+      ( parts.2,
+        (λ other outside.
+          let different : index ≢ other = λ same. not_listed other index outside (sym same) in
+          ap (λ list. get_elem? list other) second_is
+          ∙ elem_set_other middle index other record_two different
+          ∙ ap (λ list. get_elem? list other) middle_is
+          ∙ elem_set_other levels index other record_one different) ) )
+
+-- ---- The whole pool after the order ---------------------------------------------------------------------------------------------
+
+-- The effect clause, from the facts the code's statements give. `in_table` (the ticket has an entry in the table) is the one fact the
+-- table's own invariant gives and the contract of `rest_in_tail` does not state (see the report).
+pub rest_effect :
+    (nodes nodes' : List Node) (rows rows' : List IdRow) (levels levels' : List LevelEntry) (free : FreeNodes) (tab tab' : Tab)
+    (chains : List (List ℕ)) (free_chain before : List ℕ)
+    (level_index tail_index count last_total free_tags qty owner ticket tag free_new cache_new : ℕ)
+    (old written : Node) (old_row : IdRow)
+    → WholeAs nodes rows tab free levels ticket chains free_chain
+    → chain_at chains level_index ≡ before ++ tail_index ∷ []
+    → count ≡ (node_at nodes tail_index).count → last_total ≡ node_last nodes tail_index
+    → free_tags ≡ (node_at nodes tail_index).free_tags
+    → count < 16 → last_total + qty < 65536 → (1 ≤ qty) × (qty < 4096)
+    → (level_at levels level_index).total + qty < 4294967296
+    → tail_index < 134217728
+    → Outside tab ticket → NotPlaced nodes rows ticket → ticket < length tab.entries
+    → TrailingZeros 32 free_tags tag → free_new ≡ bit_and free_tags (free_tags - 1)
+    → old ≡ node_at nodes tail_index → nodes' ≡ set nodes tail_index written
+    → written ≡ record { next = old.next; prev = old.prev; level = old.level; free_tags = free_new; count = count + 1; wide = old.wide;
+                         totals = set old.totals count (last_total + qty); tags = set old.tags count tag }
+    → old_row ≡ row_at rows tail_index
+    → rows' ≡ set rows tail_index (record { entries = set old_row.entries tag (record { ticket = ticket; owner = owner }) })
+    → length old_row.entries ≡ 16
+    → length levels' ≡ length levels
+    → ((other : ℕ) → other ≢ level_index → level_at levels' other ≡ level_at levels other)
+    → level_at levels' level_index
+        ≡ record { head = (level_at levels level_index).head; tail = (level_at levels level_index).tail;
+                   total = (level_at levels level_index).total + qty; cache = cache_new }
+    → cache_new ≡ packed (last_total + qty) free_new
+    → tab' ≡ located tab ticket (location_of tail_index tag)
+    → WholeAs nodes' rows' tab' free levels' no_ticket chains free_chain
+      × (orders_of_level nodes' rows' (chain_at chains level_index)
+           ≡ orders_of_level nodes rows (chain_at chains level_index) ++ [ record { ticket = ticket; owner = owner; size = qty } ])
+      × ((other : ℕ) → other < length levels → other ≢ level_index
+           → orders_of_level nodes' rows' (chain_at chains other) ≡ orders_of_level nodes rows (chain_at chains other))
+rest_effect nodes nodes' rows rows' levels levels' free tab tab' chains free_chain before level_index tail_index count last_total free_tags
+    qty owner ticket tag free_new cache_new old written old_row whole split count_is total_is tags_are room fits size lots small outside unplaced
+    in_table zeros free_new_is old_is nodes_new written_is old_row_is rows_new entries_len levels_length others_same entry_new cache_is tab_new =
+    let in_levels : level_index < length levels = levels_in_range nodes rows tab free levels ticket chains free_chain level_index tail_index before whole split in
+    let sound_tail = tail_sound nodes rows tab free levels ticket chains free_chain level_index tail_index before whole split in
+    let sound_old : NodeSound count (node_at nodes tail_index).totals (node_at nodes tail_index).tags (node_at nodes tail_index).free_tags =
+        rw count_is sound_tail.1 in
+    let tail_in : member tail_index (chain_at chains level_index) ≡ true = rw split (member_middle tail_index before []) in
+    -- the tag the code takes
+    let zeros_old : TrailingZeros 32 (node_at nodes tail_index).free_tags tag = rw (sym tags_are) zeros in
+    let free_new_old : free_new ≡ bit_and (node_at nodes tail_index).free_tags ((node_at nodes tail_index).free_tags - 1) =
+        rw (sym tags_are) free_new_is in
+    let positive = free_nonzero count (node_at nodes tail_index).totals (node_at nodes tail_index).tags (node_at nodes tail_index).free_tags sound_old room in
+    let taken = take_lowest (node_at nodes tail_index).free_tags tag sound_old.7 positive zeros_old in
+    let tag_free_new : is_free free_new tag ≡ false = rw free_new_old taken.2 in
+    let after_other : (other : ℕ) → other ≢ tag → is_free free_new other ≡ is_free (node_at nodes tail_index).free_tags other =
+        λ other differ. rw free_new_old (taken.3 other differ) in
+    let free_new_small : free_new < 65536 = rw free_new_old taken.4 in
+    -- the new node
+    let last_is : last_total ≡ total_at (node_at nodes tail_index).totals (count - 1) = rw count_is total_is in
+    let sound_new = sound_after_rest count (node_at nodes tail_index).totals (node_at nodes tail_index).tags (node_at nodes tail_index).free_tags
+        free_new last_total qty tag sound_old room last_is fits size taken.0 taken.1 free_new_small tag_free_new after_other in
+    let in_range : tail_index < length nodes = sound_tail.0 in
+    let written_old : written ≡ record { next = (node_at nodes tail_index).next; prev = (node_at nodes tail_index).prev;
+                                         level = (node_at nodes tail_index).level; free_tags = free_new; count = count + 1;
+                                         wide = (node_at nodes tail_index).wide;
+                                         totals = set (node_at nodes tail_index).totals count (last_total + qty);
+                                         tags = set (node_at nodes tail_index).tags count tag } =
+        rw (sym old_is) written_is in
+    let new_is : node_at nodes' tail_index ≡ written =
+        ap (λ list. node_at list tail_index) nodes_new ∙ node_at_set_same nodes tail_index written in_range in
+    let counted : (node_at nodes' tail_index).count ≡ count + 1 = ap (λ node. node.count) new_is ∙ ap (λ node. node.count) written_old in
+    let totals_new : (node_at nodes' tail_index).totals ≡ set (node_at nodes tail_index).totals count (last_total + qty) =
+        ap (λ node. node.totals) new_is ∙ ap (λ node. node.totals) written_old in
+    let tags_new : (node_at nodes' tail_index).tags ≡ set (node_at nodes tail_index).tags count tag =
+        ap (λ node. node.tags) new_is ∙ ap (λ node. node.tags) written_old in
+    let free_field : (node_at nodes' tail_index).free_tags ≡ free_new =
+        ap (λ node. node.free_tags) new_is ∙ ap (λ node. node.free_tags) written_old in
+    let prev_same : (node_at nodes' tail_index).prev ≡ (node_at nodes tail_index).prev =
+        ap (λ node. node.prev) new_is ∙ ap (λ node. node.prev) written_old in
+    let level_same : (node_at nodes' tail_index).level ≡ (node_at nodes tail_index).level =
+        ap (λ node. node.level) new_is ∙ ap (λ node. node.level) written_old in
+    let next_same : (node_at nodes' tail_index).next ≡ (node_at nodes tail_index).next =
+        ap (λ node. node.next) new_is ∙ ap (λ node. node.next) written_old in
+    let others : (m : ℕ) → eqb m tail_index ≡ false → node_at nodes' m ≡ node_at nodes m =
+        λ m is. ap (λ list. node_at list m) nodes_new
+                ∙ node_at_set_ne nodes tail_index m written (λ same. absurd (grind_qf only (is, (eqb-eq-true_iff m tail_index).1 (sym same)))) in
+    let nodes_length : length nodes' ≡ length nodes = ap length nodes_new ∙ length-set nodes tail_index written in
+    let sound_new_node : NodeSound (count + 1) (node_at nodes' tail_index).totals (node_at nodes' tail_index).tags (node_at nodes' tail_index).free_tags =
+        rw (totals_new, tags_new, free_field) sound_new in
+    let minus_one : count + 1 - 1 ≡ count = omega in
+    let last_new : node_last nodes' tail_index ≡ last_total + qty =
+        ap₂ (λ totals size. total_at totals (size - 1)) totals_new counted
+        ∙ ap (λ at. total_at (set (node_at nodes tail_index).totals count (last_total + qty)) at) minus_one
+        ∙ get_or-set_same (node_at nodes tail_index).totals count (last_total + qty) 0 (omega only (sound_old.2, room)) in
+    -- the level
+    let head_is : (level_at levels' level_index).head ≡ (level_at levels level_index).head = ap (λ entry. entry.head) entry_new in
+    let tail_is : (level_at levels' level_index).tail ≡ (level_at levels level_index).tail = ap (λ entry. entry.tail) entry_new in
+    let total_is' : (level_at levels' level_index).total ≡ (level_at levels level_index).total + qty = ap (λ entry. entry.total) entry_new in
+    let cache_of : (level_at levels' level_index).cache ≡ cache_new = ap (λ entry. entry.cache) entry_new in
+    let parts = packed_parts (last_total + qty) free_new (omega only (fits)) free_new_small in
+    let cache_high : (level_at levels' level_index).cache / 65536 ≡ last_total + qty = ap (λ cache. cache / 65536) (cache_of ∙ cache_is) ∙ parts.0 in
+    let cache_low : (level_at levels' level_index).cache % 65536 ≡ (node_at nodes' tail_index).free_tags =
+        ap (λ cache. cache % 65536) (cache_of ∙ cache_is) ∙ parts.1 ∙ sym free_field in
+    let shape = reshape _ _ _ _ _ nodes (chain_at chains level_index) (before ++ tail_index ∷ []) split (whole.1 level_index in_levels) in
+    let shape_new = shape_after_rest level_index (level_at levels level_index).head (level_at levels level_index).tail (level_at levels level_index).total
+        (level_at levels level_index).cache (level_at levels' level_index).total (level_at levels' level_index).cache tail_index count last_total qty
+        nodes nodes' before shape nodes_length others counted sound_new_node prev_same level_same next_same (sym total_is) last_new total_is'
+        (omega only (lots, total_is')) cache_high cache_low in
+    let own : LevelShape level_index nodes' (level_at levels' level_index).head (level_at levels' level_index).tail (level_at levels' level_index).total
+        (level_at levels' level_index).cache (chain_at chains level_index) =
+        rw (head_is, tail_is) (reshape _ _ _ _ _ nodes' (before ++ tail_index ∷ []) (chain_at chains level_index) (sym split) shape_new) in
+    -- the rows
+    let rows_length : length rows' ≡ length rows = ap length rows_new ∙ length-set rows tail_index _ in
+    let row_here : row_at rows' tail_index ≡ record { entries = set old_row.entries tag (record { ticket = ticket; owner = owner }) } =
+        ap (λ list. get_or list tail_index blank_row) rows_new
+        ∙ get_or-set_same rows tail_index (record { entries = set old_row.entries tag (record { ticket = ticket; owner = owner }) }) blank_row
+            (omega only (whole.4, in_range)) in
+    let rows_entries : (row_at rows' tail_index).entries ≡ set (row_at rows tail_index).entries tag (record { ticket = ticket; owner = owner }) =
+        ap (λ row. row.entries) row_here ∙ ap (λ row. set row.entries tag (record { ticket = ticket; owner = owner })) old_row_is in
+    let entries_old : length (row_at rows tail_index).entries ≡ 16 = sym (ap (λ row. length row.entries) old_row_is) ∙ entries_len in
+    let other_rows : (other : ℕ) → other ≢ tail_index → row_at rows' other ≡ row_at rows other =
+        λ other differ. ap (λ list. get_or list other blank_row) rows_new
+                        ∙ get_or-set-ne rows tail_index other _ blank_row (λ same. differ (sym same)) in
+    let apart_tags : (slot : ℕ) → slot < count → tag_at (node_at nodes tail_index).tags slot ≢ tag =
+        λ slot low same. absurd (grind_qf only (sound_old.8 slot low, taken.1, same)) in
+    let old_tags : (slot : ℕ) → slot < count → tag_at (node_at nodes' tail_index).tags slot ≡ tag_at (node_at nodes tail_index).tags slot =
+        λ slot low. ap (λ tags. get_or tags slot 0) tags_new
+                    ∙ apart_get (node_at nodes tail_index).tags count slot tag (λ same. absurd (omega only (same, low))) in
+    let new_tag : tag_at (node_at nodes' tail_index).tags count ≡ tag =
+        ap (λ tags. get_or tags count 0) tags_new
+        ∙ get_or-set_same (node_at nodes tail_index).tags count tag 0 (omega only (sound_old.3, room)) in
+    let other_entries : (other : ℕ) → other ≢ tag → entry_of (row_at rows' tail_index) other ≡ entry_of (row_at rows tail_index) other =
+        λ other differ. ap (λ entries. get_or entries other blank_entry) rows_entries
+                        ∙ get_or-set-ne (row_at rows tail_index).entries tag other (record { ticket = ticket; owner = owner }) blank_entry (λ same. differ (sym same)) in
+    let ticket_row : (row_at rows' tail_index).entries ≡ _ = rows_entries in
+    let ticket_here : (entry_of (row_at rows' tail_index) tag).ticket ≡ ticket =
+        ap (λ entries. (get_or entries tag blank_entry).ticket) rows_entries
+        ∙ ap (λ entry. entry.ticket) (get_or-set_same (row_at rows tail_index).entries tag (record { ticket = ticket; owner = owner }) blank_entry
+                                        (omega only (entries_old, taken.0))) in
+    let grown : (node_at nodes' tail_index).count ≡ (node_at nodes tail_index).count + 1 = omega only (counted, count_is) in
+    let new_tag_old : tag_at (node_at nodes' tail_index).tags (node_at nodes tail_index).count ≡ tag = rw (sym count_is) new_tag in
+    let old_tags_old : (slot : ℕ) → slot < (node_at nodes tail_index).count → tag_at (node_at nodes' tail_index).tags slot ≡ tag_at (node_at nodes tail_index).tags slot =
+        λ slot low. old_tags slot (omega only (low, count_is)) in
+    let apart_tags_old : (slot : ℕ) → slot < (node_at nodes tail_index).count → tag_at (node_at nodes tail_index).tags slot ≢ tag =
+        λ slot low. apart_tags slot (omega only (low, count_is)) in
+    let other_slots : (other : ℕ) → other ≢ tail_index → SameSlots nodes nodes' other =
+        λ other differ. same_slots_of_equal nodes nodes' other (others other (eqb_false other tail_index differ)) in
+    let located_new = located_placed nodes nodes' rows rows' tab ticket tail_index tag whole.2 unplaced in_table outside.0 taken.0
+        (omega only (small, taken.0)) grown new_tag_old old_tags_old apart_tags_old other_slots other_rows other_entries ticket_here in
+    let distinct_new = distinct_placed nodes nodes' rows rows' ticket tail_index tag whole.3 unplaced grown new_tag_old old_tags_old apart_tags_old
+        other_slots other_rows other_entries ticket_here in
+    -- the orders
+    let node_orders = node_orders_after_rest (node_at nodes tail_index) (node_at nodes' tail_index) (row_at rows tail_index) (row_at rows' tail_index)
+        count last_total qty tag ticket owner (sym count_is) sound_old.3 room (omega only (sound_old.0)) last_is sound_old.2 counted totals_new tags_new
+        rows_entries entries_old taken.0 apart_tags in
+    let before_same : (m : ℕ) → member m before ≡ true → SameOrders nodes nodes' rows rows' m =
+        λ m found.
+          let differ : eqb m tail_index ≡ false = distinct_split before [] tail_index (reshape _ _ _ _ _ nodes (chain_at chains level_index) (before ++ tail_index ∷ []) split (whole.1 level_index in_levels)).2 m (member_append_left m before [] found) in
+          same_orders_of_equal nodes nodes' rows rows' m (others m differ)
+            (other_rows m (λ same. absurd (grind_qf only (differ, (eqb-eq-true_iff m tail_index).1 same)))) in
+    let grown_orders = orders_grown nodes nodes' rows rows' before tail_index (record { ticket = ticket; owner = owner; size = qty }) before_same node_orders in
+    let touched_apart : (other : ℕ) → other < length levels → other ≢ level_index → member tail_index (chain_at chains other) ≡ false =
+        λ other below differ. whole.0.6 level_index other tail_index in_levels below (λ same. differ (sym same)) tail_in in
+    ( ( pool_frame_tail nodes nodes' free levels levels' chains free_chain tail_index level_index whole.0 nodes_length levels_length others
+          level_same next_same in_levels tail_in,
+        all_shaped_after nodes nodes' levels levels' chains level_index tail_index nodes_length whole.1 whole.0.6 in_levels tail_in others own
+          (λ other below differ. others_same other differ) levels_length,
+        rw tab_new located_new,
+        distinct_new,
+        rows_length ∙ whole.4 ∙ sym nodes_length ),
+      rw split grown_orders,
+      (λ other below differ.
+        orders_same_on_rows nodes nodes' rows rows' (chain_at chains other)
+          (λ m found.
+            let apart = apart_node (chain_at chains other) m tail_index (touched_apart other below differ) found in
+            same_orders_of_equal nodes nodes' rows rows' m (others m apart)
+              (other_rows m (λ same. absurd (grind_qf only (apart, (eqb-eq-true_iff m tail_index).1 same)))))) )
+
+-- ---- Facts the code's statements need ----------------------------------------------------------------------------------------
+
+-- The tail node has a free tag, and the lowest free tag is below 16.
+pub tail_taken : (nodes : List Node) (rows : List IdRow) (tab : Tab) (free : FreeNodes) (levels : List LevelEntry) (exempt : ℕ)
+    (chains : List (List ℕ)) (free_chain : List ℕ) (level tail : ℕ) (before : List ℕ) (count free_tags tag : ℕ)
+    → WholeAs nodes rows tab free levels exempt chains free_chain → chain_at chains level ≡ before ++ tail ∷ []
+    → count ≡ (node_at nodes tail).count → free_tags ≡ (node_at nodes tail).free_tags → count < 16
+    → TrailingZeros 32 free_tags tag
+    → (1 ≤ free_tags) × (tag < 16)
+tail_taken nodes rows tab free levels exempt chains free_chain level tail before count free_tags tag whole split count_is tags_are room zeros =
+    let sound_tail = tail_sound nodes rows tab free levels exempt chains free_chain level tail before whole split in
+    let sound_old : NodeSound count (node_at nodes tail).totals (node_at nodes tail).tags (node_at nodes tail).free_tags =
+        rw count_is sound_tail.1 in
+    let positive = free_nonzero count (node_at nodes tail).totals (node_at nodes tail).tags (node_at nodes tail).free_tags sound_old room in
+    let zeros_old : TrailingZeros 32 (node_at nodes tail).free_tags tag = rw (sym tags_are) zeros in
+    let taken = take_lowest (node_at nodes tail).free_tags tag sound_old.7 positive zeros_old in
+    (omega only (positive, tags_are), taken.0)
+
+pub written_levels : (levels levels_new result_old result_new : List LevelEntry) (index : ℕ) (value : LevelEntry)
+    → result_old ≡ levels → result_new ≡ levels_new → result_new ≡ set result_old index value
+    → levels_new ≡ set levels index value
+written_levels levels levels_new result_old result_new index value old_is new_is end_is =
+    sym new_is ∙ end_is ∙ ap (λ list. set list index value) old_is
+
+-- A list written at one place and read through a slice that was written back.
+pub written_nodes : (nodes nodes_new result_old result_new : List Node) (index : ℕ) (value : Node)
+    → result_old ≡ nodes → result_new ≡ nodes_new → result_new ≡ set result_old index value
+    → nodes_new ≡ set nodes index value
+written_nodes nodes nodes_new result_old result_new index value old_is new_is end_is =
+    sym new_is ∙ end_is ∙ ap (λ list. set list index value) old_is
+
+pub written_rows : (rows rows_new result_old result_new : List IdRow) (index : ℕ) (value : IdRow)
+    → result_old ≡ rows → result_new ≡ rows_new → result_new ≡ set result_old index value
+    → rows_new ≡ set rows index value
+written_rows rows rows_new result_old result_new index value old_is new_is end_is =
+    sym new_is ∙ end_is ∙ ap (λ list. set list index value) old_is
+
+-- ---- The goals of rest_in_tail ---------------------------------------------------------------------------------------------------
+
+pub rest-rest_in_tail-in_bounds-value {𝓁} : ⦃hidden : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_tail-in_bounds-value-goal {𝓁}
+rest-rest_in_tail-in_bounds-value ⦃hidden = hidden⦄ generics known =
+    let placed = known.requires.placed in
+    rw known.deref_mut.ensures.before
+      (levels_in_range known.args.nodes.old known.args.rows.old known.args.tickets.old known.args.free.now known.args.levels.old known.args.ticket
+        placed.0 placed.1 known.args.level_index known.args.tail_index placed.2 placed.3 placed.4)
+
+pub rest-rest_in_tail-overflow_add-total {𝓁} : ⦃hidden : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_tail-overflow_add-total-goal {𝓁}
+rest-rest_in_tail-overflow_add-total ⦃hidden = hidden⦄ generics known =
+    let placed = known.requires.placed in
+    let inside : known.args.level_index < length known.args.levels.old =
+        levels_in_range known.args.nodes.old known.args.rows.old known.args.tickets.old known.args.free.now known.args.levels.old known.args.ticket
+          placed.0 placed.1 known.args.level_index known.args.tail_index placed.2 placed.3 placed.4 in
+    let value_is = level_at_of_elem known.deref_mut.result.old known.args.level_index known.element-value.value
+        (rw known.deref_mut.ensures.before inside) known.element-value.is in
+    let total_is : (level_at known.args.levels.old known.args.level_index).total ≡ known.element-value.value.total =
+        ap (λ entry. entry.total) (sym (ap (λ list. level_at list known.args.level_index) known.deref_mut.ensures.before) ∙ value_is) in
+    omega only (known.requires.lots, total_is)
+
+pub rest-rest_in_tail-overflow_sub-free_tags {𝓁} : ⦃hidden : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_tail-overflow_sub-free_tags-goal {𝓁}
+rest-rest_in_tail-overflow_sub-free_tags ⦃hidden = hidden⦄ generics known =
+    let placed = known.requires.placed in
+    (tail_taken known.args.nodes.old known.args.rows.old known.args.tickets.old known.args.free.now known.args.levels.old known.args.ticket
+      placed.0 placed.1 known.args.level_index known.args.tail_index placed.2 known.args.count known.args.free_tags known.trailing_zeros-tag.result
+      placed.3 placed.4 known.requires.count_is known.requires.tags_are known.requires.room known.trailing_zeros-tag.ensures.value).0
+
+pub rest-rest_in_tail-in_bounds-value-2 {𝓁} : ⦃hidden : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_tail-in_bounds-value-2-goal {𝓁}
+rest-rest_in_tail-in_bounds-value-2 ⦃hidden = hidden⦄ generics known =
+    let placed = known.requires.placed in
+    rw known.deref_mut-node.ensures.before
+      (tail_sound known.args.nodes.old known.args.rows.old known.args.tickets.old known.args.free.now known.args.levels.old known.args.ticket
+        placed.0 placed.1 known.args.level_index known.args.tail_index placed.2 placed.3 placed.4).0
+
+pub rest-rest_in_tail-in_bounds-value-3 {𝓁} : ⦃hidden : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_tail-in_bounds-value-3-goal {𝓁}
+rest-rest_in_tail-in_bounds-value-3 ⦃hidden = hidden⦄ generics known =
+    let placed = known.requires.placed in
+    let in_range = (tail_sound known.args.nodes.old known.args.rows.old known.args.tickets.old known.args.free.now known.args.levels.old known.args.ticket
+        placed.0 placed.1 known.args.level_index known.args.tail_index placed.2 placed.3 placed.4).0 in
+    rw known.deref_mut-2.ensures.before (omega only (in_range, placed.3.4))
+
+pub rest-rest_in_tail-in_bounds-value-entries {𝓁} : ⦃hidden : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_tail-in_bounds-value-entries-goal {𝓁}
+rest-rest_in_tail-in_bounds-value-entries ⦃hidden = hidden⦄ generics known =
+    let placed = known.requires.placed in
+    (tail_taken known.args.nodes.old known.args.rows.old known.args.tickets.old known.args.free.now known.args.levels.old known.args.ticket
+      placed.0 placed.1 known.args.level_index known.args.tail_index placed.2 known.args.count known.args.free_tags known.trailing_zeros-tag.result
+      placed.3 placed.4 known.requires.count_is known.requires.tags_are known.requires.room known.trailing_zeros-tag.ensures.value).1
+
+pub rest-rest_in_tail-in_bounds-value-4 {𝓁} : ⦃hidden : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_tail-in_bounds-value-4-goal {𝓁}
+rest-rest_in_tail-in_bounds-value-4 ⦃hidden = hidden⦄ generics known =
+    let placed = known.requires.placed in
+    let inside : known.args.level_index < length known.args.levels.old =
+        levels_in_range known.args.nodes.old known.args.rows.old known.args.tickets.old known.args.free.now known.args.levels.old known.args.ticket
+          placed.0 placed.1 known.args.level_index known.args.tail_index placed.2 placed.3 placed.4 in
+    let middle_is : known.borrow-deref_mut.new ≡ set known.args.levels.old known.args.level_index
+        (record { head = known.element-value.value.head; tail = known.element-value.value.tail; total = known.element-value.value.total + known.args.qty;
+                  cache = known.element-value.value.cache }) =
+        written_levels known.args.levels.old known.borrow-deref_mut.new known.deref_mut.result.old known.deref_mut.result.new known.args.level_index _
+          known.deref_mut.ensures.before known.deref_mut.ensures.after known.end-value in
+    let middle_length : length known.borrow-deref_mut.new ≡ length known.args.levels.old = ap length middle_is ∙ length-set known.args.levels.old known.args.level_index _ in
+    rw known.deref_mut-3.ensures.before (omega only (inside, middle_length))
+
+pub rest-rest_in_tail-pack_location-requires {𝓁} : ⦃hidden : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_tail-pack_location-requires-goal {𝓁}
+rest-rest_in_tail-pack_location-requires ⦃hidden = hidden⦄ generics known =
+    let placed = known.requires.placed in
+    record { unnamed-1 = known.requires.small;
+             unnamed-2 = (tail_taken known.args.nodes.old known.args.rows.old known.args.tickets.old known.args.free.now known.args.levels.old known.args.ticket
+      placed.0 placed.1 known.args.level_index known.args.tail_index placed.2 known.args.count known.args.free_tags known.trailing_zeros-tag.result
+      placed.3 placed.4 known.requires.count_is known.requires.tags_are known.requires.room known.trailing_zeros-tag.ensures.value).1 }
+
+pub rest-rest_in_tail-set_location-requires-clause-fits {𝓁} : ⦃hidden : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_tail-set_location-requires-clause-fits-goal {𝓁}
+rest-rest_in_tail-set_location-requires-clause-fits ⦃hidden = hidden⦄ generics known =
+    let placed = known.requires.placed in
+    let tag_small = (tail_taken known.args.nodes.old known.args.rows.old known.args.tickets.old known.args.free.now known.args.levels.old known.args.ticket
+      placed.0 placed.1 known.args.level_index known.args.tail_index placed.2 known.args.count known.args.free_tags known.trailing_zeros-tag.result
+      placed.3 placed.4 known.requires.count_is known.requires.tags_are known.requires.room known.trailing_zeros-tag.ensures.value).1 in
+    rw known.pack_location.ensures.value (omega only (known.requires.small, tag_small))
+
+-- The tail node as the code writes it back, and what the pool is after the three writes.
+pub rest-rest_in_tail-returns-clause-frame {𝓁} : ⦃hidden : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_tail-returns-clause-frame-goal {𝓁}
+rest-rest_in_tail-returns-clause-frame ⦃hidden = hidden⦄ generics known =
+    let placed = known.requires.placed in
+    let inside : known.args.level_index < length known.args.levels.old =
+        levels_in_range known.args.nodes.old known.args.rows.old known.args.tickets.old known.args.free.now known.args.levels.old known.args.ticket
+          placed.0 placed.1 known.args.level_index known.args.tail_index placed.2 placed.3 placed.4 in
+    let pool_new = written_nodes known.args.nodes.old known.args.nodes.new known.deref_mut-node.result.old known.deref_mut-node.result.new
+        known.args.tail_index known.borrow-node.new known.deref_mut-node.ensures.before known.deref_mut-node.ensures.after known.end-value-2 in
+    let rows_new = written_rows known.args.rows.old known.args.rows.new known.deref_mut-2.result.old known.deref_mut-2.result.new
+        known.args.tail_index _ known.deref_mut-2.ensures.before known.deref_mut-2.ensures.after known.end-value-3 in
+    let steps = levels_steps_add known.args.levels.old known.deref_mut.result.old known.deref_mut.result.new known.borrow-deref_mut.new
+        known.deref_mut-3.result.old known.deref_mut-3.result.new known.args.levels.new known.args.level_index known.args.qty
+        known.pack_tail_cache-cache.result known.element-value.value known.element-value-4.value inside
+        known.deref_mut.ensures.before known.deref_mut.ensures.after known.end-value known.element-value.is
+        known.deref_mut-3.ensures.before known.deref_mut-3.ensures.after known.element-value-4.is known.end-value-4 in
+    ( only_at_set known.args.nodes.old known.args.nodes.new known.args.tail_index known.borrow-node.new pool_new,
+      only_at_set known.args.rows.old known.args.rows.new known.args.tail_index _ rows_new,
+      steps.3 )
+
+pub rest-rest_in_tail-returns-clause-entry {𝓁} : ⦃hidden : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_tail-returns-clause-entry-goal {𝓁}
+rest-rest_in_tail-returns-clause-entry ⦃hidden = hidden⦄ generics known =
+    let placed = known.requires.placed in
+    let inside : known.args.level_index < length known.args.levels.old =
+        levels_in_range known.args.nodes.old known.args.rows.old known.args.tickets.old known.args.free.now known.args.levels.old known.args.ticket
+          placed.0 placed.1 known.args.level_index known.args.tail_index placed.2 placed.3 placed.4 in
+    let in_range : known.args.tail_index < length known.args.nodes.old =
+        (tail_sound known.args.nodes.old known.args.rows.old known.args.tickets.old known.args.free.now known.args.levels.old known.args.ticket
+          placed.0 placed.1 known.args.level_index known.args.tail_index placed.2 placed.3 placed.4).0 in
+    let pool_new = written_nodes known.args.nodes.old known.args.nodes.new known.deref_mut-node.result.old known.deref_mut-node.result.new
+        known.args.tail_index known.borrow-node.new known.deref_mut-node.ensures.before known.deref_mut-node.ensures.after known.end-value-2 in
+    let new_is : node_at known.args.nodes.new known.args.tail_index ≡ known.borrow-node.new =
+        ap (λ list. node_at list known.args.tail_index) pool_new ∙ node_at_set_same known.args.nodes.old known.args.tail_index known.borrow-node.new in_range in
+    let free_is : known.free_tags.result ≡ (node_at known.args.nodes.new known.args.tail_index).free_tags =
+        sym (ap (λ node. node.free_tags) (new_is ∙ known.end-node)) in
+    let cache_is : known.pack_tail_cache-cache.result ≡ packed (known.args.last_total + known.args.qty) (node_at known.args.nodes.new known.args.tail_index).free_tags =
+        known.pack_tail_cache-cache.ensures.value
+        ∙ ap (λ free_tags. packed (known.args.last_total + known.args.qty) free_tags) free_is in
+    let steps = levels_steps_add known.args.levels.old known.deref_mut.result.old known.deref_mut.result.new known.borrow-deref_mut.new
+        known.deref_mut-3.result.old known.deref_mut-3.result.new known.args.levels.new known.args.level_index known.args.qty
+        known.pack_tail_cache-cache.result known.element-value.value known.element-value-4.value inside
+        known.deref_mut.ensures.before known.deref_mut.ensures.after known.end-value known.element-value.is
+        known.deref_mut-3.ensures.before known.deref_mut-3.ensures.after known.element-value-4.is known.end-value-4 in
+    steps.0 ∙ ap (λ cache. record { head = (level_at known.args.levels.old known.args.level_index).head;
+                                   tail = (level_at known.args.levels.old known.args.level_index).tail;
+                                   total = (level_at known.args.levels.old known.args.level_index).total + known.args.qty;
+                                   cache = cache }) cache_is
+
+pub rest-rest_in_tail-returns-clause-placed_at {𝓁} : ⦃hidden : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_tail-returns-clause-placed_at-goal {𝓁}
+rest-rest_in_tail-returns-clause-placed_at ⦃hidden = hidden⦄ generics known =
+    let placed = known.requires.placed in
+    let in_range : known.args.tail_index < length known.args.nodes.old =
+        (tail_sound known.args.nodes.old known.args.rows.old known.args.tickets.old known.args.free.now known.args.levels.old known.args.ticket
+          placed.0 placed.1 known.args.level_index known.args.tail_index placed.2 placed.3 placed.4).0 in
+    let pool_new = written_nodes known.args.nodes.old known.args.nodes.new known.deref_mut-node.result.old known.deref_mut-node.result.new
+        known.args.tail_index known.borrow-node.new known.deref_mut-node.ensures.before known.deref_mut-node.ensures.after known.end-value-2 in
+    let new_is : node_at known.args.nodes.new known.args.tail_index ≡ known.borrow-node.new =
+        ap (λ list. node_at list known.args.tail_index) pool_new ∙ node_at_set_same known.args.nodes.old known.args.tail_index known.borrow-node.new in_range in
+    let tag_is : tag_at (node_at known.args.nodes.new known.args.tail_index).tags known.args.count ≡ known.trailing_zeros-tag.result =
+        ap (λ node. tag_at node.tags known.args.count) (new_is ∙ known.end-node)
+        ∙ get_or-set_same known.element-value-2.value.tags known.args.count known.trailing_zeros-tag.result 0
+            (omega only (known.ranges-node.node-tags-length, known.requires.room)) in
+    let zeros = known.trailing_zeros-tag.ensures.value in
+    let taken = tail_taken known.args.nodes.old known.args.rows.old known.args.tickets.old known.args.free.now
+        known.args.levels.old known.args.ticket placed.0 placed.1 known.args.level_index known.args.tail_index placed.2
+        known.args.count known.args.free_tags known.trailing_zeros-tag.result placed.3 placed.4 known.requires.count_is
+        known.requires.tags_are known.requires.room zeros in
+    (known.set_location.ensures.value
+      ∙ ap (λ location. located known.args.tickets.old known.args.ticket location)
+          (known.pack_location.ensures.value ∙ ap (λ tag. location_of known.args.tail_index tag) (sym tag_is)),
+     rw (tag_is, ← known.requires.tags_are) (taken.1, zeros))
+
+-- ---- The effect ----------------------------------------------------------------------------------------------------------------
+
+pub rest-rest_in_tail-returns-clause-effect {𝓁} : ⦃hidden : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_tail-returns-clause-effect-goal {𝓁}
+rest-rest_in_tail-returns-clause-effect ⦃hidden = hidden⦄ generics known chains free_chain before whole split =
+    let inside : known.args.level_index < length known.args.levels.old =
+        levels_in_range known.args.nodes.old known.args.rows.old known.args.tickets.old known.args.free.now known.args.levels.old known.args.ticket
+          chains free_chain known.args.level_index known.args.tail_index before whole split in
+    let pool_new = written_nodes known.args.nodes.old known.args.nodes.new known.deref_mut-node.result.old known.deref_mut-node.result.new
+        known.args.tail_index known.borrow-node.new known.deref_mut-node.ensures.before known.deref_mut-node.ensures.after known.end-value-2 in
+    let rows_new = written_rows known.args.rows.old known.args.rows.new known.deref_mut-2.result.old known.deref_mut-2.result.new
+        known.args.tail_index _ known.deref_mut-2.ensures.before known.deref_mut-2.ensures.after known.end-value-3 in
+    let old_is : known.element-value-2.value ≡ node_at known.args.nodes.old known.args.tail_index =
+        sym (node_at_of_elem known.deref_mut-node.result.old known.args.tail_index known.element-value-2.value known.element-value-2.is)
+        ∙ ap (λ list. node_at list known.args.tail_index) known.deref_mut-node.ensures.before in
+    let tail_in_range = (tail_sound known.args.nodes.old known.args.rows.old known.args.tickets.old known.args.free.now known.args.levels.old known.args.ticket
+        chains free_chain known.args.level_index known.args.tail_index before whole split).0 in
+    let row_is : known.element-value-3.value ≡ row_at known.args.rows.old known.args.tail_index =
+        sym (row_at_of_elem known.deref_mut-2.result.old known.args.tail_index known.element-value-3.value
+              (rw known.deref_mut-2.ensures.before (omega only (tail_in_range, whole.4))) known.element-value-3.is)
+        ∙ ap (λ list. row_at list known.args.tail_index) known.deref_mut-2.ensures.before in
+    let steps = levels_steps_add known.args.levels.old known.deref_mut.result.old known.deref_mut.result.new known.borrow-deref_mut.new
+        known.deref_mut-3.result.old known.deref_mut-3.result.new known.args.levels.new known.args.level_index known.args.qty
+        known.pack_tail_cache-cache.result known.element-value.value known.element-value-4.value inside
+        known.deref_mut.ensures.before known.deref_mut.ensures.after known.end-value known.element-value.is
+        known.deref_mut-3.ensures.before known.deref_mut-3.ensures.after known.element-value-4.is known.end-value-4 in
+    let in_table : known.args.ticket < length known.args.tickets.old.entries =
+        omega only (known.requires.outside.0, known.requires.bounded.0) in
+    let tab_new : known.args.tickets.new ≡ located known.args.tickets.old known.args.ticket (location_of known.args.tail_index known.trailing_zeros-tag.result) =
+        known.set_location.ensures.value ∙ ap (λ location. located known.args.tickets.old known.args.ticket location) known.pack_location.ensures.value in
+    rest_effect known.args.nodes.old known.args.nodes.new known.args.rows.old known.args.rows.new known.args.levels.old known.args.levels.new
+        known.args.free.now known.args.tickets.old known.args.tickets.new chains free_chain before known.args.level_index known.args.tail_index
+        known.args.count known.args.last_total known.args.free_tags known.args.qty known.args.owner known.args.ticket known.trailing_zeros-tag.result
+        known.free_tags.result known.pack_tail_cache-cache.result known.element-value-2.value known.borrow-node.new known.element-value-3.value
+        whole split known.requires.count_is known.requires.total_is known.requires.tags_are known.requires.room known.requires.fits known.requires.size
+        known.requires.lots known.requires.small known.requires.outside known.requires.unplaced in_table known.trailing_zeros-tag.ensures.value
+        known.free_tags.is old_is pool_new known.end-node row_is rows_new known.ranges-value-entries.value-length steps.2 steps.1 steps.0
+        known.pack_tail_cache-cache.ensures.value tab_new
+
+pub rest-rest_in_tail-returns-clause-tickets_range {𝓁} : ⦃hidden : TicketTable-read-Hidden {𝓁}⦄ → rest-rest_in_tail-returns-clause-tickets_range-goal {𝓁}
+rest-rest_in_tail-returns-clause-tickets_range generics known previous =
+    rw known.set_location.ensures.value
+      (located_in_range known.args.tickets.old known.args.ticket known.pack_location.result known.pack_location.range previous)

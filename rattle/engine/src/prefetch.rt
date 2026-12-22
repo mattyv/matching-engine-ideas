@@ -3,7 +3,9 @@
 
 /// Asks the CPU to start loading the cache line that holds `target`. Changes nothing the program can see.
 #[inline(always)]
-pub fn prefetch_line<T>(target: &T) {
+pub fn prefetch_line<T>(target: &T)
+    ensures { ⊤ }
+{
     std::hint::prefetch(target);
 }
 
@@ -11,7 +13,9 @@ pub fn prefetch_line<T>(target: &T) {
 /// nothing: `get` answers "none" with no index obligation, and the branch is never taken on real traffic. (The C++
 /// builds the address by plain pointer arithmetic; Rattle's `prefetch` takes a reference, and the pointer form is not public.)
 #[inline(always)]
-pub fn prefetch_element<T>(items: &Vec<T>, index: u32) {
+pub fn prefetch_element<T>(items: &Vec<T>, index: u32)
+    ensures { ⊤ }
+{
     if let Some(target) = items.get(index as usize) {
         std::hint::prefetch(target);
     }

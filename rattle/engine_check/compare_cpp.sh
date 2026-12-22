@@ -14,7 +14,7 @@
 #
 # Environment: OUT (scratch directory, default rattle/engine_check/out), GXX (default ~/opt/gcc-16.2/bin/g++-16.2),
 # DAYS (default "es_2026-11-24 es_2026-11-05" under ~/data/replay), EXPECT_DAYS=0 to skip the known-value check.
-# Builds on the compact cores (4-11,16-23); times nothing.
+# Builds on CORES (default 4-11,16-23). PREBUILT=1 uses the existing Rattle replay.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -22,11 +22,13 @@ OUT=${OUT:-$here/out}
 GXX=${GXX:-$HOME/opt/gcc-16.2/bin/g++-16.2}
 DAYS=${DAYS:-"es_2026-11-24 es_2026-11-05"}
 mkdir -p "$OUT"
-spare="taskset -c 4-11,16-23"
+spare="taskset -c ${CORES:-4-11,16-23}"
 $spare "${GXX/g++/gcc}" -O2 -march=x86-64-v3 -c "$repo/rattle/replay/clock/clock_ticks.c" -o "$OUT/clock_ticks.o"
 $spare "$GXX" -O2 -march=x86-64-v3 -std=c++26 -DNDEBUG -DLOB_RT16_NO_WIDE_ORDERS -DREPLAY_TWIN_STATS \
   -I"$repo/include" "$repo/rattle/replay/cpp/replay_twin.cpp" "$OUT/clock_ticks.o" -o "$OUT/twin_stats"
-(cd "$repo/rattle" && $spare bazel build --jobs=4 //replay:replay >&2)
+if [ "${PREBUILT:-0}" != 1 ]; then
+  (cd "$repo/rattle" && $spare bazel build --jobs=4 //replay:replay >&2)
+fi
 rattle_bin=$repo/rattle/bazel-bin/replay/replay
 streams=()
 for day in $DAYS; do streams+=("$HOME/data/replay/$day"); done

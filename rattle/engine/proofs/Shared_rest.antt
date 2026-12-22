@@ -1,0 +1,224 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Shared_rest ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌, ◌/◌, ◌%◌, ◌^◌
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Unsafe.Elements use same_or_not
+from Rattle.core.specs.Numbers.Bits use count_ones
+from Rattle.engine.specs.Invariant use Constants, Fields, InvAs, Witness, count_orders, sum_lots
+from Rattle.level.specs use ChainLinks, Ends, SoundNode, blank_level, chain_at, last_of, level_at, nil, node_at, node_last, order_at, orders_of_level, orders_of_node, row_at, sum_last
+from Rattle.level.types use IdRow, LevelEntry
+from Rattle.node.specs use NodeSound, Runs, before_total, iota, is_free, orders_of, set_free, tag_at, total_at, size_at
+from Rattle.node.specs.Sound use is_free_after_setting, set_free_keeps, set_free_marks, set_free_same
+from Rattle.node.types use Node
+from native.List use get_elem?, get_elem?-eq-get_or, length, length-append, length-map
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌
+from native.Bits use eq_of_test_bit-eq, test_bit-mod-two-pow, test_bit_def, zero-test_bit
+from native.Nat use mod-eq_of_lt
+from RattleGenerated.Prelude use Option, Some, None, Bool, false, true, inl, inr, ◌≢◌
+
+-- Count the set bits by inspecting only positions below the mask width.
+popcount_bound : (width mask : ℕ) → count_ones width mask ≤ width
+popcount_bound zero mask = omega
+popcount_bound (suc width) mask = omega only (popcount_bound width mask)
+
+popcount_same : (width first second : ℕ)
+    → ((tag : ℕ) → tag < width → is_free first tag ≡ is_free second tag)
+    → count_ones width first ≡ count_ones width second
+popcount_same zero first second agree = refl
+popcount_same (suc width) first second agree =
+    let lower = popcount_same width first second (λ tag inside. agree tag (omega only (inside))) in
+    let high : first / 2 ^ width % 2 ≡ second / 2 ^ width % 2 = grind_qf only (agree width (omega)) in
+    omega only (lower, high)
+
+popcount_insert : (width mask marked tag : ℕ)
+    → tag < width → is_free mask tag ≡ false → is_free marked tag ≡ true
+    → ((other : ℕ) → other < width → other ≢ tag → is_free marked other ≡ is_free mask other)
+    → count_ones width marked ≡ count_ones width mask + 1
+popcount_insert zero mask marked tag inside free_before free_after agree = absurd (omega only (inside))
+popcount_insert (suc width) mask marked tag inside free_before free_after agree =
+    elim (same_or_not width tag) [
+      inl same ↦
+        let lower = popcount_same width marked mask (λ other below. agree other (omega only (below))
+            (λ equal. omega only (equal, below, same))) in
+        grind_qf only (lower, free_before, free_after, same)
+    | inr different ↦
+        let lower = popcount_insert width mask marked tag (omega only (inside, different)) free_before free_after
+            (λ other below apart. agree other (omega only (below)) apart) in
+        let high : marked / 2 ^ width % 2 ≡ mask / 2 ^ width % 2 =
+            grind_qf only (agree width (omega) different) in
+        omega only (lower, high) ]
+
+popcount_full : (width mask : ℕ) → ((tag : ℕ) → tag < width → is_free mask tag ≡ true)
+    → count_ones width mask ≡ width
+popcount_full zero mask all_free = refl
+popcount_full (suc width) mask all_free =
+    let lower = popcount_full width mask (λ tag below. all_free tag (omega only (below))) in
+    grind_qf only (lower, all_free width (omega))
+
+popcount_marked_slots : (count : ℕ) (totals tags : List ℕ) (mask slots : ℕ)
+    → NodeSound count totals tags mask → slots ≤ count
+    → count_ones 16 (set_free mask tags slots) ≡ count_ones 16 mask + slots
+unfolding set_free
+popcount_marked_slots count totals tags mask zero sound within = omega
+popcount_marked_slots count totals tags mask (suc slots) sound within =
+    let previous = popcount_marked_slots count totals tags mask slots sound (omega only (within)) in
+    let tag = tag_at tags slots in
+    let inside : slots < count = omega only (within) in
+    let earlier_mask = set_free mask tags slots in
+    let tag_inside = sound.5 slots inside in
+    let unseen = set_free_same mask tags tag slots
+        (λ earlier below equal. omega only (sound.6 earlier slots (omega only (below, inside)) inside equal, below)) in
+    let occupied = unseen ∙ sound.8 slots inside in
+    let new_mask = bit_or earlier_mask (2 ^ tag) in
+    let free : is_free new_mask tag ≡ true = is_free_after_setting earlier_mask tag tag ∙ grind_qf in
+    let delta = popcount_insert 16 earlier_mask new_mask tag tag_inside occupied free
+        (λ other below distinct. is_free_after_setting earlier_mask tag other ∙ grind_qf only (distinct)) in
+    omega only (previous, delta)
+
+-- Every occupied tag occurs in one active slot. Marking all those tags free fills the mask.
+pub count_from_free_tags : (count : ℕ) (totals tags : List ℕ) (mask : ℕ) → NodeSound count totals tags mask
+    → 16 - count_ones 32 mask ≡ count
+unfolding set_free
+count_from_free_tags count totals tags mask sound =
+    let lower = popcount_marked_slots count totals tags mask count sound (omega) in
+    let full = popcount_full 16 (set_free mask tags count) (λ tag inside.
+        full_for_tag tag (is_free mask tag) refl inside) in
+    let high_zero : count_ones 32 mask ≡ count_ones 16 mask = omega only (sound.7) in
+    omega only (full, lower, high_zero)
+  where
+    full_for_tag : (tag : ℕ) (free : Bool) → is_free mask tag ≡ free → tag < 16
+        → is_free (set_free mask tags count) tag ≡ true
+    full_for_tag tag true free inside =
+        set_free_keeps mask tags tag count free
+    full_for_tag tag false occupied inside =
+        let slot = sound.9 tag inside occupied in
+        ap (λ used. is_free (set_free mask tags count) used) (sym slot.2)
+            ∙ set_free_marks mask tags count slot.0 slot.1
+
+pub free_tag_population_bound : (mask : ℕ) → mask < 65536 → count_ones 32 mask ≤ 16
+free_tag_population_bound mask small =
+    let high_zero : count_ones 32 mask ≡ count_ones 16 mask = omega only (small) in
+    rw high_zero (popcount_bound 16 mask)
+
+-- Zero population means every bit in the mask's width is zero.
+zero_popcount_prefix : (width mask : ℕ) → count_ones width mask ≡ 0 → mask % 2 ^ width ≡ 0
+zero_popcount_prefix zero mask empty = omega
+zero_popcount_prefix (suc width) mask empty =
+    let lower = zero_popcount_prefix width mask (omega only (empty)) in
+    let top : mask / 2 ^ width % 2 ≡ 0 = omega only (empty) in
+    let next : width + 1 ≡ suc width = omega in
+    eq_of_test_bit-eq _ _ (λ tag. grind_qf only
+        (test_bit-mod-two-pow width mask tag, test_bit-mod-two-pow (suc width) mask tag,
+         zero-test_bit tag, test_bit_def mask width, lower, top, next))
+
+pub zero_popcount_mask : (mask : ℕ) → mask < 65536 → count_ones 32 mask ≡ 0 → mask ≡ 0
+zero_popcount_mask mask small empty =
+    sym (mod-eq_of_lt (omega only (small))) ∙ zero_popcount_prefix 32 mask empty
+
+-- The size cap of a single order bounds every cumulative total in its node.
+running_total_bound : (totals : List ℕ) (count slot : ℕ) → Runs count totals → slot < count
+    → total_at totals slot ≤ 4095 * (slot + 1)
+running_total_bound totals count zero runs inside =
+    omega only ((runs zero inside).1)
+running_total_bound totals count (suc slot) runs inside =
+    let earlier = running_total_bound totals count slot runs (omega only (inside)) in
+    let previous : before_total totals (suc slot) ≡ total_at totals slot = grind_qf in
+    omega only (previous, earlier, (runs (suc slot) inside).1)
+
+iota_length : (start count : ℕ) → length (iota start count) ≡ count
+unfolding iota
+iota_length start zero = refl
+iota_length start (suc count) = ap suc (iota_length (start + 1) count)
+
+node_order_count : (node : Node) (row : IdRow) → length (orders_of_node node row) ≡ node.count
+node_order_count node row =
+    length-map (orders_of node.count node.totals node.tags) (order_at row)
+    ∙ length-map (iota 0 node.count) (λ slot. (tag_at node.tags slot, size_at node.totals slot))
+    ∙ iota_length 0 node.count
+
+pub chain_lot_bound : (nodes : List Node) (rows : List IdRow) (level previous : ℕ) (chain : List ℕ)
+    → ChainLinks nodes level previous chain
+    → sum_last nodes chain ≤ 4095 * length (orders_of_level nodes rows chain)
+unfolding ChainLinks sum_last orders_of_level
+chain_lot_bound nodes rows level previous [] links = omega
+chain_lot_bound nodes rows level previous (index ∷ rest) links =
+    let node = node_at nodes index in
+    let sound = links.0.1 in
+    let last_slot : node.count - 1 < node.count = omega only (sound.0) in
+    let last_bound : node_last nodes index ≤ 4095 * node.count =
+        omega only (running_total_bound node.totals node.count (node.count - 1) sound.4 last_slot, sound.0) in
+    let order_count = node_order_count node (row_at rows index) in
+    let rest_bound = chain_lot_bound nodes rows level index rest links.4 in
+    omega only (last_bound, order_count, rest_bound,
+        length-append (orders_of_node node (row_at rows index)) (orders_of_level nodes rows rest))
+
+pub level_order_count_bound : (nodes : List Node) (rows : List IdRow) (chains : List (List ℕ)) (level : ℕ)
+    → length (orders_of_level nodes rows (chain_at chains level)) ≤ count_orders nodes rows chains
+unfolding count_orders orders_of_level
+level_order_count_bound nodes rows [] level = omega
+level_order_count_bound nodes rows (chain ∷ rest) zero = omega
+level_order_count_bound nodes rows (chain ∷ rest) (suc level) =
+    omega only (level_order_count_bound nodes rows rest level)
+
+-- Even a full array of u32 totals has room for one more 12-bit order in the u64 sum.
+pub book_lot_bound : (levels : List LevelEntry)
+    → ((level : ℕ) → level < length levels → (level_at levels level).total < 4294967296)
+    → sum_lots levels ≤ 4294967295 * length levels
+unfolding sum_lots
+book_lot_bound [] in_range = omega
+book_lot_bound (first ∷ rest) in_range =
+    let first_bound = in_range 0 (omega) in
+    let rest_bound = book_lot_bound rest (λ level below. in_range (suc level) (omega only (below))) in
+    omega only (first_bound, rest_bound)
+
+pub level_lot_headroom : (constants : Constants) (fields : Fields) (exempt : ℕ) (before : Witness) (level qty : ℕ)
+    → InvAs constants fields exempt before → level < length fields.levels → qty < 4096
+    → (level_at fields.levels level).total + qty < 4294967296
+level_lot_headroom constants fields exempt before level qty invariant inside small =
+    let shape = invariant.pool.1 level inside in
+    let chain_bound = chain_lot_bound fields.nodes fields.rows level nil (chain_at before.chains level) shape.1 in
+    let order_bound = level_order_count_bound fields.nodes fields.rows before.chains level in
+    omega only (shape.3, chain_bound, order_bound, invariant.ticket_count, invariant.fresh_bound, invariant.params.9, small)
+
+pub engine_lot_headroom : (constants : Constants) (fields : Fields) (exempt : ℕ) (before : Witness) (qty : ℕ)
+    → InvAs constants fields exempt before → qty < 4096 → fields.total_lots + qty < 18446744073709551616
+engine_lot_headroom constants fields exempt before qty invariant small =
+    let lots_bound = book_lot_bound fields.levels (λ level inside. (invariant.ranges.levels level inside).2) in
+    omega only (lots_bound, invariant.lots, invariant.level_count, invariant.params.13, small)
+
+chain_last : (nodes : List Node) (level previous first : ℕ) (rest : List ℕ)
+    → ChainLinks nodes level previous (first ∷ rest)
+    → (prefix : List ℕ) × ((first ∷ rest) ≡ prefix ++ [ last_of first rest ]) × SoundNode nodes (last_of first rest)
+unfolding ChainLinks last_of
+chain_last nodes level previous first [] links = ([], refl, links.0)
+chain_last nodes level previous first (next ∷ rest) links =
+    let entry = chain_last nodes level first next rest links.4 in
+    (first ∷ entry.0, ap (λ chain. first ∷ chain) entry.1, entry.2)
+
+tail_of_chain : (nodes : List Node) (level head tail : ℕ) (chain : List ℕ)
+    → Ends head tail chain → ChainLinks nodes level nil chain → tail ≢ nil
+    → (prefix : List ℕ) × (chain ≡ prefix ++ [ tail ]) × SoundNode nodes tail
+tail_of_chain nodes level head tail [] ends links nonempty = absurd (nonempty ends.1)
+tail_of_chain nodes level head tail (first ∷ rest) ends links nonempty =
+    rw ends.1 (chain_last nodes level nil first rest links)
+
+pub level_tail : (constants : Constants) (fields : Fields) (exempt : ℕ) (before : Witness) (level : ℕ)
+    → InvAs constants fields exempt before → level < length fields.levels → (level_at fields.levels level).tail ≢ nil
+    → (prefix : List ℕ) × (chain_at before.chains level ≡ prefix ++ [ (level_at fields.levels level).tail ])
+      × SoundNode fields.nodes (level_at fields.levels level).tail
+level_tail constants fields exempt before level invariant inside nonempty =
+    let shape = invariant.pool.1 level inside in
+    tail_of_chain fields.nodes level (level_at fields.levels level).head (level_at fields.levels level).tail
+        (chain_at before.chains level) shape.0 shape.1 nonempty
+
+read_level_or_blank : Option LevelEntry → LevelEntry
+read_level_or_blank None = blank_level
+read_level_or_blank (Some entry) = entry
+
+pub read_level_entry : (levels : List LevelEntry) (level : ℕ) (entry : LevelEntry)
+    → level < length levels → get_elem? levels level ≡ Some entry → entry ≡ level_at levels level
+unfolding read_level_or_blank
+read_level_entry levels level entry inside read =
+    ap read_level_or_blank (sym read ∙ get_elem?-eq-get_or levels blank_level {n = level} inside)

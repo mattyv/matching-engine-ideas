@@ -1,0 +1,65 @@
+-- What the loops of a merge leave behind in the ticket table and in the target's id row, after `s` orders have moved.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use ℕ, List, ◌≡◌, ◌≢◌, ◌+◌, ◌<◌, length
+from RattleGenerated.Prelude use Bool, eqb, leb, not, ◌&&◌, ◌-◌
+from Rattle.level.types use IdRow, LevelEntry
+from Rattle.node.types use Node
+from Rattle.level.specs.Pooled use row_at, ticket_at, ticket_location, chain_at, orders_of_level, orders_of_node, slot_ticket, Order, NotPlaced
+from Rattle.level.specs.Shape use node_at, node_last, nil
+from Rattle.ticket.specs use Tab, entry_at
+
+-- The ticket table after `s` passes of a fold: the first `s` moved tickets (`ticket_of j`) have the locations `place j`; every
+-- other ticket is as at the start; no ticket was added or dropped. Example: tickets 7 and 9 move into node 4 at tags 2 and 5:
+-- after one pass ticket 7 has location 4 * 16 + 2 and all others are as before; after two, ticket 9 has 4 * 16 + 5 as well.
+abbrev pub FoldTab : (tab0 tab : Tab) (ticket_of place : ℕ → ℕ) (s : ℕ) → Type 0
+FoldTab tab0 tab ticket_of place s =
+    (tab.fresh ≡ tab0.fresh) × (length tab.entries ≡ length tab0.entries)
+    × ((j : ℕ) → j < s → ticket_location tab (ticket_of j) ≡ place j)
+    × ((x : ℕ) → ((j : ℕ) → j < s → ticket_of j ≢ x) → ticket_location tab x ≡ ticket_location tab0 x)
+    × (tab.free_head ≡ tab0.free_head)
+    × ((x : ℕ) → (entry_at tab.entries x).generation ≡ (entry_at tab0.entries x).generation)
+
+-- The id row of `target` after `s` passes of a fold: it holds the moved ticket `ticket_of j` at the new tag `new_tag j` (j < s); at
+-- every other tag it holds what it held at the start; the other rows are as they were.
+abbrev pub FoldRows : (rows0 rows : List IdRow) (target : ℕ) (ticket_of new_tag : ℕ → ℕ) (s : ℕ) → Type 0
+FoldRows rows0 rows target ticket_of new_tag s =
+    (length rows ≡ length rows0) × (length (row_at rows target).entries ≡ 16)
+    × ((other : ℕ) → other ≢ target → row_at rows other ≡ row_at rows0 other)
+    × ((j : ℕ) → j < s → ticket_at rows target (new_tag j) ≡ ticket_of j)
+    × ((tag : ℕ) → ((j : ℕ) → j < s → new_tag j ≢ tag) → ticket_at rows target tag ≡ ticket_at rows0 target tag)
+
+abbrev pub node_orders : List Node → List IdRow → ℕ → List Order
+node_orders nodes rows index = orders_of_node (node_at nodes index) (row_at rows index)
+
+-- Dropping the moving node may fix either link. Only the chosen target gains orders.
+abbrev pub FoldSurvivors : List Node → List Node → List IdRow → List IdRow → Tab → Tab → ℕ → ℕ → Type 0
+FoldSurvivors nodes nodes' rows rows' table table' moving target =
+    ((other : ℕ) → other ≢ moving → other ≢ target → node_orders nodes' rows' other ≡ node_orders nodes rows other)
+    × ((ticket : ℕ) → ((slot : ℕ) → slot < (node_at nodes moving).count → slot_ticket nodes rows moving slot ≢ ticket)
+         → ticket_location table' ticket ≡ ticket_location table ticket)
+
+-- The engine's test for folding the node into its previous neighbour: there is one, both fit in one node (at most 16 orders) and
+-- their lots fit in a 16-bit running total (at most 65,535). Example: counts 5 and 4 with lots 30 and 40: yes; counts 9 and 8: no.
+abbrev pub can_fold_prev : List Node → ℕ → Bool
+can_fold_prev nodes node =
+    not (eqb (node_at nodes node).prev nil)
+      && leb ((node_at nodes (node_at nodes node).prev).count + (node_at nodes node).count) 16
+      && leb (node_last nodes node + node_last nodes (node_at nodes node).prev) 65535
+
+-- The same for the next neighbour.
+abbrev pub can_fold_next : List Node → ℕ → Bool
+can_fold_next nodes node =
+    not (eqb (node_at nodes node).next nil)
+      && leb ((node_at nodes (node_at nodes node).next).count + (node_at nodes node).count) 16
+      && leb (node_last nodes node + node_last nodes (node_at nodes node).next) 65535
+
+-- What a merge keeps, for the chains before and after (`chains'` is `chains` with the dropped node out of its chain, or `chains`
+-- itself): every level has the same list of orders (ticket, owner, size, in the same order), its chain is empty afterwards exactly
+-- if it was before (so the occupancy bit of a level needs no change), and a ticket no order has is still no order's.
+abbrev pub MergeKept : List Node → List Node → List IdRow → List IdRow → List LevelEntry → List (List ℕ) → List (List ℕ) → Type 0
+MergeKept nodes nodes' rows rows' levels chains chains' =
+    ((level : ℕ) → level < length levels
+        → (orders_of_level nodes' rows' (chain_at chains' level) ≡ orders_of_level nodes rows (chain_at chains level))
+          × (eqb (length (chain_at chains' level)) 0 ≡ eqb (length (chain_at chains level)) 0))
+    × ((ticket : ℕ) → NotPlaced nodes rows ticket → NotPlaced nodes' rows' ticket)

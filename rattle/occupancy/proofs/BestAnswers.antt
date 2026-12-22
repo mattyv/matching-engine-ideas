@@ -11,7 +11,7 @@ from Rattle.occupancy.crate.needs use impl-Occupancy-LEVELS-best_level-returns-g
 
 pub impl-Occupancy-LEVELS-best_level-returns {𝓁} : impl-Occupancy-LEVELS-best_level-returns-goal {𝓁}
 impl-Occupancy-LEVELS-best_level-returns generics known =
-    let books : known.args.self.now.book_count ≡ length known.fields_of-self.best = ap (λ model. model.book_count) known.fields_of-self.is in
+    let books : (known.args.self.now generics.LEVELS).book_count ≡ length known.fields_of-self.best = ap (λ model. (model generics.LEVELS).book_count) known.fields_of-self.is in
     let in_range : known.args.book < length known.fields_of-self.best = rw (sym books) known.requires in
     let firsts = known.invariant_of-self.sound.firsts known.args.book in_range in
     let same : known.deref.result.now ≡ known.fields_of-self.best = known.deref.ensures.value in

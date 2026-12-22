@@ -1,0 +1,326 @@
+from RattleGenerated.Prelude use ThisTarget
+mod EngineResize ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use zero, suc
+from RattleGenerated.Prelude use ℕ, List, [], ◌∷◌, ◌++◌, ◌≡◌, ◌≢◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌%◌, ◌/◌, ◌*◌, ◌⊎◌, inl, inr, length, eqb, cond, not, false, true, refl
+from Rattle.engine.specs use Constants, Fields, Witness, InvAs, fields_of, with_book, constants_of, ladder
+from Rattle.engine.specs.Invariant use FieldsInRange
+from Rattle.engine.specs.Effects use MergeEffect, AmendEffect, ResizeEffect, EditLevel, resize_ticket, orders_at, entry_location, outcome
+from Rattle.level.specs use member, OnlyAt, WholeAs, Order, no_ticket, nil, level_at, blank_level, chain_at, node_at, ticket_at, Distinct, tickets_of, shrink_at
+from Rattle.level.specs.Lemmas.Placed use level_tickets_distinct, ticket_member_head, tickets_of_append
+from Rattle.node.types use Node
+from Rattle.level.types use LevelEntry, IdRow
+from Rattle.node.specs use size_at, tag_at
+from Rattle.ticket.specs use HandleLive, ticket_of_handle
+from Rattle.occupancy.contracts use Occupancy-read-Hidden
+from Rattle.ticket.contracts use TicketTable-read-Hidden
+from Rattle.engine.crate.proofs.Shared_engine use located_handle_slot, live_node_on_level, split_at_member, order_in_slot, order_prefix_at_split, member_node_sound, node_lots_within_level
+from Rattle.node.specs.Totals use total_before
+from Rattle.engine.crate.proofs.Shared_matching use sum_lots_decreased, order_count_decreased, live_pool_holds_orders, occupied_after_trade
+from native.List use get_or, get_or-eq_default
+from Rattle.level.specs use orders_of_level
+from native.Nat use mod-eq_of_lt, div-add-mod'
+from native.Bits use bit_and-two-pow-sub-one
+from std.Path use ap, ap₂, sym, subst, ◌∙◌
+from std.List use append-nil
+
+from Rattle.engine.crate.needs use
+    engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-invariant_of-self-goal,
+    engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-returns-then-new_qty-current_qty-2-clause-effects-goal
+
+resize_count : (orders : List Order) (slot diff : ℕ) → length (shrink_at slot diff orders) ≡ length orders
+unfolding shrink_at
+resize_count [] slot diff = refl
+resize_count (order ∷ rest) zero diff = refl
+resize_count (order ∷ rest) (suc slot) diff = ap suc (resize_count rest slot diff)
+
+order_in_tail : (prefix suffix : List Order) (order : Order) →
+    member order.ticket (tickets_of (prefix ++ order ∷ suffix)) ≡ true
+unfolding member
+order_in_tail [] suffix order = ticket_member_head order.ticket (tickets_of suffix)
+order_in_tail (first ∷ rest) suffix order = grind_qf only (order_in_tail rest suffix order)
+
+resize_at_ticket : (prefix suffix : List Order) (order : Order) (qty diff : ℕ) →
+    Distinct (tickets_of (prefix ++ order ∷ suffix)) → qty ≡ order.size - diff →
+    shrink_at (length prefix) diff (prefix ++ order ∷ suffix) ≡ resize_ticket order.ticket qty (prefix ++ order ∷ suffix)
+unfolding shrink_at resize_ticket Distinct member
+resize_at_ticket [] suffix order qty diff distinct size = rw size (grind_qf)
+resize_at_ticket (first ∷ rest) suffix order qty diff distinct size =
+    let included : member order.ticket (tickets_of (rest ++ order ∷ suffix)) ≡ true =
+        order_in_tail rest suffix order in
+    let apart : first.ticket ≢ order.ticket =
+        λ same. absurd (grind_qf only (same, included, distinct.0)) in
+    grind_qf only (apart, resize_at_ticket rest suffix order qty diff distinct.1 size)
+
+abbrev resized_fields : Fields → List Node → List LevelEntry → ℕ → Fields
+resized_fields old nodes levels total = with_book old nodes old.rows old.tickets levels old.occ old.free total
+
+resized_shape : (constants : Constants) (old : Fields) (witness : Witness)
+    (nodes : List Node) (levels : List LevelEntry) (total level diff position : ℕ) →
+    let new = resized_fields old nodes levels total in
+    InvAs constants old no_ticket witness → level < length old.levels →
+    WholeAs nodes old.rows old.tickets old.free levels no_ticket witness.chains witness.free_chain →
+    (length nodes ≡ length old.nodes) →
+    OnlyAt old.levels levels (level ∷ []) →
+    (level_at levels level).head ≡ (level_at old.levels level).head →
+    (level_at levels level).total + diff ≡ (level_at old.levels level).total →
+    total + diff ≡ old.total_lots →
+    orders_at new witness level ≡ shrink_at position diff (orders_at old witness level) →
+    ((other : ℕ) → other < length old.levels → other ≢ level → orders_at new witness other ≡ orders_at old witness other) →
+    FieldsInRange new → InvAs constants new no_ticket witness
+unfolding member
+resized_shape constants old witness nodes levels total level diff position shape inside pool nodes_length frame head total_at lots changed kept ranges =
+    let new = resized_fields old nodes levels total in
+    let count_is = order_count_decreased old new witness.chains witness.chains 0 level 0 refl
+        (λ other inside_chains.
+            let cases : (other ≡ level) ⊎ (other ≢ level) = omega in
+            elim cases [
+              inl same ↦ rw same (grind_qf only (ap length changed, resize_count (orders_at old witness level) position diff))
+            | inr apart ↦ grind_qf only (ap length (kept other (omega only (inside_chains, shape.pool.0.4)) apart)) ]) in
+    record {
+      params = shape.params; node_capacity = nodes_length ∙ shape.node_capacity;
+      level_count = frame.0 ∙ shape.level_count; book_count = shape.book_count; ring_size = shape.ring_size;
+      ranges = ranges; pool = pool; held = λ apart. absurd (apart refl);
+      ticket_capacity = shape.ticket_capacity; ticket_bounds = shape.ticket_bounds; generations = shape.generations;
+      generation_bounds = shape.generation_bounds; ticket_chain = shape.ticket_chain;
+      occupied = occupied_after_trade old new level shape.occupied frame
+          (rw head (shape.occupied level)) (λ other apart. refl);
+      lots = omega only (shape.lots, lots, sum_lots_decreased old.levels levels level diff inside frame total_at);
+      ticket_count = omega only (count_is, shape.ticket_count);
+      fresh_bound = shape.fresh_bound; ticket_coverage = shape.ticket_coverage; ring = shape.ring;
+      node_count = shape.node_count;
+      node_orders = live_pool_holds_orders nodes old.rows levels witness.chains pool.0.4 pool.1;
+    }
+
+slot_within_level : (constants : Constants) (fields : Fields) (witness : Witness) (node slot : ℕ) →
+    InvAs constants fields no_ticket witness → slot < (node_at fields.nodes node).count →
+    size_at (node_at fields.nodes node).totals slot ≤ (level_at fields.levels (node_at fields.nodes node).level).total
+slot_within_level constants fields witness node slot shape inside =
+    let item = node_at fields.nodes node in
+    let placed = live_node_on_level constants fields no_ticket witness shape node (omega only (inside)) in
+    let chain = chain_at witness.chains item.level in
+    let level = shape.pool.1 item.level placed.0 in
+    let sound = member_node_sound fields.nodes item.level nil chain node level.1 placed.1 in
+    let within_node = total_before item.count item.totals sound.1.4 slot (item.count - 1)
+        (omega only (inside)) (omega only (inside)) in
+    omega only (within_node, node_lots_within_level fields.nodes chain node placed.1, level.3)
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-invariant_of-self {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-invariant_of-self-goal {𝓁}
+unfolding member orders_of_level
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-invariant_of-self generics known =
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let old = known.args.self.old generics.LEVELS in
+    let physical = known.fields_of-self-2 in
+    let physical_fields : List Node → List IdRow → Fields = λ nodes rows. fields_of nodes rows physical.tickets physical.levels
+        (physical.occ generics.LEVELS) physical.instrument_count physical.pending physical.pending_cursor
+        physical.free physical.total_lots physical.merged_before physical.merged_after in
+    let merged = physical_fields known.fields_of-self-nodes.nodes known.fields_of-self-rows.rows in
+    let merged_is = ap (λ model. model generics.LEVELS) known.fields_of-self-2.is
+        ∙ ap₂ physical_fields known.fields_of-self-nodes.is known.fields_of-self-rows.is in
+    let node = known.unpack_node-node_index.result in
+    let slot = known.find_tag_slot-slot.result in
+    let level = (node_at merged.nodes node).level in
+    let exact_level = ap (λ model. model.level)
+        (known.get-level_index.ensures.value ∙ ap (λ nodes. node_at nodes node) known.fields_of-self-nodes.is) in
+    let node_read = known.get.ensures.value ∙ ap (λ nodes. node_at nodes node) known.fields_of-self-nodes.is in
+    let slot_inside : slot < (node_at merged.nodes node).count =
+        rw (← node_read) known.find_tag_slot-slot.ensures.value.0 in
+    let order = order_in_slot merged node slot in
+    let current_qty : known.slot_qty-current_qty.result ≡ order.size =
+        known.slot_qty-current_qty.ensures.value ∙ ap (λ model. size_at model.totals slot)
+            (known.get-2.ensures.value ∙ ap (λ nodes. node_at nodes node) known.fields_of-self-nodes.is) in
+    let nodes = known.borrow-reduce_in_place.new in
+    let levels = known.borrow-reduce_in_place-then-new_qty-current_qty.new in
+    let total = known.borrow-reduce_in_place-then-new_qty-current_qty-2.new in
+    let new = resized_fields merged nodes levels total in
+    let call = known.reduce_in_place.ensures in
+    let first = known.invariant_of-self.sound in
+    let evidence = known.merge_waiting_node.ensures.effects first.0 (rw known.fields_of-self.is first.1) in
+    let middle = subst (λ fields. InvAs constants fields no_ticket evidence.0) merged_is evidence.1 in
+    let placed = live_node_on_level constants merged no_ticket evidence.0 middle node (omega only (slot_inside)) in
+    let chain = chain_at evidence.0.chains level in
+    let parts = split_at_member chain node placed.1 in
+    let effect = call.effect evidence.0.chains evidence.0.free_chain parts.0 parts.1
+        middle.pool (subst (λ index. chain_at evidence.0.chains index ≡ parts.0 ++ node ∷ parts.1)
+            (sym exact_level) parts.2) in
+    let position = length (orders_of_level merged.nodes merged.rows parts.0) + slot in
+    let diff = known.diff.result in
+    let frame : OnlyAt merged.nodes nodes (node ∷ []) × OnlyAt merged.levels levels (level ∷ []) =
+        (call.frame.0, subst (λ index. OnlyAt merged.levels levels (index ∷ [])) exact_level call.frame.1) in
+    let new_pool : WholeAs nodes merged.rows merged.tickets merged.free levels no_ticket evidence.0.chains evidence.0.free_chain =
+        effect.0 in
+    let changed : orders_at new evidence.0 level ≡ shrink_at position diff (orders_at merged evidence.0 level) =
+        subst (λ index. orders_at new evidence.0 index ≡ shrink_at position diff (orders_at merged evidence.0 index))
+            exact_level effect.1 in
+    let kept : (other : ℕ) → other < length merged.levels → other ≢ level →
+        orders_at new evidence.0 other ≡ orders_at merged evidence.0 other =
+        λ other inside apart. effect.2 other inside (λ same. apart (same ∙ exact_level)) in
+    let entry_head : (level_at levels level).head ≡ (level_at merged.levels level).head =
+        subst (λ index. (level_at levels index).head ≡ (level_at merged.levels index).head)
+            exact_level (ap (λ entry. entry.head) call.entry) in
+    let entry_total : (level_at levels level).total + diff ≡ (level_at merged.levels level).total =
+        let bound = slot_within_level constants merged evidence.0 node slot middle slot_inside in
+        let written : (level_at levels level).total ≡ (level_at merged.levels level).total - diff =
+            subst (λ index. (level_at levels index).total ≡ (level_at merged.levels index).total - diff)
+                exact_level (ap (λ entry. entry.total) call.entry) in
+        omega only (written, bound, known.diff.is, current_qty) in
+    let lots : total + diff ≡ merged.total_lots = call.lots in
+    let ranges : FieldsInRange new = record {
+        nodes = call.nodes_range; rows = middle.ranges.rows; levels = call.levels_range;
+        tickets = middle.ranges.tickets; pending = middle.ranges.pending;
+        scalars = (middle.ranges.scalars.0, middle.ranges.scalars.1, middle.ranges.scalars.2,
+            middle.ranges.scalars.3, middle.ranges.scalars.4, middle.ranges.scalars.5,
+            middle.ranges.scalars.6, call.total_lots_range);
+    } in
+    let resized = resized_shape constants merged evidence.0 nodes levels total level diff position
+        middle placed.0 new_pool frame.0.0 frame.1 entry_head entry_total lots changed kept ranges in
+    record { sound = (evidence.0, rw known.fields_of-self-rows.is resized) }
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-returns-then-new_qty-current_qty-2-clause-effects {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-returns-then-new_qty-current_qty-2-clause-effects-goal {𝓁}
+unfolding member orders_of_level
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-amend-returns-then-new_qty-current_qty-2-clause-effects generics known =
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let old = known.args.self.old generics.LEVELS in
+    let physical = known.fields_of-self-2 in
+    let physical_fields : List Node → List IdRow → Fields = λ nodes rows. fields_of nodes rows physical.tickets physical.levels
+        (physical.occ generics.LEVELS) physical.instrument_count physical.pending physical.pending_cursor
+        physical.free physical.total_lots physical.merged_before physical.merged_after in
+    let merged = physical_fields known.fields_of-self-nodes.nodes known.fields_of-self-rows.rows in
+    let merged_is = ap (λ model. model generics.LEVELS) known.fields_of-self-2.is
+        ∙ ap₂ physical_fields known.fields_of-self-nodes.is known.fields_of-self-rows.is in
+    let node = known.unpack_node-node_index.result in
+    let slot = known.find_tag_slot-slot.result in
+    let level = (node_at merged.nodes node).level in
+    let exact_level = ap (λ model. model.level)
+        (known.get-level_index.ensures.value ∙ ap (λ nodes. node_at nodes node) known.fields_of-self-nodes.is) in
+    let node_read = known.get.ensures.value ∙ ap (λ nodes. node_at nodes node) known.fields_of-self-nodes.is in
+    let slot_inside : slot < (node_at merged.nodes node).count =
+        rw (← node_read) known.find_tag_slot-slot.ensures.value.0 in
+    let order = order_in_slot merged node slot in
+    let current_qty : known.slot_qty-current_qty.result ≡ order.size =
+        known.slot_qty-current_qty.ensures.value ∙ ap (λ model. size_at model.totals slot)
+            (known.get-2.ensures.value ∙ ap (λ nodes. node_at nodes node) known.fields_of-self-nodes.is) in
+    let nodes = known.borrow-reduce_in_place.new in
+    let levels = known.borrow-reduce_in_place-then-new_qty-current_qty.new in
+    let total = known.borrow-reduce_in_place-then-new_qty-current_qty-2.new in
+    let new = resized_fields merged nodes levels total in
+    let call = known.reduce_in_place.ensures in
+    let old_live = subst (λ model. HandleLive (model generics.LEVELS).tickets known.args.handle)
+        (sym known.fields_of-self.is) (known.is_live.ensures.value.0 known.if-not-is_live.is) in
+    λ before initial.
+    let evidence = known.merge_waiting_node.ensures.effects before initial in
+    let middle = subst (λ fields. InvAs constants fields no_ticket evidence.0) merged_is evidence.1 in
+    let placed = live_node_on_level constants merged no_ticket evidence.0 middle node (omega only (slot_inside)) in
+    let chain = chain_at evidence.0.chains level in
+    let parts = split_at_member chain node placed.1 in
+    let effect = call.effect evidence.0.chains evidence.0.free_chain parts.0 parts.1
+        middle.pool (subst (λ index. chain_at evidence.0.chains index ≡ parts.0 ++ node ∷ parts.1)
+            (sym exact_level) parts.2) in
+    let position = length (orders_of_level merged.nodes merged.rows parts.0) + slot in
+    let diff = known.diff.result in
+    let frame : OnlyAt merged.nodes nodes (node ∷ []) × OnlyAt merged.levels levels (level ∷ []) =
+        (call.frame.0, subst (λ index. OnlyAt merged.levels levels (index ∷ [])) exact_level call.frame.1) in
+    let new_pool : WholeAs nodes merged.rows merged.tickets merged.free levels no_ticket evidence.0.chains evidence.0.free_chain =
+        effect.0 in
+    let changed : orders_at new evidence.0 level ≡ shrink_at position diff (orders_at merged evidence.0 level) =
+        subst (λ index. orders_at new evidence.0 index ≡ shrink_at position diff (orders_at merged evidence.0 index))
+            exact_level effect.1 in
+    let kept : (other : ℕ) → other < length merged.levels → other ≢ level →
+        orders_at new evidence.0 other ≡ orders_at merged evidence.0 other =
+        λ other inside apart. effect.2 other inside (λ same. apart (same ∙ exact_level)) in
+    let entry_head : (level_at levels level).head ≡ (level_at merged.levels level).head =
+        subst (λ index. (level_at levels index).head ≡ (level_at merged.levels index).head)
+            exact_level (ap (λ entry. entry.head) call.entry) in
+    let entry_total : (level_at levels level).total + diff ≡ (level_at merged.levels level).total =
+        let bound = slot_within_level constants merged evidence.0 node slot middle slot_inside in
+        let written : (level_at levels level).total ≡ (level_at merged.levels level).total - diff =
+            subst (λ index. (level_at levels index).total ≡ (level_at merged.levels index).total - diff)
+                exact_level (ap (λ entry. entry.total) call.entry) in
+        omega only (written, bound, known.diff.is, current_qty) in
+    let lots : total + diff ≡ merged.total_lots = call.lots in
+    let ranges : FieldsInRange new = record {
+        nodes = call.nodes_range; rows = middle.ranges.rows; levels = call.levels_range;
+        tickets = middle.ranges.tickets; pending = middle.ranges.pending;
+        scalars = (middle.ranges.scalars.0, middle.ranges.scalars.1, middle.ranges.scalars.2,
+            middle.ranges.scalars.3, middle.ranges.scalars.4, middle.ranges.scalars.5,
+            middle.ranges.scalars.6, call.total_lots_range);
+    } in
+    let resized = resized_shape constants merged evidence.0 nodes levels total level diff position
+        middle placed.0 new_pool frame.0.0 frame.1 entry_head entry_total lots changed kept ranges in
+    let merge = subst (λ fields. MergeEffect constants old before fields evidence.0) merged_is evidence.3 in
+    let live = merge.6.7 known.args.handle old_live in
+    let ticket = ticket_of_handle known.args.handle in
+    let packed = known.location-packed.result in
+    let packed_is = known.location-packed.ensures.value
+        ∙ ap (entry_location known.fields_of-self-2.tickets) known.ticket_of.ensures.value
+        in
+    let located = located_handle_slot constants merged evidence.0 known.args.handle middle live in
+    let named : ticket_at merged.rows node known.unpack_tag-tag.result ≡ ticket =
+        rw (known.unpack_node-node_index.ensures.value, known.unpack_tag-tag.ensures.value, packed_is) located.3 in
+    let slot_tag = ap (λ model. tag_at model.tags slot) (sym node_read) ∙ known.find_tag_slot-slot.ensures.value.1 in
+    let order_ticket = ap (ticket_at merged.rows node) slot_tag ∙ named in
+    let read_node : node ≡ entry_location merged.tickets ticket / 16 =
+        known.unpack_node-node_index.ensures.value ∙ ap (λ value. value / 16) packed_is in
+    let split = order_prefix_at_split merged parts.0 parts.1 node slot slot_inside in
+    let list_split : orders_at merged evidence.0 level ≡ split.0 ++ order ∷ split.1 = rw parts.2 split.2 in
+    let distinct = level_tickets_distinct merged.nodes merged.rows chain
+        (middle.pool.1 level placed.0).2 middle.pool.3 in
+    let new_qty : known.args.new_qty ≡ order.size - diff =
+        omega only (known.diff.is, current_qty, known.if-new_qty-current_qty-then-new_price-current_price.is) in
+    let decreased : orders_at new evidence.0 level ≡ resize_ticket order.ticket known.args.new_qty (orders_at merged evidence.0 level) =
+        changed ∙ (rw (list_split, ← split.3) (resize_at_ticket split.0 split.1 order known.args.new_qty diff
+            (subst (λ orders. Distinct (tickets_of orders)) list_split distinct) new_qty)) in
+    let unchanged : (other : ℕ) → other ≢ level → orders_at new evidence.0 other ≡ orders_at merged evidence.0 other =
+        λ other apart.
+            let cases : (other < length merged.levels) ⊎ (length merged.levels ≤ other) = omega in
+            elim cases [
+              inl inside ↦ kept other inside apart
+            | inr outside ↦ rw (get_or-eq_default evidence.0.chains []
+                (omega only (outside, middle.pool.0.4))) refl ] in
+    let edit : EditLevel merged evidence.0 new evidence.0 level
+            (resize_ticket order.ticket known.args.new_qty (orders_at merged evidence.0 level)) =
+        λ other.
+            let cases : (other ≡ level) ⊎ (other ≢ level) = omega in
+            elim cases [
+              inl same ↦ rw same (grind_qf only (decreased))
+            | inr apart ↦ grind_qf only (apart, unchanged other apart) ] in
+    let original_edit : EditLevel old before new evidence.0 level
+            (resize_ticket order.ticket known.args.new_qty (orders_at old before level)) =
+        λ other. edit other ∙ ap₂ (λ changed unchanged.
+            cond (eqb other level) (resize_ticket order.ticket known.args.new_qty changed) unchanged)
+            (merge.4 level) (merge.4 other) in
+    let exact_book : known.book.result ≡ level / generics.LEVELS =
+        known.book.is ∙ ap₂ (λ index width. index / width) exact_level (mod-eq_of_lt known.ranges.generics-LEVELS) in
+    let exact_side : known.book_side.result ≡ (level / generics.LEVELS) % 2 =
+        known.book_side.is ∙ bit_and-two-pow-sub-one 1 known.book.result ∙ ap (λ book. book % 2) exact_book in
+    let exact_ladder : known.ladder.result ≡ level % generics.LEVELS =
+        known.ladder.is ∙ ap₂ (λ index base. index - base) exact_level
+            (ap₂ (λ book width. book * width) exact_book (mod-eq_of_lt known.ranges.generics-LEVELS))
+        ∙ (omega only (div-add-mod' level generics.LEVELS)) in
+    let exact_price = known.if-new_price-current_price.is ∙ known.ladder_index-current_price.ensures.value.0
+        ∙ ap₂ (ladder generics.LEVELS) exact_side exact_ladder in
+    let resize : ResizeEffect merged evidence.0 new evidence.0 known.args.handle level order known.args.new_qty =
+        (edit, omega only (lots, known.diff.is, current_qty), (refl, refl, refl), (refl, refl, (refl, refl)),
+         refl, refl, refl, refl, rw (← read_node) frame.0, frame.1,
+         λ equal. absurd (known.if-new_qty-current_qty.is (equal ∙ sym current_qty))) in
+    let effect : AmendEffect constants old before new evidence.0 known.args.handle known.args.new_price
+        known.args.new_qty [] (outcome known.args.handle 0 known.args.new_qty false false) =
+        (merge.6.4, merge.6.2, (λ nonzero. live),
+         inr (old_live, inr (
+            omega only (known.if-new_price-truncating_cast.is, mod-eq_of_lt known.ranges.generics-LEVELS),
+            level, order, (split.0, split.1, sym (merge.4 level) ∙ list_split, order_ticket),
+            merged, evidence.0, middle, merge,
+            inl (exact_price, omega only (current_qty, known.if-new_qty-current_qty-then-new_price-current_price.is),
+                refl, refl, original_edit, omega only (merge.5, lots, known.diff.is, current_qty), resize)))) in
+    rw (known.end-self, known.end-sink)
+        (rw known.fields_of-self-rows.is
+            (evidence.0, resized, ((ap (λ fields. fields.instrument_count) (sym merged_is)) ∙ evidence.2),
+             ([], effect, sym (append-nil _), refl)))

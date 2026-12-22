@@ -1,0 +1,333 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Match ⦃this_target : ThisTarget⦄ where
+
+-- The front node of a match: `match_whole_node` and `match_part_node`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.crate.needs use matching-match_whole_node-returns-clause-tickets_range-goal
+from Rattle.level.crate.proofs.Ranges use match_tickets_in_range
+from Rattle.level.crate.needs use
+    matching-match_whole_node-in_bounds-node-totals-goal,
+    matching-match_whole_node-in_bounds-value-entries-goal,
+    matching-match_whole_node-overflow_sub-running_total-goal,
+    matching-match_whole_node-release-requires-goal,
+    matching-match_whole_node-loop-slot-init-goal,
+    matching-match_whole_node-loop-slot-preserved-goal,
+    matching-match_whole_node-in_bounds-value-3-goal,
+    matching-match_whole_node-overflow_sub-total-goal,
+    matching-match_whole_node-drop_node-requires-clause-ready-goal,
+    matching-match_whole_node-returns-clause-frame-goal,
+    matching-match_whole_node-returns-clause-completions_kept-goal,
+    matching-match_whole_node-returns-clause-effect-goal,
+    matching-match_whole_node-returns-clause-kept-goal
+from Rattle.level.crate.proofs.Shared use located_matched, distinct_matched
+from Rattle.level.crate.proofs.Kept use kept_of_node_release
+from Rattle.level.crate.proofs.Front use whole_trade, drop_ready, level_written, only_at_trans, frame_without_nil, total_front, fill_equal, front_facts, get_or_of_elem, node_of_read, order_read, run_tickets, fresh_ticket
+from Rattle.level.crate.proofs.Entries use only_at_set
+from Rattle.level.crate.proofs.Levels use level_at_of_elem
+from Rattle.level.crate.proofs.Shared use live_after_release
+from Rattle.level.crate.proofs.Trade use loop_step, run_of, slot_order, whole_order_fill, append_nil
+from Rattle.level.specs use node_at, row_at, slot_ticket, tickets_of, released_all
+from Rattle.ticket.specs use released
+from Rattle.node.specs use iota, tag_at, size_at, total_at, before_total
+from Rattle.ticket.contracts use TicketTable-read-Hidden
+from native.List use get_elem?, get_or, length, set
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.List use append_assoc
+from Rattle.level.specs use PoolFrame, orders_of_level, level_at, Fill, node_last, nil, chain_at, BeforeDrop, OnlyAt
+from std.Path use subst
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- match_whole_node: the loop ----------------------------------------------------------------------------------------------
+
+pub matching-match_whole_node-in_bounds-node-totals {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → matching-match_whole_node-in_bounds-node-totals-goal {𝓁}
+matching-match_whole_node-in_bounds-node-totals generics known =
+    let whole = known.requires.whole in
+    let facts = front_facts known.args.nodes.old known.args.rows.now known.args.tickets.old known.args.free.old known.args.levels.old
+        whole.0 whole.1 whole.2 known.args.level_index known.args.node_index whole.4 whole.5 in
+    omega only (known.loop-slot-test.is, known.requires.count_is, facts.2.1.1)
+
+pub matching-match_whole_node-in_bounds-value-entries {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → matching-match_whole_node-in_bounds-value-entries-goal {𝓁}
+matching-match_whole_node-in_bounds-value-entries generics known =
+    let whole = known.requires.whole in
+    let facts = front_facts known.args.nodes.old known.args.rows.now known.args.tickets.old known.args.free.old known.args.levels.old
+        whole.0 whole.1 whole.2 known.args.level_index known.args.node_index whole.4 whole.5 in
+    let value_is = node_of_read known.args.nodes.old known.deref-node.result.now known.args.node_index known.element-value.value
+        known.deref-node.ensures.value known.element-value.is in
+    let inside : known.loop-slot.slot < (node_at known.args.nodes.old known.args.node_index).count =
+        omega only (known.loop-slot-test.is, known.requires.count_is) in
+    let tag_is : tag_at (node_at known.args.nodes.old known.args.node_index).tags known.loop-slot.slot ≡ known.tag.result =
+        ap (λ node. tag_at node.tags known.loop-slot.slot) value_is
+        ∙ get_or_of_elem known.element-value.value.tags 0 known.loop-slot.slot known.element-node-tags.value known.element-node-tags.is
+        ∙ sym known.tag.is in
+    rw (← tag_is) (facts.2.1.5 known.loop-slot.slot inside)
+
+pub matching-match_whole_node-overflow_sub-running_total {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → matching-match_whole_node-overflow_sub-running_total-goal {𝓁}
+matching-match_whole_node-overflow_sub-running_total generics known =
+    let whole = known.requires.whole in
+    let facts = front_facts known.args.nodes.old known.args.rows.now known.args.tickets.old known.args.free.old known.args.levels.old
+        whole.0 whole.1 whole.2 known.args.level_index known.args.node_index whole.4 whole.5 in
+    let value_is = node_of_read known.args.nodes.old known.deref-node.result.now known.args.node_index known.element-value.value
+        known.deref-node.ensures.value known.element-value.is in
+    let inside : known.loop-slot.slot < (node_at known.args.nodes.old known.args.node_index).count =
+        omega only (known.loop-slot-test.is, known.requires.count_is) in
+    let total_is : total_at (node_at known.args.nodes.old known.args.node_index).totals known.loop-slot.slot ≡ known.running_total.result =
+        ap (λ node. total_at node.totals known.loop-slot.slot) value_is
+        ∙ get_or_of_elem known.element-value.value.totals 0 known.loop-slot.slot known.element-node-totals.value known.element-node-totals.is
+        ∙ sym known.running_total.is in
+    let runs = facts.2.1.4 known.loop-slot.slot inside in
+    omega only (known.loop-slot.invariant.1, total_is, runs.0)
+
+pub matching-match_whole_node-release-requires {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → matching-match_whole_node-release-requires-goal {𝓁}
+matching-match_whole_node-release-requires generics known =
+    let whole = known.requires.whole in
+    let facts = front_facts known.args.nodes.old known.args.rows.now known.args.tickets.old known.args.free.old known.args.levels.old
+        whole.0 whole.1 whole.2 known.args.level_index known.args.node_index whole.4 whole.5 in
+    let value_is = node_of_read known.args.nodes.old known.deref-node.result.now known.args.node_index known.element-value.value
+        known.deref-node.ensures.value known.element-value.is in
+    let inside : known.loop-slot.slot < (node_at known.args.nodes.old known.args.node_index).count =
+        omega only (known.loop-slot-test.is, known.requires.count_is) in
+    let tag_is : tag_at (node_at known.args.nodes.old known.args.node_index).tags known.loop-slot.slot ≡ known.tag.result =
+        ap (λ node. tag_at node.tags known.loop-slot.slot) value_is
+        ∙ get_or_of_elem known.element-value.value.tags 0 known.loop-slot.slot known.element-node-tags.value known.element-node-tags.is
+        ∙ sym known.tag.is in
+    let read = order_read known.args.nodes.old known.args.rows.now known.deref-entry.result.now known.args.node_index known.loop-slot.slot
+        known.tag.result known.element-value-2.value known.element-value-entries.value known.deref-entry.ensures.value known.element-value-2.is
+        (sym tag_is) known.element-value-entries.is in
+    let ticket_is : slot_ticket known.args.nodes.old known.args.rows.now known.args.node_index known.loop-slot.slot ≡ known.element-value-entries.value.ticket =
+        ap (λ entry. entry.ticket) read.0 in
+    let live = (whole.4.2.0 known.args.node_index known.loop-slot.slot inside).0 in
+    let absent = fresh_ticket known.args.nodes.old known.args.rows.now known.args.node_index known.loop-slot.slot whole.4.3 inside in
+    let after = live_after_release known.args.tickets.old (map (slot_ticket known.args.nodes.old known.args.rows.now known.args.node_index) (iota 0 known.loop-slot.slot))
+        (slot_ticket known.args.nodes.old known.args.rows.now known.args.node_index known.loop-slot.slot) absent live in
+    let run_is = run_tickets known.args.nodes.old known.args.rows.now known.args.node_index 0 known.loop-slot.slot in
+    rw known.loop-slot.invariant.3 (rw run_is (rw (← ticket_is) after.0))
+
+pub matching-match_whole_node-loop-slot-init {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → matching-match_whole_node-loop-slot-init-goal {𝓁}
+unfolding run_of released_all
+matching-match_whole_node-loop-slot-init generics known =
+    ( omega, refl, sym (append_nil _), refl, refl )
+
+pub matching-match_whole_node-loop-slot-preserved {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → matching-match_whole_node-loop-slot-preserved-goal {𝓁}
+matching-match_whole_node-loop-slot-preserved generics known =
+    let whole = known.requires.whole in
+    let facts = front_facts known.args.nodes.old known.args.rows.now known.args.tickets.old known.args.free.old known.args.levels.old
+        whole.0 whole.1 whole.2 known.args.level_index known.args.node_index whole.4 whole.5 in
+    let value_is = node_of_read known.args.nodes.old known.deref-node.result.now known.args.node_index known.element-value.value
+        known.deref-node.ensures.value known.element-value.is in
+    let inside : known.loop-slot.slot < (node_at known.args.nodes.old known.args.node_index).count =
+        omega only (known.loop-slot-test.is, known.requires.count_is) in
+    let total_is : total_at (node_at known.args.nodes.old known.args.node_index).totals known.loop-slot.slot ≡ known.running_total.result =
+        ap (λ node. total_at node.totals known.loop-slot.slot) value_is
+        ∙ get_or_of_elem known.element-value.value.totals 0 known.loop-slot.slot known.element-node-totals.value known.element-node-totals.is
+        ∙ sym known.running_total.is in
+    let tag_is : tag_at (node_at known.args.nodes.old known.args.node_index).tags known.loop-slot.slot ≡ known.tag.result =
+        ap (λ node. tag_at node.tags known.loop-slot.slot) value_is
+        ∙ get_or_of_elem known.element-value.value.tags 0 known.loop-slot.slot known.element-node-tags.value known.element-node-tags.is
+        ∙ sym known.tag.is in
+    let read = order_read known.args.nodes.old known.args.rows.now known.deref-entry.result.now known.args.node_index known.loop-slot.slot
+        known.tag.result known.element-value-2.value known.element-value-entries.value known.deref-entry.ensures.value known.element-value-2.is
+        (sym tag_is) known.element-value-entries.is in
+    let node = node_at known.args.nodes.old known.args.node_index in
+    let row = row_at known.args.rows.now known.args.node_index in
+    let step = loop_step row node.totals node.tags known.args.price known.loop-slot.slot known.args.tickets.old in
+    let size_is : known.running_total.result - known.loop-slot.previous ≡ size_at node.totals known.loop-slot.slot =
+        omega only (known.loop-slot.invariant.1, total_is) in
+    let same_fill : record { ticket = known.element-value-entries.value.ticket; owner = known.element-value-entries.value.owner;
+                             size = known.running_total.result - known.loop-slot.previous; price = known.args.price; leaves = 0 }
+                    ≡ whole_order_fill known.args.price (slot_order row node.totals node.tags known.loop-slot.slot) =
+        sym (fill_equal (whole_order_fill known.args.price (slot_order row node.totals node.tags known.loop-slot.slot))
+              (record { ticket = known.element-value-entries.value.ticket; owner = known.element-value-entries.value.owner;
+                        size = known.running_total.result - known.loop-slot.previous; price = known.args.price; leaves = 0 })
+              (ap (λ entry. entry.ticket) read.0) (ap (λ entry. entry.owner) read.0) (sym size_is) refl refl) in
+    ( omega only (known.loop-slot-test.is, known.slot.is),
+      rw known.slot.is (sym (step.3 ∙ total_is)),
+      rw known.slot.is
+        (known.fill.ensures.value
+         ∙ ap (λ list. list ++ (record { ticket = known.element-value-entries.value.ticket; owner = known.element-value-entries.value.owner;
+                                         size = known.running_total.result - known.loop-slot.previous; price = known.args.price; leaves = 0 } ∷ []))
+              known.loop-slot.invariant.2
+         ∙ append_assoc (generics.S-FillSink.fills known.args.sink.old) _ _
+         ∙ ap (λ tail. generics.S-FillSink.fills known.args.sink.old ++ tail)
+              (ap (λ order. map (whole_order_fill known.args.price) (run_of row node.totals node.tags 0 known.loop-slot.slot) ++ (order ∷ [])) same_fill
+               ∙ sym step.0)),
+      rw known.slot.is
+        (known.release.ensures.value
+         ∙ ap₂ released known.loop-slot.invariant.3 (sym (ap (λ entry. entry.ticket) read.0))
+         ∙ sym step.2),
+      known.fill.ensures.completions_kept ∙ known.loop-slot.invariant.4 )
+
+-- ---- match_whole_node: after the loop ----------------------------------------------------------------------------------------
+
+pub matching-match_whole_node-in_bounds-value-3 {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → matching-match_whole_node-in_bounds-value-3-goal {𝓁}
+matching-match_whole_node-in_bounds-value-3 generics known =
+    let whole = known.requires.whole in
+    let facts = front_facts known.args.nodes.old known.args.rows.now known.args.tickets.old known.args.free.old known.args.levels.old
+        whole.0 whole.1 whole.2 known.args.level_index known.args.node_index whole.4 whole.5 in
+    omega only (facts.0, ap length known.deref_mut.ensures.before)
+
+pub matching-match_whole_node-overflow_sub-total {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → matching-match_whole_node-overflow_sub-total-goal {𝓁}
+matching-match_whole_node-overflow_sub-total generics known =
+    let whole = known.requires.whole in
+    let facts = front_facts known.args.nodes.old known.args.rows.now known.args.tickets.old known.args.free.old known.args.levels.old
+        whole.0 whole.1 whole.2 known.args.level_index known.args.node_index whole.4 whole.5 in
+    let value_is = level_at_of_elem known.deref_mut.result.old known.args.level_index known.element-value.value
+        (rw known.deref_mut.ensures.before facts.0) known.element-value.is in
+    let same : level_at known.deref_mut.result.old known.args.level_index ≡ level_at known.args.levels.old known.args.level_index =
+        ap (λ list. level_at list known.args.level_index) known.deref_mut.ensures.before in
+    let sum = total_front known.args.nodes.old known.args.level_index _ _ _ _ known.args.node_index whole.2 facts.1 in
+    omega only (sum, known.requires.total_is, ap (λ entry. entry.total) (sym same ∙ value_is))
+
+pub matching-match_whole_node-drop_node-requires-clause-ready {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → matching-match_whole_node-drop_node-requires-clause-ready-goal {𝓁}
+matching-match_whole_node-drop_node-requires-clause-ready generics known =
+    let whole = known.requires.whole in
+    let facts = front_facts known.args.nodes.old known.args.rows.now known.args.tickets.old known.args.free.old known.args.levels.old
+        whole.0 whole.1 whole.2 known.args.level_index known.args.node_index whole.4 whole.5 in
+    let value_is = level_at_of_elem known.deref_mut.result.old known.args.level_index known.element-value.value
+        (rw known.deref_mut.ensures.before facts.0) known.element-value.is in
+    let same : level_at known.deref_mut.result.old known.args.level_index ≡ level_at known.args.levels.old known.args.level_index =
+        ap (λ list. level_at list known.args.level_index) known.deref_mut.ensures.before in
+    let read_is : level_at known.args.levels.old known.args.level_index ≡ known.element-value.value = sym same ∙ value_is in
+    let written = level_written known.args.levels.old known.deref_mut.result.old known.deref_mut.result.new known.borrow-deref_mut.new
+        known.args.level_index
+        (record { head = known.element-value.value.head; tail = known.element-value.value.tail;
+                  total = known.element-value.value.total - known.args.total; cache = known.element-value.value.cache })
+        facts.0 known.deref_mut.ensures.before known.deref_mut.ensures.after known.end-value in
+    let entry_is : level_at known.borrow-deref_mut.new known.args.level_index
+          ≡ record { head = (level_at known.args.levels.old known.args.level_index).head; tail = (level_at known.args.levels.old known.args.level_index).tail;
+                     total = (level_at known.args.levels.old known.args.level_index).total - known.args.total;
+                     cache = (level_at known.args.levels.old known.args.level_index).cache } =
+        written.0 ∙ sym (ap (λ entry. record { head = entry.head; tail = entry.tail; total = entry.total - known.args.total; cache = entry.cache }) read_is) in
+    let ready = drop_ready known.args.nodes.old known.args.rows.now known.args.tickets.old known.args.free.old known.args.levels.old
+        known.borrow-deref_mut.new whole.0 whole.1 whole.2 known.args.level_index known.args.node_index known.args.total whole.4 whole.5
+        known.requires.total_is written.2 entry_is written.1 in
+    ( whole.0, whole.1, [], whole.2,
+      subst (λ level. BeforeDrop known.args.nodes.old known.borrow-deref_mut.new known.args.free.old level known.args.node_index whole.0 whole.1 [] whole.2)
+        (sym facts.3) ready )
+
+pub matching-match_whole_node-returns-clause-frame {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → matching-match_whole_node-returns-clause-frame-goal {𝓁}
+matching-match_whole_node-returns-clause-frame generics known =
+    let whole = known.requires.whole in
+    let facts = front_facts known.args.nodes.old known.args.rows.now known.args.tickets.old known.args.free.old known.args.levels.old
+        whole.0 whole.1 whole.2 known.args.level_index known.args.node_index whole.4 whole.5 in
+    let value_is = level_at_of_elem known.deref_mut.result.old known.args.level_index known.element-value.value
+        (rw known.deref_mut.ensures.before facts.0) known.element-value.is in
+    let same : level_at known.deref_mut.result.old known.args.level_index ≡ level_at known.args.levels.old known.args.level_index =
+        ap (λ list. level_at list known.args.level_index) known.deref_mut.ensures.before in
+    let read_is : level_at known.args.levels.old known.args.level_index ≡ known.element-value.value = sym same ∙ value_is in
+    let written = level_written known.args.levels.old known.deref_mut.result.old known.deref_mut.result.new known.borrow-deref_mut.new
+        known.args.level_index
+        (record { head = known.element-value.value.head; tail = known.element-value.value.tail;
+                  total = known.element-value.value.total - known.args.total; cache = known.element-value.value.cache })
+        facts.0 known.deref_mut.ensures.before known.deref_mut.ensures.after known.end-value in
+    let sum = total_front known.args.nodes.old known.args.level_index _ _ _ _ known.args.node_index whole.2 facts.1 in
+    let drop_frame = known.drop_node.ensures.frame in
+    let nodes_frame = frame_without_nil known.args.nodes.old known.args.nodes.new known.args.node_index
+        (node_at known.args.nodes.old known.args.node_index).prev (node_at known.args.nodes.old known.args.node_index).next facts.5 known.requires.small
+        drop_frame.0 in
+    let levels_first = only_at_set known.args.levels.old known.borrow-deref_mut.new known.args.level_index
+        (record { head = known.element-value.value.head; tail = known.element-value.value.tail;
+                  total = known.element-value.value.total - known.args.total; cache = known.element-value.value.cache }) written.3 in
+    let levels_second = subst (λ level. OnlyAt known.borrow-deref_mut.new known.args.levels.new (level ∷ [])) facts.3 drop_frame.1 in
+    let total_same = subst (λ level. (level_at known.args.levels.new level).total ≡ (level_at known.borrow-deref_mut.new level).total) facts.3 drop_frame.2 in
+    ( nodes_frame,
+      only_at_trans known.args.levels.old known.borrow-deref_mut.new known.args.levels.new known.args.level_index levels_first levels_second,
+      omega only (total_same, ap (λ entry. entry.total) written.0, ap (λ entry. entry.total) read_is, sum, known.requires.total_is),
+      omega only (known.end-total_lots, known.requires.held) )
+
+pub matching-match_whole_node-returns-clause-effect {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → matching-match_whole_node-returns-clause-effect-goal {𝓁}
+unfolding orders_of_level
+matching-match_whole_node-returns-clause-effect generics known =
+    λ chains free_chain rest exempt whole split.
+    let facts = front_facts known.args.nodes.old known.args.rows.now known.args.tickets.old known.args.free.old known.args.levels.old
+        chains free_chain rest known.args.level_index known.args.node_index whole split in
+    let node = node_at known.args.nodes.old known.args.node_index in
+    let row = row_at known.args.rows.now known.args.node_index in
+    let value_is = level_at_of_elem known.deref_mut.result.old known.args.level_index known.element-value.value
+        (rw known.deref_mut.ensures.before facts.0) known.element-value.is in
+    let same : level_at known.deref_mut.result.old known.args.level_index ≡ level_at known.args.levels.old known.args.level_index =
+        ap (λ list. level_at list known.args.level_index) known.deref_mut.ensures.before in
+    let read_is : level_at known.args.levels.old known.args.level_index ≡ known.element-value.value = sym same ∙ value_is in
+    let written = level_written known.args.levels.old known.deref_mut.result.old known.deref_mut.result.new known.borrow-deref_mut.new
+        known.args.level_index
+        (record { head = known.element-value.value.head; tail = known.element-value.value.tail;
+                  total = known.element-value.value.total - known.args.total; cache = known.element-value.value.cache })
+        facts.0 known.deref_mut.ensures.before known.deref_mut.ensures.after known.end-value in
+    let entry_is : level_at known.borrow-deref_mut.new known.args.level_index
+          ≡ record { head = (level_at known.args.levels.old known.args.level_index).head; tail = (level_at known.args.levels.old known.args.level_index).tail;
+                     total = (level_at known.args.levels.old known.args.level_index).total - known.args.total;
+                     cache = (level_at known.args.levels.old known.args.level_index).cache } =
+        written.0 ∙ sym (ap (λ entry. record { head = entry.head; tail = entry.tail; total = entry.total - known.args.total; cache = entry.cache }) read_is) in
+    let ready = drop_ready known.args.nodes.old known.args.rows.now known.args.tickets.old known.args.free.old known.args.levels.old
+        known.borrow-deref_mut.new chains free_chain rest known.args.level_index known.args.node_index known.args.total whole split
+        known.requires.total_is written.2 entry_is written.1 in
+    let before_ok = subst (λ level. BeforeDrop known.args.nodes.old known.borrow-deref_mut.new known.args.free.old level known.args.node_index chains free_chain [] rest)
+        (sym facts.3) ready in
+    let dropped = known.drop_node.ensures.dropped chains free_chain [] rest before_ok in
+    let listed = known.drop_node.ensures.listed chains free_chain [] rest before_ok in
+    let slots = known.drop_node.ensures.slots in
+    let frame = known.drop_node.ensures.frame in
+    let pool : PoolFrame known.args.nodes.new known.args.free.new known.args.levels.new (set chains known.args.level_index rest) (known.args.node_index ∷ free_chain) =
+        rw (← facts.3) dropped.0 in
+    let slot_is : known.loop-slot.slot ≡ node.count = omega only (known.loop-slot-test.is, known.loop-slot.invariant.0, known.requires.count_is) in
+    let fills_end : generics.S-FillSink.fills known.args.sink.new
+        ≡ generics.S-FillSink.fills known.args.sink.old ++ map (whole_order_fill known.args.price) (run_of row node.totals node.tags 0 node.count) =
+        ap (λ sink. generics.S-FillSink.fills sink) known.end-sink ∙ known.loop-slot.invariant.2
+        ∙ ap (λ at. generics.S-FillSink.fills known.args.sink.old ++ map (whole_order_fill known.args.price) (run_of row node.totals node.tags 0 at)) slot_is in
+    let tickets_end : known.args.tickets.new ≡ released_all known.args.tickets.old (tickets_of (run_of row node.totals node.tags 0 node.count)) =
+        known.end-tickets ∙ known.loop-slot.invariant.3
+        ∙ ap (λ at. released_all known.args.tickets.old (tickets_of (run_of row node.totals node.tags 0 at))) slot_is in
+    let trade = whole_trade node row (orders_of_level known.args.nodes.old known.args.rows.now rest) (orders_of_level known.args.nodes.new known.args.rows.now rest)
+        known.args.price (generics.S-FillSink.fills known.args.sink.old) (generics.S-FillSink.fills known.args.sink.new)
+        known.args.tickets.old known.args.tickets.new facts.2.1 listed.0 fills_end tickets_end in
+    let leading : known.args.tickets.new ≡ released_all known.args.tickets.old (map (slot_ticket known.args.nodes.old known.args.rows.now known.args.node_index) (iota 0 node.count)) =
+        tickets_end ∙ ap (λ list. released_all known.args.tickets.old list) (run_tickets known.args.nodes.old known.args.rows.now known.args.node_index 0 node.count) in
+    let bounded = known.requires.bounded in
+    let located_new = located_matched known.args.nodes.old known.args.nodes.new known.args.rows.now known.args.tickets.old known.args.node_index node.count exempt
+        whole.2 whole.3 bounded.0 (omega only (bounded.0, bounded.1)) (omega only (bounded.2)) (omega)
+        (omega only (slots.1, known.requires.count_is))
+        (λ at below. absurd (omega only (below, slots.1)))
+        (λ other different. slots.0 other different) in
+    let distinct_new = distinct_matched known.args.nodes.old known.args.nodes.new known.args.rows.now known.args.node_index node.count whole.3 (omega)
+        (omega only (slots.1, known.requires.count_is))
+        (λ at below. absurd (omega only (below, slots.1)))
+        (λ other different. slots.0 other different) in
+    let total_new : known.args.total ≡ total_at node.totals (node.count - 1) = known.requires.total_is in
+    ( (pool, rw (← facts.3) dropped.1, rw leading located_new, distinct_new, omega only (whole.4, frame.0.0)),
+      rw total_new trade.0,
+      rw total_new trade.1,
+      rw total_new trade.2,
+      (λ other below different. listed.1 other (omega only (below, written.2)) (λ same. different (same ∙ facts.3))) )
+
+pub matching-match_whole_node-returns-clause-kept {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → matching-match_whole_node-returns-clause-kept-goal {𝓁}
+matching-match_whole_node-returns-clause-kept generics known =
+    let whole = known.requires.whole in
+    let node = node_at known.args.nodes.old known.args.node_index in
+    let row = row_at known.args.rows.now known.args.node_index in
+    let slot_is : known.loop-slot.slot ≡ node.count = omega only (known.loop-slot-test.is, known.loop-slot.invariant.0, known.requires.count_is) in
+    let tickets_end : known.args.tickets.new ≡ released_all known.args.tickets.old (tickets_of (run_of row node.totals node.tags 0 node.count)) =
+        known.end-tickets ∙ known.loop-slot.invariant.3
+        ∙ ap (λ at. released_all known.args.tickets.old (tickets_of (run_of row node.totals node.tags 0 at))) slot_is in
+    let leading : known.args.tickets.new ≡ released_all known.args.tickets.old (map (slot_ticket known.args.nodes.old known.args.rows.now known.args.node_index) (iota 0 node.count)) =
+        tickets_end ∙ ap (λ list. released_all known.args.tickets.old list) (run_tickets known.args.nodes.old known.args.rows.now known.args.node_index 0 node.count) in
+    kept_of_node_release known.args.nodes.old known.args.rows.now known.args.tickets.old whole.3 known.args.node_index node.count known.args.tickets.new
+      whole.4.2 whole.4.3 known.requires.bounded omega leading
+
+pub matching-match_whole_node-returns-clause-completions_kept {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → matching-match_whole_node-returns-clause-completions_kept-goal {𝓁}
+matching-match_whole_node-returns-clause-completions_kept generics known =
+    ap (λ sink. generics.S-FillSink.completed sink) known.end-sink ∙ known.loop-slot.invariant.4
+
+pub matching-match_whole_node-returns-clause-tickets_range {𝓁} : ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ → matching-match_whole_node-returns-clause-tickets_range-goal {𝓁}
+matching-match_whole_node-returns-clause-tickets_range generics known =
+    let whole = known.requires.whole in
+    let node = node_at known.args.nodes.old known.args.node_index in
+    let row = row_at known.args.rows.now known.args.node_index in
+    let slot_is : known.loop-slot.slot ≡ node.count = omega only (known.loop-slot-test.is, known.loop-slot.invariant.0, known.requires.count_is) in
+    let tickets_end : known.args.tickets.new ≡ released_all known.args.tickets.old (tickets_of (run_of row node.totals node.tags 0 node.count)) =
+        known.end-tickets ∙ known.loop-slot.invariant.3
+        ∙ ap (λ at. released_all known.args.tickets.old (tickets_of (run_of row node.totals node.tags 0 at))) slot_is in
+    let leading : known.args.tickets.new ≡ released_all known.args.tickets.old (map (slot_ticket known.args.nodes.old known.args.rows.now known.args.node_index) (iota 0 node.count)) =
+        tickets_end ∙ ap (λ list. released_all known.args.tickets.old list) (run_tickets known.args.nodes.old known.args.rows.now known.args.node_index 0 node.count) in
+    match_tickets_in_range known.args.nodes.old known.args.rows.now known.args.tickets.old known.args.tickets.new
+      whole.3 known.args.node_index node.count whole.4.2 omega leading

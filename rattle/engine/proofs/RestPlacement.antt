@@ -1,0 +1,149 @@
+from RattleGenerated.Prelude use ThisTarget
+mod RestPlacement ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use zero, suc
+from RattleGenerated.Prelude use ℕ, List, [], ◌∷◌, ◌++◌, ◌≡◌, ◌≢◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌⊎◌, ◌||◌, ◌&&◌, inl, inr, length, eqb, cond, true, false, not, refl
+from Rattle.engine.specs.Invariant use Constants, Fields, Witness, InvAs, FieldsInRange, Generation, count_nodes, count_orders
+from Rattle.engine.specs.Effects use RestEffect, AppendOrder, orders_at, node_room, tail_room, SameNodePool
+from Rattle.engine.crate.proofs.RestTicket use RestTicket
+from Rattle.engine.crate.proofs.Shared_matching use sum_lots_decreased, order_count_decreased, live_pool_holds_orders
+from Rattle.level.specs use OnlyAt, WholeAs, Popped, location_of, tag_at, node_at, chain_at, level_at, orders_of_level, nil, no_ticket, LeastFreeTag, FreeChainOf
+from Rattle.ticket.specs use Tab, Allocated, Bounded, ChainOf, HandleLive, located, entry_at, member, ticket_of_handle, or_blank, free_bit
+from Rattle.ticket.specs.Lemmas.Held use chain_agree, entry_at_set_other
+from Rattle.ticket.types use TicketEntry
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_same, same_or_not
+from native.List use length-set, length-append, set, get_or-eq_default, get_or-set_same, get_or-set-ne
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub placement_queue : (old new : Fields) (before after : Witness) (level ticket owner qty : ℕ) →
+    length before.chains ≡ length old.levels → length after.chains ≡ length before.chains →
+    orders_at new after level ≡ orders_at old before level ++ [ record { ticket = ticket; owner = owner; size = qty } ] →
+    ((other : ℕ) → other < length old.levels → other ≢ level → orders_at new after other ≡ orders_at old before other) →
+    AppendOrder old before new after level ticket owner qty
+unfolding orders_of_level
+placement_queue old new before after level ticket owner qty prior_length new_length appended kept other =
+    elim (same_or_not other level) [
+      inl same ↦ rw same (grind_qf only (appended))
+    | inr apart ↦
+        let cases : (other < length old.levels) ⊎ (length old.levels ≤ other) = omega in
+        elim cases [
+          inl inside ↦ grind_qf only (apart, kept other inside apart)
+        | inr outside ↦
+            let prior_empty : chain_at before.chains other ≡ [] =
+                get_or-eq_default before.chains [] (omega only (prior_length, outside)) in
+            let new_empty : chain_at after.chains other ≡ [] =
+                get_or-eq_default after.chains [] (omega only (prior_length, new_length, outside)) in
+            grind_qf only (apart, ap (orders_of_level old.nodes old.rows) prior_empty,
+                ap (orders_of_level new.nodes new.rows) new_empty) ] ]
+
+pub node_count_after_append : (chains : List (List ℕ)) (level node : ℕ) →
+    level < length chains →
+    count_nodes (set chains level (chain_at chains level ++ [ node ])) ≡ count_nodes chains + 1
+unfolding count_nodes
+node_count_after_append [] level node inside = absurd (omega only (inside))
+node_count_after_append (first ∷ rest) zero node inside =
+    omega only (length-append first [ node ])
+node_count_after_append (first ∷ rest) (suc level) node inside =
+    omega only (node_count_after_append rest level node (omega only (inside)))
+
+pub placed_node_count : (old new : Fields) (before after : Witness) (level node : ℕ) →
+    level < length before.chains →
+    (old.free.count ≡ length before.free_chain) →
+    (old.free.count + count_nodes before.chains ≡ old.free.fresh) →
+    Popped old.free new.free before.free_chain node after.free_chain old.nodes →
+    (after.chains ≡ set before.chains level (chain_at before.chains level ++ [ node ])) →
+    new.free.count + count_nodes after.chains ≡ new.free.fresh
+placed_node_count old new before after level node inside free_count accounted popped chains =
+    let growth : count_nodes after.chains ≡ count_nodes before.chains + 1 =
+        ap count_nodes chains ∙ node_count_after_append before.chains level node inside in
+    elim popped [
+      inl recycled ↦ grind_qf only (growth, accounted, free_count, ap length recycled.0,
+          ap (λ free. free.count) recycled.1, ap (λ free. free.fresh) recycled.1)
+    | inr fresh ↦ omega only (growth, accounted, ap (λ free. free.count) fresh.3, ap (λ free. free.fresh) fresh.3) ]
+
+pub rest_shape : (constants : Constants) (old new : Fields) (before after : Witness)
+    (exempt level qty owner handle : ℕ) (allocated : Tab) (location : ℕ) →
+    InvAs constants old exempt before → level < length old.levels →
+    (receipt : RestTicket constants old before allocated handle) →
+    (after.tchain ≡ receipt.chain) → (new.tickets ≡ located allocated (ticket_of_handle handle) location) →
+    location < free_bit →
+    FieldsInRange new → WholeAs new.nodes new.rows new.tickets new.free new.levels no_ticket after.chains after.free_chain →
+    (length new.nodes ≡ length old.nodes) → OnlyAt old.levels new.levels (level ∷ []) →
+    ((level_at new.levels level).total ≡ (level_at old.levels level).total + qty) →
+    (new.total_lots ≡ old.total_lots + qty) → AppendOrder old before new after level (ticket_of_handle handle) owner qty →
+    (new.free.count + count_nodes after.chains ≡ new.free.fresh) →
+    ((other : ℕ) → new.occ.occupied other ≡ not (eqb (level_at new.levels other).head nil)) →
+    (new.occ.book_count ≡ old.occ.book_count) → (new.instrument_count ≡ old.instrument_count) →
+    (new.pending ≡ old.pending) → (new.pending_cursor ≡ old.pending_cursor) →
+    InvAs constants new no_ticket after × HandleLive new.tickets handle
+unfolding member
+rest_shape constants old new before after exempt level qty owner handle allocated location shape inside receipt chain_is tab_is
+    low ranges pool nodes_len levels_frame level_lots lots append nodes_count occupied books instruments pending cursor =
+    let ticket = ticket_of_handle handle in
+    let head_is = ap (λ tab. tab.free_head) tab_is in
+    let fresh_is = ap (λ tab. tab.fresh) tab_is in
+    let cap_is = ap (λ tab. length tab.entries) tab_is
+        ∙ length-set allocated.entries ticket (record { generation = Generation allocated ticket; location = location }) in
+    let index : ticket < length allocated.entries = omega only (receipt.bounds.0, receipt.held.0) in
+    let written : TicketEntry = record { generation = Generation allocated ticket; location = location } in
+    let here : entry_at new.tickets.entries ticket ≡ written =
+        ap (λ tab. entry_at tab.entries ticket) tab_is ∙ ap or_blank (at_set_same allocated.entries ticket written index) in
+    let still : (other : ℕ) → other ≢ ticket → entry_at new.tickets.entries other ≡ entry_at allocated.entries other =
+        λ other apart. ap (λ tab. entry_at tab.entries other) tab_is
+            ∙ entry_at_set_other allocated.entries ticket other written apart in
+    let kept_gen : (other : ℕ) → Generation new.tickets other ≡ Generation allocated other =
+        λ other. elim (same_or_not other ticket) [
+          inl same ↦ rw same (ap (λ entry. entry.generation) here)
+        | inr apart ↦ ap (λ entry. entry.generation) (still other apart) ] in
+    let chain = chain_agree allocated.entries new.tickets.entries allocated.fresh allocated.free_head receipt.chain
+        (λ other found. sym (still other (λ same. absurd (grind_qf only (found, same, receipt.held.1 receipt.chain receipt.linked)))))
+        receipt.linked in
+    let slice_len : length before.chains ≡ length after.chains =
+        shape.pool.0.4 ∙ sym levels_frame.0 ∙ sym pool.0.4 in
+    let order_count = order_count_decreased new old after.chains before.chains 0 level 1 slice_len
+        (λ other below. elim (same_or_not other level) [
+          inl same ↦
+            let extended : orders_at new after level ≡ orders_at old before level
+                    ++ [ record { ticket = ticket; owner = owner; size = qty } ] =
+                grind_qf only (append level) in
+            rw same (grind_qf only (ap length extended,
+                length-append (orders_at old before level) [ record { ticket = ticket; owner = owner; size = qty } ]))
+        | inr apart ↦ grind_qf only (apart, ap length (append other)) ]) in
+    let added_order : count_orders new.nodes new.rows after.chains ≡ count_orders old.nodes old.rows before.chains + 1 =
+        grind_qf only (order_count, pool.0.4, levels_frame.0, inside) in
+    let reversed_frame : OnlyAt new.levels old.levels (level ∷ []) =
+        (sym levels_frame.0, λ other absent. sym (levels_frame.1 other absent)) in
+    let new_lots = sum_lots_decreased new.levels old.levels level qty (omega only (inside, levels_frame.0))
+        reversed_frame (sym level_lots) in
+    (record {
+        params = rw instruments shape.params; node_capacity = nodes_len ∙ shape.node_capacity;
+        level_count = rw instruments (levels_frame.0 ∙ shape.level_count);
+        book_count = rw instruments (books ∙ shape.book_count);
+        ring_size = ap length pending ∙ shape.ring_size;
+        ranges = ranges; pool = pool; held = λ apart. absurd (apart refl);
+        ticket_capacity = cap_is ∙ receipt.capacity;
+        ticket_bounds = (omega only (fresh_is, cap_is, receipt.bounds.0), omega only (cap_is, receipt.bounds.1), omega only (head_is, receipt.bounds.2));
+        generations = λ other below. rw (kept_gen other) (receipt.generations other (omega only (below, fresh_is)));
+        generation_bounds = λ other. (
+            λ below. rw (kept_gen other) ((receipt.generation_bounds other).0 (omega only (below, fresh_is))),
+            λ above. rw (kept_gen other) ((receipt.generation_bounds other).1 (omega only (above, fresh_is))));
+        ticket_chain = rw (fresh_is, head_is, chain_is) chain;
+        occupied = occupied; lots = omega only (new_lots, shape.lots, lots);
+        ticket_count = omega only (added_order, receipt.room, ap length chain_is, fresh_is);
+        fresh_bound = omega only (fresh_is, receipt.bounds.0, receipt.capacity);
+        ticket_coverage = λ other below free.
+            elim (same_or_not other ticket) [
+              inl same ↦ absurd (omega only (free, ap (λ index. (entry_at new.tickets.entries index).location) same,
+                  ap (λ entry. entry.location) here, low))
+            | inr apart ↦
+                let was_free = subst (λ entry. free_bit ≤ entry.location) (still other apart) free in
+                elim (receipt.coverage other (omega only (below, fresh_is)) was_free) [
+                  inl linked ↦ inl (rw chain_is linked)
+                | inr (inl retired) ↦ inr (inl (rw (kept_gen other) retired))
+                | inr (inr same) ↦ absurd (apart same) ] ];
+        ring = rw pending shape.ring;
+        node_count = nodes_count;
+        node_orders = live_pool_holds_orders new.nodes new.rows new.levels after.chains pool.0.4 pool.1;
+     },
+     ((omega only (fresh_is, receipt.held.0), rw here low),
+      ap (λ entry. entry.generation) here ∙ receipt.identifies))

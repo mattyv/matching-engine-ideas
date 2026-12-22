@@ -1,0 +1,46 @@
+from RattleGenerated.Prelude use ThisTarget
+mod ProcessInvariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use ◌≡◌, ◌≤◌, ◌<◌, ◌+◌, length
+from Rattle.engine.crate.given use process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-given
+from Rattle.occupancy.contracts use Occupancy-read-Hidden
+from Rattle.ticket.contracts use TicketTable-read-Hidden
+from Rattle.engine.specs use Inv, constants_of
+from Rattle.level.specs use no_ticket
+from Rattle.engine.crate.proofs.Shared_process use ReplayPrefix
+from RattleLanguage.Target use address_space
+
+abbrev pub process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    (generics : _) → process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process-given {𝓁, _} generics
+process-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-process generics =
+    let levels = generics.LEVELS in
+    let constants = constants_of levels generics.MERGE_DELAY generics.LOOKAHEAD_TABLE generics.LOOKAHEAD_NODE
+        generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    record {
+      loop-at = λ now.
+        (now.at + now.table_distance < address_space now.target)
+        × (now.node_distance ≤ now.table_distance)
+        × (now.at ≤ length now.block.now)
+        × ((now.self.old levels).instrument_count ≡ (now.args.self.old levels).instrument_count)
+        × Inv constants (now.self.old levels) no_ticket
+        × ReplayPrefix constants (now.args.self.old levels) (now.self.old levels) now.block.now now.at
+            (generics.S-FillSink.fills now.args.sink.old) (generics.S-FillSink.fills now.sink.old)
+            (generics.S-FillSink.completed now.args.sink.old) (generics.S-FillSink.completed now.sink.old);
+      loop-at-2 = λ now.
+        (now.at + now.node_distance < address_space now.target)
+        × (now.at ≤ length now.block.now)
+        × ((now.self.old levels).instrument_count ≡ (now.args.self.old levels).instrument_count)
+        × Inv constants (now.self.old levels) no_ticket
+        × ReplayPrefix constants (now.args.self.old levels) (now.self.old levels) now.block.now now.at
+            (generics.S-FillSink.fills now.args.sink.old) (generics.S-FillSink.fills now.sink.old)
+            (generics.S-FillSink.completed now.args.sink.old) (generics.S-FillSink.completed now.sink.old);
+      loop-at-3 = λ now.
+        (now.at ≤ length now.block.now)
+        × ((now.self.old levels).instrument_count ≡ (now.args.self.old levels).instrument_count)
+        × Inv constants (now.self.old levels) no_ticket
+        × ReplayPrefix constants (now.args.self.old levels) (now.self.old levels) now.block.now now.at
+            (generics.S-FillSink.fills now.args.sink.old) (generics.S-FillSink.fills now.sink.old)
+            (generics.S-FillSink.completed now.args.sink.old) (generics.S-FillSink.completed now.sink.old);
+    }

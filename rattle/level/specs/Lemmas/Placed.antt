@@ -1,0 +1,273 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Placed ⦃this_target : ThisTarget⦄ where
+
+-- Which tickets a level's orders carry, and which of them a trade takes whole. Example: a level of the chain [4, 9], node 4 holding
+-- orders with tickets 7 2 and node 9 holding ticket 5: its tickets are 7 2 5; a trade that takes the first two orders whole
+-- takes the tickets 7 2, every one of them is the ticket of some slot of a node of the chain, the tickets are all different,
+-- and (when the pool's ticket map holds) they are live in the ticket table.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.specs.Shape use node_at, member, Distinct
+from Rattle.level.specs.Pooled use Order, orders_of_level, orders_of_node, order_at, entry_of, row_at, slot_ticket, Located, TicketsDistinct, NotPlaced
+from Rattle.level.specs.Effects use tickets_of, whole_tickets, trade_front
+from Rattle.node.specs use iota, tag_at, size_at, orders_of
+from Rattle.node.types use Node
+from Rattle.level.types use IdRow
+from Rattle.ticket.specs use Tab, LiveTicket
+from native.Bool use eqb, eqb-eq-true_iff, ltb
+from native.List use length
+from RattleGenerated.Prelude use ◌≢◌, ⊤, ◌⊎◌
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, subst, ◌∙◌, ◌≡◌
+
+-- ---- Small list facts ------------------------------------------------------------------------------------------------------
+
+pub placed_bool_cases : (value : Bool) → (value ≡ true) ⊎ (value ≡ false)
+placed_bool_cases true = inl refl
+placed_bool_cases false = inr refl
+
+pub map_map : {A B C : Type 0} (first : A → B) (second : B → C) (list : List A)
+    → map second (map first list) ≡ map (λ item. second (first item)) list
+map_map first second [] = refl
+map_map first second (item ∷ rest) = ap (λ tail. second (first item) ∷ tail) (map_map first second rest)
+
+pub tickets_of_append : (first second : List Order) → tickets_of (first ++ second) ≡ tickets_of first ++ tickets_of second
+tickets_of_append [] second = refl
+tickets_of_append (order ∷ rest) second = ap (λ tail. order.ticket ∷ tail) (tickets_of_append rest second)
+
+pub ticket_member_head : (ticket : ℕ) (rest : List ℕ) → member ticket (ticket ∷ rest) ≡ true
+unfolding member
+ticket_member_head ticket rest = grind_qf only ((eqb-eq-true_iff ticket ticket).1 refl)
+
+pub ticket_member_tail : (other ticket : ℕ) (rest : List ℕ) → member other rest ≡ true → member other (ticket ∷ rest) ≡ true
+unfolding member
+ticket_member_tail other ticket rest found = grind_qf only (found)
+
+pub ticket_member_append_split : (ticket : ℕ) (first second : List ℕ) → member ticket (first ++ second) ≡ true
+    → (member ticket first ≡ true) ⊎ (member ticket second ≡ true)
+unfolding member
+ticket_member_append_split ticket [] second found = inr found
+ticket_member_append_split ticket (head ∷ rest) second found =
+    go (eqb ticket head) refl (λ in_both. ticket_member_append_split ticket rest second in_both)
+  where
+    go : (flag : Bool) → eqb ticket head ≡ flag
+        → (member ticket (rest ++ second) ≡ true → (member ticket rest ≡ true) ⊎ (member ticket second ≡ true))
+        → (member ticket (head ∷ rest) ≡ true) ⊎ (member ticket second ≡ true)
+    go true is _ = inl (grind_qf only (is))
+    go false is step =
+        elim (step (grind_qf only (found, is))) [
+          inl in_rest ↦ inl (grind_qf only (is, in_rest))
+        | inr in_second ↦ inr in_second ]
+
+pub ticket_member_append_none : (ticket : ℕ) (first second : List ℕ) → member ticket first ≡ false → member ticket second ≡ false
+    → member ticket (first ++ second) ≡ false
+ticket_member_append_none ticket first second in_first in_second = go (member ticket (first ++ second)) refl
+  where
+    go : (flag : Bool) → member ticket (first ++ second) ≡ flag → member ticket (first ++ second) ≡ false
+    go false is = is
+    go true is =
+        elim (ticket_member_append_split ticket first second is) [
+          inl found ↦ absurd (grind_qf only (found, in_first))
+        | inr found ↦ absurd (grind_qf only (found, in_second)) ]
+
+-- A number in a mapped run of numbers is the image of one of them.
+pub iota_member_out : (function : ℕ → ℕ) (start count x : ℕ) → member x (map function (iota start count)) ≡ true
+    → (index : ℕ) × (start ≤ index) × (index < start + count) × (function index ≡ x)
+unfolding member iota
+iota_member_out function start zero x found = absurd (grind_qf only (found))
+iota_member_out function start (suc count) x found =
+    go (eqb x (function start)) refl (λ later. iota_member_out function (start + 1) count x later)
+  where
+    go : (flag : Bool) → eqb x (function start) ≡ flag
+        → (member x (map function (iota (start + 1) count)) ≡ true → (index : ℕ) × (start + 1 ≤ index) × (index < start + 1 + count) × (function index ≡ x))
+        → (index : ℕ) × (start ≤ index) × (index < start + suc count) × (function index ≡ x)
+    go true is step = (start, grind, omega, sym ((eqb-eq-true_iff x (function start)).0 is))
+    go false is step =
+        let result = step (grind_qf only (found, is)) in
+        (result.0, omega only (result.1), omega only (result.2), result.3)
+
+-- A mapped run of numbers has no number twice when the function is one to one on the run.
+pub distinct_map_iota : (function : ℕ → ℕ) (start count : ℕ)
+    → ((first second : ℕ) → start ≤ first → first < start + count → start ≤ second → second < start + count
+        → function first ≡ function second → first ≡ second)
+    → Distinct (map function (iota start count))
+unfolding Distinct iota
+distinct_map_iota function start zero injective = record {}
+distinct_map_iota function start (suc count) injective =
+    ( go (member (function start) (map function (iota (start + 1) count))) refl,
+      distinct_map_iota function (start + 1) count
+        (λ first second low_first high_first low_second high_second same.
+           injective first second (omega only (low_first)) (omega only (high_first)) (omega only (low_second)) (omega only (high_second)) same) )
+  where
+    go : (flag : Bool) → member (function start) (map function (iota (start + 1) count)) ≡ flag
+        → member (function start) (map function (iota (start + 1) count)) ≡ false
+    go false is = is
+    go true is =
+        let hit = iota_member_out function (start + 1) count (function start) is in
+        let equal : hit.0 ≡ start = injective hit.0 start (omega only (hit.1)) (omega only (hit.2)) omega omega hit.3 in
+        absurd (omega only (equal, hit.1))
+
+pub ticket_distinct_append : (first second : List ℕ) → Distinct first → Distinct second
+    → ((ticket : ℕ) → member ticket first ≡ true → member ticket second ≡ false) → Distinct (first ++ second)
+unfolding Distinct
+ticket_distinct_append [] second first_distinct second_distinct apart = second_distinct
+ticket_distinct_append (head ∷ rest) second first_distinct second_distinct apart =
+    ( ticket_member_append_none head rest second first_distinct.0 (apart head (ticket_member_head head rest)),
+      ticket_distinct_append rest second first_distinct.1 second_distinct
+        (λ ticket found. apart ticket (ticket_member_tail ticket head rest found)) )
+
+-- ---- The tickets of a node's orders -------------------------------------------------------------------------------------------
+
+-- The tickets of a node's orders are the id row's tickets at the tags of its slots, in slot order.
+pub tickets_of_node : (node : Node) (row : IdRow)
+    → tickets_of (orders_of_node node row) ≡ map (λ slot. (entry_of row (tag_at node.tags slot)).ticket) (iota 0 node.count)
+tickets_of_node node row =
+    map_map (order_at row) (λ order. order.ticket) (orders_of node.count node.totals node.tags)
+    ∙ map_map (λ slot. (tag_at node.tags slot, size_at node.totals slot)) (λ pair. (order_at row pair).ticket) (iota 0 node.count)
+
+-- A ticket of a node's orders is the ticket of one of its slots.
+pub node_ticket_placed : (node : Node) (row : IdRow) (ticket : ℕ) → member ticket (tickets_of (orders_of_node node row)) ≡ true
+    → (slot : ℕ) × (slot < node.count) × ((entry_of row (tag_at node.tags slot)).ticket ≡ ticket)
+node_ticket_placed node row ticket found =
+    let found_slots : member ticket (map (λ slot. (entry_of row (tag_at node.tags slot)).ticket) (iota 0 node.count)) ≡ true =
+        subst (λ list. member ticket list ≡ true) (tickets_of_node node row) found in
+    let hit = iota_member_out (λ slot. (entry_of row (tag_at node.tags slot)).ticket) 0 node.count ticket found_slots in
+    (hit.0, omega only (hit.2), hit.3)
+
+-- The tickets of the first `k` slots of a node are all different.
+pub slot_tickets_distinct : (nodes : List Node) (rows : List IdRow) (node k : ℕ) → TicketsDistinct nodes rows
+    → k ≤ (node_at nodes node).count → Distinct (map (slot_ticket nodes rows node) (iota 0 k))
+slot_tickets_distinct nodes rows node k distinct small =
+    distinct_map_iota (slot_ticket nodes rows node) 0 k
+      (λ first second low_first high_first low_second high_second same.
+         (distinct node first node second (omega only (high_first, small)) (omega only (high_second, small)) same).1)
+
+pub node_orders_distinct : (nodes : List Node) (rows : List IdRow) (node : ℕ) → TicketsDistinct nodes rows
+    → Distinct (tickets_of (orders_of_node (node_at nodes node) (row_at rows node)))
+node_orders_distinct nodes rows node distinct =
+    subst (λ list. Distinct list) (sym (tickets_of_node (node_at nodes node) (row_at rows node)))
+      (slot_tickets_distinct nodes rows node (node_at nodes node).count distinct omega)
+
+-- ---- The tickets of a level's orders -----------------------------------------------------------------------------------------
+
+-- Every order of a level is the order of some slot, below its count, of some node of the chain: the bridge from the list of
+-- orders to the pool's slots.
+pub placed_of_order : (nodes : List Node) (rows : List IdRow) (chain : List ℕ) (ticket : ℕ)
+    → member ticket (tickets_of (orders_of_level nodes rows chain)) ≡ true
+    → (node : ℕ) × (member node chain ≡ true) × (slot : ℕ) × (slot < (node_at nodes node).count) × (slot_ticket nodes rows node slot ≡ ticket)
+unfolding orders_of_level member
+placed_of_order nodes rows [] ticket found = absurd (grind_qf only (found))
+placed_of_order nodes rows (head ∷ rest) ticket found =
+    let joined : member ticket (tickets_of (orders_of_node (node_at nodes head) (row_at rows head)) ++ tickets_of (orders_of_level nodes rows rest)) ≡ true =
+        subst (λ list. member ticket list ≡ true)
+          (tickets_of_append (orders_of_node (node_at nodes head) (row_at rows head)) (orders_of_level nodes rows rest)) found in
+    elim (ticket_member_append_split ticket (tickets_of (orders_of_node (node_at nodes head) (row_at rows head))) (tickets_of (orders_of_level nodes rows rest)) joined) [
+      inl in_head ↦
+        let hit = node_ticket_placed (node_at nodes head) (row_at rows head) ticket in_head in
+        (head, ticket_member_head head rest, hit.0, hit.1, hit.2)
+    | inr in_rest ↦
+        let hit = placed_of_order nodes rows rest ticket in_rest in
+        (hit.0, ticket_member_tail hit.0 head rest hit.1, hit.2, hit.3, hit.4) ]
+
+-- The tickets of a level's orders are all different (no node twice in the chain, no ticket on two slots).
+pub level_tickets_distinct : (nodes : List Node) (rows : List IdRow) (chain : List ℕ) → Distinct chain → TicketsDistinct nodes rows
+    → Distinct (tickets_of (orders_of_level nodes rows chain))
+unfolding orders_of_level Distinct
+level_tickets_distinct nodes rows [] chain_distinct distinct = record {}
+level_tickets_distinct nodes rows (head ∷ rest) chain_distinct distinct =
+    subst (λ list. Distinct list)
+      (sym (tickets_of_append (orders_of_node (node_at nodes head) (row_at rows head)) (orders_of_level nodes rows rest)))
+      (ticket_distinct_append (tickets_of (orders_of_node (node_at nodes head) (row_at rows head))) (tickets_of (orders_of_level nodes rows rest))
+         (node_orders_distinct nodes rows head distinct)
+         (level_tickets_distinct nodes rows rest chain_distinct.1 distinct)
+         (λ ticket in_front. go ticket (member ticket (tickets_of (orders_of_level nodes rows rest))) refl in_front))
+  where
+    go : (ticket : ℕ) (flag : Bool) → member ticket (tickets_of (orders_of_level nodes rows rest)) ≡ flag
+        → member ticket (tickets_of (orders_of_node (node_at nodes head) (row_at rows head))) ≡ true
+        → member ticket (tickets_of (orders_of_level nodes rows rest)) ≡ false
+    go ticket false is in_front = is
+    go ticket true is in_front =
+        let mine = node_ticket_placed (node_at nodes head) (row_at rows head) ticket in_front in
+        let theirs = placed_of_order nodes rows rest ticket is in
+        let same = distinct head mine.0 theirs.0 theirs.2 mine.1 theirs.3 (mine.2 ∙ sym theirs.4) in
+        absurd (grind_qf only (chain_distinct.0, theirs.1, same.0))
+
+-- ---- The tickets a trade takes whole -----------------------------------------------------------------------------------------
+
+-- The tickets a trade takes whole are tickets of the orders.
+pub whole_tickets_member : (orders : List Order) (quantity ticket : ℕ) → member ticket (whole_tickets orders quantity) ≡ true
+    → member ticket (tickets_of orders) ≡ true
+unfolding whole_tickets member
+whole_tickets_member [] quantity ticket found = absurd (grind_qf only (found))
+whole_tickets_member (order ∷ rest) quantity ticket found =
+    elim (placed_bool_cases (eqb quantity 0)) [
+      inl is_zero ↦ absurd (grind_qf only (found, is_zero))
+    | inr nonzero ↦
+        elim (placed_bool_cases (ltb quantity order.size)) [
+          inl small ↦ absurd (grind_qf only (found, nonzero, small))
+        | inr fits ↦
+            elim (placed_bool_cases (eqb ticket order.ticket)) [
+              inl same ↦ grind_qf only (same)
+            | inr other ↦
+                let again = whole_tickets_member rest (quantity - order.size) ticket (grind_qf only (found, nonzero, fits, other)) in
+                grind_qf only (again, other) ] ] ]
+
+-- Orders with all different tickets: the tickets a trade takes whole are all different.
+pub whole_tickets_distinct_of : (orders : List Order) (quantity : ℕ) → Distinct (tickets_of orders) → Distinct (whole_tickets orders quantity)
+unfolding whole_tickets Distinct
+whole_tickets_distinct_of [] quantity distinct = record {}
+whole_tickets_distinct_of (order ∷ rest) quantity distinct =
+    elim (placed_bool_cases (eqb quantity 0)) [
+      inl is_zero ↦ rw is_zero (record {})
+    | inr nonzero ↦
+        elim (placed_bool_cases (ltb quantity order.size)) [
+          inl small ↦ rw (nonzero, small) (record {})
+        | inr fits ↦
+            let absent : member order.ticket (whole_tickets rest (quantity - order.size)) ≡ false =
+                elim (placed_bool_cases (member order.ticket (whole_tickets rest (quantity - order.size)))) [
+                  inl found ↦ absurd (grind_qf only (distinct.0, whole_tickets_member rest (quantity - order.size) order.ticket found))
+                | inr none ↦ none ] in
+            rw (nonzero, fits) (absent, whole_tickets_distinct_of rest (quantity - order.size) distinct.1) ] ]
+
+-- What a trade against a level takes whole is all different tickets.
+pub whole_tickets_distinct : (nodes : List Node) (rows : List IdRow) (chain : List ℕ) (quantity : ℕ) → Distinct chain
+    → TicketsDistinct nodes rows → Distinct (whole_tickets (orders_of_level nodes rows chain) quantity)
+whole_tickets_distinct nodes rows chain quantity chain_distinct distinct =
+    whole_tickets_distinct_of (orders_of_level nodes rows chain) quantity (level_tickets_distinct nodes rows chain chain_distinct distinct)
+
+-- The tickets a trade against a level takes whole are live, and so below `fresh`, when the pool's ticket map holds.
+pub whole_tickets_live : (nodes : List Node) (rows : List IdRow) (tab : Tab) (exempt : ℕ) (chain : List ℕ) (quantity ticket : ℕ)
+    → Located nodes rows tab exempt → member ticket (whole_tickets (orders_of_level nodes rows chain) quantity) ≡ true
+    → LiveTicket tab ticket
+whole_tickets_live nodes rows tab exempt chain quantity ticket located found =
+    let placed = placed_of_order nodes rows chain ticket (whole_tickets_member (orders_of_level nodes rows chain) quantity ticket found) in
+    subst (λ value. LiveTicket tab value) placed.4 (located.0 placed.0 placed.2 placed.3).0
+
+-- A ticket no order has is not among the tickets a trade takes whole.
+pub whole_tickets_unplaced : (nodes : List Node) (rows : List IdRow) (chain : List ℕ) (quantity ticket : ℕ)
+    → NotPlaced nodes rows ticket → member ticket (whole_tickets (orders_of_level nodes rows chain) quantity) ≡ false
+whole_tickets_unplaced nodes rows chain quantity ticket unplaced =
+    elim (placed_bool_cases (member ticket (whole_tickets (orders_of_level nodes rows chain) quantity))) [
+      inl found ↦
+        let placed = placed_of_order nodes rows chain ticket (whole_tickets_member (orders_of_level nodes rows chain) quantity ticket found) in
+        absurd (unplaced placed.0 placed.2 placed.3 placed.4)
+    | inr none ↦ none ]
+
+-- ---- The trade's two lists ---------------------------------------------------------------------------------------------------
+
+-- The orders a trade leaves and the tickets it takes whole make up the orders it was made against: each order is taken
+-- whole (one ticket) or stays (one order, possibly smaller). Example: orders 5 4 1, trade of 7: leaves 2 1 (two orders), takes
+-- one ticket; 2 + 1 = 3.
+pub trade_lengths : (orders : List Order) (quantity : ℕ) → length (trade_front orders quantity) + length (whole_tickets orders quantity) ≡ length orders
+unfolding trade_front whole_tickets
+trade_lengths [] quantity = refl
+trade_lengths (order ∷ rest) quantity =
+    elim (placed_bool_cases (eqb quantity 0)) [
+      inl is_zero ↦ rw is_zero omega
+    | inr nonzero ↦
+        elim (placed_bool_cases (ltb quantity order.size)) [
+          inl small ↦ rw (nonzero, small) omega
+        | inr fits ↦ rw (nonzero, fits) (omega only (trade_lengths rest (quantity - order.size))) ] ]

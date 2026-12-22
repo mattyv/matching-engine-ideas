@@ -1,0 +1,334 @@
+//! Merging a half-empty node into a neighbour (engine.rt `merge_node`), as free functions over the engine's fields.
+//! Every store is where the engine had it and in its order; the two counters are `&mut u32` parameters. The level's occupancy
+//! bit is not touched: a merge always leaves the node it folded into in the level, so no level becomes empty (see
+//! `specs.MergeKept`: every chain is empty afterwards exactly if it was before).
+//!
+//! The folds preserve the order list, and unlinking the moving node preserves the level totals. The merge
+//! leaves the engine-wide lot total untouched.
+//!
+//! What `merge_node` does for a node that is not a live node of a level: it must not be called. A node on the free list
+//! (count 0) would be "merged" into its stale `prev` and dropped a second time. `requires placed` says the node is in the
+//! chain of its level, which also gives count of at least 1 (a sound node); the engine's caller only merges a node whose
+//! count is not 0, and a node of count not 0 is in a chain. A live node that cannot merge (no neighbour, or the two do not fit
+//! in one node) is left alone: nothing changes (the third case of `outcome`).
+
+use node::Node;
+use ticket::TicketTable;
+use crate::{drop_node, pack_location, pack_tail_cache, FreeNodes, IdRow, LevelEntry, NIL};
+
+ghost { from Rattle.ticket.specs use Bounded, HandleLive, LiveTicket, Outside, entry_at };
+ghost { from native.List use set };
+
+/// A node's row has 16 slots.
+const SLOTS: u32 = 16;
+/// The largest running total a node holds.
+const MAX_NODE_TOTAL: u32 = 65535;
+
+/// Moves the orders of `moving` (a copy of the node at `node_index`) to the back of the previous node, which holds
+/// `count_prev` orders and `last_prev` lots. The caller has tested that they fit: at most 16 orders and 65,535 lots.
+/// Example: previous node of orders 5, 3 (totals 5 8), moving node of orders 4, 2 (totals 4 6): the previous node
+/// now holds 5, 3, 4, 2 (totals 5 8 12 14) with the two moved orders' tickets located there.
+///
+/// Afterwards (`ensures`): the previous node is a sound node of the sum of the orders, holding its old orders and then the moving
+/// node's (`grown`), its old slots keep their tags, and its count is the sum on exit (not before the loop ends); only that node,
+/// its id row and the moved tickets changed (`frame`, `moved`). The moving node is untouched: the caller drops it.
+#[inline(always)]
+pub fn fold_into_previous<const MAX_LIVE: u32, const GENERATION_BITS: u32>(
+    nodes: &mut Vec<Node>,
+    rows: &mut Vec<IdRow>,
+    tickets: &mut TicketTable<MAX_LIVE, GENERATION_BITS>,
+    moving: Node,
+    node_index: u32,
+    prev_index: u32,
+    count_prev: u32,
+    last_prev: u32,
+)
+    requires copied { moving ≡ specs.node_at nodes.old node_index }
+    requires apart { prev_index ≢ node_index }
+    requires pooled { (prev_index < length nodes.old) × (node_index < length nodes.old) × (length rows.old ≡ length nodes.old) }
+    requires small { prev_index < 134217728 }
+    requires counted { count_prev ≡ (specs.node_at nodes.old prev_index).count }
+    requires lasted { last_prev ≡ specs.node_last nodes.old prev_index }
+    requires sound_prev {
+        specs.NodeSound count_prev (specs.node_at nodes.old prev_index).totals (specs.node_at nodes.old prev_index).tags
+          (specs.node_at nodes.old prev_index).free_tags
+    }
+    requires sound_moving {
+        specs.NodeSound (specs.node_at nodes.old node_index).count (specs.node_at nodes.old node_index).totals
+          (specs.node_at nodes.old node_index).tags (specs.node_at nodes.old node_index).free_tags
+    }
+    requires fits_count { count_prev + (specs.node_at nodes.old node_index).count ≤ 16 }
+    requires fits_lots { specs.node_last nodes.old node_index + last_prev ≤ 65535 }
+    requires table { Bounded tickets.old }
+    requires live {
+        (slot : ℕ) → slot < (specs.node_at nodes.old node_index).count
+        → LiveTicket tickets.old (specs.slot_ticket nodes.old rows.old node_index slot)
+    }
+    requires distinct { specs.TicketsDistinct nodes.old rows.old }
+    ensures grown {
+        specs.NodeSound (count_prev + (specs.node_at nodes.old node_index).count) (specs.node_at nodes.new prev_index).totals
+          (specs.node_at nodes.new prev_index).tags (specs.node_at nodes.new prev_index).free_tags
+        × (specs.orders_of_node (specs.node_at nodes.new prev_index) (specs.row_at rows.new prev_index)
+             ≡ specs.orders_of_node (specs.node_at nodes.old prev_index) (specs.row_at rows.old prev_index)
+               ++ specs.orders_of_node (specs.node_at nodes.old node_index) (specs.row_at rows.old node_index))
+        × (specs.node_last nodes.new prev_index ≡ specs.node_last nodes.old node_index + last_prev)
+        × ((index : ℕ) → index < count_prev
+             → specs.tag_at (specs.node_at nodes.new prev_index).tags index ≡ specs.tag_at (specs.node_at nodes.old prev_index).tags index)
+    }
+    ensures frame {
+        specs.OnlyAt nodes.old nodes.new (prev_index ∷ []) × specs.OnlyAt rows.old rows.new (prev_index ∷ [])
+        × ((specs.node_at nodes.new prev_index).count ≡ count_prev + (specs.node_at nodes.old node_index).count)
+        × ((specs.node_at nodes.new prev_index).next ≡ (specs.node_at nodes.old prev_index).next)
+        × ((specs.node_at nodes.new prev_index).prev ≡ (specs.node_at nodes.old prev_index).prev)
+        × ((specs.node_at nodes.new prev_index).level ≡ (specs.node_at nodes.old prev_index).level)
+    }
+    ensures moved {
+        specs.FoldRows rows.old rows.new prev_index (λ j. specs.slot_ticket nodes.old rows.old node_index j)
+          (λ j. specs.tag_at (specs.node_at nodes.new prev_index).tags (count_prev + j)) (specs.node_at nodes.old node_index).count
+        × specs.FoldTab tickets.old tickets.new (λ j. specs.slot_ticket nodes.old rows.old node_index j)
+            (λ j. specs.location_of prev_index (specs.tag_at (specs.node_at nodes.new prev_index).tags (count_prev + j)))
+            (specs.node_at nodes.old node_index).count
+        × Bounded tickets.new
+    }
+    ensures nodes_range { specs.NodesInRange nodes.new }
+    ensures rows_range { specs.RowsInRange rows.new }
+    ensures tickets_range { specs.TicketRanges tickets.old → specs.TicketRanges tickets.new }
+{
+    let count_moving = moving.count as u32;
+    let mut slot = 0u32;
+    while slot < count_moving {
+        let prev_node = &mut nodes[prev_index as usize];
+        prev_node.totals[(count_prev + slot) as usize] = (moving.totals[slot as usize] as u32 + last_prev) as u16;
+        let free_tags = prev_node.free_tags as u32;
+        let new_tag = free_tags.trailing_zeros();
+        prev_node.free_tags = (free_tags & (free_tags - 1)) as u16;
+        prev_node.tags[(count_prev + slot) as usize] = new_tag as u8;
+        let entry = rows[node_index as usize].entries[moving.tags[slot as usize] as usize];
+        rows[prev_index as usize].entries[new_tag as usize] = entry;
+        tickets.set_location(entry.ticket, pack_location(prev_index, new_tag));
+        slot += 1;
+    }
+    nodes[prev_index as usize].count = (count_prev + count_moving) as u8;
+}
+
+/// Moves the orders of `moving` to the front of the next node, which holds `count_next` orders: its orders slide up by
+/// `count_moving` places and its totals rise by `last_moving`, the moving orders take the first slots with new tags.
+/// The caller has tested that they fit. Example: next node of orders 5, 3 (totals 5 8), moving node of orders 4, 2
+/// (totals 4 6): the next node now holds 4, 2, 5, 3 (totals 4 6 11 14).
+///
+/// Afterwards (`ensures`): the next node is a sound node of the sum of the orders, holding the moving node's orders and then its
+/// own old ones, which sit `count_moving` slots higher with their tags (`slid`); its count is the sum on exit (not before the
+/// loops end); only that node, its id row and the moved tickets changed. The moving node is untouched.
+#[inline(always)]
+pub fn fold_into_next<const MAX_LIVE: u32, const GENERATION_BITS: u32>(
+    nodes: &mut Vec<Node>,
+    rows: &mut Vec<IdRow>,
+    tickets: &mut TicketTable<MAX_LIVE, GENERATION_BITS>,
+    moving: Node,
+    node_index: u32,
+    next_index: u32,
+    count_next: u32,
+)
+    requires copied { moving ≡ specs.node_at nodes.old node_index }
+    requires apart { next_index ≢ node_index }
+    requires pooled { (next_index < length nodes.old) × (node_index < length nodes.old) × (length rows.old ≡ length nodes.old) }
+    requires small { next_index < 134217728 }
+    requires counted { count_next ≡ (specs.node_at nodes.old next_index).count }
+    requires sound_next {
+        specs.NodeSound count_next (specs.node_at nodes.old next_index).totals (specs.node_at nodes.old next_index).tags
+          (specs.node_at nodes.old next_index).free_tags
+    }
+    requires sound_moving {
+        specs.NodeSound (specs.node_at nodes.old node_index).count (specs.node_at nodes.old node_index).totals
+          (specs.node_at nodes.old node_index).tags (specs.node_at nodes.old node_index).free_tags
+    }
+    requires fits_count { count_next + (specs.node_at nodes.old node_index).count ≤ 16 }
+    requires fits_lots { specs.node_last nodes.old node_index + specs.node_last nodes.old next_index ≤ 65535 }
+    requires table { Bounded tickets.old }
+    requires live {
+        (slot : ℕ) → slot < (specs.node_at nodes.old node_index).count
+        → LiveTicket tickets.old (specs.slot_ticket nodes.old rows.old node_index slot)
+    }
+    requires distinct { specs.TicketsDistinct nodes.old rows.old }
+    ensures grown {
+        specs.NodeSound ((specs.node_at nodes.old node_index).count + count_next) (specs.node_at nodes.new next_index).totals
+          (specs.node_at nodes.new next_index).tags (specs.node_at nodes.new next_index).free_tags
+        × (specs.orders_of_node (specs.node_at nodes.new next_index) (specs.row_at rows.new next_index)
+             ≡ specs.orders_of_node (specs.node_at nodes.old node_index) (specs.row_at rows.old node_index)
+               ++ specs.orders_of_node (specs.node_at nodes.old next_index) (specs.row_at rows.old next_index))
+        × (specs.node_last nodes.new next_index ≡ specs.node_last nodes.old next_index + specs.node_last nodes.old node_index)
+    }
+    ensures slid {
+        (index : ℕ) → index < count_next
+        → specs.tag_at (specs.node_at nodes.new next_index).tags (index + (specs.node_at nodes.old node_index).count)
+            ≡ specs.tag_at (specs.node_at nodes.old next_index).tags index
+    }
+    ensures frame {
+        specs.OnlyAt nodes.old nodes.new (next_index ∷ []) × specs.OnlyAt rows.old rows.new (next_index ∷ [])
+        × ((specs.node_at nodes.new next_index).count ≡ count_next + (specs.node_at nodes.old node_index).count)
+        × ((specs.node_at nodes.new next_index).next ≡ (specs.node_at nodes.old next_index).next)
+        × ((specs.node_at nodes.new next_index).prev ≡ (specs.node_at nodes.old next_index).prev)
+        × ((specs.node_at nodes.new next_index).level ≡ (specs.node_at nodes.old next_index).level)
+    }
+    ensures moved {
+        specs.FoldRows rows.old rows.new next_index (λ j. specs.slot_ticket nodes.old rows.old node_index j)
+          (λ j. specs.tag_at (specs.node_at nodes.new next_index).tags j) (specs.node_at nodes.old node_index).count
+        × specs.FoldTab tickets.old tickets.new (λ j. specs.slot_ticket nodes.old rows.old node_index j)
+            (λ j. specs.location_of next_index (specs.tag_at (specs.node_at nodes.new next_index).tags j))
+            (specs.node_at nodes.old node_index).count
+        × Bounded tickets.new
+    }
+    ensures nodes_range { specs.NodesInRange nodes.new }
+    ensures rows_range { specs.RowsInRange rows.new }
+    ensures tickets_range { specs.TicketRanges tickets.old → specs.TicketRanges tickets.new }
+{
+    let count_moving = moving.count as u32;
+    let last_moving = moving.last_total();
+    let mut slot = count_next;
+    while slot > 0 {
+        slot -= 1;
+        let next_node = &mut nodes[next_index as usize];
+        next_node.totals[(slot + count_moving) as usize] = (next_node.totals[slot as usize] as u32 + last_moving) as u16;
+        next_node.tags[(slot + count_moving) as usize] = next_node.tags[slot as usize];
+    }
+    slot = 0;
+    while slot < count_moving {
+        let next_node = &mut nodes[next_index as usize];
+        next_node.totals[slot as usize] = moving.totals[slot as usize];
+        let free_tags = next_node.free_tags as u32;
+        let new_tag = free_tags.trailing_zeros();
+        next_node.free_tags = (free_tags & (free_tags - 1)) as u16;
+        next_node.tags[slot as usize] = new_tag as u8;
+        let entry = rows[node_index as usize].entries[moving.tags[slot as usize] as usize];
+        rows[next_index as usize].entries[new_tag as usize] = entry;
+        tickets.set_location(entry.ticket, pack_location(next_index, new_tag));
+        slot += 1;
+    }
+    nodes[next_index as usize].count = (count_next + count_moving) as u8;
+}
+
+/// Folds a half-empty node into its previous neighbour (if both fit in one node: at most 16 orders and a total of at most
+/// 65,535), else into its next neighbour, else leaves it. The moved orders keep their order. Afterwards the node is
+/// dropped (the level always keeps the node it was folded into, so its occupancy bit stays).
+///
+/// The three outcomes (`outcome`), for a pool that is `WholeAs` before, with any exempt ticket (the same afterwards):
+///  1. `can_fold_prev`: folded into the previous node, `merged_before` up by one, the node dropped (it is the head of the free list,
+///     `free.count` up by one), its chain without it.
+///  2. not `can_fold_prev`, `can_fold_next`: the same into the next node, `merged_after` up by one, and the level's tail cache
+///     follows if the next node is the tail.
+///  3. neither: nothing changes at all (nodes, rows, tickets, levels, free list, both counters).
+/// In outcomes 1 and 2 every level keeps its list of orders and is empty afterwards exactly if it was before (`MergeKept`); the pool
+/// is `WholeAs` again with the chain of the node's level without it, and the free chain with it in front.
+pub fn merge_node<const MAX_LIVE: u32, const GENERATION_BITS: u32>(
+    nodes: &mut Vec<Node>,
+    rows: &mut Vec<IdRow>,
+    tickets: &mut TicketTable<MAX_LIVE, GENERATION_BITS>,
+    levels: &mut Vec<LevelEntry>,
+    free: &mut FreeNodes,
+    merged_before: &mut u32,
+    merged_after: &mut u32,
+    node_index: u32,
+)
+    requires placed {
+        (chains : List (List ℕ)) × (free_chain : List ℕ) × (before : List ℕ) × (after : List ℕ) × (exempt : ℕ)
+        × specs.WholeAs nodes.old rows.old tickets.old free.old levels.old exempt chains free_chain
+        × (specs.chain_at chains (specs.node_at nodes.old node_index).level ≡ before ++ node_index ∷ after)
+    }
+    requires named { node_index < specs.nil }
+    requires counted { free.old.count < 4294967295 }
+    requires small { length nodes.old ≤ 134217728 }
+    requires table { Bounded tickets.old }
+    ensures outcome {
+        (chains : List (List ℕ)) → (free_chain before after : List ℕ) → (exempt : ℕ)
+        → specs.WholeAs nodes.old rows.old tickets.old free.old levels.old exempt chains free_chain
+        → (specs.chain_at chains (specs.node_at nodes.old node_index).level ≡ before ++ node_index ∷ after)
+        → ((specs.can_fold_prev nodes.old node_index ≡ true)
+             × (merged_before.new ≡ (merged_before.old + 1) % 4294967296) × (merged_after.new ≡ merged_after.old)
+             × (free.new ≡ record { head = node_index; count = free.old.count + 1; fresh = free.old.fresh })
+             × specs.WholeAs nodes.new rows.new tickets.new free.new levels.new exempt
+                 (set chains (specs.node_at nodes.old node_index).level (before ++ after)) (node_index ∷ free_chain)
+             × specs.MergeKept nodes.old nodes.new rows.old rows.new levels.old chains
+                 (set chains (specs.node_at nodes.old node_index).level (before ++ after))
+             × (specs.node_orders nodes.new rows.new (specs.node_at nodes.old node_index).prev
+                ≡ specs.node_orders nodes.old rows.old (specs.node_at nodes.old node_index).prev
+                  ++ specs.node_orders nodes.old rows.old node_index)
+             × specs.FoldSurvivors nodes.old nodes.new rows.old rows.new tickets.old tickets.new
+                 node_index (specs.node_at nodes.old node_index).prev)
+          ⊎ ((specs.can_fold_prev nodes.old node_index ≡ false) × (specs.can_fold_next nodes.old node_index ≡ true)
+             × (merged_before.new ≡ merged_before.old) × (merged_after.new ≡ (merged_after.old + 1) % 4294967296)
+             × (free.new ≡ record { head = node_index; count = free.old.count + 1; fresh = free.old.fresh })
+             × specs.WholeAs nodes.new rows.new tickets.new free.new levels.new exempt
+                 (set chains (specs.node_at nodes.old node_index).level (before ++ after)) (node_index ∷ free_chain)
+             × specs.MergeKept nodes.old nodes.new rows.old rows.new levels.old chains
+                 (set chains (specs.node_at nodes.old node_index).level (before ++ after))
+             × (specs.node_orders nodes.new rows.new (specs.node_at nodes.old node_index).next
+                ≡ specs.node_orders nodes.old rows.old node_index
+                  ++ specs.node_orders nodes.old rows.old (specs.node_at nodes.old node_index).next)
+             × specs.FoldSurvivors nodes.old nodes.new rows.old rows.new tickets.old tickets.new
+                 node_index (specs.node_at nodes.old node_index).next)
+          ⊎ ((specs.can_fold_prev nodes.old node_index ≡ false) × (specs.can_fold_next nodes.old node_index ≡ false)
+             × (merged_before.new ≡ merged_before.old) × (merged_after.new ≡ merged_after.old)
+             × (nodes.new ≡ nodes.old) × (rows.new ≡ rows.old) × (tickets.new ≡ tickets.old)
+             × (levels.new ≡ levels.old) × (free.new ≡ free.old))
+    }
+    ensures frame {
+        specs.OnlyAt nodes.old nodes.new
+          (node_index ∷ (specs.node_at nodes.old node_index).prev ∷ (specs.node_at nodes.old node_index).next ∷ [])
+        × specs.OnlyAt rows.old rows.new ((specs.node_at nodes.old node_index).prev ∷ (specs.node_at nodes.old node_index).next ∷ [])
+        × specs.OnlyAt levels.old levels.new ((specs.node_at nodes.old node_index).level ∷ [])
+        × (length levels.new ≡ length levels.old)
+    }
+    ensures levels {
+        ((level : ℕ) → (specs.level_at levels.new level).total ≡ (specs.level_at levels.old level).total)
+        × ((level : ℕ) → eqb (specs.level_at levels.new level).head specs.nil ≡ eqb (specs.level_at levels.old level).head specs.nil)
+        × ((level : ℕ) → eqb (specs.level_at levels.new level).tail specs.nil ≡ eqb (specs.level_at levels.old level).tail specs.nil)
+    }
+    ensures table {
+        Bounded tickets.new × (length tickets.new.entries ≡ length tickets.old.entries)
+        × (tickets.new.fresh ≡ tickets.old.fresh) × (tickets.new.free_head ≡ tickets.old.free_head)
+        × ((ticket : ℕ) → (entry_at tickets.new.entries ticket).generation ≡ (entry_at tickets.old.entries ticket).generation)
+        × ((ticket : ℕ) → LiveTicket tickets.old ticket → LiveTicket tickets.new ticket)
+        × ((ticket : ℕ) → ticket < tickets.old.fresh → 2147483648 ≤ (entry_at tickets.old.entries ticket).location
+             → entry_at tickets.new.entries ticket ≡ entry_at tickets.old.entries ticket)
+        × ((handle : ℕ) → HandleLive tickets.old handle → HandleLive tickets.new handle)
+    }
+    ensures nodes_range { specs.NodesInRange nodes.new }
+    ensures rows_range { specs.RowsInRange rows.new }
+    ensures levels_range { specs.LevelsInRange levels.new }
+    ensures free_range { specs.FreeNodesInRange free.new }
+    ensures tickets_range { specs.TicketRanges tickets.old → specs.TicketRanges tickets.new }
+    ensures merged_before_range { specs.U32 merged_before.new }
+    ensures merged_after_range { specs.U32 merged_after.new }
+{
+    let moving = nodes[node_index as usize];
+    let count_moving = moving.count as u32;
+    let last_moving = moving.last_total();
+    let prev_index = moving.prev;
+    if prev_index != NIL {
+        let count_prev = nodes[prev_index as usize].count as u32;
+        let last_prev = nodes[prev_index as usize].last_total();
+        if count_prev + count_moving <= SLOTS && last_moving <= MAX_NODE_TOTAL - last_prev {
+            fold_into_previous(nodes, rows, tickets, moving, node_index, prev_index, count_prev, last_prev);
+            *merged_before = merged_before.wrapping_add(1);
+            drop_node(nodes, rows, levels, free, node_index);
+            return;
+        }
+    }
+    let next_index = moving.next;
+    if next_index != NIL {
+        let count_next = nodes[next_index as usize].count as u32;
+        let last_next = nodes[next_index as usize].last_total();
+        if count_next + count_moving <= SLOTS && last_moving <= MAX_NODE_TOTAL - last_next {
+            fold_into_next(nodes, rows, tickets, moving, node_index, next_index, count_next);
+            let level_index = moving.level;
+            if levels[level_index as usize].tail == next_index {
+                let next_last_total = nodes[next_index as usize].last_total();
+                let next_free_tags = nodes[next_index as usize].free_tags as u32;
+                levels[level_index as usize].cache = pack_tail_cache(next_last_total, next_free_tags);
+            }
+            *merged_after = merged_after.wrapping_add(1);
+            let level_index = nodes[node_index as usize].level;
+            drop_node(nodes, rows, levels, free, node_index);
+        }
+    }
+}

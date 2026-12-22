@@ -1,0 +1,19 @@
+from RattleGenerated.Prelude use ThisTarget
+mod RestInvariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.engine.crate.given use rest-rest_order-can_add_node-ghosts-given
+from Rattle.engine.specs.Invariant use with_book
+from Rattle.occupancy.contracts use Occupancy-read-Hidden
+from Rattle.ticket.contracts use TicketTable-read-Hidden
+from RattleGenerated.Prelude use ◌≡◌, ◌≤◌
+
+abbrev pub rest-rest_order-can_add_node-ghosts {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    (generics : _) → (ghosts : _) → rest-rest_order-can_add_node-ghosts-given {𝓁} generics ghosts
+rest-rest_order-can_add_node-ghosts generics ghosts args = record {
+    constants = ghosts.constants;
+    frame = with_book ghosts.frame args.nodes.old args.rows.old args.tickets.old
+        args.levels.old (args.occ.old generics.LEVELS) args.free.old args.total_lots.old;
+    exempt = ghosts.exempt;
+}

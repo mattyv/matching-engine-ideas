@@ -1,0 +1,478 @@
+from RattleGenerated.Prelude use ThisTarget
+mod EngineMerge ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use ℕ, List, Bool, cond, false, true, [], ◌∷◌, ◌++◌, ◌≡◌, ◌≢◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌^◌, ◌%◌, ◌⊎◌, ◌&&◌, ◌||◌, inl, inr, length, eqb, ltb, leb, not, refl
+from Rattle.engine.specs use Constants, Fields, Witness, InvAs, fields_of, with_book, with_ring, constants_of, ring_slot
+from Rattle.engine.specs.Invariant use FieldsInRange, U32, sum_lots, count_nodes
+from Rattle.engine.specs.Effects use MergeEffect, MergeTicketFrame, MergeDrop, SameOrders, SameNodePool, push_nodes
+from Rattle.level.specs use WholeAs, MergeKept, level_at, nil, no_ticket, chain_at, node_at, can_fold_prev, can_fold_next, orders_of_level, node_orders, FoldSurvivors
+from Rattle.level.types use LevelEntry
+from Rattle.ticket.specs use ChainOf, member, link_of, entry_at, FreeLocation
+from Rattle.ticket.types use TicketEntry
+from Rattle.ticket.specs.Lemmas.Held use chain_agree, chain_members_free
+from native.List use get_or, get_or-eq_default, get_or-set_same, get_or-set-ne, length-set, set, length-append
+from native.Nat use mod-eq_of_lt
+from native.Bits use bit_and-le_right
+from std.Path use ap, ap₂, sym, ◌∙◌
+from Prim.Native.Nat use zero, suc
+from Rattle.occupancy.contracts use Occupancy-read-Hidden
+from Rattle.ticket.contracts use TicketTable-read-Hidden
+from Rattle.engine.crate.proofs.Shared_engine use read_at, live_node_on_level, split_at_member
+from Rattle.engine.crate.proofs.Shared_matching use order_count_decreased, live_pool_holds_orders
+from Rattle.engine.crate.proofs.Shared_cancel use node_count_after_drop
+
+from Rattle.engine.crate.needs use
+    engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-merge_waiting_node-invariant_of-self-goal,
+    engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-merge_waiting_node-returns-clause-effects-goal
+
+member_below_fresh : (entries : List TicketEntry) (fresh head : ℕ) (chain : List ℕ) (ticket : ℕ) →
+    ChainOf entries fresh head chain → member ticket chain ≡ true → ticket < fresh
+unfolding ChainOf member
+member_below_fresh entries fresh head [] ticket linked found = absurd (grind_qf only (found))
+member_below_fresh entries fresh head (front ∷ rest) ticket linked found =
+    let cases : (ticket ≡ front) ⊎ (ticket ≢ front) = omega in
+    elim cases [
+      inl same ↦ omega only (same, linked.1)
+    | inr apart ↦ member_below_fresh entries fresh (link_of (entry_at entries front).location) rest ticket
+        linked.4 (grind_qf only (apart, found)) ]
+
+sum_same_totals : (old new : List LevelEntry) → length new ≡ length old →
+    ((level : ℕ) → (level_at new level).total ≡ (level_at old level).total) →
+    sum_lots new ≡ sum_lots old
+unfolding sum_lots
+sum_same_totals [] [] same totals = refl
+sum_same_totals [] (entry ∷ rest) same totals = absurd (omega only (same))
+sum_same_totals (entry ∷ rest) [] same totals = absurd (omega only (same))
+sum_same_totals (old_entry ∷ old_rest) (new_entry ∷ new_rest) same totals =
+    let later = sum_same_totals old_rest new_rest (omega only (same)) (λ index. totals (suc index)) in
+    omega only (totals 0, later)
+
+ring_clear_value : (pending : List ℕ) (slot other : ℕ) → slot < length pending →
+    (get_or (set pending slot nil) other nil ≡ nil)
+    ⊎ (get_or (set pending slot nil) other nil ≡ get_or pending other nil)
+ring_clear_value pending slot other inside =
+    let cases : (other ≡ slot) ⊎ (other ≢ slot) = omega in
+    elim cases [
+      inl same ↦ inl (rw same (get_or-set_same pending slot nil nil inside))
+    | inr apart ↦ inr (get_or-set-ne pending slot other nil nil (λ equal. apart (sym equal))) ]
+
+abbrev cleared_ring : Constants → Fields → List ℕ
+cleared_ring constants old = set old.pending (ring_slot constants old.pending_cursor) nil
+
+abbrev eligible_due : Constants → Fields → Bool
+eligible_due constants old =
+    let due = get_or old.pending (ring_slot constants old.pending_cursor) nil in
+    let moving = node_at old.nodes due in
+    not (eqb due nil) && ltb 0 moving.count && leb moving.count 8
+
+abbrev merged_fields : Constants → Fields → Fields → Fields
+merged_fields constants old storage =
+    fields_of storage.nodes storage.rows storage.tickets storage.levels old.occ old.instrument_count
+        (cleared_ring constants old) old.pending_cursor storage.free old.total_lots storage.merged_before storage.merged_after
+
+merge_storage_shape : (constants : Constants) (old storage : Fields) (before after : Witness) →
+    let new = merged_fields constants old storage in
+    InvAs constants old no_ticket before → ring_slot constants old.pending_cursor < length old.pending →
+    WholeAs new.nodes new.rows new.tickets new.free new.levels no_ticket after.chains after.free_chain →
+    (length new.nodes ≡ length old.nodes) → (length new.levels ≡ length old.levels) →
+    (new.free.fresh ≡ old.free.fresh) → (after.tchain ≡ before.tchain) →
+    (new.free.count + count_nodes after.chains ≡ new.free.fresh) →
+    MergeTicketFrame old.tickets new.tickets → SameOrders old before new after →
+    ((level : ℕ) → (level_at new.levels level).total ≡ (level_at old.levels level).total) →
+    ((level : ℕ) → eqb (level_at new.levels level).head nil ≡ eqb (level_at old.levels level).head nil) →
+    FieldsInRange new → InvAs constants new no_ticket after
+merge_storage_shape constants old storage before after shape slot_in pool nodes_len levels_len free_fresh tchain nodes_count
+    table orders totals no_head ranges =
+    let new = merged_fields constants old storage in
+    let slot = ring_slot constants old.pending_cursor in
+    let length_chains : length after.chains ≡ length before.chains =
+        pool.0.4 ∙ levels_len ∙ sym shape.pool.0.4 in
+    let count_is = order_count_decreased old new before.chains after.chains 0 0 0 length_chains
+        (λ level inside. grind_qf only (ap length (orders level))) in
+    let chain = chain_agree old.tickets.entries new.tickets.entries old.tickets.fresh old.tickets.free_head before.tchain
+        (λ ticket found. sym (table.6 ticket
+            (member_below_fresh old.tickets.entries old.tickets.fresh old.tickets.free_head before.tchain ticket shape.ticket_chain found)
+            (chain_members_free old.tickets.entries old.tickets.fresh old.tickets.free_head before.tchain ticket shape.ticket_chain found)))
+        shape.ticket_chain in
+    record {
+      params = shape.params; node_capacity = nodes_len ∙ shape.node_capacity; level_count = levels_len ∙ shape.level_count;
+      book_count = shape.book_count; ring_size = length-set old.pending slot nil ∙ shape.ring_size;
+      ranges = ranges; pool = pool; held = λ apart. absurd (apart refl);
+      ticket_capacity = table.1 ∙ shape.ticket_capacity; ticket_bounds = table.0;
+      generations = λ ticket inside. rw (table.4 ticket) (shape.generations ticket (omega only (inside, table.2)));
+      generation_bounds = λ ticket. (
+        λ inside. rw (table.4 ticket) ((shape.generation_bounds ticket).0 (omega only (inside, table.2))),
+        λ outside. rw (table.4 ticket) ((shape.generation_bounds ticket).1 (omega only (outside, table.2))));
+      ticket_chain = rw (table.2, table.3, tchain) chain;
+      occupied = λ level. rw (no_head level) (shape.occupied level);
+      lots = shape.lots ∙ sym (sum_same_totals old.levels new.levels levels_len totals);
+      ticket_count = grind_qf only (shape.ticket_count, count_is, table.2, ap length tchain);
+      fresh_bound = omega only (table.2, shape.fresh_bound);
+      ticket_coverage = λ ticket inside free.
+        let prior : ticket < old.tickets.fresh = omega only (inside, table.2) in
+        let cases : FreeLocation (entry_at old.tickets.entries ticket).location ⊎
+            (entry_at old.tickets.entries ticket).location < 2147483648 = omega in
+        elim cases [
+          inl was_free ↦ rw (tchain, table.4 ticket) (shape.ticket_coverage ticket prior was_free)
+        | inr was_live ↦ absurd (omega only (free, (table.5 ticket (prior, was_live)).1)) ];
+      ring = λ other inside.
+          elim (ring_clear_value old.pending slot other slot_in) [
+            inl cleared ↦ inl cleared
+          | inr same ↦ rw same (shape.ring other (omega only (inside, length-set old.pending slot nil))) ];
+      node_count = nodes_count;
+      node_orders = live_pool_holds_orders new.nodes new.rows new.levels after.chains pool.0.4 pool.1;
+    }
+
+merge_ranges : (constants : Constants) (old storage : Fields) (before : Witness) →
+    InvAs constants old no_ticket before → ring_slot constants old.pending_cursor < length old.pending →
+    FieldsInRange storage → FieldsInRange (merged_fields constants old storage)
+merge_ranges constants old storage before shape slot_in ranges =
+    let slot = ring_slot constants old.pending_cursor in
+    record {
+      nodes = ranges.nodes; rows = ranges.rows; levels = ranges.levels; tickets = ranges.tickets;
+      pending = λ other inside.
+        elim (ring_clear_value old.pending slot other slot_in) [
+          inl cleared ↦ rw cleared (grind_qf)
+        | inr same ↦ rw same (shape.ranges.pending other (omega only (inside, length-set old.pending slot nil))) ];
+      scalars = (shape.ranges.scalars.0, shape.ranges.scalars.1, ranges.scalars.2, ranges.scalars.3,
+          ranges.scalars.4, ranges.scalars.5, ranges.scalars.6, shape.ranges.scalars.7);
+    }
+
+merge_unchanged : (constants : Constants) (old : Fields) (before : Witness) →
+    InvAs constants old no_ticket before → ring_slot constants old.pending_cursor < length old.pending →
+    let due = get_or old.pending (ring_slot constants old.pending_cursor) nil in
+    let previous = eligible_due constants old && can_fold_prev old.nodes due in
+    let next = eligible_due constants old && not previous && can_fold_next old.nodes due in
+    previous ≡ false → next ≡ false →
+    InvAs constants (merged_fields constants old old) no_ticket before
+    × MergeEffect constants old before (merged_fields constants old old) before
+merge_unchanged constants old before shape slot_in no_previous no_next =
+    let table : MergeTicketFrame old.tickets old.tickets =
+        (shape.ticket_bounds, refl, refl, refl, λ ticket. refl,
+         λ ticket live. live, λ ticket below free. refl, λ handle live. live) in
+    let ranges = merge_ranges constants old old before shape slot_in shape.ranges in
+    (merge_storage_shape constants old old before before shape slot_in shape.pool refl refl refl refl shape.node_count
+        table (λ level. refl) (λ level. refl) (λ level. refl) ranges,
+     (refl, refl, refl, refl, λ level. refl, refl, table, refl, refl,
+      grind_qf only (no_previous, mod-eq_of_lt shape.ranges.scalars.5),
+      grind_qf only (no_next, mod-eq_of_lt shape.ranges.scalars.6),
+      inr (inr (grind_qf only (no_previous, no_next), (refl, refl, refl), refl, refl, refl, refl))))
+
+merge_orders : (old new : Fields) (before after : Witness) → length after.chains ≡ length before.chains →
+    length before.chains ≡ length old.levels →
+    MergeKept old.nodes new.nodes old.rows new.rows old.levels before.chains after.chains →
+    SameOrders old before new after
+unfolding orders_of_level
+merge_orders old new before after same length_before kept level =
+    let cases : (level < length old.levels) ⊎ (length old.levels ≤ level) = omega in
+    elim cases [
+      inl inside ↦ (kept.0 level inside).0
+    | inr outside ↦ rw (get_or-eq_default before.chains [] (omega only (outside, length_before)),
+        get_or-eq_default after.chains [] (omega only (outside, same, length_before))) refl ]
+
+abbrev MergeFold : Constants → Fields → Witness → Fields → Witness → Type 0
+MergeFold constants old before new after =
+    let due = get_or old.pending (ring_slot constants old.pending_cursor) nil in
+    let moving = node_at old.nodes due in
+    let previous = eligible_due constants old && can_fold_prev old.nodes due in
+    let next = eligible_due constants old && not previous && can_fold_next old.nodes due in
+    ((previous ≡ true) × MergeDrop old before new after due
+       × (node_orders new.nodes new.rows moving.prev
+            ≡ node_orders old.nodes old.rows moving.prev ++ node_orders old.nodes old.rows due)
+       × FoldSurvivors old.nodes new.nodes old.rows new.rows old.tickets new.tickets due moving.prev)
+    ⊎ ((next ≡ true) × MergeDrop old before new after due
+       × (node_orders new.nodes new.rows moving.next
+            ≡ node_orders old.nodes old.rows due ++ node_orders old.nodes old.rows moving.next)
+       × FoldSurvivors old.nodes new.nodes old.rows new.rows old.tickets new.tickets due moving.next)
+    ⊎ (((previous || next) ≡ false)
+       × SameNodePool old before new after
+       × (new.nodes ≡ old.nodes) × (new.rows ≡ old.rows) × (new.levels ≡ old.levels) × (new.tickets ≡ old.tickets))
+
+merge_result : (constants : Constants) (old storage : Fields) (before : Witness) (prefix suffix : List ℕ) →
+    InvAs constants old no_ticket before → ring_slot constants old.pending_cursor < length old.pending →
+    let due = get_or old.pending (ring_slot constants old.pending_cursor) nil in
+    let level = (node_at old.nodes due).level in
+    let after : Witness = record { chains = set before.chains level (prefix ++ suffix);
+        free_chain = due ∷ before.free_chain; tchain = before.tchain } in
+    let new = merged_fields constants old storage in
+    level < length old.levels → chain_at before.chains level ≡ prefix ++ due ∷ suffix →
+    MergeDrop old before new after due →
+    WholeAs storage.nodes storage.rows storage.tickets storage.free storage.levels no_ticket after.chains after.free_chain →
+    MergeKept old.nodes storage.nodes old.rows storage.rows old.levels before.chains after.chains →
+    ((index : ℕ) → (level_at storage.levels index).total ≡ (level_at old.levels index).total) →
+    ((index : ℕ) → eqb (level_at storage.levels index).head nil ≡ eqb (level_at old.levels index).head nil) →
+    MergeTicketFrame old.tickets storage.tickets → FieldsInRange storage →
+    let previous = eligible_due constants old && can_fold_prev old.nodes due in
+    let next = eligible_due constants old && not previous && can_fold_next old.nodes due in
+    (storage.merged_before ≡ (old.merged_before + cond previous 1 0) % (2 ^ 32)) →
+    (storage.merged_after ≡ (old.merged_after + cond next 1 0) % (2 ^ 32)) →
+    MergeFold constants old before new after →
+    InvAs constants new no_ticket after × MergeEffect constants old before new after
+merge_result constants old storage before prefix suffix shape slot_in level_in split frame pool kept totals no_head table ranges count_before count_after fold =
+    let due = get_or old.pending (ring_slot constants old.pending_cursor) nil in
+    let level = (node_at old.nodes due).level in
+    let after : Witness = record { chains = set before.chains level (prefix ++ suffix);
+        free_chain = due ∷ before.free_chain; tchain = before.tchain } in
+    let new = merged_fields constants old storage in
+    let free_fresh = ap (λ free. free.fresh) frame.0.5 in
+    let count = node_count_after_drop before.chains level due prefix suffix (omega only (level_in, shape.pool.0.4)) split in
+    let nodes_count : new.free.count + count_nodes after.chains ≡ new.free.fresh =
+        grind_qf only (count, shape.node_count, ap (λ free. free.count) frame.0.5, free_fresh) in
+    let length_chains = length-set before.chains level (prefix ++ suffix) in
+    let orders = merge_orders old new before after length_chains shape.pool.0.4 kept in
+    (merge_storage_shape constants old storage before after shape slot_in pool frame.1.0 frame.3.0
+        free_fresh refl nodes_count table orders totals no_head (merge_ranges constants old storage before shape slot_in ranges),
+     (refl, refl, refl, refl, orders, refl, table, refl, free_fresh, count_before, count_after, fold))
+
+abbrev MergeDone : Constants → Fields → Witness → Fields → Type 0
+MergeDone constants old before new =
+    (after : Witness) × InvAs constants new no_ticket after × MergeEffect constants old before new after
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-merge_waiting_node-invariant_of-self {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-merge_waiting_node-invariant_of-self-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-merge_waiting_node-invariant_of-self generics known =
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let orig = known.fields_of-self in
+    let old = fields_of known.fields_of-self-nodes.nodes known.fields_of-self-rows.rows orig.tickets orig.levels
+        (orig.occ generics.LEVELS) orig.instrument_count orig.pending orig.pending_cursor orig.free orig.total_lots
+        orig.merged_before orig.merged_after in
+    let source = ap₂ (λ nodes rows. fields_of nodes rows orig.tickets orig.levels (orig.occ generics.LEVELS)
+        orig.instrument_count orig.pending orig.pending_cursor orig.free orig.total_lots orig.merged_before orig.merged_after)
+        known.fields_of-self-nodes.is known.fields_of-self-rows.is in
+    let slot = known.slot.result in
+    let slot_is : slot ≡ ring_slot constants old.pending_cursor =
+        known.slot.is ∙ ap (λ delay. ring_slot (constants_of generics.LEVELS delay generics.LOOKAHEAD_TABLE
+            generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS) orig.pending_cursor)
+            (mod-eq_of_lt known.ranges.generics-MERGE_DELAY) in
+    let due = get_or old.pending (ring_slot constants old.pending_cursor) nil in
+    let runtime_due : known.element-value.value ≡ due =
+        read_at known.deref-due.result.now slot nil known.element-value.value known.element-value.is
+        ∙ ap (λ pending. get_or pending slot nil) known.deref-due.ensures.value
+        ∙ ap (λ index. get_or orig.pending index nil) slot_is in
+    let pending : known.borrow-deref_mut.new ≡ cleared_ring constants old =
+        sym known.deref_mut.ensures.after ∙ known.end-value
+        ∙ ap (λ pending. set pending slot nil) known.deref_mut.ensures.before
+        ∙ ap (λ index. set orig.pending index nil) slot_is in
+    let before = known.invariant_of-self.sound.0 in
+    let initial : InvAs constants old no_ticket before = rw (← source) known.invariant_of-self.sound.1 in
+    let slot_in : ring_slot constants old.pending_cursor < length old.pending =
+        let width = mod-eq_of_lt known.ranges.generics-MERGE_DELAY in
+        rw (← slot_is) (omega only (known.slot.is, initial.ring_size, initial.params.2, width,
+            bit_and-le_right orig.pending_cursor ((generics.MERGE_DELAY % (2 ^ 32)) - 1))) in
+    let stop : (eligible_due constants old && can_fold_prev old.nodes due ≡ false) →
+        (eligible_due constants old && not (eligible_due constants old && can_fold_prev old.nodes due)
+            && can_fold_next old.nodes due ≡ false) →
+        MergeDone constants old before (merged_fields constants old old) =
+        λ no_prev no_next.
+            let unchanged = merge_unchanged constants old before initial slot_in no_prev no_next in
+            (before, unchanged.0, unchanged.1) in
+    let joined = known.if-due-ne4294967295 in
+    let output = fields_of joined.self-nodes-nodes joined.self-rows-rows joined.self-tickets joined.self-levels
+        (orig.occ generics.LEVELS) orig.instrument_count known.borrow-deref_mut.new orig.pending_cursor joined.self-free
+        orig.total_lots joined.self-merged_before joined.self-merged_after in
+    let done : MergeDone constants old before output =
+        rw pending (elim joined.branch [
+        inl present ↦
+            let inner = present.after-if-count-ne0 in
+            let read_count = present.count.is ∙ ap (λ node. node.count) present.get.ensures.value
+                ∙ ap (λ nodes. (node_at nodes known.element-value.value).count) known.fields_of-self-nodes.is
+                ∙ ap (λ index. (node_at old.nodes index).count) runtime_due in
+            rw (present.self-nodes-nodes-is, present.self-rows-rows-is, present.self-tickets-is,
+                present.self-levels-is, present.self-free-is, present.self-merged_before-is, present.self-merged_after-is)
+                (elim inner.branch [
+                  inl active ↦
+                    let storage = fields_of active.borrow-merge_node.new active.borrow-merge_node-then-count-le8.new
+                        active.borrow-merge_node-then-count-le8-2.new active.borrow-merge_node-then-count-le8-3.new
+                        old.occ old.instrument_count old.pending old.pending_cursor active.borrow-merge_node-then-count-le8-4.new
+                        old.total_lots active.borrow-merge_node-then-count-le8-5.new active.borrow-merge_node-then-count-le8-6.new in
+                    let eligible : eligible_due constants old ≡ true =
+                        grind_qf only (runtime_due, present.if-due-ne4294967295.is, read_count, active.if-count-ne0.is, active.if-count-le8.is) in
+                    let placed = live_node_on_level constants old no_ticket before initial due
+                        (omega only (read_count, active.if-count-ne0.is)) in
+                    let level = (node_at old.nodes due).level in
+                    let parts = split_at_member (chain_at before.chains level) due placed.1 in
+                    let call = active.merge_node.ensures in
+                    let outcome = call.outcome before.chains before.free_chain parts.0 parts.1 no_ticket initial.pool
+                        (rw runtime_due parts.2) in
+                    let ranges : FieldsInRange storage = record {
+                        nodes = call.nodes_range; rows = call.rows_range; levels = call.levels_range;
+                        tickets = call.tickets_range initial.ranges.tickets; pending = initial.ranges.pending;
+                        scalars = (initial.ranges.scalars.0, initial.ranges.scalars.1, call.free_range.0,
+                            call.free_range.1, call.free_range.2, call.merged_before_range, call.merged_after_range,
+                            initial.ranges.scalars.7);
+                    } in
+                    let after : Witness = record { chains = set before.chains level (parts.0 ++ parts.1);
+                        free_chain = due ∷ before.free_chain; tchain = before.tchain } in
+                    rw (active.self-nodes-nodes-is, active.self-rows-rows-is, active.self-tickets-is,
+                        active.self-levels-is, active.self-free-is, active.self-merged_before-is, active.self-merged_after-is)
+                        (elim outcome [
+                          inl folded ↦
+                            let frame : MergeDrop old before (merged_fields constants old storage) after due =
+                                ((parts.0, parts.1, parts.2, refl, refl, rw (← runtime_due) folded.3),
+                                 rw (← runtime_due) call.frame.0, rw (← runtime_due) call.frame.1, rw (← runtime_due) call.frame.2) in
+                            let previous : can_fold_prev old.nodes due ≡ true = rw (← runtime_due) folded.0 in
+                            let result = merge_result constants old storage before parts.0 parts.1 initial slot_in placed.0 parts.2 frame
+                                (rw (← runtime_due) folded.4) (rw (← runtime_due) folded.5) call.levels.0 call.levels.1 call.table ranges
+                                (grind_qf only (eligible, previous, folded.1))
+                                (grind_qf only (eligible, previous, folded.2, mod-eq_of_lt initial.ranges.scalars.6))
+                                (inl (grind_qf only (eligible, previous), frame, rw (← runtime_due) folded.6, rw (← runtime_due) folded.7)) in
+                            (after, result.0, result.1)
+                        | inr (inl folded) ↦
+                            let frame : MergeDrop old before (merged_fields constants old storage) after due =
+                                ((parts.0, parts.1, parts.2, refl, refl, rw (← runtime_due) folded.4),
+                                 rw (← runtime_due) call.frame.0, rw (← runtime_due) call.frame.1, rw (← runtime_due) call.frame.2) in
+                            let previous : can_fold_prev old.nodes due ≡ false = rw (← runtime_due) folded.0 in
+                            let next : can_fold_next old.nodes due ≡ true = rw (← runtime_due) folded.1 in
+                            let result = merge_result constants old storage before parts.0 parts.1 initial slot_in placed.0 parts.2 frame
+                                (rw (← runtime_due) folded.5) (rw (← runtime_due) folded.6) call.levels.0 call.levels.1 call.table ranges
+                                (grind_qf only (eligible, previous, folded.2, mod-eq_of_lt initial.ranges.scalars.5))
+                                (grind_qf only (eligible, previous, next, folded.3))
+                                (inr (inl (grind_qf only (eligible, previous, next), frame, rw (← runtime_due) folded.7, rw (← runtime_due) folded.8))) in
+                            (after, result.0, result.1)
+                        | inr (inr stayed) ↦
+                            let no_previous : can_fold_prev old.nodes due ≡ false = rw (← runtime_due) stayed.0 in
+                            let no_next : can_fold_next old.nodes due ≡ false = rw (← runtime_due) stayed.1 in
+                            rw (stayed.2, stayed.3, stayed.4, stayed.5, stayed.6, stayed.7, stayed.8)
+                                (stop (grind_qf only (no_previous)) (grind_qf only (no_next))) ])
+                | inr inactive ↦
+                    let eligible : eligible_due constants old ≡ false =
+                        elim inactive.not-then-count-ne0.branch [
+                          inl zero_count ↦ grind_qf only (read_count, zero_count.if-count-ne0.is)
+                        | inr large ↦ grind_qf only (read_count, large.if-count-le8.is) ] in
+                    rw (inactive.self-nodes-nodes-is, inactive.self-rows-rows-is, inactive.self-tickets-is,
+                        inactive.self-levels-is, inactive.self-free-is, inactive.self-merged_before-is, inactive.self-merged_after-is)
+                        (stop (grind_qf only (eligible)) (grind_qf only (eligible))) ])
+        | inr empty ↦
+            let eligible : eligible_due constants old ≡ false = grind_qf only (runtime_due, empty.if-due-ne4294967295.is) in
+            rw (empty.self-nodes-nodes-is, empty.self-rows-rows-is, empty.self-tickets-is, empty.self-levels-is,
+                empty.self-free-is, empty.self-merged_before-is, empty.self-merged_after-is)
+                (stop (grind_qf only (eligible)) (grind_qf only (eligible))) ]) in
+    record { sound = (done.0, done.1) }
+
+pub engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-merge_waiting_node-returns-clause-effects {𝓁} :
+    ⦃the-Occupancy-read : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃the-TicketTable-read : TicketTable-read-Hidden {𝓁}⦄ →
+    engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-merge_waiting_node-returns-clause-effects-goal {𝓁}
+engine-impl-Engine-LEVELS-MERGE_DELAY-LOOKAHEAD_TABLE-LOOKAHEAD_NODE-NODE_CAPACITY-MAX_LIVE-GENERATION_BITS-merge_waiting_node-returns-clause-effects generics known =
+    let constants = constants_of generics.LEVELS generics.MERGE_DELAY generics.LOOKAHEAD_TABLE
+        generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS in
+    let orig = known.fields_of-self in
+    let old = fields_of known.fields_of-self-nodes.nodes known.fields_of-self-rows.rows orig.tickets orig.levels
+        (orig.occ generics.LEVELS) orig.instrument_count orig.pending orig.pending_cursor orig.free orig.total_lots
+        orig.merged_before orig.merged_after in
+    let source = ap₂ (λ nodes rows. fields_of nodes rows orig.tickets orig.levels (orig.occ generics.LEVELS)
+        orig.instrument_count orig.pending orig.pending_cursor orig.free orig.total_lots orig.merged_before orig.merged_after)
+        known.fields_of-self-nodes.is known.fields_of-self-rows.is in
+    let slot = known.slot.result in
+    let slot_is : slot ≡ ring_slot constants old.pending_cursor =
+        known.slot.is ∙ ap (λ delay. ring_slot (constants_of generics.LEVELS delay generics.LOOKAHEAD_TABLE
+            generics.LOOKAHEAD_NODE generics.NODE_CAPACITY generics.MAX_LIVE generics.GENERATION_BITS) orig.pending_cursor)
+            (mod-eq_of_lt known.ranges.generics-MERGE_DELAY) in
+    let due = get_or old.pending (ring_slot constants old.pending_cursor) nil in
+    let runtime_due : known.element-value.value ≡ due =
+        read_at known.deref-due.result.now slot nil known.element-value.value known.element-value.is
+        ∙ ap (λ pending. get_or pending slot nil) known.deref-due.ensures.value
+        ∙ ap (λ index. get_or orig.pending index nil) slot_is in
+    let pending : known.borrow-deref_mut.new ≡ cleared_ring constants old =
+        sym known.deref_mut.ensures.after ∙ known.end-value
+        ∙ ap (λ pending. set pending slot nil) known.deref_mut.ensures.before
+        ∙ ap (λ index. set orig.pending index nil) slot_is in
+    let old_is = ap (λ model. model generics.LEVELS) known.fields_of-self.is ∙ source in
+    λ before entrance.
+    let initial : InvAs constants old no_ticket before = rw (← old_is) entrance in
+    let slot_in : ring_slot constants old.pending_cursor < length old.pending =
+        let width = mod-eq_of_lt known.ranges.generics-MERGE_DELAY in
+        rw (← slot_is) (omega only (known.slot.is, initial.ring_size, initial.params.2, width,
+            bit_and-le_right orig.pending_cursor ((generics.MERGE_DELAY % (2 ^ 32)) - 1))) in
+    let stop : (eligible_due constants old && can_fold_prev old.nodes due ≡ false) →
+        (eligible_due constants old && not (eligible_due constants old && can_fold_prev old.nodes due)
+            && can_fold_next old.nodes due ≡ false) →
+        MergeDone constants old before (merged_fields constants old old) =
+        λ no_prev no_next.
+            let unchanged = merge_unchanged constants old before initial slot_in no_prev no_next in
+            (before, unchanged.0, unchanged.1) in
+    let joined = known.if-due-ne4294967295 in
+    let output = fields_of joined.self-nodes-nodes joined.self-rows-rows joined.self-tickets joined.self-levels
+        (orig.occ generics.LEVELS) orig.instrument_count known.borrow-deref_mut.new orig.pending_cursor joined.self-free
+        orig.total_lots joined.self-merged_before joined.self-merged_after in
+    let done : MergeDone constants old before output =
+        rw pending (elim joined.branch [
+        inl present ↦
+            let inner = present.after-if-count-ne0 in
+            let read_count = present.count.is ∙ ap (λ node. node.count) present.get.ensures.value
+                ∙ ap (λ nodes. (node_at nodes known.element-value.value).count) known.fields_of-self-nodes.is
+                ∙ ap (λ index. (node_at old.nodes index).count) runtime_due in
+            rw (present.self-nodes-nodes-is, present.self-rows-rows-is, present.self-tickets-is,
+                present.self-levels-is, present.self-free-is, present.self-merged_before-is, present.self-merged_after-is)
+                (elim inner.branch [
+                  inl active ↦
+                    let storage = fields_of active.borrow-merge_node.new active.borrow-merge_node-then-count-le8.new
+                        active.borrow-merge_node-then-count-le8-2.new active.borrow-merge_node-then-count-le8-3.new
+                        old.occ old.instrument_count old.pending old.pending_cursor active.borrow-merge_node-then-count-le8-4.new
+                        old.total_lots active.borrow-merge_node-then-count-le8-5.new active.borrow-merge_node-then-count-le8-6.new in
+                    let eligible : eligible_due constants old ≡ true =
+                        grind_qf only (runtime_due, present.if-due-ne4294967295.is, read_count, active.if-count-ne0.is, active.if-count-le8.is) in
+                    let placed = live_node_on_level constants old no_ticket before initial due
+                        (omega only (read_count, active.if-count-ne0.is)) in
+                    let level = (node_at old.nodes due).level in
+                    let parts = split_at_member (chain_at before.chains level) due placed.1 in
+                    let call = active.merge_node.ensures in
+                    let outcome = call.outcome before.chains before.free_chain parts.0 parts.1 no_ticket initial.pool
+                        (rw runtime_due parts.2) in
+                    let ranges : FieldsInRange storage = record {
+                        nodes = call.nodes_range; rows = call.rows_range; levels = call.levels_range;
+                        tickets = call.tickets_range initial.ranges.tickets; pending = initial.ranges.pending;
+                        scalars = (initial.ranges.scalars.0, initial.ranges.scalars.1, call.free_range.0,
+                            call.free_range.1, call.free_range.2, call.merged_before_range, call.merged_after_range,
+                            initial.ranges.scalars.7);
+                    } in
+                    let after : Witness = record { chains = set before.chains level (parts.0 ++ parts.1);
+                        free_chain = due ∷ before.free_chain; tchain = before.tchain } in
+                    rw (active.self-nodes-nodes-is, active.self-rows-rows-is, active.self-tickets-is,
+                        active.self-levels-is, active.self-free-is, active.self-merged_before-is, active.self-merged_after-is)
+                        (elim outcome [
+                          inl folded ↦
+                            let frame : MergeDrop old before (merged_fields constants old storage) after due =
+                                ((parts.0, parts.1, parts.2, refl, refl, rw (← runtime_due) folded.3),
+                                 rw (← runtime_due) call.frame.0, rw (← runtime_due) call.frame.1, rw (← runtime_due) call.frame.2) in
+                            let previous : can_fold_prev old.nodes due ≡ true = rw (← runtime_due) folded.0 in
+                            let result = merge_result constants old storage before parts.0 parts.1 initial slot_in placed.0 parts.2 frame
+                                (rw (← runtime_due) folded.4) (rw (← runtime_due) folded.5) call.levels.0 call.levels.1 call.table ranges
+                                (grind_qf only (eligible, previous, folded.1))
+                                (grind_qf only (eligible, previous, folded.2, mod-eq_of_lt initial.ranges.scalars.6))
+                                (inl (grind_qf only (eligible, previous), frame, rw (← runtime_due) folded.6, rw (← runtime_due) folded.7)) in
+                            (after, result.0, result.1)
+                        | inr (inl folded) ↦
+                            let frame : MergeDrop old before (merged_fields constants old storage) after due =
+                                ((parts.0, parts.1, parts.2, refl, refl, rw (← runtime_due) folded.4),
+                                 rw (← runtime_due) call.frame.0, rw (← runtime_due) call.frame.1, rw (← runtime_due) call.frame.2) in
+                            let previous : can_fold_prev old.nodes due ≡ false = rw (← runtime_due) folded.0 in
+                            let next : can_fold_next old.nodes due ≡ true = rw (← runtime_due) folded.1 in
+                            let result = merge_result constants old storage before parts.0 parts.1 initial slot_in placed.0 parts.2 frame
+                                (rw (← runtime_due) folded.5) (rw (← runtime_due) folded.6) call.levels.0 call.levels.1 call.table ranges
+                                (grind_qf only (eligible, previous, folded.2, mod-eq_of_lt initial.ranges.scalars.5))
+                                (grind_qf only (eligible, previous, next, folded.3))
+                                (inr (inl (grind_qf only (eligible, previous, next), frame, rw (← runtime_due) folded.7, rw (← runtime_due) folded.8))) in
+                            (after, result.0, result.1)
+                        | inr (inr stayed) ↦
+                            let no_previous : can_fold_prev old.nodes due ≡ false = rw (← runtime_due) stayed.0 in
+                            let no_next : can_fold_next old.nodes due ≡ false = rw (← runtime_due) stayed.1 in
+                            rw (stayed.2, stayed.3, stayed.4, stayed.5, stayed.6, stayed.7, stayed.8)
+                                (stop (grind_qf only (no_previous)) (grind_qf only (no_next))) ])
+                | inr inactive ↦
+                    let eligible : eligible_due constants old ≡ false =
+                        elim inactive.not-then-count-ne0.branch [
+                          inl zero_count ↦ grind_qf only (read_count, zero_count.if-count-ne0.is)
+                        | inr large ↦ grind_qf only (read_count, large.if-count-le8.is) ] in
+                    rw (inactive.self-nodes-nodes-is, inactive.self-rows-rows-is, inactive.self-tickets-is,
+                        inactive.self-levels-is, inactive.self-free-is, inactive.self-merged_before-is, inactive.self-merged_after-is)
+                        (stop (grind_qf only (eligible)) (grind_qf only (eligible))) ])
+        | inr empty ↦
+            let eligible : eligible_due constants old ≡ false = grind_qf only (runtime_due, empty.if-due-ne4294967295.is) in
+            rw (empty.self-nodes-nodes-is, empty.self-rows-rows-is, empty.self-tickets-is, empty.self-levels-is,
+                empty.self-free-is, empty.self-merged_before-is, empty.self-merged_after-is)
+                (stop (grind_qf only (eligible)) (grind_qf only (eligible))) ]) in
+    rw (known.end-self, old_is) (done.0, done.1, refl, done.2)

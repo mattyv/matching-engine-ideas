@@ -1,0 +1,231 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Ranges ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use ℕ, List, Some, length, ◌≡◌, ◌≢◌, ◌<◌, ◌⊎◌, bit_or, [], ◌∷◌, inl, inr, true
+from Prim.Native.Nat use suc, zero, ◌≤◌
+from std.Path use ap, subst, sym, ◌∙◌
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, set, length-set
+from Rattle.node.types use Node
+from Rattle.level.types use IdRow, LevelEntry, RowEntry
+from Rattle.node.specs use iota
+from std.List use map
+from RattleOwnership.Values use or_else
+from Rattle.level.specs.Shape use blank_node, node_at
+from Rattle.level.specs.Pooled use blank_entry, blank_row, blank_level
+from Rattle.level.specs.Ranges use U32, LanesInRange, NodeRanges, RowRanges, LevelRanges, NodesInRange, RowsInRange, LevelsInRange, TicketRanges
+from Rattle.level.crate.proofs.Reduce use node_at_of_elem
+from Rattle.ticket.specs use Tab, entry_at, or_blank, released, located, free_bit
+from Rattle.ticket.types use TicketEntry
+from Rattle.ticket.specs.Lemmas.Held use entry_at_set_other
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_same, at_set_other, at_bound, same_or_not
+from native.Bits use bit_or-lt-two-pow
+from Rattle.level.specs use released_all, FoldTab, Located, slot_ticket
+from Rattle.level.specs.Shape use member
+from Rattle.level.specs.Lemmas.Placed use ticket_member_head, ticket_member_tail, iota_member_out
+
+-- Type facts are about elements found by get_elem?. The engine's model uses total lookups.
+abbrev pub EachElement : {Element : Type 0} → List Element → (Element → Type 0) → Type 0
+EachElement elements Holds = (index : ℕ) → (element : _) → get_elem? elements index ≡ Some element → Holds element
+
+range_at : {Element : Type 0} → (elements : List Element) → (default : Element)
+    → (Holds : Element → Type 0) → EachElement elements Holds
+    → (index : ℕ) → index < length elements → Holds (get_or elements index default)
+range_at elements default Holds every index inside =
+    every index (get_or elements index default) (get_elem?-eq-get_or elements default inside)
+
+lanes_in_range : (lanes : List ℕ) → (bound : ℕ) → length lanes ≡ 16
+    → EachElement lanes (λ lane. lane < bound) → LanesInRange lanes bound
+lanes_in_range lanes bound size each =
+    (size, λ slot inside. range_at lanes 0 (λ lane. lane < bound) each slot (rw size inside))
+
+abbrev pub NodeTypeRanges : Node → Type 0
+NodeTypeRanges node = U32 node.next × U32 node.prev × U32 node.level × (node.free_tags < 65536)
+    × (node.count < 256) × (node.wide < 256)
+    × (length node.totals ≡ 16) × EachElement node.totals (λ lane. lane < 65536)
+    × (length node.tags ≡ 16) × EachElement node.tags (λ lane. lane < 256)
+
+node_in_range : (node : Node) → NodeTypeRanges node → NodeRanges node
+node_in_range node facts =
+    (facts.0, facts.1, facts.2, facts.3, facts.4, facts.5,
+     lanes_in_range node.totals 65536 facts.6 facts.7,
+     lanes_in_range node.tags 256 facts.8 facts.9)
+
+pub nodes_in_range : (nodes : List Node) → EachElement nodes NodeTypeRanges → NodesInRange nodes
+nodes_in_range nodes every index inside =
+    let found = get_or nodes index blank_node in
+    let present = get_elem?-eq-get_or nodes blank_node inside in
+    rw (node_at_of_elem nodes index found present) (node_in_range found (every index found present))
+
+abbrev RowEntryInRange : RowEntry → Type 0
+RowEntryInRange entry = U32 entry.ticket × U32 entry.owner
+
+abbrev pub RowTypeRanges : IdRow → Type 0
+RowTypeRanges row = (length row.entries ≡ 16)
+    × EachElement row.entries (λ entry. U32 entry.ticket)
+    × EachElement row.entries (λ entry. U32 entry.owner)
+
+row_in_range : (row : IdRow) → RowTypeRanges row → RowRanges row
+row_in_range row facts =
+    (facts.0, λ tag inside. range_at row.entries blank_entry RowEntryInRange
+        (λ index entry present. (facts.1 index entry present, facts.2 index entry present))
+        tag (rw facts.0 inside))
+
+pub rows_in_range : (rows : List IdRow) → EachElement rows RowTypeRanges → RowsInRange rows
+rows_in_range rows every index inside =
+    let row = get_or rows index blank_row in
+    row_in_range row (range_at rows blank_row RowTypeRanges every index inside)
+
+pub levels_in_range : (levels : List LevelEntry) → EachElement levels LevelRanges → LevelsInRange levels
+levels_in_range levels = range_at levels blank_level LevelRanges
+
+-- Vec exposes compiler facts as nested pairs. Convert them to the field order
+-- used by the write proofs before translating the lookups.
+abbrev nodes_type_facts : Node → Type 0
+nodes_type_facts node =
+    U32 node.next × (U32 node.prev × (U32 node.level ×
+    ((node.free_tags < 65536) × ((node.count < 256) × ((node.wide < 256) ×
+    ((length node.totals ≡ 16) × (EachElement node.totals (λ lane. lane < 65536) ×
+    ((length node.tags ≡ 16) × EachElement node.tags (λ lane. lane < 256)))))))))
+
+pub nodes_type_ranges : (nodes : List Node) → EachElement nodes nodes_type_facts → EachElement nodes NodeTypeRanges
+nodes_type_ranges nodes every index element present =
+    let facts = every index element present in
+    let links = facts.1.1 in
+    let scalars = links.1.1 in
+    let lanes = scalars.1.1 in
+    (facts.0, facts.1.0, links.0, links.1.0, scalars.0, scalars.1.0,
+     lanes.0, lanes.1.0, lanes.1.1.0, lanes.1.1.1)
+
+abbrev rows_type_facts : IdRow → Type 0
+rows_type_facts row =
+    (length row.entries ≡ 16) × (EachElement row.entries (λ entry. U32 entry.ticket) × EachElement row.entries (λ entry. U32 entry.owner))
+
+pub rows_type_ranges : (rows : List IdRow) → EachElement rows rows_type_facts → EachElement rows RowTypeRanges
+rows_type_ranges rows every index element present =
+    let facts = every index element present in
+    (facts.0, facts.1.0, facts.1.1)
+
+abbrev levels_type_facts : LevelEntry → Type 0
+levels_type_facts level =
+    U32 level.head × (U32 level.tail × (U32 level.total × U32 level.cache))
+
+pub levels_type_ranges : (levels : List LevelEntry) → EachElement levels levels_type_facts → EachElement levels LevelRanges
+levels_type_ranges levels every index element present =
+    let facts = every index element present in
+    (facts.0, facts.1.0, facts.1.1.0, facts.1.1.1)
+
+pub each_after_write : {Element : Type 0} → (Holds : Element → Type 0)
+    → (elements : List Element) → (written : ℕ) → (value : Element)
+    → EachElement elements Holds → Holds value → EachElement (set elements written value) Holds
+each_after_write Holds elements written value old fits index found present =
+    elim (same_or_not index written) [
+      inl same ↦
+        let inside : written < length elements =
+            omega only (same, at_bound (set elements written value) index present, length-set elements written value) in
+        let value_is = sym present ∙ ap (get_elem? (set elements written value)) same ∙ at_set_same elements written value inside in
+        subst Holds (sym (ap (or_else value) value_is)) fits
+    | inr other ↦ old index found (sym (at_set_other elements written index value other) ∙ present) ]
+
+pub nodes_after_write : (old new : List Node) → (index : ℕ) → (value : Node)
+    → new ≡ set old index value → EachElement old NodeTypeRanges → NodeTypeRanges value → NodesInRange new
+nodes_after_write old new index value written ranges fits =
+    rw written (nodes_in_range (set old index value) (each_after_write NodeTypeRanges old index value ranges fits))
+
+pub rows_after_write : (old new : List IdRow) → (index : ℕ) → (value : IdRow)
+    → new ≡ set old index value → EachElement old RowTypeRanges → RowTypeRanges value → RowsInRange new
+rows_after_write old new index value written ranges fits =
+    rw written (rows_in_range (set old index value) (each_after_write RowTypeRanges old index value ranges fits))
+
+pub levels_after_write : (old new : List LevelEntry) → (index : ℕ) → (value : LevelEntry)
+    → new ≡ set old index value → EachElement old LevelRanges → LevelRanges value → LevelsInRange new
+levels_after_write old new index value written ranges fits =
+    rw written (levels_in_range (set old index value) (each_after_write LevelRanges old index value ranges fits))
+
+pub row_entry_in_range : (row : IdRow) → (tag ticket owner : ℕ)
+    → RowTypeRanges row → U32 ticket → U32 owner
+    → RowTypeRanges (record { entries = set row.entries tag (record { ticket = ticket; owner = owner }) })
+row_entry_in_range row tag ticket owner old ticket_fits owner_fits =
+    let entry : RowEntry = record { ticket = ticket; owner = owner } in
+    (length-set row.entries tag entry ∙ old.0,
+     each_after_write (λ value. U32 value.ticket) row.entries tag entry old.1 ticket_fits,
+     each_after_write (λ value. U32 value.owner) row.entries tag entry old.2 owner_fits)
+
+pub lane_write_in_range : (lanes : List ℕ) → (slot value bound : ℕ)
+    → length lanes ≡ 16 → EachElement lanes (λ lane. lane < bound) → value < bound
+    → (length (set lanes slot value) ≡ 16) × EachElement (set lanes slot value) (λ lane. lane < bound)
+lane_write_in_range lanes slot value bound length_is ranges fits =
+    (length-set lanes slot value ∙ length_is, each_after_write (λ lane. lane < bound) lanes slot value ranges fits)
+
+-- A location update keeps the generation, even at the entry it replaces.
+entries_after_location : (entries : List TicketEntry) → (ticket location : ℕ) → U32 location
+    → ((other : ℕ) → other < length entries → U32 (entry_at entries other).location × U32 (entry_at entries other).generation)
+    → let value : TicketEntry = record { location = location; generation = (entry_at entries ticket).generation } in
+      (other : ℕ) → other < length (set entries ticket value)
+        → U32 (entry_at (set entries ticket value) other).location × U32 (entry_at (set entries ticket value) other).generation
+entries_after_location entries ticket location small previous other inside =
+    let value : TicketEntry = record { location = location; generation = (entry_at entries ticket).generation } in
+    let before : other < length entries = rw (← length-set entries ticket value) inside in
+    elim (same_or_not other ticket) [
+      inl same ↦
+        let ticket_inside : ticket < length entries = rw (← same) before in
+        rw (same, ap or_blank (at_set_same entries ticket value ticket_inside))
+          (small, (previous ticket ticket_inside).1)
+    | inr different ↦
+        rw (entry_at_set_other entries ticket other value different) (previous other before) ]
+
+pub located_in_range : (tab : Tab) → (ticket location : ℕ) → U32 location → TicketRanges tab → TicketRanges (located tab ticket location)
+located_in_range tab ticket location small ranges =
+    (ranges.0, ranges.1, entries_after_location tab.entries ticket location small ranges.2)
+
+pub releases_in_range : (tab : Tab) → (tickets : List ℕ)
+    → ((ticket : ℕ) → member ticket tickets ≡ true → ticket < tab.fresh)
+    → TicketRanges tab → TicketRanges (released_all tab tickets)
+unfolding released_all
+releases_in_range tab [] small ranges = ranges
+releases_in_range tab (ticket ∷ rest) small ranges =
+    releases_in_range (released tab ticket) rest
+      (λ other found. small other (ticket_member_tail other ticket rest found))
+      ( omega only (small ticket (ticket_member_head ticket rest), ranges.1), ranges.1,
+        entries_after_location tab.entries ticket (bit_or free_bit tab.free_head)
+          (bit_or-lt-two-pow 32 free_bit tab.free_head (omega) ranges.0) ranges.2 )
+
+-- Search the slots moved by a fold for the ticket whose range is requested.
+moved_slot : (ticket_of : ℕ → ℕ) → (count ticket : ℕ)
+    → ((slot : ℕ) × (slot < count) × (ticket_of slot ≡ ticket))
+      ⊎ ((slot : ℕ) → slot < count → ticket_of slot ≢ ticket)
+moved_slot ticket_of zero ticket = inr (λ slot inside. absurd (omega only (inside)))
+moved_slot ticket_of (suc count) ticket =
+    elim (same_or_not (ticket_of count) ticket) [
+      inl same ↦ inl (count, omega, same)
+    | inr different ↦
+        elim (moved_slot ticket_of count ticket) [
+          inl found ↦ inl (found.0, omega only (found.1), found.2)
+        | inr absent ↦ inr (λ slot inside.
+            elim (same_or_not slot count) [
+              inl same ↦ rw same different
+            | inr earlier ↦ absent slot (omega only (inside, earlier)) ]) ] ]
+
+pub folded_tickets_in_range : (old new : Tab) → (ticket_of location : ℕ → ℕ) → (count : ℕ)
+    → FoldTab old new ticket_of location count → ((slot : ℕ) → slot < count → U32 (location slot))
+    → TicketRanges old → TicketRanges new
+folded_tickets_in_range old new ticket_of location count folded bounded previous =
+    ( rw folded.4 previous.0, rw folded.0 previous.1,
+      λ ticket inside.
+        let old_inside : ticket < length old.entries = rw (← folded.1) inside in
+        let old_entry = previous.2 ticket old_inside in
+        ( elim (moved_slot ticket_of count ticket) [
+            inl found ↦ rw (← found.2, folded.2 found.0 found.1) (bounded found.0 found.1)
+          | inr absent ↦ rw (folded.3 ticket absent) old_entry.0 ],
+          rw (folded.5 ticket) old_entry.1 ) )
+
+pub match_tickets_in_range : (nodes : List Node) → (rows : List IdRow) → (old new : Tab) → (exempt node count : ℕ)
+    → Located nodes rows old exempt → count ≤ (node_at nodes node).count
+    → new ≡ released_all old (map (slot_ticket nodes rows node) (iota 0 count))
+    → TicketRanges old → TicketRanges new
+match_tickets_in_range nodes rows old new exempt node count located below released previous =
+    rw released (releases_in_range old (map (slot_ticket nodes rows node) (iota 0 count))
+      (λ ticket found.
+        let slot = iota_member_out (slot_ticket nodes rows node) 0 count ticket found in
+        subst (λ value. value < old.fresh) slot.3
+          (located.0 node slot.0 (omega only (slot.2, below))).0.0)
+      previous)

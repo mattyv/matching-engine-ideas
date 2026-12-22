@@ -1,0 +1,17 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Cache ⦃this_target : ThisTarget⦄ where
+
+-- The tail cache word: a last total in the high 16 bits, free tags in the low 16.
+
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.specs use packed
+from native.Bits use mul-two-pow-bit_or
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub packed_parts : (last free : ℕ) → last < 65536 → free < 65536 → (packed last free / 65536 ≡ last) × (packed last free % 65536 ≡ free)
+packed_parts last free last_small free_small =
+    let no_wrap : last * 65536 % 4294967296 ≡ last * 65536 = omega only (last_small) in
+    let whole : bit_or (last * 2 ^ 16) free ≡ last * 2 ^ 16 + free = mul-two-pow-bit_or 16 last free (omega only (free_small)) in
+    let sum : packed last free ≡ last * 65536 + free = ap (λ high. bit_or high free) no_wrap ∙ omega only (whole) in
+    (omega only (sum, free_small), omega only (sum, free_small))

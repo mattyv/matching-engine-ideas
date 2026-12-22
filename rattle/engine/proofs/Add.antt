@@ -1,0 +1,972 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Add ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use zero, suc
+from RattleGenerated.Prelude use ℕ, List, Option, Some, None, Bool, not, ◌&&◌, true, false, inl, inr, cond, eqb, leb, ltb, [], ◌∷◌, ◌++◌, ◌≡◌, ◌≢◌, ◌<◌, ◌≤◌, ◌⊎◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, length
+from std.Path use ap, ap₂, sym, refl, subst, ◌∙◌
+from std.List use map
+from native.List use get_or, get_elem?, get_elem?-eq-get_or, get_or-eq_default, get_or-map, length-map
+from native.Nat use mul-le-mul_left, mul-le-mul_right, mul-suc, mul_comm, mul-add-div_right, mul-add-mod_self_right, mod-eq_of_lt, div-eq_of_lt, div-add-mod', mod-lt
+from Rattle.engine.specs.Invariant use Constants, Fields, Witness, InvAs, ReuseWindow
+from Rattle.engine.specs.Effects use can_trade_level, queues_of, orders_at, fills_at, sweep, fill_lots, fully_filled, lots_before, ladder, MatchEffect, emptied_at, emptied_prefix, push_nodes, pushed_by_match
+from Rattle.level.specs use Order, Fill, Completion, level_at, chain_at, entry_of, node_at, nil, orders_of_level, ChainLinks, Ends, fills_of_trade, trade_front, released_all, tag_at, size_at, ticket_at, row_at, order_at, orders_of_node, no_ticket, SoundNode, blank_level, blank_row, slot_ticket
+from Rattle.occupancy.specs use IsFirst
+from Rattle.node.specs use iota
+from Rattle.node.types use Node
+from Rattle.level.types use IdRow, RowEntry, LevelEntry
+from Rattle.engine.types use engine-EngineResult as EngineResult
+from Rattle.level.specs.Pooled use blank_entry
+from Rattle.level.specs.Shape use or_blank as node_or_blank
+from Rattle.ticket.specs use Tab, gen_max, CanAllocated, Steady, entry_at, released, ticket_of_handle
+from Rattle.engine.specs.Invariant use with_book, with_ticket_check, Generation, TicketRanges
+from Rattle.engine.specs.Effects use RefuseCheck, AddCheck, FinishAdd, RestEffect, SameOrders, SameNodePool, KeepsGenerations, GenerationsExcept, AddEffect, own_level, outcome, with_tickets
+from Rattle.engine.crate.proofs.Shared_add use after_ticket_check, same_chains, finish_reuse, exemption_of_reuse
+from Rattle.engine.crate.proofs.Shared_add use sound_head, check_keeps_generations
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+
+from Rattle.ticket.contracts use TicketTable-read-Hidden
+from Rattle.occupancy.contracts use Occupancy-read-Hidden
+from Rattle.engine.crate.needs use
+    add-refuse_for_ticket-in_bounds-value-2-goal,
+    add-refuse_for_ticket-in_bounds-value-3-goal,
+    add-refuse_for_ticket-in_bounds-value-4-goal,
+    add-refuse_for_ticket-in_bounds-value-entries-goal,
+    add-refuse_for_ticket-reusable-requires-goal,
+    add-refuse_for_ticket-returns-then-can_alloc-clause-effects-goal,
+    add-refuse_for_ticket-returns-clause-effects-goal,
+    add-add_impl-returns-then-refuse_for_ticket-clause-effects-goal,
+    add-add_impl-returns-then-refuse_for_ticket-clause-generations-goal,
+    add-add_impl-overflow_add-placed-goal,
+    add-add_impl-rest_order-placed-requires-clause-input-goal,
+    add-add_impl-returns-clause-effects-goal,
+    add-add_impl-returns-clause-generations-goal
+
+-- The two book numbers and their ladder indices fit in the level array.
+level_address : (levels book books ladder : ℕ) →
+    book < books → ladder < levels → book * levels + ladder < books * levels
+level_address levels book books ladder book_inside ladder_inside =
+    let next : book + 1 ≤ books = omega only (book_inside) in
+    let farther = mul-le-mul_right levels next in
+    let next_book : book + 1 ≡ suc book = omega in
+    let step : (book + 1) * levels ≡ book * levels + levels =
+        ap (λ next. next * levels) next_book ∙ mul_comm (suc book) levels
+        ∙ mul-suc levels book ∙ ap (λ current. current + levels) (mul_comm levels book) in
+    omega only (step, farther, ladder_inside)
+
+traded_level_parts : (levels book limit level : ℕ) →
+    can_trade_level levels book limit level ≡ true →
+    (level ≡ book * levels + level % levels) × (level % levels ≤ limit)
+traded_level_parts levels book limit level trades =
+    (grind_qf only (div-add-mod' level levels, trades), grind_qf only (trades))
+
+trade_at_ladder : (levels book limit local : ℕ) →
+    0 < levels → local < levels → local ≤ limit →
+    can_trade_level levels book limit (book * levels + local) ≡ true
+trade_at_ladder levels book limit local positive inside reaches =
+    grind_qf only (mul-add-div_right positive book local, div-eq_of_lt inside,
+        mul-add-mod_self_right book levels local, mod-eq_of_lt inside, reaches)
+
+-- Every level that matching would visit is empty when the best level is outside the limit.
+no_occupied_trade : (levels book limit best : ℕ) (occupied : ℕ → Bool) →
+    0 < levels → ((local : ℕ) → local < levels → book * levels + local < nil) →
+    IsFirst levels book occupied best →
+    (best ≡ nil) ⊎ (limit < best - book * levels) →
+    (level : ℕ) → can_trade_level levels book limit level ≡ true → occupied level ≡ false
+no_occupied_trade levels book limit best occupied positive valid first misses level trades =
+    let parts = traded_level_parts levels book limit level trades in
+    let local = level % levels in
+    let inside = mod-lt level positive in
+    rw parts.0 (elim first [
+      inl empty ↦ empty.1 local inside
+    | inr found ↦ found.4 local
+         (elim misses [
+            inl absent ↦
+                let same : best ≡ book * levels + found.0 = found.1 in
+                absurd (omega only (same, absent, valid found.0 found.2))
+          | inr beyond ↦ omega only (found.1, beyond, parts.1) ]) ])
+
+-- Empty level chains contribute no fills, whatever the remaining quantity.
+empty_sweep : (levels book limit start qty : ℕ) (queues : List (List Order)) →
+    ((offset : ℕ) → offset < length queues → can_trade_level levels book limit (start + offset) ≡ true →
+        get_or queues offset [] ≡ []) →
+    sweep levels book limit start qty queues ≡ []
+unfolding sweep fill_lots fills_of_trade
+empty_sweep levels book limit start qty [] empty = refl
+empty_sweep levels book limit start qty (orders ∷ rest) empty =
+    let first : fills_at levels book limit start qty orders ≡ [] = choose (can_trade_level levels book limit start) refl in
+    let tail_empty : (offset : ℕ) → offset < length rest →
+        can_trade_level levels book limit (start + 1 + offset) ≡ true → get_or rest offset [] ≡ [] =
+        λ offset inside trades.
+            let index : start + suc offset ≡ start + 1 + offset = omega in
+            empty (suc offset) (omega only (inside)) (rw index trades) in
+    let same_qty : qty - 0 ≡ qty = omega in
+    rw first (rw same_qty (empty_sweep levels book limit (start + 1) qty rest tail_empty))
+  where
+    choose : (marketable : Bool) → can_trade_level levels book limit start ≡ marketable →
+        fills_at levels book limit start qty orders ≡ []
+    choose true reaches =
+        let first : orders ≡ [] = empty 0 (omega) (grind_qf only (reaches)) in
+        rw (reaches, first) refl
+    choose false misses = rw misses refl
+
+-- Skipping empty or unmarketable levels does not change the incoming quantity.
+sweep_first : (levels book limit start qty offset : ℕ) (queues : List (List Order)) (first : Fill) →
+    offset < length queues →
+    ((earlier : ℕ) → earlier < offset → can_trade_level levels book limit (start + earlier) ≡ true →
+        get_or queues earlier [] ≡ []) →
+    ((rest : List Fill) × fills_at levels book limit (start + offset) qty (get_or queues offset []) ≡ first ∷ rest) →
+    (rest : List Fill) × sweep levels book limit start qty queues ≡ first ∷ rest
+unfolding sweep fills_of_trade fill_lots
+sweep_first levels book limit start qty offset [] first inside empty first_here = absurd (omega only (inside))
+sweep_first levels book limit start qty zero (orders ∷ queues) first inside empty first_here =
+    let address : start + 0 ≡ start = omega in
+    let fills : fills_at levels book limit start qty orders ≡ first ∷ first_here.0 =
+        rw (sym address) first_here.1 in
+    (first_here.0 ++ sweep levels book limit (start + 1) (qty - fill_lots (first ∷ first_here.0)) queues, rw fills refl)
+sweep_first levels book limit start qty (suc offset) (orders ∷ queues) first inside empty first_here =
+    let address : start + suc offset ≡ start + 1 + offset = omega in
+    let first_fills : fills_at levels book limit start qty orders ≡ [] = choose (can_trade_level levels book limit start) refl in
+    let tail_empty : (earlier : ℕ) → earlier < offset → can_trade_level levels book limit (start + 1 + earlier) ≡ true →
+        get_or queues earlier [] ≡ [] =
+        λ earlier below crossed.
+            let index : start + suc earlier ≡ start + 1 + earlier = omega in
+            empty (suc earlier) (omega only (below)) (rw index crossed) in
+    let same_qty : qty - 0 ≡ qty = omega in
+    rw first_fills (rw same_qty (sweep_first levels book limit (start + 1) qty offset queues first (omega only (inside))
+        tail_empty (rw (sym address) first_here)))
+  where
+    choose : (marketable : Bool) → can_trade_level levels book limit start ≡ marketable →
+        fills_at levels book limit start qty orders ≡ []
+    choose true reaches =
+        let blank : orders ≡ [] = empty 0 (omega) (grind_qf only (reaches)) in
+        rw (reaches, blank) refl
+    choose false misses = rw misses refl
+
+empty_level_chain : (constants : Constants) (fields : Fields) (exempt : ℕ) (before : Witness) →
+    InvAs constants fields exempt before → (level : ℕ) → fields.occ.occupied level ≡ false →
+    chain_at before.chains level ≡ []
+unfolding ChainLinks
+empty_level_chain constants fields exempt before sound level empty =
+    let cases : (level < length fields.levels) ⊎ (length fields.levels ≤ level) = omega in
+    elim cases [
+      inl inside ↦
+          let head_nil : (level_at fields.levels level).head ≡ nil = grind_qf only (sound.occupied level, empty) in
+          let shape = sound.pool.1 level inside in
+          determine (chain_at before.chains level) head_nil shape.0 shape.1
+    | inr outside ↦ get_or-eq_default before.chains [] (omega only (sound.pool.0.4, outside)) ]
+  where
+    determine : (chain : List ℕ) → (level_at fields.levels level).head ≡ nil →
+        Ends (level_at fields.levels level).head (level_at fields.levels level).tail chain →
+        ChainLinks fields.nodes level nil chain → chain ≡ []
+    determine [] head_nil ends links = refl
+    determine (front ∷ rest) head_nil ends links =
+        absurd (omega only (head_nil, ends.0, links.0.0, sound.node_capacity, sound.params.7))
+
+empty_queue : (fields : Fields) (before : Witness) (level : ℕ) →
+    chain_at before.chains level ≡ [] → get_or (queues_of fields before) level [] ≡ []
+unfolding orders_of_level
+empty_queue fields before level empty =
+    get_or-map before.chains [] level (orders_of_level fields.nodes fields.rows)
+    ∙ ap (orders_of_level fields.nodes fields.rows) empty
+
+no_nodes_pushed : (emptied : ℕ → List ℕ) (at : ℕ) (chains : List (List ℕ)) (free_chain : List ℕ) →
+    ((level : ℕ) → emptied level ≡ []) →
+    pushed_by_match emptied at chains free_chain ≡ free_chain
+unfolding pushed_by_match
+no_nodes_pushed emptied at [] free_chain none = refl
+no_nodes_pushed emptied at (head ∷ rest) free_chain none =
+    rw (none at) (no_nodes_pushed emptied (at + 1) rest free_chain none)
+
+no_match : (constants : Constants) (fields : Fields) (before : Witness) (book limit qty : ℕ) →
+    ((level : ℕ) → can_trade_level constants.levels book limit level ≡ true → chain_at before.chains level ≡ []) →
+    MatchEffect constants fields before fields before book limit qty [] 0
+unfolding emptied_prefix orders_of_level released_all trade_front fill_lots fully_filled
+no_match constants fields before book limit qty empty =
+    let fills = empty_sweep constants.levels book limit 0 qty (queues_of fields before)
+        (λ level inside trades. empty_queue fields before level (empty level (grind_qf only (trades)))) in
+    let pushed = no_nodes_pushed (emptied_at constants fields before (queues_of fields before) book limit qty)
+        0 before.chains [] none in
+    let same_count : fields.free.count + 0 ≡ fields.free.count = omega in
+    (sym fills, refl, omega,
+     (refl, λ level. rw (none level) refl, rw pushed refl, rw (pushed, same_count) refl),
+     ((refl, λ _ _. refl), (refl, λ _ _. refl), λ _. refl),
+     refl, refl, (refl, refl, (refl, refl)), refl, omega,
+     λ level. same_orders level (can_trade_level constants.levels book limit level) refl)
+  where
+    empty_at : (level : ℕ) (marketable : Bool) → can_trade_level constants.levels book limit level ≡ marketable →
+        emptied_at constants fields before (queues_of fields before) book limit qty level ≡ []
+    empty_at level true trades = rw (trades, empty level trades) refl
+    empty_at level false skips = rw skips refl
+
+    none : (level : ℕ) → emptied_at constants fields before (queues_of fields before) book limit qty level ≡ []
+    none level = empty_at level (can_trade_level constants.levels book limit level) refl
+
+    same_orders : (level : ℕ) (marketable : Bool) →
+        can_trade_level constants.levels book limit level ≡ marketable →
+        orders_at fields before level ≡
+            cond (can_trade_level constants.levels book limit level)
+                (trade_front (orders_at fields before level)
+                    (qty - lots_before constants.levels book limit 0 qty level (queues_of fields before)))
+                (orders_at fields before level)
+    same_orders level true trades = rw (trades, empty level trades) refl
+    same_orders level false skips = rw skips refl
+
+first_node_orders : (node : Node) (row : IdRow) → 0 < node.count →
+    (rest : List Order) × orders_of_node node row ≡ order_at row (tag_at node.tags 0, get_or node.totals 0 0) ∷ rest
+unfolding iota
+first_node_orders node row positive = start node.count refl
+  where
+    start : (count : ℕ) → node.count ≡ count →
+        (rest : List Order) × orders_of_node node row ≡ order_at row (tag_at node.tags 0, get_or node.totals 0 0) ∷ rest
+    start zero empty = absurd (omega only (empty, positive))
+    start (suc count) nonempty =
+        let size : size_at node.totals 0 ≡ get_or node.totals 0 0 = grind_qf in
+        (map (order_at row) (map (λ slot. (tag_at node.tags slot, size_at node.totals slot)) (iota 1 count)),
+            rw (nonempty, size) refl)
+
+first_level_order : (constants : Constants) (fields : Fields) (exempt : ℕ) (before : Witness) (level : ℕ) →
+    InvAs constants fields exempt before → level < length fields.levels → (level_at fields.levels level).head ≢ nil →
+    (rest : List Order) ×
+    (let head = (level_at fields.levels level).head in
+     let node = node_at fields.nodes head in
+     orders_at fields before level ≡
+         order_at (row_at fields.rows head) (tag_at node.tags 0, get_or node.totals 0 0) ∷ rest)
+unfolding ChainLinks orders_of_level
+first_level_order constants fields exempt before level sound inside nonempty =
+    let shape = sound.pool.1 level inside in
+    chain_front (chain_at before.chains level) refl shape.0 shape.1
+  where
+    chain_front : (chain : List ℕ) → chain_at before.chains level ≡ chain →
+        Ends (level_at fields.levels level).head (level_at fields.levels level).tail chain →
+        ChainLinks fields.nodes level nil chain →
+        (rest : List Order) ×
+        (let head = (level_at fields.levels level).head in
+         let node = node_at fields.nodes head in
+         orders_at fields before level ≡
+             order_at (row_at fields.rows head) (tag_at node.tags 0, get_or node.totals 0 0) ∷ rest)
+    chain_front [] chain ends links = absurd (nonempty ends.0)
+    chain_front (head ∷ tail) chain ends links =
+        let front = first_node_orders (node_at fields.nodes head) (row_at fields.rows head) links.0.1.0 in
+        (front.0 ++ orders_of_level fields.nodes fields.rows tail, rw (chain, ends.0, front.1) refl)
+
+trade_first_order : (order : Order) (rest : List Order) (qty price : ℕ) → 0 < qty →
+    (first : Fill) × (tail : List Fill) × (fills_of_trade (order ∷ rest) qty price ≡ first ∷ tail)
+        × (first.ticket ≡ order.ticket) × (first.size + first.leaves ≡ order.size)
+unfolding fills_of_trade
+trade_first_order order rest qty price positive = choose (ltb qty order.size) refl
+  where
+    choose : (partial : Bool) → ltb qty order.size ≡ partial →
+        (first : Fill) × (tail : List Fill) × (fills_of_trade (order ∷ rest) qty price ≡ first ∷ tail)
+            × (first.ticket ≡ order.ticket) × (first.size + first.leaves ≡ order.size)
+    choose true partial =
+        let fill : Fill = record { ticket = order.ticket; owner = order.owner; size = qty; price = price; leaves = order.size - qty } in
+        (fill, [], grind_qf only (positive, partial), refl, grind_qf only (partial))
+    choose false whole =
+        let fill : Fill = record { ticket = order.ticket; owner = order.owner; size = order.size; price = price; leaves = 0 } in
+        (fill, fills_of_trade rest (qty - order.size) price, grind_qf only (positive, whole), refl, omega)
+
+-- The first fill in a marketable book belongs to its best level's head order.
+first_crossing_fill : (constants : Constants) (fields : Fields) (exempt : ℕ) (before : Witness) (book limit qty level : ℕ) →
+    InvAs constants fields exempt before → book < fields.occ.book_count → 0 < qty →
+    IsFirst constants.levels book fields.occ.occupied level →
+    level ≢ nil → level - book * constants.levels ≤ limit →
+    (first : Fill) × (rest : List Fill) × (sweep constants.levels book limit 0 qty (queues_of fields before) ≡ first ∷ rest)
+        × (let head = (level_at fields.levels level).head in
+           let node = node_at fields.nodes head in
+           (first.ticket ≡ ticket_at fields.rows head (get_or node.tags 0 0))
+           × (first.size + first.leaves ≡ get_or node.totals 0 0))
+unfolding orders_of_level
+first_crossing_fill constants fields exempt before book limit qty level sound book_inside positive first not_nil reaches =
+    elim first [
+      inl empty ↦ absurd (not_nil empty.0)
+    | inr found ↦
+        let levels = constants.levels in
+        let local = found.0 in
+        let address = found.1 in
+        let inside : level < length fields.levels =
+            rw (address, sound.level_count, ← sound.book_count)
+                (level_address levels book fields.occ.book_count local book_inside found.2) in
+        let before_len = sound.pool.0.4 in
+        let this_trades : can_trade_level levels book limit level ≡ true =
+            rw address (trade_at_ladder levels book limit local sound.params.0 found.2 (omega only (address, reaches))) in
+        let head = (level_at fields.levels level).head in
+        let node = node_at fields.nodes head in
+        let order = order_at (row_at fields.rows head) (tag_at node.tags 0, get_or node.totals 0 0) in
+        let has_head : head ≢ nil = λ nil_head. grind_qf only (nil_head, sound.occupied level, found.3, address) in
+        let front = first_level_order constants fields exempt before level sound inside has_head in
+        let queue = get_or-map before.chains [] level (orders_of_level fields.nodes fields.rows) ∙ front.1 in
+        let first_fill = trade_first_order order front.0 qty (ladder levels (book % 2) (level % levels)) positive in
+        let zero_start : 0 + level ≡ level = omega in
+        let fills_here : (rest : List Fill) × fills_at levels book limit (0 + level) qty
+                (get_or (queues_of fields before) level []) ≡ first_fill.0 ∷ rest =
+            (first_fill.1, rw (zero_start, queue, this_trades) first_fill.2) in
+        let earlier_empty : (earlier : ℕ) → earlier < level →
+                can_trade_level levels book limit (0 + earlier) ≡ true →
+                get_or (queues_of fields before) earlier [] ≡ [] =
+            λ earlier below crosses.
+                let start : 0 + earlier ≡ earlier = omega in
+                let pieces = traded_level_parts levels book limit earlier (rw (sym start) crosses) in
+                let occupancy : fields.occ.occupied earlier ≡ false =
+                    rw pieces.0 (found.4 (earlier % levels) (omega only (below, address, pieces.0))) in
+                empty_queue fields before earlier (empty_level_chain constants fields exempt before sound earlier occupancy) in
+        let fills = sweep_first levels book limit 0 qty level (queues_of fields before) first_fill.0
+            (omega only (inside, before_len, length-map before.chains (orders_of_level fields.nodes fields.rows)))
+            earlier_empty fills_here in
+        (first_fill.0, fills.0, fills.1, (first_fill.3, first_fill.4)) ]
+
+read_at : {Value : Type 0} → (values : List Value) (index : ℕ) (fallback found : Value) →
+    get_elem? values index ≡ Some found → found ≡ get_or values index fallback
+read_at {Value} values index fallback found read =
+    ap unwrap (sym read ∙ get_elem?-eq-get_or values fallback (at_bound values index read))
+  where
+    unwrap : Option Value → Value
+    unwrap None = fallback
+    unwrap (Some item) = item
+
+node_read : (nodes : List Node) (index : ℕ) (found : Node) → get_elem? nodes index ≡ Some found →
+    found ≡ node_at nodes index
+node_read nodes index found read = sym (ap node_or_blank read)
+
+-- The availability check can change the free-ticket chain. The order
+-- queues and both node witnesses are preserved even if it trims tickets.
+refusal_effect : (constants : Constants) (old : Fields) (exempt : ℕ) (checked : Tab)
+    (first_ticket first_qty qty : ℕ) (available refused : Bool) →
+    CanAllocated constants.generation_bits constants.max_live old.tickets checked available →
+    Steady constants.max_live old.tickets checked →
+    (refused ≡ (not available && ltb first_qty qty && leb (gen_max constants.generation_bits) (Generation old.tickets first_ticket))) →
+    (before : Witness) → InvAs constants old exempt before →
+    (after : Witness) × InvAs constants (with_tickets old checked) exempt after
+        × SameOrders old before (with_tickets old checked) after
+        × RefuseCheck constants old.tickets checked first_ticket first_qty qty refused
+refusal_effect constants old exempt checked first_ticket first_qty qty available refused effect steady decided before sound =
+    let updated = after_ticket_check constants old exempt before checked available sound effect steady in
+    (record { chains = before.chains; free_chain = before.free_chain; tchain = updated.0 },
+        updated.1, λ level. refl, (available, effect, decided))
+
+check_skipped : (constants : Constants) (old : Fields) (before : Witness) (book limit qty tif reuse : ℕ) →
+    ((sweep constants.levels book limit 0 qty (queues_of old before) ≡ []) ⊎
+      (tif ≢ 0) ⊎ (reuse ≢ 0) ⊎ (old.tickets.fresh < constants.max_live)) →
+    AddCheck constants old before book limit qty tif reuse old.tickets false
+check_skipped constants old before book limit qty tif reuse skip =
+    inl (elim skip [
+      inl empty ↦ rw empty refl
+    | inr rest ↦ elim rest [
+         inl immediate ↦ grind_qf only (immediate)
+       | inr rest ↦ elim rest [
+            inl reused ↦ grind_qf only (reused)
+          | inr unused ↦ grind_qf only (unused) ] ] ], refl, refl)
+
+check_performed : (constants : Constants) (old : Fields) (exempt : ℕ) (before : Witness)
+    (book limit qty tif reuse level : ℕ) (checked : Tab) (refused : Bool) →
+    InvAs constants old exempt before → book < old.occ.book_count → 0 < qty →
+    IsFirst constants.levels book old.occ.occupied level →
+    level ≢ nil → level - book * constants.levels ≤ limit →
+    tif ≡ 0 → reuse ≡ 0 → constants.max_live ≤ old.tickets.fresh →
+    (let head = (level_at old.levels level).head in
+     let node = node_at old.nodes head in
+     RefuseCheck constants old.tickets checked (ticket_at old.rows head (get_or node.tags 0 0))
+         (get_or node.totals 0 0) qty refused) →
+    AddCheck constants old before book limit qty tif reuse checked refused
+check_performed constants old exempt before book limit qty tif reuse level checked refused
+    sound opposite positive best nonempty marketable rest fresh full decision =
+    let first = first_crossing_fill constants old exempt before book limit qty level sound opposite positive best nonempty marketable in
+    inr (rw first.2 (grind_qf only (rest, fresh, full)), first.0, first.1, first.2,
+         rw (first.3.0, first.3.1) decision)
+
+abbrev leave_ticket : Tab → ℕ → Tab
+leave_ticket tab reuse = cond (eqb reuse 0) tab (released tab (ticket_of_handle reuse))
+
+failed_rest_window : (constants : Constants) (matched rested : Fields) (middle rested_shape : Witness)
+    (level qty owner exempt reuse : ℕ) →
+    ReuseWindow matched exempt reuse →
+    RestEffect constants matched middle rested rested_shape level qty owner reuse 0 →
+    ReuseWindow rested exempt reuse
+failed_rest_window constants matched rested middle rested_shape level qty owner exempt reuse window effect =
+    (window.0, λ nonzero.
+        elim effect.1 [
+          inl full ↦ rw full.3 (window.1 nonzero)
+        | inr allocated ↦
+            elim allocated.3 [
+              inl fresh ↦ absurd (nonzero fresh.0)
+            | inr reused ↦ absurd (nonzero (sym reused.1)) ] ])
+
+finish_without_rest : (constants : Constants) (matched : Fields) (middle : Witness)
+    (level qty owner tif reuse filled exempt : ℕ) →
+    (not (eqb qty 0) && eqb tif 0) ≡ false →
+    InvAs constants matched exempt middle → ReuseWindow matched exempt reuse →
+    (after : Witness) × InvAs constants (with_tickets matched (leave_ticket matched.tickets reuse)) no_ticket after
+        × FinishAdd constants matched middle (with_tickets matched (leave_ticket matched.tickets reuse)) after
+            level qty owner tif reuse filled (outcome 0 filled qty false false)
+finish_without_rest constants matched middle level qty owner tif reuse filled exempt skips shape window =
+    let finished = finish_reuse constants matched exempt reuse middle shape window in
+    (finished.0, finished.3.0, inl (skips, refl, λ level. rw finished.1 refl, refl, refl,
+        (refl, finished.1, finished.2)))
+
+finish_rest_success : (constants : Constants) (matched rested : Fields) (middle after : Witness)
+    (level qty owner tif reuse filled placed : ℕ) →
+    (not (eqb qty 0) && eqb tif 0) ≡ true →
+    placed ≢ 0 → RestEffect constants matched middle rested after level qty owner reuse placed →
+    FinishAdd constants matched middle rested after level qty owner tif reuse filled (outcome placed filled qty false false)
+finish_rest_success constants matched rested middle after level qty owner tif reuse filled placed must_rest nonzero effect =
+    let success : eqb placed 0 ≡ false = grind_qf only (nonzero) in
+    inr (must_rest, rested, placed, effect, rw success refl, rw success refl)
+
+finish_rest_failure : (constants : Constants) (matched rested : Fields) (middle checked : Witness)
+    (level qty owner tif reuse filled exempt : ℕ) →
+    (not (eqb qty 0) && eqb tif 0) ≡ true →
+    ReuseWindow matched exempt reuse →
+    InvAs constants rested exempt checked →
+    RestEffect constants matched middle rested checked level qty owner reuse 0 →
+    (after : Witness) × InvAs constants (with_tickets rested (leave_ticket rested.tickets reuse)) no_ticket after
+        × FinishAdd constants matched middle (with_tickets rested (leave_ticket rested.tickets reuse)) after
+            level qty owner tif reuse filled (outcome 0 filled qty true false)
+finish_rest_failure constants matched rested middle checked level qty owner tif reuse filled exempt must_rest window shape effect =
+    let kept = failed_rest_window constants matched rested middle checked level qty owner exempt reuse window effect in
+    let finished = finish_reuse constants rested exempt reuse checked shape kept in
+    let framed : RestEffect constants matched middle rested finished.0 level qty owner reuse 0 =
+        rw (finished.1, finished.2) effect in
+    (finished.0, finished.3.0, inr (must_rest, rested, 0, framed, refl, refl))
+
+book_at : (constants : Constants) (fields : Fields) (exempt : ℕ) (before : Witness) (instrument side : ℕ) →
+    InvAs constants fields exempt before → instrument < fields.instrument_count → side ≤ 1 →
+    (instrument * 2 + side < fields.occ.book_count)
+    × (instrument * 2 + side < 4294967296)
+book_at constants fields exempt before instrument side sound inside valid_side =
+    let fits : instrument * 2 + side < fields.occ.book_count =
+        omega only (inside, valid_side, sound.book_count) in
+    let levels_pos : 1 ≤ constants.levels = sound.params.0 in
+    let count_le = mul-le-mul_left (fields.instrument_count * 2) levels_pos in
+    (fits, grind_qf only (fits, count_le, sound.book_count, sound.params.13))
+
+best_occupied : (constants : Constants) (old : Fields) (exempt : ℕ) (before : Witness) (book best : ℕ) →
+    InvAs constants old exempt before →
+    book < old.occ.book_count → IsFirst constants.levels book old.occ.occupied best → best ≢ nil →
+    (best < length old.levels) × ((level_at old.levels best).head ≢ nil)
+best_occupied constants old exempt before book best sound inside first not_nil =
+    elim first [
+      inl empty ↦ absurd (not_nil empty.0)
+    | inr found ↦
+        let small : best < length old.levels =
+            rw found.1 (rw (sound.level_count, sym sound.book_count)
+                (level_address constants.levels book old.occ.book_count found.0 inside found.2)) in
+        let some : old.occ.occupied best ≡ true = rw found.1 found.3 in
+        (small, λ empty. grind_qf only (empty, some, sound.occupied best)) ]
+
+head_ticket_bound : (constants : Constants) (fields : Fields) (exempt : ℕ) (before : Witness) (level : ℕ) →
+    InvAs constants fields exempt before → level < length fields.levels → (level_at fields.levels level).head ≢ nil →
+    slot_ticket fields.nodes fields.rows (level_at fields.levels level).head 0 < constants.max_live
+head_ticket_bound constants fields exempt before level shape inside nonempty =
+    let node = (level_at fields.levels level).head in
+    let sound = sound_head fields before exempt level shape.pool inside nonempty in
+    let live = (shape.pool.2.0 node 0 sound.1.0).0 in
+    omega only (live.0, shape.fresh_bound)
+
+rejected_add : (constants : Constants) (old : Fields) (before after : Witness)
+    (instrument side price qty owner tif reuse exempt : ℕ) (checked : Tab) →
+    price < constants.levels → InvAs constants old exempt before →
+    InvAs constants (with_tickets old checked) exempt after →
+    SameOrders old before (with_tickets old checked) after →
+    AddCheck constants old before (instrument * 2 + (1 - side)) (ladder constants.levels (1 - side) price)
+        qty tif reuse checked true →
+    KeepsGenerations old.tickets checked →
+    AddEffect constants old before (with_tickets old checked) after instrument side price qty owner tif reuse []
+        (outcome 0 0 qty true false)
+rejected_add constants old before after instrument side price qty owner tif reuse exempt checked
+    price_in shape checked_shape orders check generations =
+    let chains = same_chains constants old exempt before after checked shape checked_shape in
+    ((refl, refl, (refl, refl)), λ ticket _. generations ticket,
+        inr (price_in, checked, true, checked_shape.ranges.tickets, check,
+            inl (refl, refl, refl, refl, orders, (refl, chains.0, chains.1))))
+
+compose_add : (constants : Constants) (old matched new : Fields) (before middle after : Witness)
+    (instrument side price qty owner tif reuse exempt filled : ℕ) (checked : Tab) (fills : List Fill)
+    (result : EngineResult) →
+    price < constants.levels → InvAs constants matched exempt middle → ReuseWindow old exempt reuse →
+    TicketRanges checked →
+    AddCheck constants old before (instrument * 2 + (1 - side)) (ladder constants.levels (1 - side) price)
+        qty tif reuse checked false →
+    MatchEffect constants (with_tickets old checked) before matched middle (instrument * 2 + (1 - side))
+        (ladder constants.levels (1 - side) price) qty fills filled →
+    FinishAdd constants matched middle new after (own_level constants.levels instrument side price)
+        (qty - filled) owner tif reuse filled result →
+    GenerationsExcept old.tickets new.tickets result.resting →
+    (new.pending ≡ old.pending) → (new.pending_cursor ≡ old.pending_cursor) →
+    (new.merged_before ≡ old.merged_before) → (new.merged_after ≡ old.merged_after) →
+    AddEffect constants old before new after instrument side price qty owner tif reuse fills result
+compose_add constants old matched new before middle after instrument side price qty owner tif reuse exempt filled checked fills
+    result price_in shape window ranges check match finish generations pending cursor merged_before merged_after =
+    let exemption = exemption_of_reuse old exempt reuse window in
+    ((pending, cursor, (merged_before, merged_after)), generations,
+        inr (price_in, checked, false, ranges, check,
+            inr (refl, matched, middle, filled, rw (← exemption) shape, match, finish)))
+
+-- Read the level, node and first row entry using the old pool's witness.
+head_from_read : (levels shown : List LevelEntry) (level : ℕ) (found : LevelEntry) →
+    shown ≡ levels → get_elem? shown level ≡ Some found → found.head ≡ (level_at levels level).head
+head_from_read levels shown level found same read =
+    ap (λ entry. entry.head) (read_at shown level blank_level found read
+        ∙ ap (λ entries. level_at entries level) same)
+
+pub add-refuse_for_ticket-in_bounds-value-2 {𝓁} :
+    ⦃tickets : TicketTable-read-Hidden {𝓁}⦄ → add-refuse_for_ticket-in_bounds-value-2-goal {𝓁}
+add-refuse_for_ticket-in_bounds-value-2 generics ghosts known =
+    let old = with_ticket_check ghosts.frame known.args.nodes.now known.args.rows.now known.args.tickets.old known.args.levels.now in
+    let shape = known.requires.inv in
+    let input = known.requires.input in
+    let head = head_from_read old.levels _ known.args.level_index known.element-value.value
+        known.deref-node_index.ensures.value known.element-value.is in
+    let sound = sound_head old shape.0 ghosts.exempt known.args.level_index shape.1.pool input.2 input.3 in
+    rw (known.deref.ensures.value, head) sound.0
+
+pub add-refuse_for_ticket-in_bounds-value-3 {𝓁} :
+    ⦃tickets : TicketTable-read-Hidden {𝓁}⦄ → add-refuse_for_ticket-in_bounds-value-3-goal {𝓁}
+add-refuse_for_ticket-in_bounds-value-3 generics ghosts known =
+    rw (known.deref-2.ensures.value, ← known.deref.ensures.value)
+        (at_bound known.deref.result.now known.element-value.value.head known.element-value-2.is)
+
+pub add-refuse_for_ticket-in_bounds-value-4 {𝓁} :
+    ⦃tickets : TicketTable-read-Hidden {𝓁}⦄ → add-refuse_for_ticket-in_bounds-value-4-goal {𝓁}
+add-refuse_for_ticket-in_bounds-value-4 generics ghosts known =
+    rw (known.deref-first_ticket.ensures.value, known.requires.inv.1.pool.4, ← known.deref.ensures.value)
+        (at_bound known.deref.result.now known.element-value.value.head known.element-value-2.is)
+
+pub add-refuse_for_ticket-in_bounds-value-entries {𝓁} :
+    ⦃tickets : TicketTable-read-Hidden {𝓁}⦄ → add-refuse_for_ticket-in_bounds-value-entries-goal {𝓁}
+add-refuse_for_ticket-in_bounds-value-entries generics ghosts known =
+    let old = with_ticket_check ghosts.frame known.args.nodes.now known.args.rows.now known.args.tickets.old known.args.levels.now in
+    let shape = known.requires.inv in
+    let input = known.requires.input in
+    let head = head_from_read old.levels _ known.args.level_index known.element-value.value
+        known.deref-node_index.ensures.value known.element-value.is in
+    let sound = sound_head old shape.0 ghosts.exempt known.args.level_index shape.1.pool input.2 input.3 in
+    let node = node_read known.deref-2.result.now known.element-value.value.head known.element-value-3.value known.element-value-3.is
+        ∙ ap (λ nodes. node_at nodes known.element-value.value.head) known.deref-2.ensures.value
+        ∙ ap (node_at old.nodes) head in
+    let tag = known.tag.is ∙ read_at known.element-value-3.value.tags 0 0 known.element-value-tags.value known.element-value-tags.is
+        ∙ ap (λ value. tag_at value.tags 0) node in
+    rw tag (sound.1.5 0 sound.1.0)
+
+ticket_from_read : (rows shown : List IdRow) (head tag actual_head actual_tag : ℕ) (row : IdRow) (entry : RowEntry) →
+    shown ≡ rows → actual_head ≡ head → actual_tag ≡ tag →
+    get_elem? shown actual_head ≡ Some row → get_elem? row.entries actual_tag ≡ Some entry →
+    entry.ticket ≡ ticket_at rows head tag
+ticket_from_read rows shown head tag actual_head actual_tag row entry same head_is tag_is read_row read_entry =
+    let row_is = read_at shown actual_head blank_row row read_row
+        ∙ ap (λ values. row_at values actual_head) same ∙ ap (row_at rows) head_is in
+    ap (λ value. value.ticket) (read_at row.entries actual_tag blank_entry entry read_entry
+        ∙ ap (λ value. entry_of value actual_tag) row_is ∙ ap (entry_of (row_at rows head)) tag_is)
+
+pub add-refuse_for_ticket-reusable-requires {𝓁} :
+    ⦃tickets : TicketTable-read-Hidden {𝓁}⦄ → add-refuse_for_ticket-reusable-requires-goal {𝓁}
+add-refuse_for_ticket-reusable-requires generics ghosts known =
+    let old = with_ticket_check ghosts.frame known.args.nodes.now known.args.rows.now known.args.tickets.old known.args.levels.now in
+    let shape = known.requires.inv in
+    let input = known.requires.input in
+    let level = known.args.level_index in
+    let head = head_from_read old.levels _ level known.element-value.value
+        known.deref-node_index.ensures.value known.element-value.is in
+    let node = node_read known.deref-2.result.now known.element-value.value.head known.element-value-3.value known.element-value-3.is
+        ∙ ap (λ nodes. node_at nodes known.element-value.value.head) known.deref-2.ensures.value
+        ∙ ap (node_at old.nodes) head in
+    let tag = known.tag.is ∙ read_at known.element-value-3.value.tags 0 0 known.element-value-tags.value known.element-value-tags.is
+        ∙ ap (λ value. tag_at value.tags 0) node in
+    let ticket = ticket_from_read old.rows _ (level_at old.levels level).head _ known.element-value.value.head known.tag.result
+        known.element-value-4.value known.element-value-entries.value known.deref-first_ticket.ensures.value head tag
+        known.element-value-4.is known.element-value-entries.is in
+    rw (ticket, ← input.0) (head_ticket_bound ghosts.constants old ghosts.exempt shape.0 level shape.1 input.2 input.3)
+
+pub add-refuse_for_ticket-returns-then-can_alloc-clause-effects {𝓁} :
+    ⦃tickets : TicketTable-read-Hidden {𝓁}⦄ → add-refuse_for_ticket-returns-then-can_alloc-clause-effects-goal {𝓁}
+add-refuse_for_ticket-returns-then-can_alloc-clause-effects generics ghosts known =
+    let old = with_ticket_check ghosts.frame known.args.nodes.now known.args.rows.now known.args.tickets.old known.args.levels.now in
+    let new = known.borrow-can_alloc.new in
+    let input = known.requires.input in
+    rw known.end-tickets (refusal_effect ghosts.constants old ghosts.exempt new _ _ known.args.qty known.can_alloc.result false
+        (rw (input.0, input.1) known.can_alloc.ensures.value)
+        (rw input.0 known.can_alloc.ensures.unnamed-2)
+        (rw known.if-can_alloc.is refl))
+
+pub add-refuse_for_ticket-returns-clause-effects {𝓁} :
+    ⦃tickets : TicketTable-read-Hidden {𝓁}⦄ → add-refuse_for_ticket-returns-clause-effects-goal {𝓁}
+unfolding CanAllocated
+add-refuse_for_ticket-returns-clause-effects generics ghosts known =
+    let old = with_ticket_check ghosts.frame known.args.nodes.now known.args.rows.now known.args.tickets.old known.args.levels.now in
+    let new = known.borrow-can_alloc.new in
+    let input = known.requires.input in
+    let level = known.args.level_index in
+    let head = head_from_read old.levels _ level known.element-value.value
+        known.deref-node_index.ensures.value known.element-value.is in
+    let node_tags = node_read known.deref-2.result.now known.element-value.value.head known.element-value-3.value known.element-value-3.is
+        ∙ ap (λ nodes. node_at nodes known.element-value.value.head) known.deref-2.ensures.value
+        ∙ ap (node_at old.nodes) head in
+    let node_totals = node_read known.deref.result.now known.element-value.value.head known.element-value-2.value known.element-value-2.is
+        ∙ ap (λ nodes. node_at nodes known.element-value.value.head) known.deref.ensures.value
+        ∙ ap (node_at old.nodes) head in
+    let tag = known.tag.is ∙ read_at known.element-value-3.value.tags 0 0 known.element-value-tags.value known.element-value-tags.is
+        ∙ ap (λ value. tag_at value.tags 0) node_tags in
+    let qty = known.first_qty.is ∙ read_at known.element-value-2.value.totals 0 0 known.element-value-totals.value known.element-value-totals.is
+        ∙ ap (λ value. get_or value.totals 0 0) node_totals in
+    let ticket = ticket_from_read old.rows _ (level_at old.levels level).head _ known.element-value.value.head known.tag.result
+        known.element-value-4.value known.element-value-entries.value known.deref-first_ticket.ensures.value head tag
+        known.element-value-4.is known.element-value-entries.is in
+    let effect : CanAllocated ghosts.constants.generation_bits ghosts.constants.max_live old.tickets new known.can_alloc.result =
+        rw (input.0, input.1) known.can_alloc.ensures.value in
+    let same_generation : Generation new known.element-value-entries.value.ticket ≡ Generation old.tickets known.element-value-entries.value.ticket =
+        ap (λ entries. (entry_at entries known.element-value-entries.value.ticket).generation) effect.0 in
+    let decision : known.after-if-qty-first_qty.value ≡
+        (not known.can_alloc.result && ltb known.first_qty.result known.args.qty
+            && leb (gen_max generics.GENERATION_BITS) (Generation old.tickets known.element-value-entries.value.ticket)) =
+        elim known.after-if-qty-first_qty.branch [
+          inl done ↦ grind_qf only (done.value-is, done.if-not-reusable.is, done.reusable.ensures.value,
+              done.if-qty-first_qty.is, known.if-can_alloc.is, same_generation)
+        | inr done ↦ elim done.not-then-qty-first_qty.branch [
+              inl enough ↦ grind_qf only (done.value-is, enough.if-qty-first_qty.is)
+            | inr reusable ↦ grind_qf only (done.value-is, reusable.if-not-reusable.is, reusable.reusable.ensures.value, same_generation) ] ] in
+    rw known.end-tickets (refusal_effect ghosts.constants old ghosts.exempt new _ _ known.args.qty known.can_alloc.result _
+        effect (rw input.0 known.can_alloc.ensures.unnamed-2) (rw (input.1, ← ticket, ← qty) decision))
+
+append_empty : {Value : Type 0} → (values : List Value) → values ++ [] ≡ values
+append_empty [] = refl
+append_empty (value ∷ rest) = ap (λ tail. value ∷ tail) (append_empty rest)
+
+pub add-add_impl-returns-then-refuse_for_ticket-clause-effects {𝓁} :
+    ⦃occupancy : Occupancy-read-Hidden {𝓁}⦄ → ⦃tickets : TicketTable-read-Hidden {𝓁}⦄ → add-add_impl-returns-then-refuse_for_ticket-clause-effects-goal {𝓁}
+add-add_impl-returns-then-refuse_for_ticket-clause-effects generics ghosts known =
+    let args = known.args in
+    let input = known.requires.input in
+    let constants = ghosts.constants in
+    let old = with_book ghosts.frame args.nodes.old args.rows.old args.tickets.old args.levels.old (args.occ.old generics.LEVELS) args.free.old args.total_lots.old in
+    let checked = known.borrow-refuse_for_ticket.new in
+    let book = args.instrument * 2 + (1 - args.side) in
+    let limit = ladder constants.levels (1 - args.side) args.price in
+    let book_is : known.opposite_book.result ≡ book =
+        known.opposite_book.is ∙ ap (λ side. args.instrument * 2 + side) known.opposite_side.is in
+    let limit_is : known.ladder_position-limit.result ≡ limit =
+        known.ladder_position-limit.ensures.value.0 ∙ ap (λ side. ladder generics.LEVELS side args.price) known.opposite_side.is
+        ∙ ap (λ levels. ladder levels (1 - args.side) args.price) (sym input.0) in
+    let best : IsFirst constants.levels book old.occ.occupied known.best_level-best_opposite.result =
+        rw (input.0, ← book_is) known.best_level-best_opposite.ensures.value in
+    let word_levels = mod-eq_of_lt known.ranges.generics-LEVELS in
+    let reaches : known.best_level-best_opposite.result - book * constants.levels ≤ limit =
+        rw (← limit_is, ← book_is, input.0, ← word_levels) known.if-best_opposite-limit.is in
+    let full : constants.max_live ≤ old.tickets.fresh =
+        grind_qf only (input.1, known.has_fresh.ensures.value, known.if-not-has_fresh.is) in
+    let exempt_is = input.6.0.0 known.if-reuse-eq0.is in
+    rw (known.end-nodes, known.end-rows, known.end-levels, known.end-free, known.end-tickets, known.end-total_lots,
+        known.end-occ, known.end-sink)
+        (λ before shape.
+            let update = known.refuse_for_ticket.ensures.effects before shape in
+            let decision = update.3 in
+            let inside = (book_at constants old ghosts.exempt before args.instrument (1 - args.side)
+                shape input.5.0 (omega)).0 in
+            let check = check_performed constants old ghosts.exempt before book limit args.qty args.tif args.reuse
+                known.best_level-best_opposite.result checked true shape inside input.5.3 best
+                known.if-best_opposite-ne4294967295.is reaches known.if-tif-eq0.is known.if-reuse-eq0.is full
+                (rw (← known.if-refuse_for_ticket.is) decision) in
+            let generations = check_keeps_generations constants old.tickets checked decision.0 decision.1 in
+            (update.0, rw (← exempt_is) update.1,
+                ([], rejected_add constants old before update.0 args.instrument args.side args.price args.qty args.owner
+                    args.tif args.reuse ghosts.exempt checked (rw input.0 input.4) shape update.1 update.2 check generations,
+                 sym (append_empty _), refl)))
+
+pub add-add_impl-returns-then-refuse_for_ticket-clause-generations {𝓁} :
+    ⦃occupancy : Occupancy-read-Hidden {𝓁}⦄ → ⦃tickets : TicketTable-read-Hidden {𝓁}⦄ → add-add_impl-returns-then-refuse_for_ticket-clause-generations-goal {𝓁}
+add-add_impl-returns-then-refuse_for_ticket-clause-generations generics ghosts known =
+    let shape = known.requires.inv in
+    let decision = (known.refuse_for_ticket.ensures.effects shape.0 shape.1).3 in
+    rw known.end-tickets (λ ticket _. check_keeps_generations ghosts.constants known.args.tickets.old
+        known.borrow-refuse_for_ticket.new decision.0 decision.1 ticket)
+
+pub add-add_impl-overflow_add-placed {𝓁} :
+    ⦃occupancy : Occupancy-read-Hidden {𝓁}⦄ → ⦃tickets : TicketTable-read-Hidden {𝓁}⦄ → add-add_impl-overflow_add-placed-goal {𝓁}
+add-add_impl-overflow_add-placed generics ghosts known =
+    let args = known.args in
+    let constants = ghosts.constants in
+    let old = with_book ghosts.frame args.nodes.old args.rows.old args.tickets.old args.levels.old (args.occ.old generics.LEVELS) args.free.old args.total_lots.old in
+    let shape = known.requires.inv in
+    let input = known.requires.input in
+    let ladder_inside = known.ladder_position-own_ladder.ensures.value.1 in
+    let book_inside = (book_at constants old ghosts.exempt shape.0 args.instrument args.side shape.1 input.5.0 input.5.1).0 in
+    let index_inside = level_address generics.LEVELS known.own_book.result (args.occ.old generics.LEVELS).book_count
+        known.ladder_position-own_ladder.result (rw known.own_book.is book_inside) ladder_inside in
+    let levels_fit : (args.occ.old generics.LEVELS).book_count * generics.LEVELS < 4294967296 =
+        rw (shape.1.book_count, ← input.0) shape.1.params.13 in
+    rw (mod-eq_of_lt known.ranges.generics-LEVELS) (omega only (index_inside, levels_fit))
+
+pub add-add_impl-rest_order-placed-requires-clause-input {𝓁} :
+    ⦃occupancy : Occupancy-read-Hidden {𝓁}⦄ → ⦃tickets : TicketTable-read-Hidden {𝓁}⦄ → add-add_impl-rest_order-placed-requires-clause-input-goal {𝓁}
+add-add_impl-rest_order-placed-requires-clause-input generics ghosts known =
+    let args = known.args in
+    let constants = ghosts.constants in
+    let input = known.requires.input in
+    let joined = known.after-if-best_opposite-ne4294967295 in
+    let old = with_book ghosts.frame args.nodes.old args.rows.old args.tickets.old args.levels.old (args.occ.old generics.LEVELS) args.free.old args.total_lots.old in
+    let matched = with_book ghosts.frame joined.nodes args.rows.old joined.tickets joined.levels (joined.occ generics.LEVELS) joined.free joined.total_lots in
+    let shape = known.requires.inv in
+    let ready : ((middle : Witness) × InvAs constants matched ghosts.exempt middle)
+            × ReuseWindow matched ghosts.exempt args.reuse =
+        elim joined.branch [
+          inl crossed ↦
+            let checked = crossed.not-then-tif-eq0 in
+            let call_ready : (middle : Witness) × InvAs constants (with_tickets old checked.tickets) ghosts.exempt middle =
+                elim checked.branch [
+                  inl skipped ↦ rw skipped.tickets-is shape
+                | inr (inl skipped) ↦ rw skipped.tickets-is shape
+                | inr (inr (inl skipped)) ↦ rw skipped.tickets-is shape
+                | inr (inr (inr performed)) ↦
+                    let update = performed.refuse_for_ticket.ensures.effects shape.0 shape.1 in
+                    rw performed.tickets-is (update.0, update.1) ] in
+            let middle = crossed.match_orders-filled.ensures.effects call_ready.0 call_ready.1 in
+            rw (crossed.nodes-is, crossed.levels-is, crossed.free-is, crossed.tickets-is, crossed.total_lots-is, crossed.occ-is)
+                ((middle.0, middle.1), crossed.match_orders-filled.ensures.window)
+        | inr skipped ↦ rw (skipped.nodes-is, skipped.levels-is, skipped.free-is, skipped.tickets-is, skipped.total_lots-is,
+            skipped.occ-is) (shape, input.6) ] in
+    let ladder_inside = known.ladder_position-own_ladder.ensures.value.1 in
+    let book_inside = (book_at constants old ghosts.exempt shape.0 args.instrument args.side shape.1 input.5.0 input.5.1).0 in
+    let index_inside = level_address generics.LEVELS known.own_book.result (args.occ.old generics.LEVELS).book_count
+        known.ladder_position-own_ladder.result (rw known.own_book.is book_inside) ladder_inside in
+    let geometry = ready.0.1 in
+    let address : (known.own_book.result * (generics.LEVELS % 4294967296)) + known.ladder_position-own_ladder.result < length matched.levels =
+        rw (mod-eq_of_lt known.ranges.generics-LEVELS, geometry.level_count, input.0, ← shape.1.book_count) index_inside in
+    (input.0, input.1, input.2, input.3, address,
+        omega only (known.if-remaining-ne0.is),
+        omega only (known.remaining.is, input.5.4 known.if-tif-eq0-then-remaining-ne0.is), ready.1)
+
+
+record CheckedForMatch (constants : Constants) (old : Fields) (before : Witness)
+    (exempt book limit qty tif reuse : ℕ) (checked : Tab) : Type 0 where
+    pub after : Witness
+    pub sound : InvAs constants (with_tickets old checked) exempt after
+    pub chains : after.chains ≡ before.chains
+    pub free_chain : after.free_chain ≡ before.free_chain
+    pub check : AddCheck constants old before book limit qty tif reuse checked false
+    pub generations : KeepsGenerations old.tickets checked
+
+skip_availability : (constants : Constants) (old : Fields) (before : Witness)
+    (exempt book limit qty tif reuse : ℕ) → InvAs constants old exempt before →
+    AddCheck constants old before book limit qty tif reuse old.tickets false →
+    CheckedForMatch constants old before exempt book limit qty tif reuse old.tickets
+skip_availability constants old before exempt book limit qty tif reuse sound check =
+    record { after = before; sound = sound; chains = refl; free_chain = refl; check = check; generations = λ _. refl }
+
+-- MatchEffect reads only the node chains from the input witness.
+reframe_match : (constants : Constants) (checked matched : Fields) (original passed middle : Witness)
+    (runtime_book runtime_limit book limit qty filled : ℕ) (fills : List Fill) →
+    runtime_book ≡ book → runtime_limit ≡ limit →
+    passed.chains ≡ original.chains → passed.free_chain ≡ original.free_chain →
+    MatchEffect constants checked passed matched middle runtime_book runtime_limit qty fills filled →
+    MatchEffect constants checked original matched middle book limit qty fills filled
+reframe_match constants checked matched original passed middle runtime_book runtime_limit book limit qty filled fills
+    book_is limit_is chains free_chain effect =
+    let witness = ap₂ (λ chains free_chain. record { chains = chains; free_chain = free_chain; tchain = passed.tchain }) chains free_chain in
+    let normalize = ap₂ (λ book limit. MatchEffect constants checked passed matched middle book limit qty fills filled)
+        book_is limit_is in
+    subst (λ before. MatchEffect constants checked before matched middle book limit qty fills filled)
+        witness (rw (← normalize) effect)
+
+record AddMatch (constants : Constants) (old matched : Fields) (before : Witness)
+    (exempt book limit qty tif reuse filled : ℕ) (fills_before fills_after : List Fill)
+    (done_before done_after : List Completion) : Type 0 where
+    pub middle : Witness
+    pub sound : InvAs constants matched exempt middle
+    pub window : ReuseWindow matched exempt reuse
+    pub checked : Tab
+    pub ranges : TicketRanges checked
+    pub check : AddCheck constants old before book limit qty tif reuse checked false
+    pub fills : List Fill
+    pub effect : MatchEffect constants (with_tickets old checked) before matched middle book limit qty fills filled
+    pub generations : KeepsGenerations old.tickets matched.tickets
+    pub fill_log : fills_after ≡ fills_before ++ fills
+    pub done_log : done_after ≡ done_before
+
+abbrev AddFinish : Constants → Fields → Fields → Witness → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → EngineResult → Type 0
+AddFinish constants matched new middle own remaining owner tif reuse filled result =
+    (after : Witness) × InvAs constants new no_ticket after
+        × FinishAdd constants matched middle new after own remaining owner tif reuse filled result
+        × GenerationsExcept matched.tickets new.tickets result.resting
+
+kept_after_leaving : (constants : Constants) (old : Fields) (exempt reuse : ℕ) (before : Witness) →
+    InvAs constants old exempt before → ReuseWindow old exempt reuse →
+    KeepsGenerations old.tickets (leave_ticket old.tickets reuse)
+kept_after_leaving constants old exempt reuse before sound window =
+    (finish_reuse constants old exempt reuse before sound window).3.1
+
+leave_live_ticket : (tab : Tab) (reuse : ℕ) → reuse ≢ 0 →
+    leave_ticket tab reuse ≡ released tab (ticket_of_handle reuse)
+leave_live_ticket tab reuse nonzero = grind_qf only (nonzero)
+
+leave_fresh_ticket : (tab : Tab) (reuse : ℕ) → reuse ≡ 0 → leave_ticket tab reuse ≡ tab
+leave_fresh_ticket tab reuse fresh = grind_qf only (fresh)
+
+pub add-add_impl-returns-clause-effects {𝓁} :
+    ⦃occupancy : Occupancy-read-Hidden {𝓁}⦄ → ⦃tickets : TicketTable-read-Hidden {𝓁}⦄ → add-add_impl-returns-clause-effects-goal {𝓁}
+add-add_impl-returns-clause-effects generics ghosts known before sound =
+    let args = known.args in
+    let constants = ghosts.constants in
+    let exempt = ghosts.exempt in
+    let input = known.requires.input in
+    let tried = known.after-if-best_opposite-ne4294967295 in
+    let ended = known.after-if-remaining-ne0 in
+    let old = with_book ghosts.frame args.nodes.old args.rows.old args.tickets.old args.levels.old (args.occ.old generics.LEVELS) args.free.old args.total_lots.old in
+    let matched = with_book ghosts.frame tried.nodes args.rows.old tried.tickets tried.levels (tried.occ generics.LEVELS) tried.free tried.total_lots in
+    let new = with_book ghosts.frame args.nodes.new args.rows.new args.tickets.new args.levels.new (args.occ.new generics.LEVELS) args.free.new args.total_lots.new in
+    let book = args.instrument * 2 + (1 - args.side) in
+    let own = own_level constants.levels args.instrument args.side args.price in
+    let limit = ladder constants.levels (1 - args.side) args.price in
+    let book_is = known.opposite_book.is ∙ ap (λ side. args.instrument * 2 + side) known.opposite_side.is in
+    let limit_is = known.ladder_position-limit.ensures.value.0
+        ∙ ap (λ side. ladder generics.LEVELS side args.price) known.opposite_side.is
+        ∙ ap (λ levels. ladder levels (1 - args.side) args.price) (sym input.0) in
+    let levels_word = mod-eq_of_lt known.ranges.generics-LEVELS in
+    let best = known.best_level-best_opposite.result in
+    let first : IsFirst constants.levels book old.occ.occupied best =
+        rw (input.0, ← book_is) known.best_level-best_opposite.ensures.value in
+    let book_inside = (book_at constants old exempt before args.instrument (1 - args.side) sound input.5.0 (omega)).0 in
+    let match : AddMatch constants old matched before exempt book limit args.qty args.tif args.reuse tried.filled
+        (generics.S-FillSink.fills args.sink.old) (generics.S-FillSink.fills args.sink.new)
+        (generics.S-FillSink.completed args.sink.old) (generics.S-FillSink.completed args.sink.new) =
+        elim tried.branch [
+          inl crossed ↦
+            let reaches : best - book * constants.levels ≤ limit = rw (← limit_is, ← book_is, input.0, ← levels_word)
+                crossed.if-best_opposite-limit.is in
+            let decision = crossed.not-then-tif-eq0 in
+            let check : CheckedForMatch constants old before exempt book limit args.qty args.tif args.reuse decision.tickets =
+                elim decision.branch [
+                  inl skipped ↦ rw skipped.tickets-is
+                    (skip_availability constants old before exempt book limit args.qty args.tif args.reuse sound
+                        (check_skipped constants old before book limit args.qty args.tif args.reuse (inr (inl skipped.if-tif-eq0.is))))
+                | inr (inl skipped) ↦ rw skipped.tickets-is
+                    (skip_availability constants old before exempt book limit args.qty args.tif args.reuse sound
+                        (check_skipped constants old before book limit args.qty args.tif args.reuse (inr (inr (inl skipped.if-reuse-eq0.is)))))
+                | inr (inr (inl skipped)) ↦
+                    let available : old.tickets.fresh < constants.max_live =
+                        grind_qf only (input.1, skipped.has_fresh.ensures.value, skipped.if-not-has_fresh.is) in
+                    rw skipped.tickets-is (skip_availability constants old before exempt book limit args.qty args.tif args.reuse sound
+                        (check_skipped constants old before book limit args.qty args.tif args.reuse (inr (inr (inr available)))))
+                | inr (inr (inr performed)) ↦
+                    let checked = performed.borrow-refuse_for_ticket.new in
+                    let update = performed.refuse_for_ticket.ensures.effects before sound in
+                    let decision = update.3 in
+                    let full : constants.max_live ≤ old.tickets.fresh =
+                        grind_qf only (input.1, performed.has_fresh.ensures.value, performed.if-not-has_fresh.is) in
+                    let checked_first = check_performed constants old exempt before book limit args.qty args.tif args.reuse best checked false
+                        sound book_inside input.5.3 first crossed.if-best_opposite-ne4294967295.is reaches performed.if-tif-eq0.is
+                        performed.if-reuse-eq0.is full (rw (← performed.if-refuse_for_ticket.is) decision) in
+                    let same = same_chains constants old exempt before update.0 checked sound update.1 in
+                    rw performed.tickets-is (record { after = update.0; sound = update.1; chains = same.0; free_chain = same.1
+                        ; check = checked_first; generations = check_keeps_generations constants old.tickets checked decision.0 decision.1 }) ] in
+            let traded = crossed.match_orders-filled.ensures.effects check.after check.sound in
+            rw (crossed.nodes-is, crossed.levels-is, crossed.free-is, crossed.tickets-is, crossed.total_lots-is, crossed.occ-is, crossed.filled-is)
+                (record { middle = traded.0; sound = traded.1; window = crossed.match_orders-filled.ensures.window
+                    ; checked = decision.tickets; ranges = check.sound.ranges.tickets; check = check.check; fills = traded.2.0
+                    ; effect = reframe_match constants (with_tickets old decision.tickets) _ before check.after traded.0
+                        known.opposite_book.result known.ladder_position-limit.result book limit args.qty crossed.match_orders-filled.result
+                        traded.2.0 book_is limit_is check.chains check.free_chain traded.2.1
+                    ; generations = λ ticket. crossed.match_orders-filled.ensures.generations ticket ∙ check.generations ticket
+                    ; fill_log = traded.2.2; done_log = traded.2.3 })
+        | inr skipped ↦
+            let misses : (best ≡ nil) ⊎ (limit < best - book * constants.levels) =
+                elim skipped.not-then-best_opposite-ne4294967295.branch [
+                  inl empty ↦ inl empty.if-best_opposite-ne4294967295.is
+                | inr outside ↦ inr (rw (← limit_is, ← book_is, input.0, ← levels_word) outside.if-best_opposite-limit.is) ] in
+            let valid : (local : ℕ) → local < constants.levels → book * constants.levels + local < nil =
+                λ local inside. omega only (level_address constants.levels book old.occ.book_count local book_inside inside,
+                    ap (λ books. books * constants.levels) sound.book_count, sound.params.13) in
+            let empty : (level : ℕ) → can_trade_level constants.levels book limit level ≡ true → chain_at before.chains level ≡ [] =
+                λ level marketable. empty_level_chain constants old exempt before sound level
+                    (no_occupied_trade constants.levels book limit best old.occ.occupied sound.params.0 valid first misses level marketable) in
+            let effect = no_match constants old before book limit args.qty empty in
+            rw (skipped.nodes-is, skipped.levels-is, skipped.free-is, skipped.tickets-is, skipped.total_lots-is, skipped.occ-is,
+                skipped.filled-is, skipped.end-sink)
+                (record { middle = before; sound = sound; window = input.6
+                    ; checked = old.tickets; ranges = sound.ranges.tickets
+                    ; check = check_skipped constants old before book limit args.qty args.tif args.reuse (inl (sym effect.0))
+                    ; fills = []; effect = effect; generations = λ _. refl; fill_log = sym (append_empty _); done_log = refl }) ] in
+    let remaining = args.qty - tried.filled in
+    let result = outcome ended.resting tried.filled known.remaining.result ended.rejected false in
+    let finish : AddFinish constants matched new match.middle own remaining args.owner args.tif args.reuse tried.filled result =
+        rw known.remaining.is (elim ended.branch [
+          inl rests ↦
+            let own_ladder_is = rests.ladder_position-own_ladder.ensures.value.0
+                ∙ ap (λ levels. ladder levels args.side args.price) (sym input.0) in
+            let address : known.own_book.result * (generics.LEVELS % 4294967296)
+                    + rests.ladder_position-own_ladder.result ≡ own =
+                rw (known.own_book.is, levels_word, ← input.0, own_ladder_is) refl in
+            let must_rest : (not (eqb remaining 0) && eqb args.tif 0) ≡ true =
+                grind_qf only (known.remaining.is, rests.if-remaining-ne0.is, rests.if-tif-eq0-then-remaining-ne0.is) in
+            let placed = rests.rest_order-placed.result in
+            let rested = with_tickets new rests.borrow-rest_order-then-tif-eq0-4.new in
+            let update = rests.rest_order-placed.ensures.effects match.middle match.sound in
+            let placement : RestEffect constants matched match.middle rested update.0 own remaining args.owner args.reuse placed =
+                rw (← address, ← known.remaining.is) update.2 in
+            rw (rests.rejected-is, rests.resting-is) (elim rests.if-placed-ne0.branch [
+              inl success ↦
+                let nonzero = success.if-placed-ne0.is in
+                let placed_shape : InvAs constants rested no_ticket update.0 =
+                    let guard : eqb placed 0 ≡ false = grind_qf only (nonzero) in
+                    subst (λ exempt. InvAs constants rested exempt update.0)
+                        (ap (λ flag. cond flag ghosts.exempt no_ticket) guard) update.1 in
+                rw (success.rejected-is, success.resting-is, success.end-tickets)
+                    (update.0, placed_shape, finish_rest_success constants matched rested match.middle update.0
+                        own remaining args.owner args.tif args.reuse tried.filled placed must_rest nonzero placement,
+                        rests.rest_order-placed.ensures.generations)
+            | inr failure ↦
+                let zero = failure.if-placed-ne0.is in
+                let no_placement : RestEffect constants matched match.middle rested update.0 own remaining args.owner args.reuse 0 =
+                    subst (RestEffect constants matched match.middle rested update.0 own remaining args.owner args.reuse) zero placement in
+                let old_exempt : InvAs constants rested exempt update.0 =
+                    let guard : eqb placed 0 ≡ true = grind_qf only (zero) in
+                    subst (λ held. InvAs constants rested held update.0)
+                        (ap (λ flag. cond flag exempt no_ticket) guard) update.1 in
+                let released_is : args.tickets.new ≡ leave_ticket rested.tickets args.reuse =
+                    elim failure.if-reuse-ne0.branch [
+                      inl held ↦ held.release.ensures.value
+                          ∙ ap (released rested.tickets) held.ticket_of.ensures.value
+                          ∙ sym (leave_live_ticket rested.tickets args.reuse held.if-reuse-ne0.is)
+                    | inr fresh ↦ fresh.end-tickets ∙ sym (leave_fresh_ticket rested.tickets args.reuse fresh.if-reuse-ne0.is) ] in
+                let finished = finish_rest_failure constants matched rested match.middle update.0 own remaining args.owner args.tif args.reuse
+                    tried.filled exempt must_rest match.window old_exempt no_placement in
+                let retained = failed_rest_window constants matched rested match.middle update.0 own remaining args.owner exempt
+                    args.reuse match.window no_placement in
+                rw (failure.rejected-is, failure.resting-is, released_is)
+                    (finished.0, finished.1, finished.2, λ ticket _.
+                        kept_after_leaving constants rested exempt args.reuse update.0 old_exempt retained ticket
+                        ∙ rests.rest_order-placed.ensures.generations ticket (λ nonzero. absurd (nonzero zero))) ] )
+        | inr skips ↦
+            let must_not_rest : (not (eqb remaining 0) && eqb args.tif 0) ≡ false =
+                elim skips.not-then-remaining-ne0.branch [
+                  inl exhausted ↦ grind_qf only (exhausted.if-remaining-ne0.is, known.remaining.is)
+                | inr immediate ↦ grind_qf only (immediate.if-tif-eq0-then-remaining-ne0.is) ] in
+            let released_is : args.tickets.new ≡ leave_ticket matched.tickets args.reuse =
+                elim skips.if-reuse-ne0-else-remaining-ne0.branch [
+                  inl held ↦ held.release-then-reuse-ne0.ensures.value
+                      ∙ ap (released matched.tickets) held.ticket_of-then-reuse-ne0.ensures.value
+                      ∙ sym (leave_live_ticket matched.tickets args.reuse held.if-reuse-ne0-else-remaining-ne0.is)
+                | inr fresh ↦ fresh.end-tickets ∙ sym (leave_fresh_ticket matched.tickets args.reuse fresh.if-reuse-ne0-else-remaining-ne0.is) ] in
+            let finished = finish_without_rest constants matched match.middle own remaining args.owner args.tif args.reuse
+                tried.filled exempt must_not_rest match.sound match.window in
+            let leaving = with_tickets matched (leave_ticket matched.tickets args.reuse) in
+            let frame_is : new ≡ leaving =
+                rw (skips.end-nodes, skips.end-rows, skips.end-levels, skips.end-free, skips.end-total_lots,
+                    skips.end-occ, released_is) refl in
+            let outputs = ap₂ (λ handle rejected. outcome handle tried.filled remaining rejected false)
+                skips.resting-is skips.rejected-is in
+            subst (λ out. AddFinish constants matched new match.middle own remaining args.owner args.tif args.reuse tried.filled out)
+                (sym outputs)
+                (subst (λ fields. AddFinish constants matched fields match.middle own remaining args.owner args.tif args.reuse
+                    tried.filled (outcome 0 tried.filled remaining false false))
+                    (sym frame_is) (finished.0, finished.1, finished.2, λ ticket _.
+                        kept_after_leaving constants matched exempt args.reuse match.middle match.sound match.window ticket)) ]) in
+    let generations : GenerationsExcept old.tickets new.tickets result.resting =
+        λ ticket different. finish.3 ticket different ∙ match.generations ticket in
+    (finish.0, finish.1, (match.fills,
+        compose_add constants old matched new before match.middle finish.0 args.instrument args.side args.price args.qty
+            args.owner args.tif args.reuse exempt tried.filled match.checked match.fills result (rw input.0 input.4)
+            match.sound input.6 match.ranges match.check match.effect finish.2 generations refl refl refl refl,
+        match.fill_log, match.done_log))
+
+pub add-add_impl-returns-clause-generations {𝓁} :
+    ⦃occupancy : Occupancy-read-Hidden {𝓁}⦄ → ⦃tickets : TicketTable-read-Hidden {𝓁}⦄ → add-add_impl-returns-clause-generations-goal {𝓁}
+add-add_impl-returns-clause-generations generics ghosts known =
+    let shape = known.requires.inv in
+    (add-add_impl-returns-clause-effects generics ghosts known shape.0 shape.1).2.1.1

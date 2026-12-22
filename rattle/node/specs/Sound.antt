@@ -1,11 +1,8 @@
-from RattleGenerated.Prelude use ThisTarget
-mod Sound ⦃this_target : ThisTarget⦄ where
-
 -- A node that stays well-formed: what the next level up may use once an operation has changed the orders.
 
 from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌^◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
-from Rattle.node.specs use NodeSound, Runs, is_free, tag_at
+from Rattle.node.specs use NodeSound, Runs, is_free, set_free, tag_at
 from native.Bits use bit_or-lt-two-pow, test_bit, test_bit-bit_or, test_bit-two-pow, two-pow-lt-two-pow
 from native.Bool use eqb, eqb-eq-true_iff, ltb
 from native.List use length
@@ -102,3 +99,94 @@ sound_after_remove_one count slot totals tags totals_after tags_after free_tags 
          let position : old_slot ≢ slot = grind_qf only (marked) in
          (old_slot - cond (ltb slot old_slot) 1 0, grind_qf only (old_below, position, below), grind_qf only (old_below, position)))
       (λ tag tag_small unused. grind_qf only (setting tag, unused))
+
+-- ---- the first k orders leave (a trade fills them)
+
+-- A tag that was free stays free as more orders leave.
+pub set_free_keeps : (free_tags : ℕ) (tags : List ℕ) (tag k : ℕ) → is_free free_tags tag ≡ true
+    → is_free (set_free free_tags tags k) tag ≡ true
+unfolding set_free
+set_free_keeps free_tags tags tag zero is = is
+set_free_keeps free_tags tags tag (suc k) is =
+    grind_qf only (is_free_after_setting (set_free free_tags tags k) (tag_at tags k) tag, set_free_keeps free_tags tags tag k is)
+
+-- The tag of each of the first k orders is free afterwards.
+pub set_free_marks : (free_tags : ℕ) (tags : List ℕ) (k slot : ℕ) → slot < k
+    → is_free (set_free free_tags tags k) (tag_at tags slot) ≡ true
+unfolding set_free
+set_free_marks free_tags tags zero slot below = absurd (omega only (below))
+set_free_marks free_tags tags (suc k) slot below = go (eqb slot k) refl (λ below_k. set_free_marks free_tags tags k slot below_k)
+  where
+    go : (flag : Bool) → eqb slot k ≡ flag → (slot < k → is_free (set_free free_tags tags k) (tag_at tags slot) ≡ true)
+        → is_free (set_free free_tags tags (suc k)) (tag_at tags slot) ≡ true
+    go true is _ =
+        let same : slot ≡ k = (eqb-eq-true_iff slot k).0 is in
+        grind_qf only (is_free_after_setting (set_free free_tags tags k) (tag_at tags k) (tag_at tags slot), same)
+    go false is marks =
+        let earlier = marks (grind_qf only (is, below)) in
+        grind_qf only (is_free_after_setting (set_free free_tags tags k) (tag_at tags k) (tag_at tags slot), earlier)
+
+-- A tag that none of the first k orders held keeps the freeness it had.
+pub set_free_same : (free_tags : ℕ) (tags : List ℕ) (tag k : ℕ)
+    → ((slot : ℕ) → slot < k → tag_at tags slot ≢ tag)
+    → is_free (set_free free_tags tags k) tag ≡ is_free free_tags tag
+unfolding set_free
+set_free_same free_tags tags tag zero apart = refl
+set_free_same free_tags tags tag (suc k) apart =
+    let before = set_free_same free_tags tags tag k (λ slot below. apart slot (omega only (below))) in
+    let different : eqb tag (tag_at tags k) ≡ false = eqb_false tag (tag_at tags k) (λ same. apart k (omega) (sym same)) in
+    grind_qf only (is_free_after_setting (set_free free_tags tags k) (tag_at tags k) tag, before, different)
+
+-- The free tags stay below 2^16.
+pub set_free_small : (free_tags : ℕ) (tags : List ℕ) (k : ℕ) → free_tags < 65536
+    → ((slot : ℕ) → slot < k → tag_at tags slot < 16) → set_free free_tags tags k < 65536
+unfolding set_free
+set_free_small free_tags tags zero small in_range = small
+set_free_small free_tags tags (suc k) small in_range =
+    bit_or-lt-two-pow 16 (set_free free_tags tags k) (2 ^ tag_at tags k)
+      (set_free_small free_tags tags k small (λ slot below. in_range slot (omega only (below))))
+      (two-pow-lt-two-pow (tag_at tags k) 16 (in_range k (omega)))
+
+-- An order whose tag still reads as not free has not left.
+pub slot_stays : (free_tags : ℕ) (tags : List ℕ) (k slot : ℕ)
+    → is_free (set_free free_tags tags k) (tag_at tags slot) ≡ false → k ≤ slot
+slot_stays free_tags tags k slot unused = go (ltb slot k) refl
+  where
+    go : (flag : Bool) → ltb slot k ≡ flag → k ≤ slot
+    go true is = absurd (grind_qf only (unused, set_free_marks free_tags tags k slot (grind_qf only (is))))
+    go false is = grind_qf only (is)
+
+-- A tag that is not free after some orders left was not free before.
+pub free_was_false : (free_tags : ℕ) (tags : List ℕ) (k tag : ℕ)
+    → is_free (set_free free_tags tags k) tag ≡ false → is_free free_tags tag ≡ false
+free_was_false free_tags tags k tag unused = go (is_free free_tags tag) refl
+  where
+    go : (flag : Bool) → is_free free_tags tag ≡ flag → flag ≡ false
+    go true is = absurd (grind_qf only (unused, set_free_keeps free_tags tags tag k is))
+    go false is = refl
+
+-- The first k orders of a well-formed node leave (a trade fills them): what is left is well-formed once their tags are free.
+-- New slot `at` is old slot `at + k`.
+pub sound_after_drop : (count k : ℕ) (totals tags totals_after tags_after : List ℕ) (free_tags : ℕ)
+    → NodeSound count totals tags free_tags → k < count
+    → length totals_after ≡ 16 → length tags_after ≡ 16 → Runs (count - k) totals_after
+    → ((at : ℕ) → at < count - k → tag_at tags_after at ≡ tag_at tags (at + k))
+    → NodeSound (count - k) totals_after tags_after (set_free free_tags tags k)
+sound_after_drop count k totals tags totals_after tags_after free_tags sound below totals_length tags_length runs_after lane =
+    sound_after_removal count (count - k) totals tags totals_after tags_after free_tags (set_free free_tags tags k)
+      (λ at. at + k) sound (omega only (below)) (omega only (below)) totals_length tags_length runs_after
+      (set_free_small free_tags tags k sound.7 (λ slot inside. sound.5 slot (omega only (inside, below))))
+      (λ at inside. omega only (inside))
+      (λ first second inside_first inside_second same. omega only (same))
+      lane
+      (λ at inside.
+         let old_at = at + k in
+         let old_free = sound.8 old_at (omega only (inside)) in
+         ap (λ number. is_free (set_free free_tags tags k) number) (lane at inside)
+         ∙ set_free_same free_tags tags (tag_at tags old_at) k
+             (λ slot leaving same. grind_qf only (sound.6 slot old_at (omega only (leaving, below)) (omega only (inside)) same, leaving))
+         ∙ old_free)
+      (λ old_slot old_below unused.
+         let stays = slot_stays free_tags tags k old_slot unused in
+         (old_slot - k, omega only (old_below, stays), omega only (stays)))
+      (λ tag tag_small unused. free_was_false free_tags tags k tag unused)

@@ -1,0 +1,98 @@
+-- What each level operation does, as an effect on a level's list of orders and on the pool around it.
+
+from Prim.Native.Nat use bit_or, suc, zero
+from RattleGenerated.Prelude use ℕ, List, Option, None, Some, Bool, true, false, cond, eqb, leb, ltb, ◌≡◌, ◌≢◌, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌, ◌%◌, ◌/◌, ◌^◌, ◌∷◌, ◌++◌, [], ⊤, ◌⊎◌, length
+from std.List use map
+from native.List use get_elem?, replicate, get_or, set
+from Rattle.node.types use Node
+from Rattle.node.specs use NodeSound, size_at, total_at, tag_at, remove_at
+from Rattle.level.types use LevelEntry, IdRow, RowEntry, FreeNodes
+from Rattle.ticket.specs use Tab, released
+from Rattle.level.specs.Shape use node_at, nil, member, Distinct, LevelShape, Ends, SoundNode, CacheOk, sum_last, first_or_nil, last_of
+from Rattle.level.specs.Pooled use Order, Fill, orders_of_level, chain_at, level_at, PoolFrame, LevelsShaped, AllShaped, Located, TicketsDistinct, WholeAs
+
+-- The list `new` is the list `old` outside the positions `touched` (and as long). Used for the node pool, the id rows
+-- and the level entries: "every other node, row and entry is as it was".
+abbrev pub OnlyAt : {A : Type 0} → List A → List A → List ℕ → Type 0
+OnlyAt old new touched =
+    (length new ≡ length old) × ((index : ℕ) → member index touched ≡ false → get_elem? new index ≡ get_elem? old index)
+
+-- The order list with the order at `position` made smaller by `diff`. Example: shrink_at 1 2 [(a,5), (b,4), (c,1)] = [(a,5), (b,2), (c,1)].
+unfoldable pub shrink_at : ℕ → ℕ → List Order → List Order
+shrink_at position diff [] = []
+shrink_at zero diff (order ∷ rest) = record { ticket = order.ticket; owner = order.owner; size = order.size - diff } ∷ rest
+shrink_at (suc position) diff (order ∷ rest) = order ∷ shrink_at position diff rest
+
+-- A trade of `qty` lots against a list of orders, oldest first: each order that fits whole is taken whole, the next
+-- loses what is left, if anything is. Example: trade_front [(a,5), (b,4), (c,1)] 7 = [(b,2), (c,1)]; with 9 = [(c,1)].
+unfoldable pub trade_front : List Order → ℕ → List Order
+trade_front [] qty = []
+trade_front (order ∷ rest) qty =
+    cond (eqb qty 0) (order ∷ rest)
+      (cond (ltb qty order.size)
+         (record { ticket = order.ticket; owner = order.owner; size = order.size - qty } ∷ rest)
+         (trade_front rest (qty - order.size)))
+
+-- The fills of that trade at `price`, in order: a whole order has no leaves; the last, part-filled one has what remains.
+unfoldable pub fills_of_trade : List Order → ℕ → ℕ → List Fill
+fills_of_trade [] qty price = []
+fills_of_trade (order ∷ rest) qty price =
+    cond (eqb qty 0) []
+      (cond (ltb qty order.size)
+         (record { ticket = order.ticket; owner = order.owner; size = qty; price = price; leaves = order.size - qty } ∷ [])
+         (record { ticket = order.ticket; owner = order.owner; size = order.size; price = price; leaves = 0 }
+            ∷ fills_of_trade rest (qty - order.size) price))
+
+-- The tickets of the orders that trade took whole, in order (each is released once).
+unfoldable pub whole_tickets : List Order → ℕ → List ℕ
+whole_tickets [] qty = []
+whole_tickets (order ∷ rest) qty =
+    cond (eqb qty 0) []
+      (cond (ltb qty order.size) [] (order.ticket ∷ whole_tickets rest (qty - order.size)))
+
+-- The ticket table after each ticket of the list is released, in order.
+unfoldable pub released_all : Tab → List ℕ → Tab
+released_all tab [] = tab
+released_all tab (ticket ∷ rest) = released_all (released tab ticket) rest
+
+-- The orders of a list named by their tickets.
+abbrev pub tickets_of : List Order → List ℕ
+tickets_of orders = map (λ order. order.ticket) orders
+
+-- Chain links as `ChainLinks`, except that the node `skip` need not be sound (a node a cancel has just emptied).
+unfoldable pub ChainLinksSkip : List Node → ℕ → ℕ → List ℕ → ℕ → Type 0
+ChainLinksSkip nodes level before [] skip = ⊤
+ChainLinksSkip nodes level before (node ∷ rest) skip =
+    (cond (eqb node skip) ⊤ (SoundNode nodes node)) × ((node_at nodes node).prev ≡ before) × ((node_at nodes node).level ≡ level)
+      × ((node_at nodes node).next ≡ first_or_nil rest) × ChainLinksSkip nodes level node rest skip
+
+-- A level on the point of losing the node `skip` from its chain `before ++ skip ∷ after`: the shape of `LevelShape`
+-- except that `skip` need not be sound, the total counts only the other nodes (the caller has taken the node's lots
+-- off already), and the tail cache must be right only if `skip` is not the tail (else it is rebuilt).
+abbrev pub DropShape : ℕ → List Node → ℕ → ℕ → ℕ → ℕ → List ℕ → List ℕ → ℕ → List ℕ → Type 0
+DropShape level nodes head tail total cache before after skip chain =
+    Ends head tail chain × ChainLinksSkip nodes level nil chain skip × Distinct chain
+      × (total ≡ sum_last nodes (before ++ after)) × (total < 4294967296)
+      × ((skip ≢ tail) → CacheOk nodes tail cache)
+
+-- How `alloc_node` took a node: from the front of the free chain (then the free list lost its front), or a never used node
+-- (the free list was empty and `fresh` went up).
+abbrev pub Popped : FreeNodes → FreeNodes → List ℕ → ℕ → List ℕ → List Node → Type 0
+Popped old new free_chain node rest nodes =
+    ((free_chain ≡ node ∷ rest) × (new ≡ record { head = (node_at nodes node).next; count = old.count - 1; fresh = old.fresh }))
+    ⊎ ((free_chain ≡ []) × (rest ≡ []) × (node ≡ old.fresh) × (new ≡ record { head = old.head; count = old.count; fresh = old.fresh + 1 }))
+
+-- A level about to lose the node `node` from its chain `before ++ node ∷ after`, in a pool that is otherwise sound: the pool
+-- frame, every other level shaped, and the level's own `DropShape`.
+abbrev pub BeforeDrop : List Node → List LevelEntry → FreeNodes → ℕ → ℕ → List (List ℕ) → List ℕ → List ℕ → List ℕ → Type 0
+BeforeDrop nodes levels free level node chains free_chain before after =
+    PoolFrame nodes free levels chains free_chain × LevelsShaped nodes levels chains level
+      × (chain_at chains level ≡ before ++ node ∷ after)
+      × DropShape level nodes (level_at levels level).head (level_at levels level).tail (level_at levels level).total
+          (level_at levels level).cache before after node (chain_at chains level)
+
+-- The pool after the drop: the node is at the front of the free chain, out of the level's chain, and every level is shaped.
+abbrev pub AfterDrop : List Node → List LevelEntry → FreeNodes → ℕ → ℕ → List (List ℕ) → List ℕ → List ℕ → List ℕ → Type 0
+AfterDrop nodes levels free level node chains free_chain before after =
+    PoolFrame nodes free levels (set chains level (before ++ after)) (node ∷ free_chain)
+      × AllShaped nodes levels (set chains level (before ++ after))

@@ -1,0 +1,309 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Surgery ⦃this_target : ThisTarget⦄ where
+
+-- Taking one node out of a doubly linked chain of nodes: the lemmas `drop_node` needs, about chains and nothing else.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.crate.proofs.Links use Kept, kept_same
+from Rattle.level.crate.proofs.Shared use member_append_false as member_append_absent, member_head, member_tail, member_cons_false, member_cons_cases, member_cons_absent
+from Rattle.level.crate.proofs.Chain use member_append_left, member_append_right, member_append_cases, member_middle
+from Rattle.level.specs use ChainLinks, ChainLinksSkip, SoundNode, Distinct, Ends, last_of, member, nil, first_or_nil, node_at
+from Rattle.node.types use Node
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+from std.Logic use inl, inr
+from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌, ⊤
+
+-- What follows a chain: its first node, or `end` if it is empty.
+abbrev pub first_or : ℕ → List ℕ → ℕ
+first_or end [] = end
+first_or end (first ∷ rest) = first
+
+-- A chain of nodes that follows the node `before` and is followed by the node `end`: linked both ways, in the level, every node
+-- but `skip` sound. (`ChainLinksSkip` is this with `end` = nil.)
+unfoldable pub Run : List Node → ℕ → ℕ → List ℕ → ℕ → ℕ → Type 0
+Run nodes level before [] end skip = ⊤
+Run nodes level before (node ∷ rest) end skip =
+    (cond (eqb node skip) ⊤ (SoundNode nodes node)) × ((node_at nodes node).prev ≡ before) × ((node_at nodes node).level ≡ level)
+      × ((node_at nodes node).next ≡ first_or end rest) × Run nodes level node rest end skip
+
+pub first_or_nil_is : (rest : List ℕ) → first_or nil rest ≡ first_or_nil rest
+first_or_nil_is [] = refl
+first_or_nil_is (first ∷ rest) = refl
+
+pub run_of_links : (nodes : List Node) (level before skip : ℕ) (chain : List ℕ)
+    → ChainLinksSkip nodes level before chain skip → Run nodes level before chain nil skip
+unfolding ChainLinksSkip Run
+run_of_links nodes level before skip [] links = links
+run_of_links nodes level before skip (node ∷ rest) links =
+    (links.0, links.1, links.2, links.3 ∙ sym (first_or_nil_is rest), run_of_links nodes level node skip rest links.4)
+
+pub links_of_run : (nodes : List Node) (level before skip : ℕ) (chain : List ℕ)
+    → Run nodes level before chain nil skip → ChainLinksSkip nodes level before chain skip
+unfolding ChainLinksSkip Run
+links_of_run nodes level before skip [] run = run
+links_of_run nodes level before skip (node ∷ rest) run =
+    (run.0, run.1, run.2, run.3 ∙ first_or_nil_is rest, links_of_run nodes level node skip rest run.4)
+
+pub eqb_swap_false : (first second : ℕ) → eqb first second ≡ false → eqb second first ≡ false
+eqb_swap_false first second is =
+    (eqb-eq-false_iff second first).1 (λ same. (eqb-eq-false_iff first second).0 is (sym same))
+
+pub sound_when_not_skip : (flag : Bool) → flag ≡ false → (T : Type 0) → cond flag ⊤ T → T
+sound_when_not_skip true is T c = absurd (grind_qf only (is))
+sound_when_not_skip false is T c = c
+
+-- With no `skip` in the chain, all are sound: `ChainLinks`.
+pub links_of_run_free : (nodes : List Node) (level before skip : ℕ) (chain : List ℕ)
+    → member skip chain ≡ false → Run nodes level before chain nil skip → ChainLinks nodes level before chain
+unfolding ChainLinks Run member
+links_of_run_free nodes level before skip [] absent run = run
+links_of_run_free nodes level before skip (node ∷ rest) absent run =
+    let apart : eqb skip node ≡ false = grind_qf only (absent) in
+    let flip : eqb node skip ≡ false = eqb_swap_false skip node apart in
+    let sound : SoundNode nodes node = sound_when_not_skip (eqb node skip) flip (SoundNode nodes node) run.0 in
+    (sound, run.1, run.2, run.3 ∙ first_or_nil_is rest, links_of_run_free nodes level node skip rest (grind_qf only (absent)) run.4)
+
+pub cond_kept : (nodes nodes' : List Node) (flag : Bool) (node : ℕ) → (SoundNode nodes node → SoundNode nodes' node)
+    → cond flag ⊤ (SoundNode nodes node) → cond flag ⊤ (SoundNode nodes' node)
+cond_kept nodes nodes' true node transfer c = c
+cond_kept nodes nodes' false node transfer c = transfer c
+
+pub first_or_append : (end : ℕ) (front back : List ℕ) → first_or end (front ++ back) ≡ first_or (first_or end back) front
+first_or_append end [] back = refl
+first_or_append end (first ∷ rest) back = refl
+
+-- A chain cut in two: the front ends on the first node of the back, the back follows the front's last node.
+pub run_split : (nodes : List Node) (level before end skip : ℕ) (front back : List ℕ)
+    → Run nodes level before (front ++ back) end skip
+    → Run nodes level before front (first_or end back) skip × Run nodes level (last_of before front) back end skip
+unfolding Run last_of
+run_split nodes level before end skip [] back run = (grind, run)
+run_split nodes level before end skip (node ∷ rest) back run =
+    let later = run_split nodes level node end skip rest back run.4 in
+    ((run.0, run.1, run.2, run.3 ∙ first_or_append end rest back, later.0), later.1)
+
+pub run_join : (nodes : List Node) (level before end skip : ℕ) (front back : List ℕ)
+    → Run nodes level before front (first_or end back) skip → Run nodes level (last_of before front) back end skip
+    → Run nodes level before (front ++ back) end skip
+unfolding Run last_of
+run_join nodes level before end skip [] back front_run back_run = back_run
+run_join nodes level before end skip (node ∷ rest) back front_run back_run =
+    (front_run.0, front_run.1, front_run.2, front_run.3 ∙ sym (first_or_append end rest back),
+     run_join nodes level node end skip rest back front_run.4 back_run)
+
+-- A node that is the same in the new pool, however it is reached, keeps its place in a run.
+pub run_kept : (nodes nodes' : List Node) (level before end skip : ℕ) (chain : List ℕ)
+    → ((other : ℕ) → member other chain ≡ true → Kept nodes nodes' other)
+    → Run nodes level before chain end skip → Run nodes' level before chain end skip
+unfolding Run member
+run_kept nodes nodes' level before end skip [] kept run = run
+run_kept nodes nodes' level before end skip (node ∷ rest) kept run =
+    let here = kept node (grind_qf) in
+    let later = run_kept nodes nodes' level node end skip rest (λ other found. kept other (grind_qf only (found))) run.4 in
+    (cond_kept nodes nodes' (eqb node skip) node here.0 run.0, here.1 ∙ run.1, here.2 ∙ run.2, here.3 ∙ run.3, later)
+
+-- The last node of a chain is in it.
+pub last_in : (first : ℕ) (rest : List ℕ) → member (last_of first rest) (first ∷ rest) ≡ true
+unfolding last_of
+last_in first [] = member_head first []
+last_in first (next ∷ rest) = member_tail (last_of next rest) first (next ∷ rest) (last_in next rest)
+
+-- A node that is kept except that its `next` is now `end`.
+abbrev pub KeptTo : List Node → List Node → ℕ → ℕ → Type 0
+KeptTo nodes nodes' other end =
+    (SoundNode nodes other → SoundNode nodes' other) × ((node_at nodes' other).prev ≡ (node_at nodes other).prev)
+      × ((node_at nodes' other).level ≡ (node_at nodes other).level) × ((node_at nodes' other).next ≡ end)
+
+-- The nodes of the front part of a chain, all kept but the last, which now goes on with `end'`: the run now ends on `end'`.
+pub run_retarget : (nodes nodes' : List Node) (level before end end' skip : ℕ) (chain : List ℕ)
+    → Run nodes level before chain end skip → Distinct chain
+    → ((other : ℕ) → member other chain ≡ true → other ≢ last_of before chain → Kept nodes nodes' other)
+    → (chain ≢ [] → KeptTo nodes nodes' (last_of before chain) end')
+    → Run nodes' level before chain end' skip
+unfolding Run last_of Distinct
+run_retarget nodes nodes' level before end end' skip [] run distinct kept last = grind
+run_retarget nodes nodes' level before end end' skip (node ∷ []) run distinct kept last =
+    let to = last (λ same. absurd (grind_qf only (same))) in
+    (cond_kept nodes nodes' (eqb node skip) node to.0 run.0, to.1 ∙ run.1, to.2 ∙ run.2, to.3, grind)
+run_retarget nodes nodes' level before end end' skip (node ∷ next ∷ rest) run distinct kept last =
+    let end_in = last_in next rest in
+    let apart : node ≢ last_of next rest = λ same. absurd (grind_qf only (distinct.0, end_in, same)) in
+    let here = kept node (member_head node (next ∷ rest)) apart in
+    let later = run_retarget nodes nodes' level node end end' skip (next ∷ rest) run.4 distinct.1
+        (λ other found different. kept other (member_tail other node (next ∷ rest) found) different)
+        (λ not_empty. last (λ empty. absurd (grind_qf only (empty)))) in
+    (cond_kept nodes nodes' (eqb node skip) node here.0 run.0, here.1 ∙ run.1, here.2 ∙ run.2, here.3 ∙ run.3, later)
+
+-- A node that is kept except that its `prev` is now `before`.
+abbrev pub KeptFrom : List Node → List Node → ℕ → ℕ → Type 0
+KeptFrom nodes nodes' other before =
+    (SoundNode nodes other → SoundNode nodes' other) × ((node_at nodes' other).prev ≡ before)
+      × ((node_at nodes' other).level ≡ (node_at nodes other).level) × ((node_at nodes' other).next ≡ (node_at nodes other).next)
+
+-- The back part of a chain, all kept but the first, which now follows `before'`.
+pub run_reprev : (nodes nodes' : List Node) (level before before' end skip first : ℕ) (rest : List ℕ)
+    → Run nodes level before (first ∷ rest) end skip → Distinct (first ∷ rest)
+    → ((other : ℕ) → member other (first ∷ rest) ≡ true → other ≢ first → Kept nodes nodes' other)
+    → KeptFrom nodes nodes' first before'
+    → Run nodes' level before' (first ∷ rest) end skip
+unfolding Run Distinct
+run_reprev nodes nodes' level before before' end skip first rest run distinct kept here =
+    let apart : (other : ℕ) → member other rest ≡ true → other ≢ first =
+        λ other found same. absurd (grind_qf only (distinct.0, found, same)) in
+    (cond_kept nodes nodes' (eqb first skip) first here.0 run.0, here.1, here.2 ∙ run.2, here.3 ∙ run.3,
+     run_kept nodes nodes' level first end skip rest
+       (λ other found. kept other (member_tail other first rest found) (apart other found)) run.4)
+
+pub contra : (flag other : Bool) → (flag ≡ true → other ≡ true) → other ≡ false → flag ≡ false
+contra true other step absent = absurd (grind_qf only (step refl, absent))
+contra false other step absent = refl
+
+-- A node not in a chain made of two lists is in neither.
+pub absent_in_both : (other : ℕ) (front back : List ℕ) → member other (front ++ back) ≡ false
+    → (member other front ≡ false) × (member other back ≡ false)
+absent_in_both other front back absent =
+    ( contra (member other front) (member other (front ++ back)) (λ found. member_append_left other front back found) absent,
+      contra (member other back) (member other (front ++ back)) (λ found. member_append_right other front back found) absent )
+
+-- The parts of a chain with no node twice, cut at `node`.
+pub distinct_parts : (before after : List ℕ) (node : ℕ) → Distinct (before ++ node ∷ after)
+    → Distinct before × Distinct after × (member node before ≡ false) × (member node after ≡ false)
+      × ((other : ℕ) → member other before ≡ true → member other after ≡ false)
+unfolding Distinct member
+distinct_parts [] after node distinct = (grind, distinct.1, grind, distinct.0, (λ other found. absurd (grind_qf only (found))))
+distinct_parts (first ∷ rest) after node distinct =
+    let later = distinct_parts rest after node distinct.1 in
+    let split = absent_in_both first rest (node ∷ after) distinct.0 in
+    let tail_parts = member_cons_false first node after split.1 in
+    let not_first : node ≢ first = λ same. tail_parts.0 (sym same) in
+    ( (split.0, later.0), later.1, member_cons_absent node first rest not_first later.2, later.3,
+      (λ other found.
+        elim (member_cons_cases other first rest found) [
+          inl same ↦ rw same tail_parts.1
+        | inr in_rest ↦ later.4 other in_rest ]) )
+
+-- A node of the front part is not the first of the back part (nor nil, for an empty back part).
+pub apart_next : (before after : List ℕ) (other : ℕ) → other < nil
+    → ((m : ℕ) → member m before ≡ true → member m after ≡ false) → member other before ≡ true
+    → other ≢ first_or nil after
+apart_next before [] other below disjoint found = λ same. absurd (omega only (below, same))
+apart_next before (first ∷ rest) other below disjoint found =
+    λ same. absurd (grind_qf only (disjoint other found, member_head first rest, same))
+
+-- A node of the back part is not the last of the front part (nor nil, for an empty front part).
+pub apart_prev : (before after : List ℕ) (other : ℕ) → other < nil
+    → ((m : ℕ) → member m before ≡ true → member m after ≡ false) → member other after ≡ true
+    → other ≢ last_of nil before
+unfolding last_of
+apart_prev [] after other below disjoint found = λ same. absurd (omega only (below, same))
+apart_prev (first ∷ rest) after other below disjoint found =
+    λ same. absurd (grind_qf only (disjoint (last_of first rest) (last_in first rest), found, same))
+
+pub run_back : (nodes nodes' : List Node) (level node : ℕ) (before after : List ℕ)
+    → Run nodes level (last_of nil before) (node ∷ after) nil node → Distinct after
+    → ((m : ℕ) → member m after ≡ true → m < nil)
+    → ((m : ℕ) → member m before ≡ true → member m after ≡ false)
+    → ((m : ℕ) → member m after ≡ true → m ≢ last_of nil before → m ≢ first_or nil after → Kept nodes nodes' m)
+    → (after ≢ [] → KeptFrom nodes nodes' (first_or nil after) (last_of nil before))
+    → Run nodes' level (last_of nil before) after nil node
+unfolding Run
+run_back nodes nodes' level node before [] run distinct below disjoint kept first = grind
+run_back nodes nodes' level node before (first_node ∷ rest) run distinct below disjoint kept first =
+    run_reprev nodes nodes' level node (last_of nil before) nil node first_node rest run.4 distinct
+      (λ other found different. kept other found (apart_prev before (first_node ∷ rest) other (below other found) disjoint found) different)
+      (first (λ empty. absurd (grind_qf only (empty))))
+
+pub run_removed : (nodes nodes' : List Node) (level node : ℕ) (before after : List ℕ)
+    → Run nodes level nil (before ++ node ∷ after) nil node → Distinct (before ++ node ∷ after)
+    → ((m : ℕ) → member m (before ++ node ∷ after) ≡ true → m < nil)
+    → ((m : ℕ) → member m (before ++ after) ≡ true → m ≢ last_of nil before → m ≢ first_or nil after → Kept nodes nodes' m)
+    → (before ≢ [] → KeptTo nodes nodes' (last_of nil before) (first_or nil after))
+    → (after ≢ [] → KeptFrom nodes nodes' (first_or nil after) (last_of nil before))
+    → Run nodes' level nil (before ++ after) nil node
+run_removed nodes nodes' level node before after run distinct below kept front_last back_first =
+    let cut = run_split nodes level nil nil node before (node ∷ after) run in
+    let parts = distinct_parts before after node distinct in
+    let front = run_retarget nodes nodes' level nil node (first_or nil after) node before cut.0 parts.0
+        (λ other found different.
+          kept other (member_append_left other before after found) different
+            (apart_next before after other (below other (member_append_left other before (node ∷ after) found)) parts.4 found))
+        front_last in
+    let back = run_back nodes nodes' level node before after cut.1 parts.1
+        (λ other found. below other (member_append_right other before (node ∷ after) (member_tail other node after found)))
+        parts.4
+        (λ other found different_prev different_next. kept other (member_append_right other before after found) different_prev different_next)
+        back_first in
+    run_join nodes' level nil nil node before after front back
+
+pub last_of_append : (start : ℕ) (front back : List ℕ) → last_of start (front ++ back) ≡ last_of (last_of start front) back
+unfolding last_of
+last_of_append start [] back = refl
+last_of_append start (first ∷ rest) back = last_of_append first rest back
+
+pub cond_when : {A : Type 0} (flag : Bool) (first second : A) → flag ≡ true → cond flag first second ≡ first
+cond_when true first second is = refl
+cond_when false first second is = absurd (grind_qf only (is))
+
+pub cond_unless : {A : Type 0} (flag : Bool) (first second : A) → flag ≡ false → cond flag first second ≡ second
+cond_unless true first second is = absurd (grind_qf only (is))
+cond_unless false first second is = refl
+
+pub apart_nil : (value : ℕ) → value < nil → eqb value nil ≡ false
+apart_nil value below = (eqb-eq-false_iff value nil).1 (λ same. absurd (omega only (below, same)))
+
+-- The level's ends after a node is taken out of its chain: the code's two updates.
+pub ends_removed : (head tail prev next head' tail' node : ℕ) (before after : List ℕ)
+    → Ends head tail (before ++ node ∷ after)
+    → prev ≡ last_of nil before → next ≡ first_or nil after
+    → (before ≢ [] → prev < nil) → (after ≢ [] → next < nil)
+    → head' ≡ cond (eqb prev nil) next head → tail' ≡ cond (eqb next nil) prev tail
+    → Ends head' tail' (before ++ after)
+unfolding last_of
+ends_removed head tail prev next head' tail' node [] [] ends is_prev is_next prev_below next_below set_head set_tail =
+    (set_head ∙ cond_when (eqb prev nil) next head (rw is_prev refl) ∙ is_next, set_tail ∙ cond_when (eqb next nil) prev tail (rw is_next refl) ∙ is_prev)
+ends_removed head tail prev next head' tail' node [] (first ∷ rest) ends is_prev is_next prev_below next_below set_head set_tail =
+    let is_nil : eqb prev nil ≡ true = rw is_prev refl in
+    let not_nil : eqb next nil ≡ false = apart_nil next (next_below (λ empty. absurd (grind_qf only (empty)))) in
+    ( set_head ∙ cond_when (eqb prev nil) next head is_nil ∙ is_next,
+      set_tail ∙ cond_unless (eqb next nil) prev tail not_nil ∙ ends.1 )
+ends_removed head tail prev next head' tail' node (first ∷ rest) [] ends is_prev is_next prev_below next_below set_head set_tail =
+    let not_nil : eqb prev nil ≡ false = apart_nil prev (prev_below (λ empty. absurd (grind_qf only (empty)))) in
+    let is_nil : eqb next nil ≡ true = rw is_next refl in
+    ( set_head ∙ cond_unless (eqb prev nil) next head not_nil ∙ ends.0,
+      set_tail ∙ cond_when (eqb next nil) prev tail is_nil ∙ is_prev ∙ sym (ap (λ list. last_of first list) (append-nil rest)) )
+ends_removed head tail prev next head' tail' node (first ∷ rest) (second ∷ others) ends is_prev is_next prev_below next_below set_head set_tail =
+    let prev_not_nil : eqb prev nil ≡ false = apart_nil prev (prev_below (λ empty. absurd (grind_qf only (empty)))) in
+    let next_not_nil : eqb next nil ≡ false = apart_nil next (next_below (λ empty. absurd (grind_qf only (empty)))) in
+    let split = last_of_append first rest (node ∷ second ∷ others) in
+    let split_new = last_of_append first rest (second ∷ others) in
+    ( set_head ∙ cond_unless (eqb prev nil) next head prev_not_nil ∙ ends.0,
+      set_tail ∙ cond_unless (eqb next nil) prev tail next_not_nil ∙ ends.1 ∙ split ∙ sym split_new )
+
+-- The two parts of a chain with nothing in common, each with no node twice, make one with no node twice.
+pub distinct_join : (before after : List ℕ) → Distinct before → Distinct after
+    → ((m : ℕ) → member m before ≡ true → member m after ≡ false) → Distinct (before ++ after)
+unfolding Distinct
+distinct_join [] after front back disjoint = back
+distinct_join (first ∷ rest) after front back disjoint =
+    ( member_append_absent first rest after front.0 (disjoint first (member_head first rest)),
+      distinct_join rest after front.1 back (λ other found. disjoint other (member_tail other first rest found)) )
+
+-- Every node of a run but `skip` is sound.
+pub run_sound : (nodes : List Node) (level before end skip : ℕ) (chain : List ℕ)
+    → Run nodes level before chain end skip → (other : ℕ) → member other chain ≡ true → other ≢ skip → SoundNode nodes other
+unfolding Run member
+run_sound nodes level before end skip [] run other found different = absurd (grind_qf only (found))
+run_sound nodes level before end skip (node ∷ rest) run other found different =
+    go (eqb other node) refl (λ in_rest. run_sound nodes level node end skip rest run.4 other in_rest different)
+  where
+    go : (flag : Bool) → eqb other node ≡ flag → (member other rest ≡ true → SoundNode nodes other) → SoundNode nodes other
+    go true is step =
+        let same : other ≡ node = (eqb-eq-true_iff other node).0 is in
+        let flip : eqb node skip ≡ false = (eqb-eq-false_iff node skip).1 (λ same_skip. different (same ∙ same_skip)) in
+        rw same (sound_when_not_skip (eqb node skip) flip (SoundNode nodes node) run.0)
+    go false is step = step (grind_qf only (found, is))

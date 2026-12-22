@@ -1,0 +1,124 @@
+//! Matching, resting and ticket decisions for adds and moved amends.
+
+use crate::engine::{EngineResult, Sink, REST};
+use crate::helpers::ladder_position;
+use crate::matching::match_orders;
+use crate::rest::rest_order;
+use level::{FreeNodes, IdRow, LevelEntry};
+use node::Node;
+use occupancy::{Occupancy, NIL};
+use ticket::{ticket_of, TicketTable};
+
+ghost { from Rattle.level.specs use Fill, level_at, nil, no_ticket, node_at, ticket_at };
+ghost { from native.List use get_or };
+
+/// Whether a resting order that is about to trade must be refused for want of a ticket: the table can give
+/// none, and the first order the sweep fills (whose ticket the sweep frees) has none left to reuse. Cold.
+#[inline(never)]
+fn refuse_for_ticket<const MAX_LIVE: u32, const GENERATION_BITS: u32>(
+    tickets: &mut TicketTable<MAX_LIVE, GENERATION_BITS>,
+    levels: &Vec<LevelEntry>,
+    nodes: &Vec<Node>,
+    rows: &Vec<IdRow>,
+    level_index: u32,
+    qty: u32,
+) -> bool
+    ghost constants: { specs.Constants }
+    ghost frame: { specs.Fields }
+    ghost exempt: { ℕ }
+    requires inv { specs.Inv constants (specs.with_ticket_check frame nodes.now rows.now tickets.old levels.now) (exempt) }
+    requires input {
+        (constants.max_live ≡ MAX_LIVE) × (constants.generation_bits ≡ GENERATION_BITS) × (level_index < length levels.now)
+        × ((level_at levels.now level_index).head ≢ nil)
+    }
+    ensures effects {
+        let old = specs.with_ticket_check frame nodes.now rows.now tickets.old levels.now in
+        let new = specs.with_ticket_check frame nodes.now rows.now tickets.new levels.now in
+        (before : specs.Witness) → specs.InvAs constants old (exempt) before →
+        (after : specs.Witness) × specs.InvAs constants new (exempt) after
+        × specs.SameOrders old before new after
+        × (let head = (level_at levels.now level_index).head in
+           let node = node_at nodes.now head in
+           specs.RefuseCheck constants tickets.old tickets.new
+               (ticket_at rows.now head (get_or node.tags 0 0)) (get_or node.totals 0 0) qty result)
+    }
+{
+    if tickets.can_alloc() {
+        return false;
+    }
+    let node_index = levels[level_index as usize].head;
+    let first_qty = nodes[node_index as usize].totals[0] as u32;
+    let tag = nodes[node_index as usize].tags[0] as usize;
+    let first_ticket = rows[node_index as usize].entries[tag].ticket;
+    qty > first_qty && !tickets.reusable(first_ticket)
+}
+
+/// Trades the order against the opposite book, then rests the remainder (tif REST) or drops it. `reuse` is the
+/// handle of an amended order that keeps its ticket, or 0 for a new order.
+#[inline(always)]
+pub(crate) fn add_impl<const LEVELS: u32, const NODE_CAPACITY: u32, const MAX_LIVE: u32, const GENERATION_BITS: u32, S: Sink>(
+    nodes: &mut Vec<Node>,
+    rows: &mut Vec<IdRow>,
+    levels: &mut Vec<LevelEntry>,
+    free: &mut FreeNodes,
+    tickets: &mut TicketTable<MAX_LIVE, GENERATION_BITS>,
+    total_lots: &mut u64,
+    occ: &mut Occupancy<LEVELS>,
+    instrument: u32,
+    side: u32,
+    price: u32,
+    qty: u32,
+    owner: u32,
+    tif: u32,
+    reuse: u64,
+    sink: &mut S,
+) -> EngineResult
+    ghost constants: { specs.Constants }
+    ghost frame: { specs.Fields }
+    ghost exempt: { ℕ }
+    requires inv { specs.Inv constants (specs.with_book frame nodes.old rows.old tickets.old levels.old (occ.old LEVELS) free.old total_lots.old) (exempt) }
+    requires input {
+        (constants.levels ≡ LEVELS) × (constants.max_live ≡ MAX_LIVE) × (constants.generation_bits ≡ GENERATION_BITS) × (constants.node_capacity ≡ NODE_CAPACITY) × (price < LEVELS) × specs.AddInput frame.instrument_count instrument side tif qty
+        × specs.ReuseWindow (specs.with_book frame nodes.old rows.old tickets.old levels.old (occ.old LEVELS) free.old total_lots.old) exempt reuse
+    }
+    ensures effects {
+        let old = specs.with_book frame nodes.old rows.old tickets.old levels.old (occ.old LEVELS) free.old total_lots.old in
+        let new = specs.with_book frame nodes.new rows.new tickets.new levels.new (occ.new LEVELS) free.new total_lots.new in
+        (before : specs.Witness) → specs.InvAs constants old (exempt) before →
+        (after : specs.Witness) × specs.InvAs constants new (no_ticket) after
+        × ((fills : List Fill) × specs.AddEffect constants old before new after instrument side price qty owner tif reuse fills result
+           × (S-FillSink.fills sink.new ≡ S-FillSink.fills sink.old ++ fills) × (S-FillSink.completed sink.new ≡ S-FillSink.completed sink.old))
+    }
+    ensures generations { specs.GenerationsExcept tickets.old tickets.new result.resting }
+{
+    let own_book = instrument * 2 + side;
+    let opposite_side = 1 - side;
+    let opposite_book = instrument * 2 + opposite_side;
+    let limit = ladder_position::<LEVELS>(opposite_side, price);
+    let best_opposite = occ.best_level(opposite_book);
+    let mut filled = 0u32;
+    if best_opposite != NIL && (best_opposite - opposite_book * LEVELS) <= limit {
+        if tif == REST && reuse == 0 && !tickets.has_fresh() && refuse_for_ticket::<MAX_LIVE, GENERATION_BITS>(&mut *tickets, &*levels, &*nodes, &*rows, best_opposite, qty) {
+            return EngineResult { resting: 0, filled: 0, remaining: qty, rejected: true, stale: false };
+        }
+        filled = match_orders::<LEVELS, MAX_LIVE, GENERATION_BITS, S>(&mut *nodes, &*rows, &mut *levels, &mut *free, &mut *tickets, &mut *total_lots, &mut *occ, opposite_book, qty, limit, sink);
+    }
+    let remaining = qty - filled;
+    let mut resting = 0u64;
+    let mut rejected = false;
+    if remaining != 0 && tif == REST {
+        let own_ladder = ladder_position::<LEVELS>(side, price);
+        let placed = rest_order::<LEVELS, NODE_CAPACITY, MAX_LIVE, GENERATION_BITS>(&mut *nodes, &mut *rows, &mut *levels, &mut *free, &mut *tickets, &mut *total_lots, &mut *occ, own_book * LEVELS + own_ladder, remaining, owner, reuse);
+        if placed != 0 {
+            resting = placed;
+        } else {
+            rejected = true;
+            if reuse != 0 {
+                tickets.release(ticket_of(reuse));
+            }
+        }
+    } else if reuse != 0 {
+        tickets.release(ticket_of(reuse));
+    }
+    EngineResult { resting, filled, remaining, rejected, stale: false }
+}

@@ -1,0 +1,39 @@
+from RattleGenerated.Prelude use ThisTarget
+mod MergeRegression ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use ℕ, ◌∷◌, ◌≡◌, [], length
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.engine.specs.Effects use MergeEffect
+from Rattle.engine.specs.Invariant use Fields, Witness, constants_of, with_book, with_ring
+from Rattle.level.specs use node_orders, nil
+from Rattle.node.types use Node
+from Rattle.node.specs use iota
+from native.List use replicate
+from std.Path use ap
+from std.Logic use inl, inr
+
+-- In the review's [8,8,8] case, the previous fold wins. Its next neighbour
+-- must retain exactly its eight orders, even if the bypass updates its link.
+abbrev eight_orders : ℕ → ℕ → Node
+eight_orders prev next =
+    record { next = next; prev = prev; level = 1; free_tags = 65280; count = 8; wide = 0
+           ; totals = 1 ∷ 2 ∷ 3 ∷ 4 ∷ 5 ∷ 6 ∷ 7 ∷ 8 ∷ replicate 8 0
+           ; tags = iota 0 16 }
+
+abbrev pending_middle : Fields → Fields
+pending_middle old =
+    with_ring (with_book old (eight_orders nil 1 ∷ eight_orders 0 2 ∷ eight_orders 1 nil ∷ [])
+      old.rows old.tickets old.levels old.occ old.free old.total_lots) (1 ∷ []) 0
+
+pub wrong_target_rejected : (frame new : Fields) → (before after : Witness)
+    → MergeEffect (constants_of 2 1 2 1 3 40 2) (pending_middle frame) before new after
+    → length (node_orders new.nodes new.rows 2) ≡ 16 → ⊥
+unfolding replicate iota
+wrong_target_rejected frame new before after merged overfilled =
+    elim merged.11 [
+      inl previous ↦
+        let tail_kept = previous.3.0 2 (λ same. absurd (grind_qf only (same))) (λ same. absurd (grind_qf only (same))) in
+        absurd (grind_qf only (ap length tail_kept, overfilled))
+    | inr other ↦ elim other [
+        inl next ↦ absurd (grind_qf only (next.0))
+      | inr none ↦ absurd (grind_qf only (none.0)) ] ]

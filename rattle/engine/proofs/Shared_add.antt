@@ -1,0 +1,324 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Shared_add ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use ℕ, List, [], ◌∷◌, ◌++◌, ◌≡◌, ◌≢◌, ◌<◌, ◌≤◌, ◌⊎◌, ◌/◌, ◌%◌, length, Bool, cond, true, false, inl, inr, eqb
+from Rattle.engine.specs.Invariant use Constants, Fields, Witness, InvAs, ReuseWindow, FieldsInRange, TicketRanges, Generation, FreeTicketCoverage, reserved, count_orders
+from Rattle.engine.specs.Effects use with_tickets, KeepsGenerations, GenerationsExcept
+from Rattle.level.specs use ChainLinks, Ends, FreeChainOf, SoundNode, WholeAs, NotPlaced, Located, no_ticket, node_at, ticket_at, chain_at, level_at, nil
+from Rattle.ticket.specs use Tab, CanAllocated, Steady, Bounded, ChainOf, gen_max, member, entry_at, mk_tab, ticket_of_handle, Outside, LiveTicket, released, or_blank, free_bit, FreeLocation
+from Rattle.ticket.specs use AllRetired
+from Rattle.ticket.types use TicketEntry
+from Rattle.level.specs.Pooled use ticket_location
+from Rattle.level.specs.Shape use first_or_nil
+from Rattle.node.types use Node
+from Rattle.node.specs use tag_at
+from native.List use length-append, length-set, set, ext_get_or
+from Rattle.ticket.specs.Lemmas.Held use entry_at_set_other, or_free, released_chain_front
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_same
+from Prim.Native.Nat use bit_or, ◌+◌
+from std.Path use ap, refl, sym, subst, ◌∙◌
+
+-- A nonempty level starts at a sound node in the pool.
+pub sound_head : (fields : Fields) (before : Witness) (exempt level : ℕ) →
+    WholeAs fields.nodes fields.rows fields.tickets fields.free fields.levels exempt before.chains before.free_chain →
+    level < length fields.levels → (level_at fields.levels level).head ≢ nil →
+    SoundNode fields.nodes (level_at fields.levels level).head
+unfolding ChainLinks
+sound_head fields before exempt level pool inside nonempty =
+    read_head (chain_at before.chains level) (pool.1 level inside).0 (pool.1 level inside).1
+  where
+    read_head : (chain : List ℕ) →
+        Ends (level_at fields.levels level).head (level_at fields.levels level).tail chain →
+        ChainLinks fields.nodes level nil chain → SoundNode fields.nodes (level_at fields.levels level).head
+    read_head [] ends links = absurd (nonempty ends.0)
+    read_head (head ∷ rest) ends links = rw ends.0 links.0
+
+-- A ticket in the old chain survives the trim or is already retired.
+checked_member : (entries : List TicketEntry) (limit ticket : ℕ) (dropped rest : List ℕ) →
+    AllRetired entries limit dropped → member ticket (dropped ++ rest) ≡ true →
+    (member ticket rest ≡ true) ⊎ (limit ≤ (entry_at entries ticket).generation)
+unfolding AllRetired member
+checked_member entries limit ticket [] rest retired found = inl found
+checked_member entries limit ticket (head ∷ tail) rest retired found =
+    choose (λ differs. checked_member entries limit ticket tail rest retired.1
+        (grind_qf only (differs, found))) (eqb head ticket) refl
+  where
+    choose : (eqb head ticket ≡ false →
+        (member ticket rest ≡ true) ⊎ (limit ≤ (entry_at entries ticket).generation)) →
+        (same : Bool) → eqb head ticket ≡ same →
+        (member ticket rest ≡ true) ⊎ (limit ≤ (entry_at entries ticket).generation)
+    choose recurse true matches =
+        let same : head ≡ ticket = grind_qf only (matches) in
+        inr (rw (sym same) retired.0)
+    choose recurse false differs = recurse differs
+
+checked_coverage : (constants : Constants) (tab : Tab) (exempt : ℕ) (dropped rest : List ℕ) →
+    AllRetired tab.entries (gen_max constants.generation_bits) dropped →
+    FreeTicketCoverage constants tab (dropped ++ rest) exempt →
+    FreeTicketCoverage constants tab rest exempt
+checked_coverage constants tab exempt dropped rest retired coverage ticket issued free =
+    elim (coverage ticket issued free) [
+      inl found ↦ elim (checked_member tab.entries (gen_max constants.generation_bits) ticket dropped rest retired found) [
+          inl kept ↦ inl kept
+        | inr gone ↦ inr (inl gone) ]
+    | inr other ↦ inr other ]
+
+-- Changing just the table's free head preserves locations and the pool.
+checked_witness : (constants : Constants) (old : Fields) (exempt : ℕ) (before : Witness) (head : ℕ)
+    (dropped rest : List ℕ) →
+    InvAs constants old exempt before → head ≤ 2147483647 →
+    (before.tchain ≡ dropped ++ rest) → AllRetired old.tickets.entries (gen_max constants.generation_bits) dropped →
+    ChainOf old.tickets.entries old.tickets.fresh head rest →
+    ((ticket : ℕ) → Outside old.tickets ticket →
+         Outside (mk_tab old.tickets.entries head old.tickets.fresh) ticket) →
+    InvAs constants (with_tickets old (mk_tab old.tickets.entries head old.tickets.fresh)) exempt
+        (record { chains = before.chains; free_chain = before.free_chain; tchain = rest })
+checked_witness constants old exempt before head dropped rest sound head_bound split retired chain kept =
+    let ranges : FieldsInRange (with_tickets old (mk_tab old.tickets.entries head old.tickets.fresh)) =
+        record { nodes = sound.ranges.nodes; rows = sound.ranges.rows; levels = sound.ranges.levels
+               ; tickets = (omega only (head_bound), sound.ranges.tickets.1, sound.ranges.tickets.2)
+               ; pending = sound.ranges.pending; scalars = sound.ranges.scalars } in
+    let old_count = sound.ticket_count in
+    let count : length rest ≤ length before.tchain =
+        rw split (omega only (length-append dropped rest)) in
+    record { params = sound.params; node_capacity = sound.node_capacity; level_count = sound.level_count
+           ; book_count = sound.book_count; ring_size = sound.ring_size; ranges = ranges
+           ; pool = sound.pool
+           ; held = λ differs. let held = sound.held differs in (kept exempt held.0, held.1)
+           ; ticket_capacity = sound.ticket_capacity
+           ; ticket_bounds = (sound.ticket_bounds.0, sound.ticket_bounds.1, head_bound)
+           ; generations = sound.generations; generation_bounds = sound.generation_bounds; ticket_chain = chain
+           ; occupied = sound.occupied; lots = sound.lots
+           ; ticket_count = omega only (old_count, count); fresh_bound = sound.fresh_bound
+           ; ticket_coverage = checked_coverage constants old.tickets exempt dropped rest retired (rw (sym split) sound.ticket_coverage)
+           ; ring = sound.ring; node_count = sound.node_count; node_orders = sound.node_orders }
+
+pub after_ticket_check : (constants : Constants) (old : Fields) (exempt : ℕ) (before : Witness) (checked : Tab) (available : Bool) →
+    InvAs constants old exempt before →
+    CanAllocated constants.generation_bits constants.max_live old.tickets checked available →
+    Steady constants.max_live old.tickets checked →
+    (rest : List ℕ) × InvAs constants (with_tickets old checked) exempt
+        (record { chains = before.chains; free_chain = before.free_chain; tchain = rest })
+unfolding CanAllocated
+after_ticket_check constants old exempt before checked available sound effect steady =
+    let other : checked ≡ mk_tab old.tickets.entries checked.free_head old.tickets.fresh =
+        ap (λ entries. mk_tab entries checked.free_head checked.fresh) effect.0
+        ∙ ap (λ fresh. mk_tab old.tickets.entries checked.free_head fresh) effect.1 in
+    let dropped = effect.2 before.tchain sound.ticket_chain in
+    (dropped.1, subst (λ tab. InvAs constants (with_tickets old tab) exempt
+        (record { chains = before.chains; free_chain = before.free_chain; tchain = dropped.1 }))
+        (sym other) (checked_witness constants old exempt before checked.free_head dropped.0 dropped.1
+            sound steady.1.2 dropped.2 dropped.3 dropped.4
+            (λ ticket outside. subst (λ tab. Outside tab ticket) other (steady.2 ticket outside))))
+
+abbrev release_entry : Tab → ℕ → TicketEntry
+release_entry tab ticket = record { location = bit_or free_bit tab.free_head; generation = Generation tab ticket }
+
+released_entry : (tab : Tab) (ticket : ℕ) → ticket < length tab.entries →
+    entry_at (released tab ticket).entries ticket ≡ release_entry tab ticket
+released_entry tab ticket inside =
+    ap or_blank (at_set_same tab.entries ticket (release_entry tab ticket) inside)
+
+other_released_entry : (tab : Tab) (ticket other : ℕ) → other ≢ ticket →
+    entry_at (released tab ticket).entries other ≡ entry_at tab.entries other
+other_released_entry tab ticket other differs =
+    entry_at_set_other tab.entries ticket other (release_entry tab ticket) differs
+
+pub release_keeps_generations : (tab : Tab) (ticket : ℕ) →
+    Bounded tab → LiveTicket tab ticket → KeepsGenerations tab (released tab ticket)
+release_keeps_generations tab ticket bounded live other = choose (eqb other ticket) refl
+  where
+    choose : (same : Bool) → eqb other ticket ≡ same → Generation (released tab ticket) other ≡ Generation tab other
+    choose true matches =
+        let same : other ≡ ticket = grind_qf only (matches) in
+        rw same (ap (λ entry. entry.generation) (released_entry tab ticket (omega only (bounded.0, live.0))))
+    choose false differs =
+        ap (λ entry. entry.generation) (other_released_entry tab ticket other (λ same. grind_qf only (differs, same)))
+
+released_locations : (old : Fields) (ticket : ℕ) → Bounded old.tickets → LiveTicket old.tickets ticket →
+    NotPlaced old.nodes old.rows ticket → Located old.nodes old.rows old.tickets ticket →
+    Located old.nodes old.rows (released old.tickets ticket) no_ticket
+released_locations old ticket bounded live away locations =
+    (λ node slot present.
+         rw (other_released_entry old.tickets ticket _ (away node slot present)) (locations.0 node slot present),
+     λ other valid present. choose other (eqb other ticket) refl present)
+  where
+    choose : (other : ℕ) (same : Bool) → eqb other ticket ≡ same → LiveTicket (released old.tickets ticket) other →
+        (slot : ℕ) × (slot < (node_at old.nodes (ticket_location (released old.tickets ticket) other / 16)).count)
+          × (tag_at (node_at old.nodes (ticket_location (released old.tickets ticket) other / 16)).tags slot
+                ≡ ticket_location (released old.tickets ticket) other % 16)
+          × (ticket_at old.rows (ticket_location (released old.tickets ticket) other / 16)
+                (ticket_location (released old.tickets ticket) other % 16) ≡ other)
+    choose other true matches present =
+        let same : other ≡ ticket = grind_qf only (matches) in
+        let marked = released_entry old.tickets ticket (omega only (bounded.0, live.0)) in
+        let flag = or_free old.tickets.free_head (omega only (bounded.2)) in
+        absurd (omega only (ap (λ index. (entry_at (released old.tickets ticket).entries index).location) same,
+            ap (λ entry. entry.location) marked, flag, present.1))
+    choose other false differs present =
+        let different : other ≢ ticket = λ same. grind_qf only (differs, same) in
+        let entry = other_released_entry old.tickets ticket other different in
+        rw entry (locations.1 other different (rw (sym entry) present))
+
+pub after_releasing_held : (constants : Constants) (old : Fields) (ticket : ℕ) (before : Witness) →
+    InvAs constants old ticket before → LiveTicket old.tickets ticket → NotPlaced old.nodes old.rows ticket →
+    InvAs constants (with_tickets old (released old.tickets ticket)) no_ticket
+        (record { chains = before.chains; free_chain = before.free_chain; tchain = ticket ∷ before.tchain })
+unfolding member
+after_releasing_held constants old ticket before sound live away =
+    let bounded = sound.ticket_bounds in
+    let inside : ticket < length old.tickets.entries = omega only (live.0, bounded.0) in
+    let small : ticket < no_ticket = omega only (inside, bounded.1) in
+    let same_length : length (released old.tickets ticket).entries ≡ length old.tickets.entries =
+        length-set old.tickets.entries ticket (release_entry old.tickets ticket) in
+    let generations = release_keeps_generations old.tickets ticket bounded live in
+    let table_ranges : TicketRanges (released old.tickets ticket) =
+        (omega only (small), sound.ranges.tickets.1, λ other valid. range_for other (omega only (same_length, valid))) in
+    let ranges : FieldsInRange (with_tickets old (released old.tickets ticket)) =
+        record { nodes = sound.ranges.nodes; rows = sound.ranges.rows; levels = sound.ranges.levels
+               ; tickets = table_ranges; pending = sound.ranges.pending; scalars = sound.ranges.scalars } in
+    let reserved_before : reserved ticket ≡ 1 = grind_qf only (small) in
+    let total = sound.ticket_count in
+    record { params = sound.params; node_capacity = sound.node_capacity; level_count = sound.level_count
+           ; book_count = sound.book_count; ring_size = sound.ring_size; ranges = ranges
+           ; pool = (sound.pool.0, sound.pool.1, released_locations old ticket bounded live away sound.pool.2, sound.pool.3, sound.pool.4)
+           ; held = λ differs. absurd (differs refl)
+           ; ticket_capacity = same_length ∙ sound.ticket_capacity
+           ; ticket_bounds = (omega only (same_length, bounded.0), omega only (same_length, bounded.1), omega only (inside, bounded.1))
+           ; generations = λ other issued. rw (generations other) (sound.generations other issued)
+           ; generation_bounds = λ other. rw (generations other) (sound.generation_bounds other)
+           ; ticket_chain = released_chain_front old.tickets ticket before.tchain bounded live sound.ticket_chain
+           ; occupied = sound.occupied; lots = sound.lots
+           ; ticket_count = omega only (total, reserved_before)
+           ; fresh_bound = sound.fresh_bound
+           ; ticket_coverage = λ other issued free. cover other (eqb ticket other) refl issued free
+           ; ring = sound.ring; node_count = sound.node_count; node_orders = sound.node_orders }
+  where
+    range_for : (other : ℕ) → other < length old.tickets.entries →
+        ((entry_at (released old.tickets ticket).entries other).location < 4294967296)
+        × (Generation (released old.tickets ticket) other < 4294967296)
+    range_for other inside = choose (eqb other ticket) refl
+      where
+        choose : (same : Bool) → eqb other ticket ≡ same →
+            ((entry_at (released old.tickets ticket).entries other).location < 4294967296)
+            × (Generation (released old.tickets ticket) other < 4294967296)
+        choose true matches =
+            let same : other ≡ ticket = grind_qf only (matches) in
+            let here : ticket < length old.tickets.entries = omega only (inside, same) in
+            let mark = or_free old.tickets.free_head (omega only (sound.ticket_bounds.2)) in
+            rw same (rw (released_entry old.tickets ticket here)
+                (omega only (mark, sound.ticket_bounds.2), (sound.ranges.tickets.2 ticket here).1))
+        choose false differs =
+            rw (other_released_entry old.tickets ticket other (λ same. grind_qf only (differs, same)))
+                (sound.ranges.tickets.2 other inside)
+
+    cover : (other : ℕ) (same : Bool) → eqb ticket other ≡ same → other < old.tickets.fresh →
+        FreeLocation (entry_at (released old.tickets ticket).entries other).location →
+        (member other (ticket ∷ before.tchain) ≡ true)
+        ⊎ (gen_max constants.generation_bits ≤ Generation (released old.tickets ticket) other) ⊎ (other ≡ no_ticket)
+    cover other true matches issued free = inl (grind_qf only (matches))
+    cover other false differs issued free =
+        let different : other ≢ ticket = λ same. grind_qf only (differs, same) in
+        let same_entry = other_released_entry old.tickets ticket other different in
+        elim (sound.ticket_coverage other issued (rw (sym same_entry) free)) [
+          inl found ↦ inl (grind_qf only (found))
+        | inr rest ↦ elim rest [
+             inl retired ↦ inr (inl (rw same_entry retired))
+           | inr held ↦ absurd (different held) ] ]
+
+level_chain_unique : (nodes : List Node) (level previous : ℕ) (first second : List ℕ) →
+    length nodes ≤ nil →
+    first_or_nil first ≡ first_or_nil second →
+    ChainLinks nodes level previous first → ChainLinks nodes level previous second → first ≡ second
+unfolding ChainLinks
+level_chain_unique nodes level previous [] [] bounded head left right = refl
+level_chain_unique nodes level previous [] (head ∷ tail) bounded same left right =
+    absurd (omega only (same, right.0.0, bounded))
+level_chain_unique nodes level previous (head ∷ tail) [] bounded same left right =
+    absurd (omega only (same, left.0.0, bounded))
+level_chain_unique nodes level previous (head ∷ tail) (other ∷ rest) bounded same left right =
+    let next = ap (λ index. (node_at nodes index).next) same in
+    let tail_same = level_chain_unique nodes level head tail rest bounded (sym left.3 ∙ next ∙ right.3)
+        left.4 (rw same right.4) in
+    ap (λ index. index ∷ tail) same ∙ ap (λ links. other ∷ links) tail_same
+
+free_chain_unique : (nodes : List Node) (fresh head : ℕ) (first second : List ℕ) →
+    fresh ≤ nil → FreeChainOf nodes fresh head first → FreeChainOf nodes fresh head second → first ≡ second
+unfolding FreeChainOf
+free_chain_unique nodes fresh head [] [] bounded left right = refl
+free_chain_unique nodes fresh head [] (front ∷ rest) bounded left right =
+    absurd (omega only (bounded, left, right.0, right.1))
+free_chain_unique nodes fresh head (front ∷ rest) [] bounded left right =
+    absurd (omega only (bounded, right, left.0, left.1))
+free_chain_unique nodes fresh head (front ∷ rest) (other ∷ tail) bounded left right =
+    let same = sym left.0 ∙ right.0 in
+    let more = free_chain_unique nodes fresh (node_at nodes front).next rest tail bounded left.4 (rw same right.4) in
+    ap (λ index. index ∷ rest) same ∙ ap (λ links. other ∷ links) more
+
+-- Neither node witness depends on the ticket table.
+pub same_chains : (constants : Constants) (fields : Fields) (exempt : ℕ) (before after : Witness) (checked : Tab) →
+    InvAs constants fields exempt before → InvAs constants (with_tickets fields checked) exempt after →
+    (after.chains ≡ before.chains) × (after.free_chain ≡ before.free_chain)
+same_chains constants fields exempt before after checked old new =
+    let bounded : length fields.nodes ≤ nil = omega only (old.node_capacity, old.params.7) in
+    let length_eq = new.pool.0.4 ∙ sym old.pool.0.4 in
+    (ext_get_or [] after.chains before.chains length_eq (λ level inside.
+        let valid : level < length fields.levels = omega only (inside, new.pool.0.4) in
+        let left = new.pool.1 level valid in
+        let right = old.pool.1 level valid in
+        level_chain_unique fields.nodes level nil (chain_at after.chains level) (chain_at before.chains level) bounded
+            (sym (head_of_chain (chain_at after.chains level) _ _ left.0)
+                ∙ head_of_chain (chain_at before.chains level) _ _ right.0)
+            left.1 right.1),
+     free_chain_unique fields.nodes fields.free.fresh fields.free.head after.free_chain before.free_chain
+        (omega only (bounded, old.pool.0.0)) new.pool.0.2 old.pool.0.2)
+  where
+    head_of_chain : (chain : List ℕ) (head tail : ℕ) → Ends head tail chain → head ≡ first_or_nil chain
+    head_of_chain [] head tail ends = ends.0
+    head_of_chain (first ∷ rest) head tail ends = ends.0
+
+pub check_keeps_generations : (constants : Constants) (old checked : Tab) (available : Bool) →
+    CanAllocated constants.generation_bits constants.max_live old checked available →
+    KeepsGenerations old checked
+unfolding CanAllocated
+check_keeps_generations constants old checked available effect ticket =
+    ap (λ entries. (entry_at entries ticket).generation) effect.0
+
+pub check_keeps_window : (constants : Constants) (old : Fields) (checked : Tab) (available : Bool) (exempt reuse : ℕ) →
+    CanAllocated constants.generation_bits constants.max_live old.tickets checked available →
+    ReuseWindow old exempt reuse → ReuseWindow (with_tickets old checked) exempt reuse
+unfolding CanAllocated
+check_keeps_window constants old checked available exempt reuse effect window =
+    rw (effect.0, effect.1) window
+
+pub exemption_of_reuse : (fields : Fields) (exempt reuse : ℕ) → ReuseWindow fields exempt reuse →
+    exempt ≡ cond (eqb reuse 0) no_ticket (ticket_of_handle reuse)
+exemption_of_reuse fields exempt reuse window = choose (eqb reuse 0) refl
+  where
+    choose : (fresh : Bool) → eqb reuse 0 ≡ fresh → exempt ≡ cond (eqb reuse 0) no_ticket (ticket_of_handle reuse)
+    choose true fresh = rw fresh (window.0.0 (grind_qf only (fresh)))
+    choose false reuse_given = rw reuse_given ((window.1 (λ zero. grind_qf only (zero, reuse_given))).0)
+
+pub finish_reuse : (constants : Constants) (old : Fields) (exempt reuse : ℕ) (before : Witness) →
+    InvAs constants old exempt before → ReuseWindow old exempt reuse →
+    (after : Witness) × (after.chains ≡ before.chains) × (after.free_chain ≡ before.free_chain)
+      × (let tab = cond (eqb reuse 0) old.tickets (released old.tickets (ticket_of_handle reuse)) in
+         InvAs constants (with_tickets old tab) no_ticket after × KeepsGenerations old.tickets tab)
+finish_reuse constants old exempt reuse before sound window = choose (eqb reuse 0) refl
+  where
+    choose : (fresh : Bool) → eqb reuse 0 ≡ fresh →
+        (after : Witness) × (after.chains ≡ before.chains) × (after.free_chain ≡ before.free_chain)
+          × (let tab = cond (eqb reuse 0) old.tickets (released old.tickets (ticket_of_handle reuse)) in
+             InvAs constants (with_tickets old tab) no_ticket after × KeepsGenerations old.tickets tab)
+    choose true fresh =
+        let same = window.0.0 (grind_qf only (fresh)) in
+        (before, refl, refl, (rw fresh (rw (sym same) sound), rw fresh (λ _. refl)))
+    choose false used =
+        let held = window.1 (λ zero. grind_qf only (zero, used)) in
+        let ticket = ticket_of_handle reuse in
+        let live : LiveTicket old.tickets ticket = rw (sym held.0) held.1 in
+        let unplaced : NotPlaced old.nodes old.rows ticket = rw (sym held.0) held.2 in
+        let shape : InvAs constants old ticket before = rw (sym held.0) sound in
+        (record { chains = before.chains; free_chain = before.free_chain; tchain = ticket ∷ before.tchain }, refl, refl,
+         (rw used (after_releasing_held constants old ticket before shape live unplaced),
+          rw used (release_keeps_generations old.tickets ticket sound.ticket_bounds live)))

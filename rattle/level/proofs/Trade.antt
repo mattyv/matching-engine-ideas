@@ -1,0 +1,349 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Trade ⦃this_target : ThisTarget⦄ where
+
+-- The pure part of the two match cases: what a trade does to the orders of one node, with the fills it makes and the
+-- tickets it frees. Nothing here mentions the pool: a node, its id row and a list of orders that follow it.
+-- A node's orders are read slot by slot (`run_of`), so that a loop that visits slot 0, 1, ... has a list for each step.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.specs use Order, Fill, order_at, orders_of_node, trade_front, fills_of_trade, whole_tickets, released_all, tickets_of, tag_at, size_at, total_at, NodeSound, Runs
+from Rattle.node.specs use set_free, before_total, WholeFilled, after_trade, orders_of, iota
+from Rattle.node.specs.Sound use sound_after_drop
+from Rattle.node.types use Node
+from Rattle.level.types use IdRow
+from Rattle.ticket.specs use Tab, released
+from native.Bool use eqb, eqb-eq-true_iff, ltb
+from native.List use length, get_or, length-map
+from RattleGenerated.Prelude use ◌≢◌, ⊤, ◌⊎◌
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr
+from std.List use List, [], append_assoc, map, ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, subst, ◌∙◌, ◌≡◌
+
+-- ---- definitions
+
+-- The order of one slot of a node: tag, size and the id row's ticket and owner.
+abbrev pub slot_order : IdRow → List ℕ → List ℕ → ℕ → Order
+slot_order row totals tags slot = order_at row (tag_at tags slot, size_at totals slot)
+
+-- The orders of slots start, start + 1, ... (count of them). Example: totals 5 8 12, tags 4 0 9: run_of 0 2 is the orders of slots 0 and 1.
+unfoldable pub run_of : IdRow → List ℕ → List ℕ → ℕ → ℕ → List Order
+run_of row totals tags start zero = []
+run_of row totals tags start (suc count) = slot_order row totals tags start ∷ run_of row totals tags (start + 1) count
+
+-- A run whose first order has been made smaller by `diff` (what a part fill leaves): `base` is the slot of the first.
+unfoldable pub after_run : IdRow → List ℕ → List ℕ → ℕ → ℕ → ℕ → List Order
+after_run row totals tags base zero diff = []
+after_run row totals tags base (suc count) diff = order_at row (tag_at tags base, size_at totals base - diff) ∷ run_of row totals tags (base + 1) count
+
+-- The fill of an order taken whole (no leaves) and the fills of the part-taken order (none if nothing is left over).
+abbrev pub whole_order_fill : ℕ → Order → Fill
+whole_order_fill price order = record { ticket = order.ticket; owner = order.owner; size = order.size; price = price; leaves = 0 }
+
+abbrev pub part_order_fill : ℕ → Order → ℕ → List Fill
+part_order_fill price order taken =
+    cond (eqb taken 0) [] (record { ticket = order.ticket; owner = order.owner; size = taken; price = price; leaves = order.size - taken } ∷ [])
+
+unfoldable pub sum_sizes : List Order → ℕ
+sum_sizes [] = 0
+sum_sizes (order ∷ rest) = order.size + sum_sizes rest
+
+unfoldable pub AllPositive : List Order → Type 0
+AllPositive [] = ⊤
+AllPositive (order ∷ rest) = (1 ≤ order.size) × AllPositive rest
+
+-- Every slot from `start` for `count` slots holds at least one lot (its running total is above the one before).
+abbrev pub Pos : List ℕ → ℕ → ℕ → Type 0
+Pos totals start count = (slot : ℕ) → start ≤ slot → slot < start + count → before_total totals slot < total_at totals slot
+
+
+-- ---- small list lemmas
+
+pub bool_cases : (value : Bool) → (value ≡ true) ⊎ (value ≡ false)
+bool_cases true = inl refl
+bool_cases false = inr refl
+
+pub append_nil : {A : Type 0} (list : List A) → list ++ [] ≡ list
+append_nil [] = refl
+append_nil (first ∷ rest) = ap (λ tail. first ∷ tail) (append_nil rest)
+
+pub map_snoc : {A B : Type 0} (function : A → B) (list : List A) (last : A)
+    → map function (list ++ (last ∷ [])) ≡ map function list ++ (function last ∷ [])
+map_snoc function [] last = refl
+map_snoc function (first ∷ rest) last = ap (λ tail. function first ∷ tail) (map_snoc function rest last)
+
+pub released_snoc : (tab : Tab) (list : List ℕ) (last : ℕ)
+    → released_all tab (list ++ (last ∷ [])) ≡ released (released_all tab list) last
+unfolding released_all
+released_snoc tab [] last = refl
+released_snoc tab (first ∷ rest) last = released_snoc (released tab first) rest last
+
+-- ---- reading a node as a run of orders
+
+-- The orders of a node, read from slot `start` for `count` slots, are the run of those slots.
+pub map_run : (row : IdRow) (totals tags : List ℕ) (start count : ℕ)
+    → map (order_at row) (map (λ slot. (tag_at tags slot, size_at totals slot)) (iota start count)) ≡ run_of row totals tags start count
+unfolding iota run_of
+map_run row totals tags start zero = refl
+map_run row totals tags start (suc count) = ap (λ tail. slot_order row totals tags start ∷ tail) (map_run row totals tags (start + 1) count)
+
+pub node_run : (node : Node) (row : IdRow) → orders_of_node node row ≡ run_of row node.totals node.tags 0 node.count
+node_run node row = map_run row node.totals node.tags 0 node.count
+
+-- A run of count + 1 slots is the run of count slots and then one more.
+pub run_snoc : (row : IdRow) (totals tags : List ℕ) (start count : ℕ)
+    → run_of row totals tags start (suc count) ≡ run_of row totals tags start count ++ (slot_order row totals tags (start + count) ∷ [])
+unfolding run_of
+run_snoc row totals tags start zero =
+    let index : start + 0 ≡ start = omega in
+    rw index refl
+run_snoc row totals tags start (suc count) =
+    let later = run_snoc row totals tags (start + 1) count in
+    let index : start + 1 + count ≡ start + suc count = omega in
+    ap (λ tail. slot_order row totals tags start ∷ tail) (later ∙ ap (λ at. run_of row totals tags (start + 1) count ++ (slot_order row totals tags at ∷ [])) index)
+
+-- A run of a + b slots is the run of a, then the run of b that follows.
+pub run_split : (row : IdRow) (totals tags : List ℕ) (start a b : ℕ)
+    → run_of row totals tags start (a + b) ≡ run_of row totals tags start a ++ run_of row totals tags (start + a) b
+unfolding run_of
+run_split row totals tags start zero b =
+    let index : start + 0 ≡ start = omega in
+    let size : 0 + b ≡ b = omega in
+    rw (index, size) refl
+run_split row totals tags start (suc a) b =
+    let later = run_split row totals tags (start + 1) a b in
+    let index : start + 1 + a ≡ start + suc a = omega in
+    let plus : suc a + b ≡ suc (a + b) = omega in
+    rw plus (ap (λ tail. slot_order row totals tags start ∷ tail) (later ∙ ap (λ at. run_of row totals tags (start + 1) a ++ run_of row totals tags at b) index))
+
+-- The lots of a run, and the running total before it: the running total after it.
+pub run_sum : (row : IdRow) (totals tags : List ℕ) (start count : ℕ) → Pos totals start count
+    → sum_sizes (run_of row totals tags start count) + before_total totals start ≡ before_total totals (start + count)
+unfolding run_of sum_sizes
+run_sum row totals tags start zero pos =
+    let index : start + 0 ≡ start = omega in
+    rw index omega
+run_sum row totals tags start (suc count) pos =
+    let later = run_sum row totals tags (start + 1) count (λ slot after inside. pos slot (omega only (after)) (omega only (inside))) in
+    let here : before_total totals start < total_at totals start = pos start omega omega in
+    let next : before_total totals (start + 1) ≡ total_at totals start = grind_qf only (here) in
+    let index : start + 1 + count ≡ start + suc count = omega in
+    let moved : before_total totals (start + 1 + count) ≡ before_total totals (start + suc count) = ap (λ at. before_total totals at) index in
+    omega only (later, here, next, moved)
+
+pub run_positive : (row : IdRow) (totals tags : List ℕ) (start count : ℕ) → Pos totals start count
+    → AllPositive (run_of row totals tags start count)
+unfolding run_of AllPositive
+run_positive row totals tags start zero pos = record {}
+run_positive row totals tags start (suc count) pos =
+    let here : before_total totals start < total_at totals start = pos start omega omega in
+    ( omega only (here),
+      run_positive row totals tags (start + 1) count (λ slot after inside. pos slot (omega only (after)) (omega only (inside))) )
+
+-- A node's orders split at slot k: the first k, and the run from slot k on.
+pub node_split : (node : Node) (row : IdRow) (k : ℕ) → k ≤ node.count
+    → orders_of_node node row ≡ run_of row node.totals node.tags 0 k ++ run_of row node.totals node.tags k (node.count - k)
+node_split node row k inside =
+    let whole : node.count ≡ k + (node.count - k) = omega only (inside) in
+    let zero_plus : 0 + k ≡ k = omega in
+    node_run node row
+    ∙ ap (λ count. run_of row node.totals node.tags 0 count) whole
+    ∙ run_split row node.totals node.tags 0 k (node.count - k)
+    ∙ ap (λ index. run_of row node.totals node.tags 0 k ++ run_of row node.totals node.tags index (node.count - k)) zero_plus
+
+-- The orders of a trade's part-taken node as the node's own statement gives them (`after_trade`): the first made smaller, the others as they were.
+pub tail_shift : (row : IdRow) (totals tags : List ℕ) (k e s n : ℕ) → 1 ≤ s
+    → map (order_at row) (map (λ at. (tag_at tags (at + k), size_at totals (at + k) - cond (ltb 0 at) 0 e)) (iota s n))
+      ≡ run_of row totals tags (s + k) n
+unfolding iota run_of
+tail_shift row totals tags k e s zero big = refl
+tail_shift row totals tags k e s (suc n) big =
+    let positive : ltb 0 s ≡ true = grind_qf only (big) in
+    let minus : size_at totals (s + k) - 0 ≡ size_at totals (s + k) = omega in
+    let later = tail_shift row totals tags k e (s + 1) n (omega only (big)) in
+    let index : s + 1 + k ≡ s + k + 1 = omega in
+    rw (positive, minus) (ap₂ (λ first rest. first ∷ rest) refl (later ∙ ap (λ at. run_of row totals tags at n) index))
+
+pub after_trade_run : (row : IdRow) (totals tags : List ℕ) (k e n : ℕ)
+    → map (order_at row) (map (λ at. (tag_at tags (at + k), size_at totals (at + k) - cond (ltb 0 at) 0 e)) (iota 0 n))
+      ≡ after_run row totals tags k n e
+unfolding iota after_run
+after_trade_run row totals tags k e zero = refl
+after_trade_run row totals tags k e (suc n) =
+    let zero_plus : 0 + k ≡ k = omega in
+    let later = tail_shift row totals tags k e 1 n omega in
+    let index : 1 + k ≡ k + 1 = omega in
+    rw zero_plus (ap₂ (λ first rest. first ∷ rest) refl (later ∙ ap (λ at. run_of row totals tags at n) index))
+
+-- The entry of a mapped run of numbers.
+pub get_map_iota : {A : Type 0} (function : ℕ → A) (default : A) (start count index : ℕ) → index < count
+    → get_or (map function (iota start count)) index default ≡ function (start + index)
+unfolding iota
+get_map_iota function default start zero index inside = absurd (omega only (inside))
+get_map_iota function default start (suc count) zero inside =
+    let index : start ≡ start + 0 = omega in
+    ap function index
+get_map_iota function default start (suc count) (suc index) inside =
+    let moved : start + 1 + index ≡ start + suc index = omega in
+    get_map_iota function default (start + 1) count index (omega only (inside)) ∙ ap function moved
+
+-- ---- the trade itself
+
+-- Orders that are all taken whole, with a quantity that covers them exactly and `e` more: the trade goes on with the orders
+-- after them and `e` lots.
+pub whole_prefix : (price : ℕ) (done later : List Order) (q e : ℕ) → AllPositive done → q ≡ sum_sizes done + e
+    → (trade_front (done ++ later) q ≡ trade_front later e)
+      × (fills_of_trade (done ++ later) q price ≡ map (whole_order_fill price) done ++ fills_of_trade later e price)
+      × (whole_tickets (done ++ later) q ≡ tickets_of done ++ whole_tickets later e)
+unfolding AllPositive sum_sizes trade_front fills_of_trade whole_tickets
+whole_prefix price [] later q e positive same =
+    let equal : q ≡ e = omega only (same) in
+    rw equal (refl, refl, refl)
+whole_prefix price (order ∷ rest) later q e positive same =
+    let nonzero : eqb q 0 ≡ false = grind_qf only (positive.0, same) in
+    let fits : ltb q order.size ≡ false = grind_qf only (same) in
+    let step = whole_prefix price rest later (q - order.size) e positive.1 (omega only (same)) in
+    rw (nonzero, fits)
+      ( step.0,
+        ap (λ tail. whole_order_fill price order ∷ tail) step.1,
+        ap (λ tail. order.ticket ∷ tail) step.2 )
+
+-- Nothing left to trade: the orders after are untouched and nothing is filled.
+pub trade_nothing : (price : ℕ) (later : List Order)
+    → (trade_front later 0 ≡ later) × (fills_of_trade later 0 price ≡ []) × (whole_tickets later 0 ≡ [])
+unfolding trade_front fills_of_trade whole_tickets
+trade_nothing price [] = (refl, refl, refl)
+trade_nothing price (order ∷ rest) = (refl, refl, refl)
+
+-- The order that is hit in part: it keeps what is left, and the fills have the part filled (none if nothing is left over).
+pub tail_trade : (row : IdRow) (totals tags : List ℕ) (price base count e : ℕ) (rest : List Order)
+    → 1 ≤ count → e < size_at totals base
+    → (trade_front (run_of row totals tags base count ++ rest) e ≡ after_run row totals tags base count e ++ rest)
+      × (fills_of_trade (run_of row totals tags base count ++ rest) e price ≡ part_order_fill price (slot_order row totals tags base) e)
+      × (whole_tickets (run_of row totals tags base count ++ rest) e ≡ [])
+unfolding run_of after_run trade_front fills_of_trade whole_tickets
+tail_trade row totals tags price base zero e rest positive small = absurd (omega only (positive))
+tail_trade row totals tags price base (suc count) e rest positive small =
+    elim (bool_cases (eqb e 0)) [
+      inl zero_left ↦
+        let zeroed : e ≡ 0 = (eqb-eq-true_iff e 0).0 zero_left in
+        let minus : size_at totals base - 0 ≡ size_at totals base = omega in
+        rw (zeroed, minus) (refl, refl, refl)
+    | inr nonzero ↦
+        let below : ltb e (size_at totals base) ≡ true = grind_qf only (small) in
+        rw (nonzero, below) (refl, refl, refl) ]
+
+-- ---- the statements
+
+-- 1. A trade of the node's last running total against the node and what follows: the node's orders all go, in slot order.
+pub trade_whole_node : (node : Node) (row : IdRow) (free_tags : ℕ) (rest : List Order) (price : ℕ)
+    → NodeSound node.count node.totals node.tags free_tags
+    → (trade_front (orders_of_node node row ++ rest) (total_at node.totals (node.count - 1)) ≡ rest)
+      × (fills_of_trade (orders_of_node node row ++ rest) (total_at node.totals (node.count - 1)) price
+           ≡ map (whole_order_fill price) (orders_of_node node row))
+      × (whole_tickets (orders_of_node node row ++ rest) (total_at node.totals (node.count - 1)) ≡ tickets_of (orders_of_node node row))
+trade_whole_node node row free_tags rest price sound =
+    let positive : Pos node.totals 0 node.count = λ slot after inside. (sound.4 slot (omega only (inside))).0 in
+    let summed = run_sum row node.totals node.tags 0 node.count positive in
+    let zero_index : 0 + node.count ≡ node.count = omega in
+    let moved : before_total node.totals (0 + node.count) ≡ before_total node.totals node.count = ap (λ at. before_total node.totals at) zero_index in
+    let last_is : total_at node.totals (node.count - 1) ≡ before_total node.totals node.count = grind_qf only (sound.0) in
+    let nothing_before : before_total node.totals 0 ≡ 0 = refl in
+    let equal : total_at node.totals (node.count - 1) ≡ sum_sizes (run_of row node.totals node.tags 0 node.count) + 0 =
+        omega only (summed, moved, last_is, nothing_before) in
+    let prefix = whole_prefix price (run_of row node.totals node.tags 0 node.count) rest (total_at node.totals (node.count - 1)) 0
+        (run_positive row node.totals node.tags 0 node.count positive) equal in
+    let nothing = trade_nothing price rest in
+    rw (node_run node row)
+      ( prefix.0 ∙ nothing.0,
+        prefix.1 ∙ ap (λ tail. map (whole_order_fill price) (run_of row node.totals node.tags 0 node.count) ++ tail) nothing.1
+          ∙ append_nil (map (whole_order_fill price) (run_of row node.totals node.tags 0 node.count)),
+        prefix.2 ∙ ap (λ tail. tickets_of (run_of row node.totals node.tags 0 node.count) ++ tail) nothing.2
+          ∙ append_nil (tickets_of (run_of row node.totals node.tags 0 node.count)) )
+
+-- 2. A trade of `remaining` (at least 1, below the node's last total) with `k` orders filled whole (`WholeFilled`): the node's orders
+-- from slot k on remain, the first smaller by what is left over, then the rest.
+pub trade_part_node : (node : Node) (row : IdRow) (free_tags : ℕ) (rest : List Order) (price remaining k : ℕ)
+    → NodeSound node.count node.totals node.tags free_tags
+    → 1 ≤ remaining → remaining < total_at node.totals (node.count - 1) → WholeFilled node.count node.totals remaining k
+    → (trade_front (orders_of_node node row ++ rest) remaining
+         ≡ after_run row node.totals node.tags k (node.count - k) (remaining - before_total node.totals k) ++ rest)
+      × (fills_of_trade (orders_of_node node row ++ rest) remaining price
+           ≡ map (whole_order_fill price) (run_of row node.totals node.tags 0 k)
+             ++ part_order_fill price (slot_order row node.totals node.tags k) (remaining - before_total node.totals k))
+      × (whole_tickets (orders_of_node node row ++ rest) remaining ≡ tickets_of (run_of row node.totals node.tags 0 k))
+trade_part_node node row free_tags rest price remaining k sound at_least less filled =
+    let last_is : total_at node.totals (node.count - 1) ≡ before_total node.totals node.count = grind_qf only (sound.0) in
+    let inside : k < node.count =
+        elim (bool_cases (ltb k node.count)) [
+          inl yes_less ↦ grind_qf only (yes_less)
+        | inr not_less ↦
+            let same : k ≡ node.count = grind_qf only (filled.0, not_less) in
+            let at_last : before_total node.totals node.count ≤ remaining = rw (← same) filled.1 in
+            absurd (omega only (at_last, last_is, less)) ] in
+    let positive : Pos node.totals 0 k = λ slot after within. (sound.4 slot (omega only (within, inside))).0 in
+    let summed = run_sum row node.totals node.tags 0 k positive in
+    let zero_index : 0 + k ≡ k = omega in
+    let moved : before_total node.totals (0 + k) ≡ before_total node.totals k = ap (λ at. before_total node.totals at) zero_index in
+    let nothing_before : before_total node.totals 0 ≡ 0 = refl in
+    let equal : remaining ≡ sum_sizes (run_of row node.totals node.tags 0 k) + (remaining - before_total node.totals k) =
+        omega only (summed, moved, nothing_before, filled.1) in
+    let small : remaining - before_total node.totals k < size_at node.totals k = omega only (filled.1, filled.2 inside) in
+    let split = node_split node row k (omega only (inside)) in
+    let regroup : orders_of_node node row ++ rest ≡ run_of row node.totals node.tags 0 k ++ (run_of row node.totals node.tags k (node.count - k) ++ rest) =
+        ap (λ list. list ++ rest) split ∙ append_assoc (run_of row node.totals node.tags 0 k) (run_of row node.totals node.tags k (node.count - k)) rest in
+    let prefix = whole_prefix price (run_of row node.totals node.tags 0 k) (run_of row node.totals node.tags k (node.count - k) ++ rest)
+        remaining (remaining - before_total node.totals k) (run_positive row node.totals node.tags 0 k positive) equal in
+    let tail = tail_trade row node.totals node.tags price k (node.count - k) (remaining - before_total node.totals k) rest (omega only (inside)) small in
+    rw regroup
+      ( prefix.0 ∙ tail.0,
+        prefix.1 ∙ ap (λ more. map (whole_order_fill price) (run_of row node.totals node.tags 0 k) ++ more) tail.1,
+        prefix.2 ∙ ap (λ more. tickets_of (run_of row node.totals node.tags 0 k) ++ more) tail.2
+          ∙ append_nil (tickets_of (run_of row node.totals node.tags 0 k)) )
+
+-- 3. One step of either loop (slot, then slot + 1): the fills and the tickets of the orders visited so far gain one more,
+-- as a list with one appended, and the ticket table after the visit is the one before with that ticket released.
+pub loop_step : (row : IdRow) (totals tags : List ℕ) (price slot : ℕ) (tab : Tab)
+    → (map (whole_order_fill price) (run_of row totals tags 0 (slot + 1))
+         ≡ map (whole_order_fill price) (run_of row totals tags 0 slot) ++ (whole_order_fill price (slot_order row totals tags slot) ∷ []))
+      × (tickets_of (run_of row totals tags 0 (slot + 1))
+           ≡ tickets_of (run_of row totals tags 0 slot) ++ ((slot_order row totals tags slot).ticket ∷ []))
+      × (released_all tab (tickets_of (run_of row totals tags 0 (slot + 1)))
+           ≡ released (released_all tab (tickets_of (run_of row totals tags 0 slot))) (slot_order row totals tags slot).ticket)
+      × (before_total totals (slot + 1) ≡ total_at totals slot)
+loop_step row totals tags price slot tab =
+    let plus : slot + 1 ≡ suc slot = omega in
+    let zero_plus : 0 + slot ≡ slot = omega in
+    let snoc : run_of row totals tags 0 (suc slot) ≡ run_of row totals tags 0 slot ++ (slot_order row totals tags slot ∷ []) =
+        run_snoc row totals tags 0 slot ∙ ap (λ at. run_of row totals tags 0 slot ++ (slot_order row totals tags at ∷ [])) zero_plus in
+    let fills = ap (map (whole_order_fill price)) snoc ∙ map_snoc (whole_order_fill price) (run_of row totals tags 0 slot) (slot_order row totals tags slot) in
+    let ticket_list = ap (λ list. tickets_of list) snoc ∙ map_snoc (λ order. order.ticket) (run_of row totals tags 0 slot) (slot_order row totals tags slot) in
+    let release = ap (released_all tab) ticket_list ∙ released_snoc tab (tickets_of (run_of row totals tags 0 slot)) (slot_order row totals tags slot).ticket in
+    let next : before_total totals (suc slot) ≡ total_at totals slot = grind_qf in
+    rw plus (fills, ticket_list, release, next)
+
+-- 4. The node after `drop_first_k_slots` with the count and free tags the code sets is sound, and its orders are the list of (2).
+pub node_after_drop : (node node' : Node) (row : IdRow) (k remaining : ℕ)
+    → NodeSound node.count node.totals node.tags node.free_tags → k < node.count
+    → length node'.totals ≡ 16 → length node'.tags ≡ 16
+    → Runs (node.count - k) node'.totals
+    → orders_of (node.count - k) node'.totals node'.tags ≡ after_trade node.count node.totals node.tags k remaining
+    → node'.count ≡ node.count - k → node'.free_tags ≡ set_free node.free_tags node.tags k
+    → NodeSound node'.count node'.totals node'.tags node'.free_tags
+      × (orders_of_node node' row ≡ after_run row node.totals node.tags k (node.count - k) (remaining - before_total node.totals k))
+node_after_drop node node' row k remaining sound below totals_length tags_length runs orders same_count same_free =
+    let before_k = after_trade node.count node.totals node.tags k remaining in
+    let lane : (at : ℕ) → at < node.count - k → tag_at node'.tags at ≡ tag_at node.tags (at + k) =
+        λ at inside.
+          let first = get_map_iota (λ slot. (tag_at node'.tags slot, size_at node'.totals slot)) (0, 0) 0 (node.count - k) at inside in
+          let second = get_map_iota (λ slot. (tag_at node.tags (slot + k), size_at node.totals (slot + k) - cond (ltb 0 slot) 0 (remaining - before_total node.totals k))) (0, 0) 0 (node.count - k) at inside in
+          let zero_plus : 0 + at ≡ at = omega in
+          let both : (tag_at node'.tags (0 + at), size_at node'.totals (0 + at))
+              ≡ (tag_at node.tags (0 + at + k), size_at node.totals (0 + at + k) - cond (ltb 0 (0 + at)) 0 (remaining - before_total node.totals k)) =
+              sym first ∙ ap (λ list. get_or list at (0, 0)) orders ∙ second in
+          let tags_agree : tag_at node'.tags (0 + at) ≡ tag_at node.tags (0 + at + k) = ap (λ pair. pair.0) both in
+          rw (← zero_plus) tags_agree in
+    let sound_new = sound_after_drop node.count k node.totals node.tags node'.totals node'.tags node.free_tags sound below totals_length tags_length runs lane in
+    ( rw (same_count, same_free) sound_new,
+      rw same_count (ap (map (order_at row)) orders ∙ after_trade_run row node.totals node.tags k (remaining - before_total node.totals k) (node.count - k)) )

@@ -1,0 +1,93 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Whole ⦃this_target : ThisTarget⦄ where
+
+-- reduce_in_place: the whole pool stays sound, the level's list has one order smaller, every other level's list is as it was.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.level.crate.proofs.Chain use member_middle
+from Rattle.level.crate.proofs.Chain use distinct_split
+from Rattle.level.crate.proofs.Levels use all_shaped_after, apart_node
+from Rattle.level.crate.proofs.Orders use node_shrink, orders_same_on, reduce_orders
+from Rattle.level.crate.proofs.Pooled use TotalsOnly, distinct_same, located_same, pool_frame_same
+from Rattle.level.crate.proofs.Reduce use shape_after_reduce, reshape
+from Rattle.level.crate.proofs.Reduced use Reduced
+from Rattle.level.specs use LevelShape, WholeAs, chain_at, level_at, member, nil, no_ticket, node_at, orders_of_level, packed, row_at, shrink_at
+from Rattle.level.types use FreeNodes, IdRow, LevelEntry
+from Rattle.node.specs use size_at, orders_of, shrunk, total_at
+from Rattle.node.types use Node
+from Rattle.ticket.specs use Tab
+from native.Bool use eqb, eqb-eq-true_iff, eqb-eq-false_iff
+from native.List use length
+from RattleGenerated.Prelude use ◌≢◌
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Every node's count, tags and `next` are as they were.
+pub totals_only : (nodes nodes' : List Node) (n slot diff : ℕ) → Reduced nodes nodes' n slot diff → TotalsOnly nodes nodes'
+totals_only nodes nodes' n slot diff red =
+    ( red.0,
+      (λ m. go m (eqb m n) refl),
+      (λ m. go_tags m (eqb m n) refl),
+      (λ m. go_next m (eqb m n) refl),
+      (λ m. go_level m (eqb m n) refl) )
+  where
+    go : (m : ℕ) → (flag : Bool) → eqb m n ≡ flag → (node_at nodes' m).count ≡ (node_at nodes m).count
+    go m true is = rw ((eqb-eq-true_iff m n).0 is) red.2
+    go m false is = ap (λ node. node.count) (red.1 m is)
+    go_tags : (m : ℕ) → (flag : Bool) → eqb m n ≡ flag → (node_at nodes' m).tags ≡ (node_at nodes m).tags
+    go_tags m true is = rw ((eqb-eq-true_iff m n).0 is) red.3
+    go_tags m false is = ap (λ node. node.tags) (red.1 m is)
+    go_level : (m : ℕ) → (flag : Bool) → eqb m n ≡ flag → (node_at nodes' m).level ≡ (node_at nodes m).level
+    go_level m true is = rw ((eqb-eq-true_iff m n).0 is) red.6
+    go_level m false is = ap (λ node. node.level) (red.1 m is)
+    go_next : (m : ℕ) → (flag : Bool) → eqb m n ≡ flag → (node_at nodes' m).next ≡ (node_at nodes m).next
+    go_next m true is = rw ((eqb-eq-true_iff m n).0 is) red.7
+    go_next m false is = ap (λ node. node.next) (red.1 m is)
+
+-- The whole result.
+pub reduce_effect : (nodes nodes' : List Node) (rows : List IdRow) (tab : Tab) (free : FreeNodes) (levels levels' : List LevelEntry)
+    (chains : List (List ℕ)) (free_chain before after : List ℕ) (level n slot diff : ℕ)
+    → WholeAs nodes rows tab free levels no_ticket chains free_chain
+    → chain_at chains level ≡ before ++ n ∷ after
+    → level < length levels → slot < (node_at nodes n).count → diff < size_at (node_at nodes n).totals slot
+    → Reduced nodes nodes' n slot diff
+    → orders_of (node_at nodes n).count (node_at nodes' n).totals (node_at nodes n).tags
+        ≡ shrunk (node_at nodes n).count (node_at nodes n).totals (node_at nodes n).tags slot diff
+    → total_at (node_at nodes n).totals ((node_at nodes n).count - 1) < 65536
+    → length levels' ≡ length levels
+    → ((other : ℕ) → other < length levels → other ≢ level → level_at levels' other ≡ level_at levels other)
+    → ((level_at levels' level).head ≡ (level_at levels level).head) → ((level_at levels' level).tail ≡ (level_at levels level).tail)
+    → ((level_at levels' level).total ≡ (level_at levels level).total - diff)
+    → (eqb (level_at levels level).tail n ≡ true
+        → (level_at levels' level).cache ≡ packed ((level_at levels level).cache / 65536 - diff) (node_at nodes' n).free_tags)
+    → (eqb (level_at levels level).tail n ≡ false → (level_at levels' level).cache ≡ (level_at levels level).cache)
+    → WholeAs nodes' rows tab free levels' no_ticket chains free_chain
+      × (orders_of_level nodes' rows (chain_at chains level)
+           ≡ shrink_at (length (orders_of_level nodes rows before) + slot) diff (orders_of_level nodes rows (chain_at chains level)))
+      × ((other : ℕ) → other < length levels → other ≢ level
+           → orders_of_level nodes' rows (chain_at chains other) ≡ orders_of_level nodes rows (chain_at chains other))
+reduce_effect nodes nodes' rows tab free levels levels' chains free_chain before after level n slot diff whole split inside_level in_node small red
+    orders last_small levels_length entries_same head_is tail_is total_is cache_tail cache_other =
+    let same = totals_only nodes nodes' n slot diff red in
+    let listed_shape = reshape _ _ _ _ _ nodes (chain_at chains level) (before ++ n ∷ after) split (whole.1 level inside_level) in
+    let n_in : member n (chain_at chains level) ≡ true = rw split (member_middle n before after) in
+    let result = shape_after_reduce level (level_at levels level).head (level_at levels level).tail (level_at levels level).total
+        (level_at levels level).cache (level_at levels' level).total (level_at levels' level).cache n slot diff nodes nodes' before after
+        listed_shape in_node small red.0 red.1 red.2 red.3 red.4 red.5 red.6 red.7 red.8 red.9 red.10 last_small total_is cache_tail cache_other in
+    let own : LevelShape level nodes' (level_at levels' level).head (level_at levels' level).tail (level_at levels' level).total
+        (level_at levels' level).cache (chain_at chains level) =
+        rw (head_is, tail_is) (reshape _ _ _ _ _ nodes' (before ++ n ∷ after) (chain_at chains level) (sym split) result) in
+    let apart_nodes : (m : ℕ) → member m (before ++ after) ≡ true → node_at nodes' m ≡ node_at nodes m =
+        λ m found. red.1 m (distinct_split before after n listed_shape.2 m found) in
+    ( ( pool_frame_same nodes nodes' free levels levels' chains free_chain same levels_length whole.0,
+        all_shaped_after nodes nodes' levels levels' chains level n red.0 whole.1 whole.0.6 inside_level n_in red.1 own entries_same levels_length,
+        located_same nodes nodes' rows tab no_ticket same whole.2,
+        distinct_same nodes nodes' rows same whole.3, whole.4 ∙ sym same.0 ),
+      rw split (reduce_orders nodes nodes' rows before after n slot diff apart_nodes
+        (node_shrink (node_at nodes n) (node_at nodes' n) (row_at rows n) slot diff red.2 red.3 orders) in_node),
+      (λ other below different.
+        orders_same_on nodes nodes' rows (chain_at chains other)
+          (λ m found. red.1 m (apart_node (chain_at chains other) m n
+            (whole.0.6 level other n inside_level below (λ same. different (sym same)) n_in) found))) )

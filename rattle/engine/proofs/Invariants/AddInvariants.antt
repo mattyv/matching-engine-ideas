@@ -1,0 +1,27 @@
+from RattleGenerated.Prelude use ThisTarget
+mod AddInvariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.engine.crate.given use add-add_impl-given, add-add_impl-refuse_for_ticket-ghosts-given
+from Rattle.occupancy.contracts use Occupancy-read-Hidden
+from Rattle.ticket.contracts use TicketTable-read-Hidden
+from Rattle.engine.specs.Invariant use with_book
+from RattleGenerated.Prelude use ◌≡◌, ◌≤◌
+
+abbrev pub add-add_impl {𝓁} :
+    ⦃occupancy : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃tickets : TicketTable-read-Hidden {𝓁}⦄ →
+    (generics : _) (ghosts : _) → add-add_impl-given {𝓁} generics ghosts
+add-add_impl generics ghosts = record {
+    match_orders-filled-ghosts = λ args. record { constants = ghosts.constants; frame = ghosts.frame
+                                          ; exempt = ghosts.exempt; reuse = args.reuse };
+    rest_order-placed-ghosts = λ _. record { constants = ghosts.constants; frame = ghosts.frame; exempt = ghosts.exempt };
+}
+
+abbrev pub add-add_impl-refuse_for_ticket-ghosts {𝓁} :
+    ⦃occupancy : Occupancy-read-Hidden {𝓁}⦄ →
+    ⦃tickets : TicketTable-read-Hidden {𝓁}⦄ →
+    (generics : _) (ghosts : _) → add-add_impl-refuse_for_ticket-ghosts-given {𝓁} generics ghosts
+add-add_impl-refuse_for_ticket-ghosts generics ghosts args =
+    record { constants = ghosts.constants; exempt = ghosts.exempt
+           ; frame = with_book ghosts.frame args.nodes.old args.rows.old args.tickets.old args.levels.old
+               (args.occ.old generics.LEVELS) args.free.old args.total_lots.old }

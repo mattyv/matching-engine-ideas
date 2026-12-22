@@ -1,0 +1,163 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Inhabited ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use zero, suc
+from RattleGenerated.Prelude use ℕ, List, [], ◌∷◌, ◌<◌, ◌≤◌, ◌≡◌, ◌+◌, ◌*◌, eqb, not, false, true, refl, length
+from native.List use replicate
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.node.types use Node
+from Rattle.node.specs use NodeSound, is_free, iota
+from Rattle.level.types use IdRow, LevelEntry, FreeNodes
+from Rattle.level.specs use LevelShape, level_at, chain_at, blank_level, nil, no_ticket, WholeAs, node_at, row_at, entry_of, ChainLinks, Distinct, FreeChainOf, member, sum_last, last_of, orders_of_level
+from Rattle.level.specs.Pooled use blank_entry
+from Rattle.ticket.specs use Tab, ChainOf, blank, entry_at
+from Rattle.occupancy.specs use mk_model
+from Rattle.engine.specs.Invariant use Constants, Fields, Witness, Inv, InvAs, FieldsInRange, NodeRanges, RowRanges, LevelRanges, constants_of, fields_of, sum_lots, count_nodes, count_orders
+
+-- The tag-mask calculation is the same as in level/proofs/Inhabited.antt.
+-- With every tag free but the first, the one used tag is 0.
+pub only_tag_zero : (tag : ℕ) → tag < 16 → is_free 65534 tag ≡ false → tag ≡ 0
+unfolding is_free
+only_tag_zero zero below free = refl
+only_tag_zero (suc zero) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc zero)) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc (suc zero))) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc (suc (suc zero)))) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc (suc (suc (suc zero))))) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc (suc (suc (suc (suc zero)))))) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc (suc (suc (suc (suc (suc zero))))))) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))) below free = absurd (grind_qf only (free))
+only_tag_zero (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc rest)))))))))))))))) below free = absurd (grind_qf only (below))
+
+-- A node of one order of `size` lots, tag 0, is sound.
+pub small_sound : (size : ℕ) → 1 ≤ size → size ≤ 4095 → NodeSound 1 (size ∷ replicate 15 0) (replicate 16 0) 65534
+unfolding replicate is_free
+small_sound size lower upper =
+    ( grind_qf, grind_qf, grind_qf, grind_qf,
+      (λ slot below. grind_qf only (below, lower, upper)),
+      (λ slot below. grind_qf only (below)),
+      (λ first second first_in second_in same. grind_qf only (first_in, second_in)),
+      grind_qf,
+      (λ slot below. grind_qf only (below)),
+      (λ tag below free. (0, grind_qf, grind_qf only (only_tag_zero tag below free))) )
+
+
+abbrev pub example_constants : Constants
+example_constants = constants_of 1 1 2 1 1 1 1
+
+abbrev pub example_node : Node
+example_node = record { next = nil; prev = nil; level = 0; free_tags = 65534; count = 1; wide = 0
+                      ; totals = 5 ∷ replicate 15 0; tags = replicate 16 0 }
+
+abbrev pub example_row : IdRow
+example_row = record { entries = record { ticket = 0; owner = 7 } ∷ replicate 15 blank_entry }
+
+abbrev pub example_ticket : Tab
+example_ticket = record { entries = record { location = 0; generation = 1 } ∷ []; free_head = 2147483647; fresh = 1 }
+
+abbrev pub example_level : LevelEntry
+example_level = record { head = 0; tail = 0; total = 5; cache = 5 * 65536 + 65534 }
+
+abbrev pub example_free : FreeNodes
+example_free = record { head = nil; count = 0; fresh = 1 }
+
+abbrev pub example_fields : Fields
+example_fields = fields_of (example_node ∷ []) (example_row ∷ []) example_ticket (example_level ∷ blank_level ∷ [])
+    (mk_model (eqb 0) 2) 1 (nil ∷ []) 0 example_free 5 0 0
+
+abbrev pub example_witness : Witness
+example_witness = record { chains = (0 ∷ []) ∷ [] ∷ []; free_chain = []; tchain = [] }
+
+example_shape : (level : ℕ) → level < length example_fields.levels →
+    LevelShape level example_fields.nodes (level_at example_fields.levels level).head (level_at example_fields.levels level).tail
+        (level_at example_fields.levels level).total (level_at example_fields.levels level).cache (chain_at example_witness.chains level)
+unfolding ChainLinks Distinct member sum_last last_of replicate
+example_shape zero below =
+    (grind_qf, ((grind_qf, small_sound 5 grind_qf grind_qf), grind_qf, grind_qf, grind_qf, grind_qf),
+      grind_qf, grind_qf, grind_qf, grind_qf)
+example_shape (suc zero) below = (grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf)
+example_shape (suc (suc level)) below = absurd (grind_qf only (below))
+
+example_pool : WholeAs example_fields.nodes example_fields.rows example_ticket example_free example_fields.levels no_ticket example_witness.chains []
+unfolding FreeChainOf member sum_last ChainLinks Distinct replicate last_of
+example_pool =
+    ( ( grind_qf, refl, refl, (λ node above. grind_qf only (above)), refl,
+        (λ level node inside found. grind_qf only (inside, found)),
+        (λ first second node first_in second_in apart found. grind_qf only (first_in, second_in, apart, found)),
+        (λ node below. grind_qf only (below)) ),
+      example_shape,
+      ( (λ node slot below. grind_qf only (below)),
+        (λ ticket different live. (0, grind_qf only (live), grind_qf only (live), grind_qf only (live))) ),
+      (λ first_node first_slot second_node second_slot first_in second_in equal. grind_qf only (first_in, second_in, equal)),
+      refl )
+
+example_node_ranges : NodeRanges example_node
+unfolding replicate
+example_node_ranges =
+    (grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf,
+     (grind_qf, λ slot below. grind_qf only (below)),
+     (grind_qf, λ slot below. grind_qf only (below)))
+
+example_row_ranges : RowRanges example_row
+unfolding replicate
+example_row_ranges =
+    (grind_qf, λ tag below. (grind_qf only (below), grind_qf only (below)))
+
+example_level_ranges : (index : ℕ) → index < length example_fields.levels → LevelRanges (level_at example_fields.levels index)
+example_level_ranges zero inside = (grind_qf, grind_qf, grind_qf, grind_qf)
+example_level_ranges (suc zero) inside = (grind_qf, grind_qf, grind_qf, grind_qf)
+example_level_ranges (suc (suc index)) inside = absurd (grind_qf only (inside))
+
+example_ranges : FieldsInRange example_fields
+unfolding blank
+example_ranges = record
+    { nodes = λ index inside.
+         let first : index ≡ 0 = omega only (inside) in rw first example_node_ranges
+    ; rows = λ index inside.
+         let first : index ≡ 0 = omega only (inside) in rw first example_row_ranges
+    ; levels = example_level_ranges
+    ; tickets = (grind_qf, grind_qf, λ ticket inside. (grind_qf only (inside), grind_qf only (inside)))
+    ; pending = λ slot inside. grind_qf only (inside)
+    ; scalars = (grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf)
+    }
+
+example_occupied : (level : ℕ) →
+    example_fields.occ.occupied level ≡ not (eqb (level_at example_fields.levels level).head nil)
+example_occupied zero = grind_qf
+example_occupied (suc zero) = grind_qf
+example_occupied (suc (suc outside)) = grind_qf
+
+-- One live ticket names tag zero of node zero, on the first level of one instrument.
+pub one_resting_order : Inv example_constants example_fields no_ticket
+unfolding ChainOf sum_lots count_nodes count_orders orders_of_level iota replicate blank
+one_resting_order =
+    (example_witness, record
+      { params = grind_qf
+      ; node_capacity = refl
+      ; level_count = grind_qf
+      ; book_count = grind_qf
+      ; ring_size = refl
+      ; ranges = example_ranges
+      ; pool = example_pool
+      ; held = λ different. absurd (different refl)
+      ; ticket_capacity = refl
+      ; ticket_bounds = grind_qf
+      ; generations = λ ticket below. grind_qf only (below)
+      ; generation_bounds = λ ticket. (λ below. grind_qf only (below), λ above. grind_qf only (above))
+      ; ticket_chain = refl
+      ; occupied = example_occupied
+      ; lots = grind_qf
+      ; ticket_count = grind_qf
+      ; fresh_bound = grind_qf
+      ; ticket_coverage = λ ticket below free. absurd (grind_qf only (below, free))
+      ; ring = λ slot below. grind_qf only (below)
+      ; node_count = grind_qf
+      ; node_orders = grind_qf
+      })

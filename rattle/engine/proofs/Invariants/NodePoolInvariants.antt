@@ -1,0 +1,13 @@
+from RattleGenerated.Prelude use ThisTarget
+mod NodePoolInvariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use ◌≡◌, ◌≤◌
+from Rattle.engine.crate.given use helpers-node_pool_init-impl-NodePool-new-given
+from Rattle.level.specs use blank_node
+from native.List use replicate
+
+abbrev pub helpers-node_pool_init-impl-NodePool-new {𝓁} :
+    helpers-node_pool_init-impl-NodePool-new-given {𝓁, _}
+helpers-node_pool_init-impl-NodePool-new = record {
+    loop-at = λ now. (now.nodes ≡ replicate now.at blank_node) × (now.at ≤ now.count);
+}
