@@ -35,6 +35,9 @@ look-ahead), about 8 ns of clock included.
 - **Code shape for the whole engine** (`engine_shape.txt`, `timed13.sh`; 5 passes, medians, 500 books / ES, ns), timed before being
   proved: `m2` 34.71 / 14.76; matching, resting and cancelling as free functions (`f2`) 34.64 / 14.65, although it runs 0.7-1.0%
   more instructions. No cost. A noisier run than the others: every version had one slow pass on books (37-44 ns).
+- **Layers 1–4 proved.** With the original host image, the integrated replay matches every executable and allocated
+  section of the timed `rattle_f2`. The 20 Dec medians of **14.65 ns/message on ES** and **34.64 ns/message on 500 books**
+  apply to the proved engine. [Five-pass results](engine_shape.txt)
 - Rattle's latency rows are a little high: its call to the shared clock costs about 17 instructions more than the C++ one.
 - The longest single message is about 4.4 us in nearly every variant, so it is the machine's, not an engine's.
 - Rattle has no huge pages; the C++ does. **Chunked pools were tried and rejected** (`rattle_chunked`): they get huge pages
