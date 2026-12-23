@@ -1,0 +1,96 @@
+//! Placement at the tail of a level.
+
+use crate::engine::{MAX_NODE_TOTAL, SLOTS};
+use level::{rest_in_new_node, rest_in_tail, FreeNodes, IdRow, LevelEntry};
+use node::Node;
+use occupancy::{Occupancy, NIL};
+use ticket::{generation_of, make_handle, ticket_of, TicketTable};
+
+
+#[inline(always)]
+fn can_add_node<const NODE_CAPACITY: u32>(
+    free: &FreeNodes,
+) -> bool
+{
+    free.head != NIL || free.fresh < NODE_CAPACITY
+}
+
+/// Rests `qty` lots at the end of a level's queue, in the tail node if it has room (the tail cache says so
+/// without reading the node), else in a new node. Returns the order's handle, or 0 if there is no node or no
+/// ticket. A shortage of room leaves the state unchanged. A failed ticket allocation may unlink a retired
+/// prefix of the free-ticket chain. Nonzero `reuse` keeps that ticket and generation (an amended order).
+#[inline(always)]
+pub(crate) fn rest_order<const LEVELS: u32, const NODE_CAPACITY: u32, const MAX_LIVE: u32, const GENERATION_BITS: u32>(
+    nodes: &mut Vec<Node>,
+    rows: &mut Vec<IdRow>,
+    levels: &mut Vec<LevelEntry>,
+    free: &mut FreeNodes,
+    tickets: &mut TicketTable<MAX_LIVE, GENERATION_BITS>,
+    total_lots: &mut u64,
+    occ: &mut Occupancy<LEVELS>,
+    level_index: u32,
+    qty: u32,
+    owner: u32,
+    reuse: u64,
+) -> u64
+{
+    let tail_index = levels[level_index as usize].tail;
+    let mut count = 0u32;
+    let mut last_total = 0u32;
+    let mut free_tags = 0u32;
+    let mut fits_tail = false;
+    if tail_index != NIL {
+        let cache = levels[level_index as usize].cache;
+        free_tags = (cache & 0xFF) as u32;
+        last_total = (cache >> 32) as u32;
+        count = SLOTS - free_tags.count_ones();
+        fits_tail = count < SLOTS && qty <= MAX_NODE_TOTAL - last_total;
+    }
+    if !fits_tail && !can_add_node::<NODE_CAPACITY>(&*free) {
+        return 0;
+    }
+    let mut ticket = ticket_of(reuse);
+    let mut generation = generation_of(reuse);
+    if reuse == 0 {
+        let fresh_handle = tickets.alloc();
+        if fresh_handle == 0 {
+            return 0;
+        }
+        ticket = ticket_of(fresh_handle);
+        generation = generation_of(fresh_handle);
+    }
+    if fits_tail {
+        rest_in_tail(
+            &mut *nodes,
+            &mut *rows,
+            &mut *levels,
+            &*free,
+            &mut *tickets,
+            &mut *total_lots,
+            level_index,
+            tail_index,
+            count,
+            last_total,
+            free_tags,
+            qty,
+            owner,
+            ticket,
+        );
+        return make_handle(ticket, generation);
+    }
+    rest_in_new_node(
+        &mut *nodes,
+        &mut *rows,
+        &mut *levels,
+        &mut *free,
+        &mut *tickets,
+        &mut *total_lots,
+        level_index,
+        tail_index,
+        qty,
+        owner,
+        ticket,
+        &mut *occ,
+    );
+    make_handle(ticket, generation)
+}

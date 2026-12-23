@@ -1,0 +1,80 @@
+//! Matching across the marketable levels of a book.
+
+use crate::engine::Sink;
+use crate::helpers::ladder_position;
+use level::{match_part_node, match_whole_node, FreeNodes, IdRow, LevelEntry};
+use node::Node;
+use occupancy::{Occupancy, NIL};
+use ticket::TicketTable;
+
+
+/// Trades `qty` lots against a book, best level first, oldest order first, while the level's ladder position
+/// is at most `limit_ladder`. Calls `sink.fill` per order hit; returns the lots traded.
+pub(crate) fn match_orders<const LEVELS: u32, const MAX_LIVE: u32, const GENERATION_BITS: u32, S: Sink>(
+    nodes: &mut Vec<Node>,
+    rows: &Vec<IdRow>,
+    levels: &mut Vec<LevelEntry>,
+    free: &mut FreeNodes,
+    tickets: &mut TicketTable<MAX_LIVE, GENERATION_BITS>,
+    total_lots: &mut u64,
+    occ: &mut Occupancy<LEVELS>,
+    book: u32,
+    qty: u32,
+    limit_ladder: u32,
+    sink: &mut S,
+) -> u32
+{
+    let book_side = book & 1;
+    let book_base = book * LEVELS;
+    let mut remaining = qty;
+    while remaining != 0 {
+        let best_level = occ.best_level(book);
+        if best_level == NIL || (best_level - book_base) > limit_ladder {
+            break;
+        }
+        let price = ladder_position::<LEVELS>(book_side, best_level - book_base);
+        let node_index = levels[best_level as usize].head;
+        let count = nodes[node_index as usize].count as u32;
+        let total = nodes[node_index as usize].last_total();
+        if remaining >= total {
+            // The whole node trades: every order in it is filled, and the node goes.
+            match_whole_node(
+                &mut *nodes,
+                &*rows,
+                &mut *levels,
+                &mut *free,
+                &mut *tickets,
+                &mut *total_lots,
+                sink,
+                best_level,
+                node_index,
+                count,
+                total,
+                price,
+            );
+            remaining -= total;
+            if levels[best_level as usize].head == NIL {
+                occ.clear(best_level);
+            }
+        } else {
+            // Part of the node trades: the first orders are filled, the next loses some.
+            match_part_node(
+                &mut *nodes,
+                &*rows,
+                &mut *levels,
+                &mut *tickets,
+                &mut *total_lots,
+                sink,
+                &*free,
+                best_level,
+                node_index,
+                count,
+                total,
+                remaining,
+                price,
+            );
+            remaining = 0;
+        }
+    }
+    qty - remaining
+}

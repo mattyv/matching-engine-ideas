@@ -1,7 +1,7 @@
 // gen_books: writes a replay workload that does not fit in the cache: many instruments, hundreds of thousands of resting
 // orders, in the same ESREQ001 format the replay twins and the Rattle replay read (see scripts/es_to_requests.py).
 //
-//   gen_books OUTPUT_PREFIX [seed=1] [instruments=500] [requests=15000000] [target=500000] [band=300]
+//   gen_books OUTPUT_PREFIX [seed=1] [instruments=500] [requests=15000000] [target=500000] [band=300] [size_factor=1]
 //   writes OUTPUT_PREFIX.req and OUTPUT_PREFIX.meta.json, each under a temporary name and renamed when complete (the .meta.json
 //   last, so a file with that name means the whole workload was written); every write and close is checked
 //
@@ -20,6 +20,11 @@
 //  - Sizes: 55% one lot, 25% 2-5, 12% 6-30, 6% 31-150, 2% 151-400; a grown amend goes up to 4,095 at most.
 //  - Time stamps: 1 us per request from 1 s past midnight, so "from=00:00:00" starts the window at
 //    first_non_snapshot_request, the end of the build phase; everything before it is the untimed start of the day.
+//  - size_factor=N multiplies every quantity written to the file by N, and nothing else: the book is run and every choice
+//    made at the unscaled sizes, so the stream is the same requests and (price-time priority does not depend on the unit)
+//    the same fills, N times larger. size_factor=70000 is the "big sizes" workload: every order is above 65,535 lots, which
+//    needs rt32 or wide nodes. The generator stops if a quantity or the lots at a price level, times N, passes a u32
+//    (the engines' precondition), and prints the largest of each.
 // Prints orders resting, nodes and levels used and the memory they cover, so the workload can be judged against a cache.
 #include <algorithm>
 #include <chrono>
@@ -72,6 +77,7 @@ int main(int argc, char** argv) {
   std::string prefix;
   u64 seed = 1, request_target = 15'000'000, resting_target = 500'000;
   u32 instruments = 500, band = 300;
+  u64 size_factor = 1;
   for (int index = 1; index < argc; ++index) {
     const std::string argument = argv[index];
     const auto value_of = [&](const char* key) -> const char* {
@@ -83,6 +89,7 @@ int main(int argc, char** argv) {
     else if (const char* value = value_of("requests")) request_target = strtoull(value, nullptr, 10);
     else if (const char* value = value_of("target")) resting_target = strtoull(value, nullptr, 10);
     else if (const char* value = value_of("band")) band = (u32)atoi(value);
+    else if (const char* value = value_of("size_factor")) size_factor = strtoull(value, nullptr, 10);
     else if (argument.find('=') == std::string::npos && prefix.empty()) prefix = argument;
     else {
       fprintf(stderr, "unknown argument '%s'\n", argument.c_str());
@@ -90,7 +97,11 @@ int main(int argc, char** argv) {
     }
   }
   if (prefix.empty()) {
-    fprintf(stderr, "usage: gen_books PREFIX [seed=1] [instruments=500] [requests=15000000] [target=500000] [band=300]\n");
+    fprintf(stderr, "usage: gen_books PREFIX [seed=1] [instruments=500] [requests=15000000] [target=500000] [band=300] [size_factor=1]\n");
+    return 2;
+  }
+  if (size_factor < 1 || size_factor > 0xFFFFFFFFull) {
+    fprintf(stderr, "size_factor must be 1 to 4294967295\n");
     return 2;
   }
   std::mt19937_64 random(seed);
@@ -120,13 +131,28 @@ int main(int argc, char** argv) {
   u64 resting_lots_sum = 0;  // sizes of the live orders, for the sweep target
   u32 fills_this_request = 0;
 
+  u64 largest_qty = 0, largest_level = 0;  // unscaled: of any request, and of any price level after a change to it
+  const auto check_fits = [&](u64 lots, const char* what) {
+    if (lots * size_factor > 0xFFFFFFFFull) {
+      fprintf(stderr, "%s of %llu lots times size_factor %llu passes a u32: choose a smaller size_factor\n", what,
+              (unsigned long long)lots, (unsigned long long)size_factor);
+      exit(1);
+    }
+  };
+  const auto note_level = [&](u32 instrument, u8 side, u32 price) {
+    const u64 lots = engine.level_total(instrument, (lob::side)side, price);
+    largest_level = std::max(largest_level, lots);
+    check_fits(lots, "a price level");
+  };
   const auto emit = [&](u8 type, u64 handle, u32 owner, u32 instrument, u32 price, u32 qty, u8 side, u8 tif) {
     lob::request request{};
     request.handle = handle;
     request.owner = owner;
     request.instrument = instrument;
     request.price = price;
-    request.qty = qty;
+    largest_qty = std::max<u64>(largest_qty, qty);
+    check_fits(qty, "a quantity");
+    request.qty = (u32)(qty * size_factor);
     request.type = type;
     request.side = side;
     request.tif = tif;
@@ -194,6 +220,7 @@ int main(int argc, char** argv) {
     fills_this_request = 0;
     const lob::result result = engine.add(instrument, (lob::side)side, price, qty, replay_index, fill, (lob::time_in_force)tif);
     note_result(result, replay_index, instrument, price, side, true);
+    note_level(instrument, side, std::min<u32>(price, policy::levels_per_book - 1));
     if (tif == 1 && fills_this_request > 0) ++sweep_counts[std::min<u32>(7, 1 + (31 - (u32)__builtin_clz(fills_this_request)))];
     ++type_counts[0];
   };
@@ -250,6 +277,7 @@ int main(int argc, char** argv) {
       emit(2, replay_index, 0, order.instrument, new_price, new_qty, order.side, 0);
       fills_this_request = 0;
       const lob::result result = engine.amend(lob::handle{handle_of[replay_index]}, new_price, new_qty, fill);
+      note_level(order.instrument, order.side, new_price);
       ++type_counts[2];
       if (result.rejected || result.stale) {
         fprintf(stderr, "amend of replay index %u refused: rejected %d stale %d, price %u qty %u (was %u at %u)\n", replay_index, result.rejected, result.stale, new_price, new_qty, order.qty, order.price);
@@ -326,6 +354,9 @@ int main(int argc, char** argv) {
          orders.size());
   printf("build phase: first %llu requests (until %llu orders rest); window from there: %llu requests\n", (unsigned long long)build_end,
          (unsigned long long)resting_target, (unsigned long long)(request_count - build_end));
+  printf("size_factor %llu: largest quantity %llu lots (written as %llu), largest price level %llu lots (%llu scaled); u32 max %llu\n",
+         (unsigned long long)size_factor, (unsigned long long)largest_qty, (unsigned long long)(largest_qty * size_factor),
+         (unsigned long long)largest_level, (unsigned long long)(largest_level * size_factor), 0xFFFFFFFFull);
   printf("orders resting at the end: %zu (%llu lots); nodes in use %llu (high water %zu); levels with orders %llu of %llu\n", live.size(),
          (unsigned long long)engine.resting_lots(), (unsigned long long)nodes_in_use, engine.node_high_water(), (unsigned long long)levels_used,
          (unsigned long long)instruments * 2 * 4096);

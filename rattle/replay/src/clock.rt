@@ -1,10 +1,11 @@
 //! The C object of the replay (clock/clock_ticks.c and huge_pages.c), called out of line as the C++ twin calls it: the clock of latency mode
-//! (lfence; rdtsc), mlockall, the process's page-fault counts, and the move of its memory onto reserved huge pages.
+//! (lfence; rdtsc, or mfence; lfence; rdtsc), mlockall, the process's page-fault counts, and the move of its memory onto reserved huge pages.
 
 use std::time::Instant;
 
 unsafe extern "C" {
     safe fn clock_ticks() -> u64;
+    safe fn clock_ticks_mfence() -> u64;
     safe fn lock_memory() -> i32;
     safe fn page_faults_minor() -> u64;
     safe fn page_faults_major() -> u64;
@@ -17,6 +18,12 @@ unsafe extern "C" {
 #[inline(always)]
 pub fn ticks() -> u64 {
     clock_ticks()
+}
+
+/// The read that also waits for stores to commit (clock=mfence).
+#[inline(always)]
+pub fn ticks_after_stores() -> u64 {
+    clock_ticks_mfence()
 }
 
 /// mlockall(MCL_CURRENT | MCL_FUTURE): 0, or errno.

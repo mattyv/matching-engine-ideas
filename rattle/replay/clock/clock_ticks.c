@@ -6,6 +6,11 @@
  * instruction has finished, so a read after a request is not taken before the request is done; and it keeps the read from
  * moving ahead of the instructions before it. The reading before a request is taken the same way. Each reading costs
  * the time of lfence + rdtsc (tens of cycles); the empty-pair figure of latency mode measures it.
+ *
+ * lfence does not wait for stores to leave the store buffer, so what a request is charged for a store depends on whether a
+ * later load has to wait for it, which depends on how the compiler laid the code out. clock_ticks_mfence (clock=mfence)
+ * puts mfence before the lfence: every engine is then charged until its stores have committed. The caller picks one of
+ * the two functions; neither has a branch.
  */
 #include <stdint.h>
 #include <x86intrin.h>
@@ -16,6 +21,17 @@ __attribute__((noinline, noipa))
 __attribute__((noinline))
 #endif
 uint64_t clock_ticks(void) {
+  _mm_lfence();
+  return __rdtsc();
+}
+
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((noinline, noipa))
+#else
+__attribute__((noinline))
+#endif
+uint64_t clock_ticks_mfence(void) {
+  _mm_mfence();
   _mm_lfence();
   return __rdtsc();
 }

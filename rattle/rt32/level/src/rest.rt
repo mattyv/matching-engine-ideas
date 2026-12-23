@@ -1,0 +1,112 @@
+//! `rest_order`'s two placements (engine.rt): the order goes at the back of the level's queue, in the tail node if it has
+//! room, else in a new node. What comes before (the cache read, the room test, the ticket) and after (the handle) stays
+//! in the engine. Each function writes only what the engine's own statements write, in their order, with two exceptions
+//! (see CHANGES.md): `total_lots` is a parameter so that its update stays in place, and (`rest_in_new_node`) the occupancy bit of
+//! a level that gets its first node is set inside, right after the head store, where the engine sets it.
+
+use node::Node;
+use ticket::TicketTable;
+use crate::{pack_location, pack_tail_cache, FreeNodes, IdRow, LevelEntry, RowEntry, NIL};
+
+
+use occupancy::Occupancy;
+
+/// Every tag but 0 is free.
+const ALL_TAGS_FREE_EXCEPT_0: u32 = 0xFE;
+
+/// Puts an order at the back of the level, in its tail node. `count`, `last_total` and `free_tags` are what the level's
+/// tail cache says of that node (the engine read them), and the node has room: fewer than 8 orders and `qty` fits the
+/// running total. Example: tail node with orders of 5 and 3 lots (totals 5 8, tags 0 1), a new order of 4: totals 5 8 12,
+/// tags 0 1 2, the order's ticket and owner in the id row at tag 2, the ticket's location (node, 2).
+#[inline(always)]
+pub fn rest_in_tail<const MAX_LIVE: u32, const GENERATION_BITS: u32>(
+    nodes: &mut Vec<Node>,
+    rows: &mut Vec<IdRow>,
+    levels: &mut Vec<LevelEntry>,
+    free: &FreeNodes,
+    tickets: &mut TicketTable<MAX_LIVE, GENERATION_BITS>,
+    total_lots: &mut u64,
+    level_index: u32,
+    tail_index: u32,
+    count: u32,
+    last_total: u32,
+    free_tags: u32,
+    qty: u32,
+    owner: u32,
+    ticket: u32,
+)
+{
+    levels[level_index as usize].total = levels[level_index as usize].total.wrapping_add(qty);
+    *total_lots += qty as u64;
+    let tag = free_tags.trailing_zeros();
+    let free_tags = free_tags & (free_tags - 1);
+    let node = &mut nodes[tail_index as usize];
+    node.totals[count as usize] = last_total + qty;
+    node.tags[count as usize] = tag as u8;
+    node.count = (count + 1) as u8;
+    node.free_tags = free_tags as u8;
+    rows[tail_index as usize].entries[tag as usize] = RowEntry { ticket, owner };
+    levels[level_index as usize].cache = pack_tail_cache(last_total + qty, free_tags);
+    tickets.set_location(ticket, pack_location(tail_index, tag));
+}
+
+/// Takes a node for a new tail: the front of the free list, or a never used one (the engine's `alloc_node`).
+#[inline(always)]
+pub fn alloc_node(nodes: &Vec<Node>, free: &mut FreeNodes) -> u32
+{
+    if free.head != NIL {
+        let node_index = free.head;
+        free.head = nodes[node_index as usize].next;
+        free.count -= 1;
+        return node_index;
+    }
+    let node_index = free.fresh;
+    free.fresh += 1;
+    node_index
+}
+
+/// Puts an order at the back of the level in a new node, which becomes the tail. `tail_index` is the level's tail before
+/// (NIL for an empty level, whose first node this is). Returns the new node. If the level was empty its
+/// occupancy bit is set here, after the level's first node is linked and before its tail and cache are written. Example: a level of one full node (8 orders): the new node has one order, `prev` the old
+/// tail, which now has the new node as `next`; the level's tail, tail cache and total follow.
+#[inline(always)]
+pub fn rest_in_new_node<const MAX_LIVE: u32, const GENERATION_BITS: u32, const LEVELS: u32>(
+    nodes: &mut Vec<Node>,
+    rows: &mut Vec<IdRow>,
+    levels: &mut Vec<LevelEntry>,
+    free: &mut FreeNodes,
+    tickets: &mut TicketTable<MAX_LIVE, GENERATION_BITS>,
+    total_lots: &mut u64,
+    level_index: u32,
+    tail_index: u32,
+    qty: u32,
+    owner: u32,
+    ticket: u32,
+    occ: &mut Occupancy<LEVELS>,
+) -> u32
+{
+    levels[level_index as usize].total = levels[level_index as usize].total.wrapping_add(qty);
+    *total_lots += qty as u64;
+    let new_index = alloc_node(nodes, free);
+    let node = &mut nodes[new_index as usize];
+    node.level = level_index;
+    node.next = NIL;
+    node.prev = tail_index;
+    node.wide = 0;
+    node.totals[0] = qty;
+    node.tags[0] = 0;
+    node.count = 1;
+    node.free_tags = ALL_TAGS_FREE_EXCEPT_0 as u8;
+    if tail_index != NIL {
+        nodes[tail_index as usize].next = new_index;
+    } else {
+        levels[level_index as usize].head = new_index;
+        occ.set(level_index);
+    }
+    let level = &mut levels[level_index as usize];
+    level.tail = new_index;
+    level.cache = pack_tail_cache(qty, ALL_TAGS_FREE_EXCEPT_0);
+    rows[new_index as usize].entries[0] = RowEntry { ticket, owner };
+    tickets.set_location(ticket, pack_location(new_index, 0));
+    new_index
+}

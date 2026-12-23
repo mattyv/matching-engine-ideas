@@ -367,6 +367,7 @@ fn main() {
     let mut lookahead = true;
     let mut instruments = 1u32;
     let mut lat = 0u32;
+    let mut mfence = false;
     let mut lock_mode = 1u32;
     let mut huge_mode = HUGE_PAGES_IF_POSSIBLE;
     for argument in std::env::args().skip(1) {
@@ -382,6 +383,12 @@ fn main() {
             instruments = value.parse().unwrap_or_else(|_| fatal("bad instruments"));
         } else if let Some(value) = argument.strip_prefix("lat=") {
             lat = value.parse().unwrap_or_else(|_| fatal("bad lat"));
+        } else if let Some(value) = argument.strip_prefix("clock=") {
+            mfence = match value {
+                "lfence" => false,
+                "mfence" => true,
+                _ => fatal("bad clock (lfence or mfence)"),
+            };
         } else if let Some(value) = argument.strip_prefix("mlock=") {
             lock_mode = value.parse().unwrap_or_else(|_| fatal("bad mlock"));
         } else if let Some(value) = argument.strip_prefix("hugepages=") {
@@ -400,7 +407,7 @@ fn main() {
         }
     }
     if prefix.is_empty() {
-        fatal("usage: replay PREFIX [from=HH:MM:SS] [to=HH:MM:SS] [blk=64] [repeat=1] [lookahead=1] [instruments=1] [lat=0|1] [mlock=0|1|2] [hugepages=0|1|2]");
+        fatal("usage: replay PREFIX [from=HH:MM:SS] [to=HH:MM:SS] [blk=64] [repeat=1] [lookahead=1] [instruments=1] [lat=0|1] [clock=lfence|mfence] [mlock=0|1|2] [hugepages=0|1|2]");
     }
     // mlock=2 locks memory now, before the file is loaded and any engine is made. The default, mlock=1, locks once the first
     // timed pass's engine is built (see replay_all): with MCL_FUTURE in force, a new mapping is populated at once, before
@@ -448,13 +455,65 @@ fn main() {
     // The clock is calibrated here, before any engine is made (the C++ twin does the same in main).
     let ns_per_tick = if lat != 0 { clock::calibrate() } else { 0.0 };
     if lookahead {
-        replay_all::<8, 4>(requests, window_begin, window_end, replay_indices, instruments, variant, block_size, repeat, lat, lock_mode, lock_status, huge_mode, ns_per_tick);
+        replay_all::<8, 4>(requests, window_begin, window_end, replay_indices, instruments, variant, block_size, repeat, lat, mfence, lock_mode, lock_status, huge_mode, ns_per_tick);
     } else {
         if block_size > 500 {
             fatal("lookahead=0 needs blk <= 500 (the look-ahead distances are 1000 and 500, so no block reaches ahead)");
         }
-        replay_all::<1000, 500>(requests, window_begin, window_end, replay_indices, instruments, variant, block_size, repeat, lat, lock_mode, lock_status, huge_mode, ns_per_tick);
+        replay_all::<1000, 500>(requests, window_begin, window_end, replay_indices, instruments, variant, block_size, repeat, lat, mfence, lock_mode, lock_status, huge_mode, ns_per_tick);
     }
+}
+
+/// The clock of latency mode: lfence; rdtsc, or with MFENCE mfence before that. Chosen when compiled, so the timed loop
+/// holds no test of it.
+#[inline(always)]
+fn read_clock<const MFENCE: bool>() -> u64 {
+    if MFENCE { clock::ticks_after_stores() } else { clock::ticks() }
+}
+
+/// Latency mode's timed loop: each request of the window alone, the clock read before and after.
+fn time_each_request<const MFENCE: bool, const LOOKAHEAD_TABLE: u32, const LOOKAHEAD_NODE: u32>(
+    engine: &mut Engine<LEVELS, 8, LOOKAHEAD_TABLE, LOOKAHEAD_NODE, 1048576, 1048576, 32>,
+    requests: &[Request],
+    window_begin: usize,
+    window_end: usize,
+    timed: &mut TimedSink,
+    table: &mut LatencyTable,
+    ns_multiplier: u64,
+) {
+    let mut position = window_begin;
+    while position < window_end {
+        timed.position_base = position as u64;
+        let fills_before = timed.hashes.fill_count;
+        let before = read_clock::<MFENCE>();
+        engine.process(&requests[position..position + 1], timed);
+        let after = read_clock::<MFENCE>();
+        table.add(requests[position].kind as usize, sweep_class_of((timed.hashes.fill_count - fills_before) as u32), after - before, ns_multiplier);
+        position += 1;
+    }
+}
+
+/// The clock's own cost: two reads back to back, a million times.
+fn print_empty_pair<const MFENCE: bool>(ns_per_tick: f64, ns_multiplier: u64) {
+    let mut pair_total = 0u64;
+    let mut pair_smallest = u64::MAX;
+    let mut pair = 0u32;
+    while pair < 1000000 {
+        let first = read_clock::<MFENCE>();
+        let second = read_clock::<MFENCE>();
+        pair_total += second - first;
+        if second - first < pair_smallest {
+            pair_smallest = second - first;
+        }
+        pair += 1;
+    }
+    let name = if MFENCE { "mfence;lfence;rdtsc" } else { "lfence;rdtsc" };
+    println!(
+        "LAT empty_pair clock={name} mean={:.1} min={} ns (mean {:.1} ticks)",
+        pair_total as f64 / 1000000.0 * ns_per_tick,
+        ticks_to_ns(pair_smallest, ns_multiplier),
+        pair_total as f64 / 1000000.0
+    );
 }
 
 /// The untimed pass and the timed passes, for an engine with the given look-ahead distances (8 and 4 are the C++ defaults;
@@ -469,6 +528,7 @@ fn replay_all<const LOOKAHEAD_TABLE: u32, const LOOKAHEAD_NODE: u32>(
     block_size: usize,
     repeat: u32,
     lat: u32,
+    mfence: bool,
     lock_mode: u32,
     mut lock_status: i32,
     huge_mode: u32,
@@ -558,15 +618,10 @@ fn replay_all<const LOOKAHEAD_TABLE: u32, const LOOKAHEAD_NODE: u32>(
             let ns_multiplier = (ns_per_tick * 16777216.0 + 0.5) as u64;
             let faults_minor_before = clock::faults_minor();
             let faults_major_before = clock::faults_major();
-            position = window_begin;
-            while position < window_end {
-                timed.position_base = position as u64;
-                let fills_before = timed.hashes.fill_count;
-                let before = clock::ticks();
-                engine.process(&requests[position..position + 1], &mut timed);
-                let after = clock::ticks();
-                table.add(requests[position].kind as usize, sweep_class_of((timed.hashes.fill_count - fills_before) as u32), after - before, ns_multiplier);
-                position += 1;
+            if mfence {
+                time_each_request::<true, LOOKAHEAD_TABLE, LOOKAHEAD_NODE>(&mut engine, &requests, window_begin, window_end, &mut timed, &mut table, ns_multiplier);
+            } else {
+                time_each_request::<false, LOOKAHEAD_TABLE, LOOKAHEAD_NODE>(&mut engine, &requests, window_begin, window_end, &mut timed, &mut table, ns_multiplier);
             }
             let faults_minor = clock::faults_minor() - faults_minor_before;
             let faults_major = clock::faults_major() - faults_major_before;
@@ -574,25 +629,11 @@ fn replay_all<const LOOKAHEAD_TABLE: u32, const LOOKAHEAD_NODE: u32>(
             if !same {
                 status = 1;
             }
-            // the clock's own cost: two reads back to back, a million times
-            let mut pair_total = 0u64;
-            let mut pair_smallest = u64::MAX;
-            let mut pair = 0u32;
-            while pair < 1000000 {
-                let first = clock::ticks();
-                let second = clock::ticks();
-                pair_total += second - first;
-                if second - first < pair_smallest {
-                    pair_smallest = second - first;
-                }
-                pair += 1;
+            if mfence {
+                print_empty_pair::<true>(ns_per_tick, ns_multiplier);
+            } else {
+                print_empty_pair::<false>(ns_per_tick, ns_multiplier);
             }
-            println!(
-                "LAT empty_pair clock=lfence;rdtsc mean={:.1} min={} ns (mean {:.1} ticks)",
-                pair_total as f64 / 1000000.0 * ns_per_tick,
-                ticks_to_ns(pair_smallest, ns_multiplier),
-                pair_total as f64 / 1000000.0
-            );
             table.print_all();
             println!(
                 "RESULT variant={variant} pass={pass} requests={} lat=1 window_hash={:016x} day_hash={day_hash:016x} {} {}",

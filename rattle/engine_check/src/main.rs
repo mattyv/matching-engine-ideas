@@ -13,11 +13,18 @@
 //! has no nodes: a refusal for want of a node is accepted only if the engine has no free node, nothing traded,
 //! and then the model rolls back to the request's start (an amended order that lost its place is gone).
 //!
-//! Usage: engine_check [requests=N per configuration and mode] [seed=S] [only=NAME]
+//! What depends on the width of the engine's running totals is in width.rs: this folder's for the rt16 engine, and
+//! rt32/engine_check/src/width.rs for the rt32 one, which is checked by a copy of this file beside it.
+//!
+//! Usage: engine_check [requests=N per configuration and mode] [seed=S] [only=NAME] [overflow=1] [size_factor=N]
+//! size_factor multiplies every drawn size (not the sweeps): with 70000, as gen_books size_factor=70000, no order is
+//! below 65,536 lots unless trading or an amend has cut it down. rt32 only.
 //! Exit status 0 and "ALL OK" if nothing differed.
 
 use engine::engine::{Engine, EngineResult, FillSink, Request, Sink};
 use std::process::exit;
+
+mod width;
 
 const REST: u32 = 0;
 const IOC: u32 = 1;
@@ -344,6 +351,8 @@ struct Shape {
     node_limited: bool,
     /// Percent of cancels and amends that name a live order (the rest are stale or forged).
     live_percent: u32,
+    /// Multiplies every drawn size.
+    size_factor: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -388,9 +397,16 @@ fn new_request(kind: u8) -> Request {
 
 fn draw_qty(rng: &mut Rng, shape: &Shape, resting: bool) -> u32 {
     if !resting && rng.below(1000) == 0 {
-        // sweeps whatever is there, and is far above a node's 65,535-lot limit
-        return 3_000_000;
+        // sweeps whatever is there
+        return width::SWEEP_QTY;
     }
+    // Not where the pool runs out: the requests after a refusal in a block were planned with the refused order in the
+    // book, so their sizes can then take a level past a u32, which is the caller's precondition.
+    let factor = if shape.node_limited { 1 } else { shape.size_factor };
+    (drawn_size(rng, shape, resting) as u64 * factor as u64).min(u32::MAX as u64) as u32
+}
+
+fn drawn_size(rng: &mut Rng, shape: &Shape, resting: bool) -> u32 {
     let roll = rng.below(100);
     let big = if resting { shape.big_rest_qty } else { shape.big_ioc_qty };
     if roll < 60 {
@@ -458,6 +474,15 @@ fn plan(rng: &mut Rng, model: &mut Model, shape: &Shape, graveyard: &mut Vec<u64
         request.tif = if rng.chance(shape.ioc_percent) { IOC as u8 } else { REST as u8 };
         request.qty = draw_qty(rng, shape, request.tif == 0);
         request.owner = rng.next() as u32;
+        // the caller keeps a level's lots within a u32: an order with no room left there is immediate-or-cancel instead
+        if request.tif as u32 == REST && request.price < levels {
+            let room = width::room_at_level(model.level_total(request.instrument, request.side as u32, request.price));
+            if room == 0 {
+                request.tif = IOC as u8;
+            } else {
+                request.qty = request.qty.min(room);
+            }
+        }
         let expected = model.add(request.instrument, request.side as u32, request.price, request.qty, request.owner, request.tif as u32);
         tally.adds += 1;
         tally.iocs += (request.tif == 1) as u64;
@@ -503,7 +528,20 @@ fn plan(rng: &mut Rng, model: &mut Model, shape: &Shape, graveyard: &mut Vec<u64
     } else {
         draw_qty(rng, shape, true)
     };
-    request.qty = request.qty.min(65535).max(1);
+    request.qty = request.qty.min(width::LARGEST_AMEND).max(1);
+    if let Some(order) = current {
+        // an amend that adds the order again must fit its destination level
+        if request.price < levels && (request.price != order.price || request.qty > order.qty) {
+            let others = model.level_total(order.instrument, order.side, request.price) - if request.price == order.price { order.qty as u64 } else { 0 };
+            let room = width::room_at_level(others);
+            if room == 0 {
+                request.price = order.price;
+                request.qty = order.qty;
+            } else {
+                request.qty = request.qty.min(room);
+            }
+        }
+    }
     request.side = rng.below(2) as u8;
     request.instrument = rng.below(shape.instruments);
     let was_live = current.is_some();
@@ -799,13 +837,15 @@ fn report(name: &str, mode: &str, tally: &Tally) {
 }
 
 fn make_shape(name: &'static str, instruments: u32, mid: u32, band: u32) -> Shape {
-    Shape { name, instruments, mid, band, big_rest_qty: 40000, big_ioc_qty: 2500, ioc_percent: 20, verify_every: 50, node_limited: false, live_percent: 85 }
+    Shape { name, instruments, mid, band, big_rest_qty: width::BIG_REST, big_ioc_qty: width::BIG_IOC, ioc_percent: 20, verify_every: 50, node_limited: false, live_percent: 85, size_factor: 1 }
 }
 
 fn main() {
     let mut per_config = 300_000u64;
     let mut seed = 1u64;
     let mut only = String::new();
+    let mut overflow = false;
+    let mut size_factor = 1u32;
     for argument in std::env::args().skip(1) {
         if let Some(value) = argument.strip_prefix("requests=") {
             per_config = value.parse().unwrap_or(per_config);
@@ -813,10 +853,18 @@ fn main() {
             seed = value.parse().unwrap_or(seed);
         } else if let Some(value) = argument.strip_prefix("only=") {
             only = value.to_string();
+        } else if let Some(value) = argument.strip_prefix("size_factor=").filter(|_| width::LARGEST_AMEND > 65535) {
+            size_factor = value.parse().unwrap_or(size_factor);
+        } else if argument == "overflow=1" {
+            // only for a build with no overflow checks: these scenarios overfill a level on purpose
+            overflow = true;
         } else {
-            eprintln!("usage: engine_check [requests=N] [seed=S] [only=NAME]");
+            eprintln!("usage: engine_check [requests=N] [seed=S] [only=NAME] [overflow=1] [size_factor=N]");
             exit(2);
         }
+    }
+    if only.is_empty() || only == "directed" {
+        width::directed(overflow);
     }
     let mut total = 0u64;
     let mut index = 0u64;
@@ -829,6 +877,11 @@ fn main() {
         let wanted = |name: &str| only.is_empty() || only == name;
         index += 1;
         let seed = seed.wrapping_mul(1000003).wrapping_add(index);
+        let make_shape = |name, instruments, mid, band| {
+            let mut s = make_shape(name, instruments, mid, band);
+            s.size_factor = size_factor;
+            s
+        };
         // levels, merge delay, look-ahead table and node, nodes, tickets, generation bits
         if wanted("small") {
             let s = make_shape("small", 2, 8, 6);
@@ -856,14 +909,14 @@ fn main() {
             run_one("wide-book", run::<5000, 8, 8, 4, 4096, 4096, 32>(&s, per_config, seed + 5, blocks));
         }
         if wanted("production") {
-            // the replay's shape: 4,096 levels, delay 8, look-ahead 8 and 4, one instrument
+            // the replay's shape: its level count, delay 8, look-ahead 8 and 4, one instrument
             let mut s = make_shape("production", 1, 2048, 30);
             s.verify_every = 200;
-            run_one("production", run::<4096, 8, 8, 4, 65536, 65536, 32>(&s, per_config, seed + 6, blocks));
+            run_one("production", run::<{ width::REPLAY_LEVELS }, 8, 8, 4, 65536, 65536, 32>(&s, per_config, seed + 6, blocks));
         }
         if wanted("big-sizes") {
             let mut s = make_shape("big-sizes", 1, 6, 4);
-            s.big_rest_qty = 65535;
+            s.big_rest_qty = width::LARGEST_BIG_REST;
             run_one("big-sizes", run::<16, 4, 8, 4, 4096, 4096, 32>(&s, per_config, seed + 7, blocks));
         }
         if wanted("few-tickets") {

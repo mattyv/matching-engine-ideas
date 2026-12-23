@@ -1,14 +1,45 @@
-# Latency run set summary
+# Latency run set summary: rt16 and rt32, in C++ and Rattle, against classic
 
-commit ? (?), governor performance, no_turbo 0, nohz_full 4-6, CPU 13th Gen Intel(R) Core(TM) i7-13700, date 2026-12-22 18:29:15
+commit not recorded, governor performance, no_turbo 0, nohz_full 4-6, CPU 13th Gen Intel(R) Core(TM) i7-13700, date 2026-12-22 18:29:15
 Machine: Dell OptiPlex SFF Plus 7010, Core i7-13700, core 4.
 
 Run details: memory locked (Aeron runs) matcher 180 of 180, producer 180 of 180; WARNING lines in run.log 0; thermal throttle counts did not grow in any of 35 runs (over the whole run: core +0, package +0).
 
-Pages: [Replay charts](replay.html), [Replay verdicts](replay_verdicts.html), [Synthetic: in-process](synthetic_inprocess.html), [Synthetic: Aeron](synthetic_aeron.html), [Counters](counters.html), [Terms and method](terms.html)
+Pages: [Engines side by side](rattle.html), [Replay charts](replay.html), [Replay verdicts](replay_verdicts.html), [What changed](changes.html), [Synthetic: in-process](synthetic_inprocess.html), [Synthetic: Aeron](synthetic_aeron.html), [Counters](counters.html), [Terms and method](terms.html)
 Full text of the verdict tables, terms and chart list: [details.md](details.md).
 
 ## Bottom line
+
+| ns | cancel p99 | add p99 | 16-31 mean | 16-31 p99 | 32-63 mean | 32-63 p99 | flat ns/msg |
+|---|---|---|---|---|---|---|---|
+| **Real ES** | | | | | | | |
+| rt16 | 47 | 58 | **127.8** | **197** | **205.4** | 318* | 17.20 |
+| rt32 | 58 | 59 | 145.1 | 212 | 233.0 | 348* | 19.03 |
+| Rattle rt16 | 53 | **54** | 131.0 | 202 | 214.4 | 326* | **15.07** |
+| Rattle rt32 | 63 | **55** | 146.9 | 218 | 241.1 | 355* | 17.61 |
+| classic | **39** | **55** | 142.7 | 229 | 250.7 | 419* | **14.86** |
+| **500 books** | | | | | | | |
+| rt16 | 230 | 165 | **281.9** | **550** | **467.2** | **830** | 33.53 |
+| rt32 | 291 | 214 | 351.0 | 682 | 601.0 | 1,100 | 35.04 |
+| Rattle rt16 | 219 | 173 | 315.6 | 616 | 527.3 | 928 | 31.57 |
+| Rattle rt32 | 289 | 217 | 359.1 | 691 | 617.8 | 1,097 | 34.61 |
+| classic | **198** | **156** | 461.9 | 794 | 870.4 | 1,418 | **23.19** |
+| **500 books, big sizes** | | | | | | | |
+| rt16 | 335 | 286 | 1,323.5 | 2,348 | 2,564.0 | 4,228 | 42.70 |
+| rt32 | 285 | 216 | **358.2** | **675** | **608.9** | **1,069** | 35.07 |
+| Rattle rt16 | - | - | - | - | - | - | - |
+| Rattle rt32 | 290 | 219 | **363.4** | **687** | 621.1 | **1,090** | 34.61 |
+| classic | **172** | **156** | 462.4 | 800 | 862.0 | 1,411 | **23.14** |
+
+Bold: fastest in its column, with any within 2%. * p99 of under 1,000 samples, so not marked. - not run. These come from a different harness (test program): do not compare them with the other charts. Sweep and message times are one request timed alone; flat out is total time over messages. CPU mitigations off for these runs.
+
+rt16 wins 16+ order sweeps: mean 10-50% lower (6 of 6 clear), p99 14-41% lower (3 of 3 clear). Matches that long: 0.4% on real ES, 1.9% on 500 books.
+
+Add, cancel and amend p99, rt16 against classic: 5-36% higher (4 of 6 clear). rt16 is slower sweeping 1-3 orders on real ES, 1-3 on 500 books. rt16 is faster sweeping 4-7 orders on 500 books.
+
+rt32 against rt16: at normal sizes it is slower on 12 of 13 measures (5-33% more time); above 65,535 lots it is faster on 7 of 7 measures (15-76% less time).
+
+### rt16 against classic, both C++, in more detail
 
 Real CME E-mini S&P 500 futures (ES) flow, 3 windows, 3 passes each, rt16 against classic at speed 10. One ES book, hot in cache.
 
@@ -29,6 +60,52 @@ Back to back, rt16 does 48.7M/s to 51.0M/s and classic 55.8M/s to 57.2M/s; the b
 On paced real flow (speed 1 and 10), p50 is a tie in all 6 window-speed cases; across the 77 other decisive comparisons classic is ahead in every pass in 7 and rt16 in 32. Back to back, classic does 55.8M/s to 57.2M/s and rt16 48.7M/s to 51.0M/s, with classic ahead in every pass in 3 of 3 windows, and its p99 and p99.9 are lower in every pass in 0 of 6 cases. Per-case detail is on the replay verdict page; the synthetic flow is on its own pages.
 
 Correctness: both engines reproduce the venue's fills to a mismatch rate of 0.35% to 0.67% of aggressors (tolerance 1%, all windows within it), and their whole-day fill streams are identical.
+
+## rt16 and rt32, in C++ and Rattle, against classic
+
+classic: the usual linked-list order book. rt16/rt32: the new design with 16/32-bit size totals, in C++. Rattle: the same designs written in Rattle, another programming language. Per size and per message verdicts are on the detail page.
+
+"500 books, big sizes" is the 500-book stream with every order above 65,535 lots; it shows what rt32 is for. rt16 there is rt16 built to accept orders above 65,535 lots, each in a node of its own. Rattle rt16 takes at most 4,095 lots, so it was not run there.
+
+Run log: 23 Dec 2026, kernel 6.12.0-264.29.1.el10_3.x86_64; the CPU's thermal-throttle count did not grow; CPU mitigations off.
+
+### Match time by sweep size
+
+![Match time by sweep size](png/highlight_rattle_sweep.png)
+
+Match time by orders swept, as a multiple of classic's: below the classic line is faster.
+
+rt16 at 16+ orders: mean 10-50% lower (6 of 6 clear); p99 14-41% lower (3 of 3 clear).
+
+y is log. Each point is the median of the per-pass ratios to classic, so it can differ slightly from the table's medians. * = p99 of under 1,000 samples (real ES 32-63: 621; real ES 64+: 164; 500 books 64+: 344; 500 books, big sizes 64+: 344). Median of 5 passes, whisker lowest to highest. Each request timed alone; the clock's 14.7-15.9 ns is included (Rattle reads slightly high). A time ends when the request's writes have reached the cache. A different harness: do not compare with the other charts.
+
+[Details](rattle.html)
+
+### Time by message type
+
+![Time by message type](png/highlight_rattle_types.png)
+
+Time to add, cancel or amend one order: p99 (99 in 100 finish within), p50, p99.9.
+
+rt16 against classic: p99 5-36% higher (4 of 6 clear); mean 5-30% higher (5 of 6 clear).
+
+Axis from zero. Median of 5 passes, whisker lowest to highest. Each request timed alone; the clock's 14.7-15.9 ns is included (Rattle reads slightly high). A time ends when the request's writes have reached the cache. A different harness: do not compare with the other charts.
+
+[Details](rattle.html)
+
+### Flat out
+
+![Flat out](png/highlight_rattle.png)
+
+Average time per message with every request already waiting.
+
+Fastest: real ES classic and Rattle rt16; 500 books classic; 500 books, big sizes classic.
+
+No p99: total time over messages. Median of 5 passes, one short line each; axis from zero. A different harness: do not compare with the other charts. Rattle is compiled by LLVM and the C++ by GCC (run.sh's default; the files do not record it), so part of a gap may be the compiler.
+
+[Details](rattle.html)
+
+rt32 and Rattle have no paced replay, Aeron or load test runs yet, so what follows compares rt16 and classic (both C++) only.
 
 ## Highlights: real CME ES flow
 
@@ -134,3 +211,5 @@ rt16 is 12 to 14% slower per message than classic. At p50 rt16 is clearly lower 
 | Oracle | mismatch rate 0.665% of 1,252,543 aggressors (tolerance 1.0%, within it); rt16 and classic fill streams agree | mismatch rate 0.353% of 745,726 aggressors (tolerance 1.0%, within it); rt16 and classic fill streams agree | mismatch rate 0.353% of 745,726 aggressors (tolerance 1.0%, within it); rt16 and classic fill streams agree |
 
 Every row: [replay verdicts](replay_verdicts.html).
+
+[What changed since 16 Dec](changes.html)

@@ -1,0 +1,220 @@
+core 4, 4 passes, data /home/mvarendorff/data/replay/es_2026-11-24, window 00:00:00..24:00:00, blk 64; log /home/mvarendorff/benchmarks/five-final2-20261223/rout/run-20261223-121201.log
+NOTE: lat=1 runs every request alone (a block of one), so no variant has look-ahead; the *_nolook variants would be the
+      same run and are skipped. Rattle's clock is called through a foreign-call adapter (about 17 instructions a call), so
+      its samples and its empty pair include that; the C++ call is direct.
+=== pass 1 cpp_rt16
+LAT empty_pair clock=lfence;rdtsc mean=7.7 min=5 ns (mean 16.2 ticks)
+LAT type=add               count=11478462 mean=23.9 p50=24 p99=50 p99.9=79 max=4420
+LAT type=cancel            count=9455666 mean=24.4 p50=23 p99=40 p99.9=64 max=431
+LAT type=amend             count=2247305 mean=38.5 p50=37 p99=59 p99.9=83 max=358
+LAT swept=0                count=22435618 mean=25.0 p50=24 p99=48 p99.9=65 max=4420
+LAT swept=1                count=515070 mean=37.2 p50=37 p99=53 p99.9=58 max=366
+LAT swept=2-3              count=166605 mean=46.3 p50=46 p99=65 p99.9=77 max=281
+LAT swept=4-7              count=48037 mean=57.2 p50=56 p99=84 p99.9=97 max=296
+LAT swept=8-15             count=12936 mean=72.2 p50=70 p99=116 p99.9=146 max=211
+LAT swept=16-31            count=2382 mean=120.0 p50=118 p99=190 p99.9=275 max=307
+LAT swept=32-63            count=621 mean=197.6 p50=192 p99=303 p99.9=419 max=419
+LAT swept=64+              count=164 mean=379.7 p50=357 p99=872 p99.9=919 max=919
+LAT type=add swept=0       count=10732648 mean=22.6 p50=23 p99=36 p99.9=43 max=4420
+LAT type=add swept=1       count=515070 mean=37.2 p50=37 p99=53 p99.9=58 max=366
+LAT type=add swept=2-3     count=166604 mean=46.3 p50=46 p99=65 p99.9=77 max=281
+LAT type=add swept=4-7     count=48037 mean=57.2 p50=56 p99=84 p99.9=97 max=296
+LAT type=add swept=8-15    count=12936 mean=72.2 p50=70 p99=116 p99.9=146 max=211
+LAT type=add swept=16-31   count=2382 mean=120.0 p50=118 p99=190 p99.9=275 max=307
+LAT type=add swept=32-63   count=621 mean=197.6 p50=192 p99=303 p99.9=419 max=419
+LAT type=add swept=64+     count=164 mean=379.7 p50=357 p99=872 p99.9=919 max=919
+LAT type=cancel swept=0    count=9455666 mean=24.4 p50=23 p99=40 p99.9=64 max=431
+LAT type=amend swept=0     count=2247304 mean=38.5 p50=37 p99=59 p99.9=83 max=358
+LAT type=amend swept=2-3   count=1 mean=128.0 p50=128 p99=128 p99.9=128 max=128
+SLOW variant=rt16 index=8621 type=add swept=0 ns=4420 since_start_us=86.9
+RESULT variant=rt16 pass=0 requests=23181433 lat=1 window_hash=2f68f3050c621aa1 day_hash=04dfd2d583ea85e9 OK mlockall=ok minflt=0 majflt=0 hugetlb_kb=944128 small_kb=64
+=== pass 1 cpp_classic
+LAT empty_pair clock=lfence;rdtsc mean=7.7 min=5 ns (mean 16.2 ticks)
+LAT type=add               count=11478462 mean=22.3 p50=23 p99=47 p99.9=77 max=1534
+LAT type=cancel            count=9455666 mean=20.3 p50=19 p99=31 p99.9=39 max=333
+LAT type=amend             count=2247305 mean=34.5 p50=35 p99=50 p99.9=61 max=295
+LAT swept=0                count=22435618 mean=22.2 p50=22 p99=42 p99.9=51 max=351
+LAT swept=1                count=515070 mean=33.8 p50=34 p99=46 p99.9=51 max=304
+LAT swept=2-3              count=166605 mean=44.4 p50=44 p99=61 p99.9=70 max=292
+LAT swept=4-7              count=48037 mean=57.5 p50=57 p99=80 p99.9=96 max=160
+LAT swept=8-15             count=12936 mean=77.3 p50=75 p99=125 p99.9=147 max=187
+LAT swept=16-31            count=2382 mean=135.7 p50=133 p99=220 p99.9=267 max=292
+LAT swept=32-63            count=621 mean=243.2 p50=236 p99=408 p99.9=482 max=482
+LAT swept=64+              count=164 mean=533.3 p50=499 p99=1389 p99.9=1534 max=1534
+LAT type=add swept=0       count=10732648 mean=21.2 p50=22 p99=33 p99.9=38 max=351
+LAT type=add swept=1       count=515070 mean=33.8 p50=34 p99=46 p99.9=51 max=304
+LAT type=add swept=2-3     count=166604 mean=44.4 p50=44 p99=61 p99.9=70 max=292
+LAT type=add swept=4-7     count=48037 mean=57.5 p50=57 p99=80 p99.9=96 max=160
+LAT type=add swept=8-15    count=12936 mean=77.3 p50=75 p99=125 p99.9=147 max=187
+LAT type=add swept=16-31   count=2382 mean=135.7 p50=133 p99=220 p99.9=267 max=292
+LAT type=add swept=32-63   count=621 mean=243.2 p50=236 p99=408 p99.9=482 max=482
+LAT type=add swept=64+     count=164 mean=533.3 p50=499 p99=1389 p99.9=1534 max=1534
+LAT type=cancel swept=0    count=9455666 mean=20.3 p50=19 p99=31 p99.9=39 max=333
+LAT type=amend swept=0     count=2247304 mean=34.5 p50=35 p99=50 p99.9=61 max=295
+LAT type=amend swept=2-3   count=1 mean=221.0 p50=221 p99=221 p99.9=221 max=221
+RESULT variant=classic pass=0 requests=23181433 lat=1 window_hash=2f68f3050c621aa1 day_hash=04dfd2d583ea85e9 OK mlockall=ok minflt=0 majflt=0 hugetlb_kb=780288 small_kb=64
+=== pass 2 cpp_rt16
+LAT empty_pair clock=lfence;rdtsc mean=7.7 min=5 ns (mean 16.2 ticks)
+LAT type=add               count=11478462 mean=23.9 p50=24 p99=50 p99.9=78 max=945
+LAT type=cancel            count=9455666 mean=24.3 p50=23 p99=40 p99.9=64 max=4404
+LAT type=amend             count=2247305 mean=38.4 p50=37 p99=59 p99.9=82 max=344
+LAT swept=0                count=22435618 mean=24.9 p50=24 p99=48 p99.9=64 max=4404
+LAT swept=1                count=515070 mean=37.5 p50=37 p99=53 p99.9=59 max=295
+LAT swept=2-3              count=166605 mean=46.3 p50=46 p99=65 p99.9=77 max=283
+LAT swept=4-7              count=48037 mean=57.0 p50=56 p99=84 p99.9=98 max=306
+LAT swept=8-15             count=12936 mean=71.9 p50=70 p99=119 p99.9=149 max=203
+LAT swept=16-31            count=2382 mean=120.2 p50=118 p99=193 p99.9=268 max=287
+LAT swept=32-63            count=621 mean=199.4 p50=193 p99=304 p99.9=411 max=411
+LAT swept=64+              count=164 mean=388.1 p50=370 p99=882 p99.9=945 max=945
+LAT type=add swept=0       count=10732648 mean=22.6 p50=23 p99=36 p99.9=43 max=345
+LAT type=add swept=1       count=515070 mean=37.5 p50=37 p99=53 p99.9=59 max=295
+LAT type=add swept=2-3     count=166604 mean=46.3 p50=46 p99=65 p99.9=77 max=283
+LAT type=add swept=4-7     count=48037 mean=57.0 p50=56 p99=84 p99.9=98 max=306
+LAT type=add swept=8-15    count=12936 mean=71.9 p50=70 p99=119 p99.9=149 max=203
+LAT type=add swept=16-31   count=2382 mean=120.2 p50=118 p99=193 p99.9=268 max=287
+LAT type=add swept=32-63   count=621 mean=199.4 p50=193 p99=304 p99.9=411 max=411
+LAT type=add swept=64+     count=164 mean=388.1 p50=370 p99=882 p99.9=945 max=945
+LAT type=cancel swept=0    count=9455666 mean=24.3 p50=23 p99=40 p99.9=64 max=4404
+LAT type=amend swept=0     count=2247304 mean=38.4 p50=37 p99=59 p99.9=82 max=344
+LAT type=amend swept=2-3   count=1 mean=128.0 p50=128 p99=128 p99.9=128 max=128
+SLOW variant=rt16 index=7203 type=cancel swept=0 ns=4404 since_start_us=34.6
+RESULT variant=rt16 pass=0 requests=23181433 lat=1 window_hash=2f68f3050c621aa1 day_hash=04dfd2d583ea85e9 OK mlockall=ok minflt=0 majflt=0 hugetlb_kb=944128 small_kb=64
+=== pass 2 cpp_classic
+LAT empty_pair clock=lfence;rdtsc mean=7.7 min=5 ns (mean 16.2 ticks)
+LAT type=add               count=11478462 mean=22.3 p50=23 p99=47 p99.9=77 max=1535
+LAT type=cancel            count=9455666 mean=20.3 p50=19 p99=31 p99.9=38 max=4385
+LAT type=amend             count=2247305 mean=34.6 p50=35 p99=50 p99.9=61 max=4518
+LAT swept=0                count=22435618 mean=22.1 p50=22 p99=42 p99.9=51 max=4518
+LAT swept=1                count=515070 mean=33.1 p50=33 p99=45 p99.9=51 max=271
+LAT swept=2-3              count=166605 mean=44.3 p50=44 p99=61 p99.9=69 max=283
+LAT swept=4-7              count=48037 mean=57.5 p50=57 p99=80 p99.9=95 max=208
+LAT swept=8-15             count=12936 mean=77.2 p50=75 p99=124 p99.9=149 max=241
+LAT swept=16-31            count=2382 mean=135.6 p50=133 p99=217 p99.9=267 max=298
+LAT swept=32-63            count=621 mean=243.1 p50=236 p99=402 p99.9=476 max=476
+LAT swept=64+              count=164 mean=531.9 p50=491 p99=1385 p99.9=1535 max=1535
+LAT type=add swept=0       count=10732648 mean=21.1 p50=22 p99=33 p99.9=38 max=342
+LAT type=add swept=1       count=515070 mean=33.1 p50=33 p99=45 p99.9=51 max=271
+LAT type=add swept=2-3     count=166604 mean=44.3 p50=44 p99=61 p99.9=69 max=283
+LAT type=add swept=4-7     count=48037 mean=57.5 p50=57 p99=80 p99.9=95 max=208
+LAT type=add swept=8-15    count=12936 mean=77.2 p50=75 p99=124 p99.9=149 max=241
+LAT type=add swept=16-31   count=2382 mean=135.6 p50=133 p99=217 p99.9=267 max=298
+LAT type=add swept=32-63   count=621 mean=243.1 p50=236 p99=402 p99.9=476 max=476
+LAT type=add swept=64+     count=164 mean=531.9 p50=491 p99=1385 p99.9=1535 max=1535
+LAT type=cancel swept=0    count=9455666 mean=20.3 p50=19 p99=31 p99.9=38 max=4385
+LAT type=amend swept=0     count=2247304 mean=34.6 p50=35 p99=50 p99.9=61 max=4518
+LAT type=amend swept=2-3   count=1 mean=127.0 p50=127 p99=127 p99.9=127 max=127
+SLOW variant=classic index=10847 type=amend swept=0 ns=4518 since_start_us=156.2
+SLOW variant=classic index=8778037 type=cancel swept=0 ns=4360 since_start_us=301588.9
+SLOW variant=classic index=8790383 type=cancel swept=0 ns=4385 since_start_us=302016.3
+SLOW variant=classic index=23012163 type=amend swept=0 ns=4430 since_start_us=789454.8
+SLOW variant=classic index=23023510 type=amend swept=0 ns=4405 since_start_us=789884.7
+RESULT variant=classic pass=0 requests=23181433 lat=1 window_hash=2f68f3050c621aa1 day_hash=04dfd2d583ea85e9 OK mlockall=ok minflt=0 majflt=0 hugetlb_kb=780288 small_kb=64
+=== pass 3 cpp_rt16
+LAT empty_pair clock=lfence;rdtsc mean=7.7 min=5 ns (mean 16.2 ticks)
+LAT type=add               count=11478462 mean=24.1 p50=24 p99=51 p99.9=79 max=930
+LAT type=cancel            count=9455666 mean=24.6 p50=24 p99=40 p99.9=64 max=464
+LAT type=amend             count=2247305 mean=38.5 p50=37 p99=59 p99.9=84 max=344
+LAT swept=0                count=22435618 mean=25.1 p50=24 p99=48 p99.9=65 max=464
+LAT swept=1                count=515070 mean=37.5 p50=37 p99=53 p99.9=60 max=276
+LAT swept=2-3              count=166605 mean=46.5 p50=46 p99=65 p99.9=78 max=281
+LAT swept=4-7              count=48037 mean=57.2 p50=56 p99=84 p99.9=100 max=253
+LAT swept=8-15             count=12936 mean=72.2 p50=70 p99=118 p99.9=150 max=209
+LAT swept=16-31            count=2382 mean=120.2 p50=118 p99=187 p99.9=270 max=295
+LAT swept=32-63            count=621 mean=197.4 p50=193 p99=303 p99.9=423 max=423
+LAT swept=64+              count=164 mean=382.5 p50=355 p99=889 p99.9=930 max=930
+LAT type=add swept=0       count=10732648 mean=22.8 p50=23 p99=36 p99.9=43 max=369
+LAT type=add swept=1       count=515070 mean=37.5 p50=37 p99=53 p99.9=60 max=276
+LAT type=add swept=2-3     count=166604 mean=46.5 p50=46 p99=65 p99.9=78 max=281
+LAT type=add swept=4-7     count=48037 mean=57.2 p50=56 p99=84 p99.9=100 max=253
+LAT type=add swept=8-15    count=12936 mean=72.2 p50=70 p99=118 p99.9=150 max=209
+LAT type=add swept=16-31   count=2382 mean=120.2 p50=118 p99=187 p99.9=270 max=295
+LAT type=add swept=32-63   count=621 mean=197.4 p50=193 p99=303 p99.9=423 max=423
+LAT type=add swept=64+     count=164 mean=382.5 p50=355 p99=889 p99.9=930 max=930
+LAT type=cancel swept=0    count=9455666 mean=24.6 p50=24 p99=40 p99.9=64 max=464
+LAT type=amend swept=0     count=2247304 mean=38.5 p50=37 p99=59 p99.9=84 max=344
+LAT type=amend swept=2-3   count=1 mean=126.0 p50=126 p99=126 p99.9=126 max=126
+RESULT variant=rt16 pass=0 requests=23181433 lat=1 window_hash=2f68f3050c621aa1 day_hash=04dfd2d583ea85e9 OK mlockall=ok minflt=0 majflt=0 hugetlb_kb=944128 small_kb=64
+=== pass 3 cpp_classic
+LAT empty_pair clock=lfence;rdtsc mean=7.7 min=5 ns (mean 16.2 ticks)
+LAT type=add               count=11478462 mean=22.3 p50=23 p99=47 p99.9=77 max=4463
+LAT type=cancel            count=9455666 mean=20.3 p50=19 p99=31 p99.9=38 max=4383
+LAT type=amend             count=2247305 mean=34.5 p50=35 p99=50 p99.9=61 max=309
+LAT swept=0                count=22435618 mean=22.1 p50=22 p99=42 p99.9=51 max=4463
+LAT swept=1                count=515070 mean=33.2 p50=33 p99=45 p99.9=51 max=279
+LAT swept=2-3              count=166605 mean=44.4 p50=44 p99=61 p99.9=70 max=266
+LAT swept=4-7              count=48037 mean=57.5 p50=57 p99=80 p99.9=95 max=262
+LAT swept=8-15             count=12936 mean=77.3 p50=75 p99=124 p99.9=145 max=181
+LAT swept=16-31            count=2382 mean=135.3 p50=133 p99=217 p99.9=275 max=296
+LAT swept=32-63            count=621 mean=243.1 p50=236 p99=407 p99.9=476 max=476
+LAT swept=64+              count=164 mean=530.0 p50=490 p99=1399 p99.9=1498 max=1498
+LAT type=add swept=0       count=10732648 mean=21.2 p50=21 p99=34 p99.9=39 max=4463
+LAT type=add swept=1       count=515070 mean=33.2 p50=33 p99=45 p99.9=51 max=279
+LAT type=add swept=2-3     count=166604 mean=44.4 p50=44 p99=61 p99.9=70 max=266
+LAT type=add swept=4-7     count=48037 mean=57.5 p50=57 p99=80 p99.9=95 max=262
+LAT type=add swept=8-15    count=12936 mean=77.3 p50=75 p99=124 p99.9=145 max=181
+LAT type=add swept=16-31   count=2382 mean=135.3 p50=133 p99=217 p99.9=275 max=296
+LAT type=add swept=32-63   count=621 mean=243.1 p50=236 p99=407 p99.9=476 max=476
+LAT type=add swept=64+     count=164 mean=530.0 p50=490 p99=1399 p99.9=1498 max=1498
+LAT type=cancel swept=0    count=9455666 mean=20.3 p50=19 p99=31 p99.9=38 max=4383
+LAT type=amend swept=0     count=2247304 mean=34.5 p50=35 p99=50 p99.9=61 max=309
+LAT type=amend swept=2-3   count=1 mean=135.0 p50=135 p99=135 p99.9=135 max=135
+SLOW variant=classic index=6890 type=add swept=0 ns=4463 since_start_us=20.3
+SLOW variant=classic index=23013169 type=cancel swept=0 ns=4383 since_start_us=789929.5
+SLOW variant=classic index=23024538 type=add swept=0 ns=4400 since_start_us=790359.9
+RESULT variant=classic pass=0 requests=23181433 lat=1 window_hash=2f68f3050c621aa1 day_hash=04dfd2d583ea85e9 OK mlockall=ok minflt=0 majflt=0 hugetlb_kb=780288 small_kb=64
+=== pass 4 cpp_rt16
+LAT empty_pair clock=lfence;rdtsc mean=7.7 min=5 ns (mean 16.2 ticks)
+LAT type=add               count=11478462 mean=23.9 p50=24 p99=51 p99.9=77 max=977
+LAT type=cancel            count=9455666 mean=24.4 p50=23 p99=40 p99.9=63 max=407
+LAT type=amend             count=2247305 mean=38.4 p50=37 p99=59 p99.9=83 max=350
+LAT swept=0                count=22435618 mean=25.0 p50=24 p99=48 p99.9=64 max=430
+LAT swept=1                count=515070 mean=38.0 p50=37 p99=53 p99.9=59 max=285
+LAT swept=2-3              count=166605 mean=46.1 p50=45 p99=65 p99.9=76 max=323
+LAT swept=4-7              count=48037 mean=56.8 p50=56 p99=83 p99.9=100 max=323
+LAT swept=8-15             count=12936 mean=71.4 p50=69 p99=116 p99.9=144 max=197
+LAT swept=16-31            count=2382 mean=119.3 p50=117 p99=190 p99.9=266 max=291
+LAT swept=32-63            count=621 mean=199.1 p50=194 p99=312 p99.9=418 max=418
+LAT swept=64+              count=164 mean=385.1 p50=367 p99=861 p99.9=977 max=977
+LAT type=add swept=0       count=10732648 mean=22.6 p50=23 p99=36 p99.9=43 max=430
+LAT type=add swept=1       count=515070 mean=38.0 p50=37 p99=53 p99.9=59 max=285
+LAT type=add swept=2-3     count=166604 mean=46.1 p50=45 p99=65 p99.9=76 max=323
+LAT type=add swept=4-7     count=48037 mean=56.8 p50=56 p99=83 p99.9=100 max=323
+LAT type=add swept=8-15    count=12936 mean=71.4 p50=69 p99=116 p99.9=144 max=197
+LAT type=add swept=16-31   count=2382 mean=119.3 p50=117 p99=190 p99.9=266 max=291
+LAT type=add swept=32-63   count=621 mean=199.1 p50=194 p99=312 p99.9=418 max=418
+LAT type=add swept=64+     count=164 mean=385.1 p50=367 p99=861 p99.9=977 max=977
+LAT type=cancel swept=0    count=9455666 mean=24.4 p50=23 p99=40 p99.9=63 max=407
+LAT type=amend swept=0     count=2247304 mean=38.4 p50=37 p99=59 p99.9=83 max=350
+LAT type=amend swept=2-3   count=1 mean=129.0 p50=129 p99=129 p99.9=129 max=129
+RESULT variant=rt16 pass=0 requests=23181433 lat=1 window_hash=2f68f3050c621aa1 day_hash=04dfd2d583ea85e9 OK mlockall=ok minflt=0 majflt=0 hugetlb_kb=944128 small_kb=64
+=== pass 4 cpp_classic
+LAT empty_pair clock=lfence;rdtsc mean=7.7 min=5 ns (mean 16.2 ticks)
+LAT type=add               count=11478462 mean=22.3 p50=23 p99=48 p99.9=76 max=4453
+LAT type=cancel            count=9455666 mean=20.4 p50=19 p99=31 p99.9=38 max=337
+LAT type=amend             count=2247305 mean=34.5 p50=35 p99=50 p99.9=61 max=4376
+LAT swept=0                count=22435618 mean=22.2 p50=22 p99=42 p99.9=51 max=4439
+LAT swept=1                count=515070 mean=33.4 p50=33 p99=45 p99.9=51 max=274
+LAT swept=2-3              count=166605 mean=44.7 p50=44 p99=62 p99.9=70 max=217
+LAT swept=4-7              count=48037 mean=57.7 p50=57 p99=80 p99.9=96 max=321
+LAT swept=8-15             count=12936 mean=77.8 p50=75 p99=123 p99.9=148 max=4453
+LAT swept=16-31            count=2382 mean=135.9 p50=133 p99=220 p99.9=270 max=290
+LAT swept=32-63            count=621 mean=243.9 p50=238 p99=412 p99.9=482 max=482
+LAT swept=64+              count=164 mean=532.4 p50=494 p99=1406 p99.9=1500 max=1500
+LAT type=add swept=0       count=10732648 mean=21.2 p50=22 p99=33 p99.9=38 max=4439
+LAT type=add swept=1       count=515070 mean=33.4 p50=33 p99=45 p99.9=51 max=274
+LAT type=add swept=2-3     count=166604 mean=44.7 p50=44 p99=62 p99.9=69 max=217
+LAT type=add swept=4-7     count=48037 mean=57.7 p50=57 p99=80 p99.9=96 max=321
+LAT type=add swept=8-15    count=12936 mean=77.8 p50=75 p99=123 p99.9=148 max=4453
+LAT type=add swept=16-31   count=2382 mean=135.9 p50=133 p99=220 p99.9=270 max=290
+LAT type=add swept=32-63   count=621 mean=243.9 p50=238 p99=412 p99.9=482 max=482
+LAT type=add swept=64+     count=164 mean=532.4 p50=494 p99=1406 p99.9=1500 max=1500
+LAT type=cancel swept=0    count=9455666 mean=20.4 p50=19 p99=31 p99.9=38 max=337
+LAT type=amend swept=0     count=2247304 mean=34.5 p50=35 p99=50 p99.9=61 max=4376
+LAT type=amend swept=2-3   count=1 mean=214.0 p50=214 p99=214 p99.9=214 max=214
+SLOW variant=classic index=16107644 type=add swept=0 ns=4439 since_start_us=554227.6
+SLOW variant=classic index=16120061 type=add swept=0 ns=4404 since_start_us=554656.6
+SLOW variant=classic index=21144906 type=add swept=9 ns=4453 since_start_us=726687.4
+SLOW variant=classic index=23012156 type=add swept=0 ns=4389 since_start_us=790713.4
+SLOW variant=classic index=23023545 type=amend swept=0 ns=4376 since_start_us=791146.6
+RESULT variant=classic pass=0 requests=23181433 lat=1 window_hash=2f68f3050c621aa1 day_hash=04dfd2d583ea85e9 OK mlockall=ok minflt=0 majflt=0 hugetlb_kb=780288 small_kb=64
+hashes: all variants and passes agree (window_hash=2f68f3050c621aa1)

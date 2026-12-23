@@ -1,0 +1,108 @@
+#![targets("x86_64-linux")]
+
+//! UNPROVED. The rt32 copy of //level (made with its contracts stripped, then changed for 32-bit totals), for timing
+//! and correctness checks only.
+//!
+//! One price level of the rt32 engine: a chain of nodes with its tail cache (layer 2). Free functions over the fields
+//! of the engine they need, with the engine's own statements in the engine's own order.
+
+use node::Node;
+use ticket::TicketTable;
+
+mod rest;
+mod cancel;
+mod matching;
+mod merge;
+
+pub use cancel::{cancel_located_core, drop_node};
+pub use matching::{match_part_node, match_whole_node};
+pub use merge::{fold_into_next, fold_into_previous, merge_node};
+pub use rest::{rest_in_new_node, rest_in_tail};
+
+/// One price level: its first and last node, its total lots, and the tail cache: the tail node's last running
+/// total in the high 32 bits and its free tags in the low 32, so an add need not read the node. 32 bytes and aligned
+/// to 32, as C++ rt32's level_entry, so that no entry straddles two cache lines.
+#[derive(Copy, Clone)]
+#[repr(C, align(32))]
+pub struct LevelEntry {
+    pub head: u32,
+    pub tail: u32,
+    pub total: u32,
+    pub cache: u64,
+}
+
+/// An entry of a node's id row: the order's ticket and its owner.
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct RowEntry {
+    pub ticket: u32,
+    pub owner: u32,
+}
+
+/// The id row of one node: 8 entries, indexed by tag (not slot), 64 bytes, one cache line.
+#[derive(Copy, Clone)]
+#[repr(C, align(64))]
+pub struct IdRow {
+    pub entries: [RowEntry; 8],
+}
+
+/// The free node list and the count of nodes ever used. Free nodes are linked through `next`, most recently freed
+/// first, and end at NIL; the nodes at or above `fresh` have never been used. (In the engine these are three fields.)
+#[derive(Copy, Clone)]
+pub struct FreeNodes {
+    pub head: u32,
+    pub count: u32,
+    pub fresh: u32,
+}
+
+/// Where fills go. A fill appends to the fill log and preserves the completion log.
+pub trait FillSink {
+
+    /// One resting order hit by an aggressor: its ticket and owner, the lots taken, the price, and what is left.
+    /// A sink implementation used in a total caller must declare and prove this method total.
+    fn fill(&mut self, ticket: u32, owner: u32, qty: u32, price: u32, leaves: u32)
+;
+}
+
+/// The end of a chain of nodes.
+pub const NIL: u32 = u32::MAX;
+
+/// A node location: node << 3 | tag.
+#[inline(always)]
+pub fn pack_location(node_index: u32, tag: u32) -> u32
+{
+    (node_index << 3) | tag
+}
+
+#[inline(always)]
+pub fn pack_tail_cache(last_total: u32, free_tags: u32) -> u64
+{
+    ((last_total as u64) << 32) | (free_tags as u64)
+}
+
+/// The amend that shrinks an order in place (engine.rs `amend`): the level's total, the engine's total and the node's
+/// totals go down by `diff`, and the tail cache follows if this is the tail node. The order keeps its place in the queue.
+/// Example: a node of orders 5, 3, 4 (totals 5 8 12), slot 1 made smaller by 2: totals 5 6 10, sizes 5 1 4; the level's
+/// total is down by 2 and, if this node is the tail, so is its cache's last total.
+#[inline(always)]
+pub fn reduce_in_place<const MAX_LIVE: u32, const GENERATION_BITS: u32>(
+    nodes: &mut Vec<Node>,
+    rows: &Vec<IdRow>,
+    levels: &mut Vec<LevelEntry>,
+    free: &FreeNodes,
+    tickets: &TicketTable<MAX_LIVE, GENERATION_BITS>,
+    total_lots: &mut u64,
+    level_index: u32,
+    node_index: u32,
+    slot: u32,
+    diff: u32,
+)
+{
+    levels[level_index as usize].total = levels[level_index as usize].total.wrapping_sub(diff);
+    *total_lots -= diff as u64;
+    nodes[node_index as usize].reduce_totals_slot(slot, diff);
+    let free_tags = nodes[node_index as usize].free_tags as u32;
+    let level = &mut levels[level_index as usize];
+    let updated = pack_tail_cache(((level.cache >> 32) as u32).wrapping_sub(diff), free_tags);
+    level.cache = if level.tail == node_index { updated } else { level.cache };
+}

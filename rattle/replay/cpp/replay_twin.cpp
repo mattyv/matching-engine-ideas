@@ -1,7 +1,7 @@
 // replay_twin: the C++ twin of rattle/replay. It runs exactly the loop the Rattle benchmark runs, over the C++ engines,
 // so the two languages are timed the same way and their results can be compared by hash.
 //
-//   replay_twin PREFIX variant=rt16|rt16_nolook|rt16_blocks_nolook|classic|classic_blocks_nolook [from=HH:MM:SS] [to=HH:MM:SS] [blk=64] [repeat=1] [hugepages=0|1|2]
+//   replay_twin PREFIX variant=rt16|rt16_nolook|rt16_blocks_nolook|rt16_wide|rt32|rt32_blocks_nolook|classic|classic_blocks_nolook [from=HH:MM:SS] [to=HH:MM:SS] [blk=64] [repeat=1] [hugepages=0|1|2]
 //
 // What it does (the same in rattle/replay/src/main.rs; keep them in step):
 //  1. Reads PREFIX.req (the converted ES day, see scripts/es_to_requests.py) and PREFIX.meta.json.
@@ -18,7 +18,11 @@
 // Variants (run.sh says which pairs compare with Rattle):
 //   rt16, classic: rt_engine / classic_engine in blocks of blk, with their look-ahead.
 //   rt16_nolook: the same rt16 fed blocks of ONE request, which switches the look-ahead off (it reaches ahead inside a block).
-//   rt16_blocks_nolook, classic_blocks_nolook: normal blocks of blk, look-ahead distances too long to ever run.
+//   rt16_wide: rt16 with wide orders (allow_wide_orders=true, otherwise the same): an order above 65,535 lots takes a node of
+//     its own. For files with such orders only; the other rt16 variants refuse such a file.
+//   rt32: rt16's caps and settings with 32-bit running totals (rt32_default_policy's width): 8 orders to a node, no
+//     order size limit below a u32. In blocks, with its look-ahead.
+//   rt16_blocks_nolook, rt32_blocks_nolook, classic_blocks_nolook: normal blocks of blk, look-ahead distances too long to ever run.
 // The engines are built with the caps of the Rattle engine: 4,100 levels (4,096 staggered), 2^20 nodes, 2^20 tickets, merge delay 8,
 // look-ahead 8 and 4, 32 generation bits, and no wide nodes (a resting order is at most 65,535 lots).
 // Memory: mlock=1 (default) locks all memory with mlockall once the first timed pass's engine is built; mlock=2 locks before
@@ -29,6 +33,10 @@
 //
 // The hash (both languages): per fill and per result a few multiplies, added into a running sum, so it is cheap and
 // does not make the loop wait on a long chain.
+//
+// One engine per program: several engines in one program change how the compiler inlines each of them. A timed build
+// names its variant, -DTWIN_VARIANT=rt16 (or any other name above), holds only that engine, and refuses every other
+// variant=. Only the check build (-DREPLAY_TWIN_STATS), which is never timed, holds them all.
 //
 // Build: see rattle/replay/run.sh. Timing is not done on the machine this was written on.
 #include <algorithm>
@@ -55,6 +63,32 @@ using u8 = std::uint8_t;
 using u32 = std::uint32_t;
 using u64 = std::uint64_t;
 
+// Which variants this program holds: TWIN_HAS(name) in an #if.
+#define TWIN_ID_rt16 1
+#define TWIN_ID_rt16_nolook 2
+#define TWIN_ID_rt16_blocks_nolook 3
+#define TWIN_ID_rt16_wide 4
+#define TWIN_ID_rt32 5
+#define TWIN_ID_rt32_blocks_nolook 6
+#define TWIN_ID_classic 7
+#define TWIN_ID_classic_blocks_nolook 8
+#define TWIN_PASTE(a, b) a##b
+#define TWIN_ID(name) TWIN_PASTE(TWIN_ID_, name)
+#define TWIN_TEXT_OF(name) #name
+#define TWIN_TEXT(name) TWIN_TEXT_OF(name)
+#if defined(TWIN_VARIANT)
+#if TWIN_ID(TWIN_VARIANT) == 0
+#error "TWIN_VARIANT is not the name of a variant"
+#endif
+#define TWIN_HAS(name) (TWIN_ID(TWIN_VARIANT) == TWIN_ID(name))
+constexpr const char* only_variant = TWIN_TEXT(TWIN_VARIANT);
+#elif defined(REPLAY_TWIN_STATS)
+#define TWIN_HAS(name) 1
+constexpr const char* only_variant = nullptr;
+#else
+#error "build with -DTWIN_VARIANT=<variant> (or -DREPLAY_TWIN_STATS for the check build)"
+#endif
+
 // The files use a ladder of 4,096 levels; 4,100 staggers the books' level tables, so that the same price in different
 // books does not fall in the same cache set (lob::staggered_levels). main.rs has the same number.
 constexpr std::uint32_t file_levels = 4096;
@@ -76,6 +110,25 @@ struct rt_policy_blocks_nolook : rt_policy_twin {
   static constexpr std::uint32_t lookahead_table = 1000;
   static constexpr std::uint32_t lookahead_node = 500;
 };
+// rt16 that takes orders above 65,535 lots (each in a node of its own), for the "big sizes" workload.
+struct rt16_wide_policy_twin : rt_policy_twin {
+  static constexpr bool allow_wide_orders = true;
+};
+// rt32: the twin's caps with 32-bit totals. Everything else, the look-ahead distances among it, is what
+// rt32_default_policy has (it inherits rt16's).
+struct rt32_policy_twin : rt_policy_twin {
+  // 4,100 levels, as rt_policy_twin, and not staggered_levels(file_levels, 32) = 4,098, though a level entry is 32 bytes
+  // here: with 500 instruments, whose buy and sell tables run in opposite directions, 4,098 packs the busy lines into
+  // half of the L2 sets.
+  static constexpr std::uint32_t total_bits = lob::rt32_default_policy::total_bits;
+};
+static_assert(rt32_policy_twin::lookahead_table == lob::rt32_default_policy::lookahead_table &&
+              rt32_policy_twin::lookahead_node == lob::rt32_default_policy::lookahead_node &&
+              rt32_policy_twin::merge_delay == lob::rt32_default_policy::merge_delay);
+struct rt32_policy_blocks_nolook : rt32_policy_twin {
+  static constexpr std::uint32_t lookahead_table = rt_policy_blocks_nolook::lookahead_table;
+  static constexpr std::uint32_t lookahead_node = rt_policy_blocks_nolook::lookahead_node;
+};
 constexpr size_t blocks_nolook_max_blk = 500;
 struct classic_policy_twin : lob::classic_default_policy {
   static constexpr std::uint32_t levels_per_book = lob::staggered_levels(file_levels);
@@ -92,6 +145,8 @@ struct classic_policy_blocks_nolook : classic_policy_twin {
 };
 
 // ---- latency mode (lat=1): each request timed alone ---------------------------------------------------------------
+// clock=mfence uses clock_ticks_mfence() (mfence; lfence; rdtsc) for both reads; slow=NS lists up to 200 requests that
+// took longer than NS, after the window.
 // The clock is clock_ticks() from rattle/replay/clock/clock_ticks.c (lfence; rdtsc, out of line), which the Rattle replay
 // links too: both languages read time with the same instructions. Readings are raw ticks; they become whole nanoseconds
 // (ticks times a factor measured against CLOCK_MONOTONIC at the start) after the request, outside the timed region.
@@ -100,11 +155,14 @@ struct classic_policy_blocks_nolook : classic_policy_twin {
 // the orders a request swept are the change in the hash's fill count, so nothing is added to the fill path.
 size_t g_instruments = 1;
 int g_lat = 0;
+bool g_clock_mfence = false;  // clock=mfence: latency mode's reads also wait for stores to commit
+u64 g_slow_ns = 0;            // slow=NS: latency mode lists the requests that took longer (0: off)
 constexpr size_t lat_bins = 65536;
 constexpr size_t sweep_classes = 8;  // orders swept: 0, 1, 2-3, 4-7, 8-15, 16-31, 32-63, 64+
 constexpr size_t request_types = 3;
 
 extern "C" u64 clock_ticks(void);
+extern "C" u64 clock_ticks_mfence(void);
 extern "C" int lock_memory(void);
 extern "C" u64 page_faults_minor(void);
 extern "C" u64 page_faults_major(void);
@@ -232,17 +290,33 @@ struct latency_table {
 };
 
 // The cost of the clock itself: the ticks between two back-to-back reads, over a million pairs.
-void print_empty_pair() {
+template <u64 (*read_clock)()>
+void print_empty_pair(const char* clock_name) {
   constexpr int pairs = 1'000'000;
   u64 total = 0, smallest = ~0ull;
   for (int pair = 0; pair < pairs; ++pair) {
-    const u64 first = clock_ticks();
-    const u64 second = clock_ticks();
+    const u64 first = read_clock();
+    const u64 second = read_clock();
     total += second - first;
     smallest = std::min(smallest, second - first);
   }
-  printf("LAT empty_pair clock=lfence;rdtsc mean=%.1f min=%llu ns (mean %.1f ticks)\n", (double)total / pairs * g_ns_per_tick,
+  printf("LAT empty_pair clock=%s mean=%.1f min=%llu ns (mean %.1f ticks)\n", clock_name, (double)total / pairs * g_ns_per_tick,
          (unsigned long long)ticks_to_ns(smallest), (double)total / pairs);
+}
+
+// slow=NS: the first requests of the window that took longer, noted after their second clock read, printed after the window.
+constexpr size_t slow_limit = 200;
+struct slow_request {
+  u64 index, ns, since_start_ticks;
+  u32 type, swept;
+};
+void print_slow(const std::string& variant, const std::vector<slow_request>& slow, size_t count) {
+  static const char* type_names[request_types] = {"add", "cancel", "amend"};
+  for (size_t at = 0; at < count; ++at) {
+    const slow_request& one = slow[at];
+    printf("SLOW variant=%s index=%llu type=%s swept=%u ns=%llu since_start_us=%.1f\n", variant.c_str(), (unsigned long long)one.index,
+           type_names[one.type], one.swept, (unsigned long long)one.ns, (double)one.since_start_ticks * g_ns_per_tick / 1000.0);
+  }
 }
 
 namespace {
@@ -433,6 +507,8 @@ static int run(const std::string& prefix, const std::string& variant, size_t blk
     engine_type engine((u32)g_instruments);
     std::optional<latency_table> table;  // made before the move so that it goes to huge pages too
     if (g_lat != 0) table.emplace();
+    std::vector<slow_request> slow(g_slow_ns != 0 ? slow_limit : 0);  // written here, so its pages exist before the window
+    size_t slow_count = 0;
     if (!move_memory_to_huge_pages(requests.data(), requests.size() * sizeof(lob::request))) return 1;
     if (g_lock_mode == 1 && pass == 0) {
       g_lock_status = lock_memory();
@@ -459,19 +535,30 @@ static int run(const std::string& prefix, const std::string& variant, size_t blk
     if (g_lat != 0) {
       // Every request of the window alone: process() on a block of one, the clock read before and after.
       const u64 faults_minor_before = page_faults_minor(), faults_major_before = page_faults_major();
-      for (size_t position = window_begin; position < window_end; ++position) {
-        position_base = position;
-        const u64 fills_before = timed.fill_count;
-        const u64 before = clock_ticks();
-        engine.process(std::span<const lob::request>(requests.data() + position, 1), fill, done);
-        const u64 after = clock_ticks();
-        table->add(requests[position].type, sweep_class_of((u32)(timed.fill_count - fills_before)), after - before);
-      }
+      // One copy of the loop per clock, so that it holds no test of which.
+      const auto time_each_request = [&]<u64 (*read_clock)()>() {
+        const u64 window_start = read_clock();
+        for (size_t position = window_begin; position < window_end; ++position) {
+          position_base = position;
+          const u64 fills_before = timed.fill_count;
+          const u64 before = read_clock();
+          engine.process(std::span<const lob::request>(requests.data() + position, 1), fill, done);
+          const u64 after = read_clock();
+          const u32 swept = (u32)(timed.fill_count - fills_before);
+          table->add(requests[position].type, sweep_class_of(swept), after - before);
+          if (slow_count < slow.size() && ticks_to_ns(after - before) > g_slow_ns)
+            slow[slow_count++] = {position, ticks_to_ns(after - before), before - window_start, requests[position].type, swept};
+        }
+      };
+      if (g_clock_mfence) time_each_request.template operator()<clock_ticks_mfence>();
+      else time_each_request.template operator()<clock_ticks>();
       const u64 faults_minor = page_faults_minor() - faults_minor_before, faults_major = page_faults_major() - faults_major_before;
       const bool same = timed.combined() == state.window.combined() && timed.fill_count == state.window.fill_count;
       if (!same) status = 1;
-      print_empty_pair();
+      if (g_clock_mfence) print_empty_pair<clock_ticks_mfence>("mfence;lfence;rdtsc");
+      else print_empty_pair<clock_ticks>("lfence;rdtsc");
       table->print_all();
+      print_slow(variant, slow, slow_count);
       printf("RESULT variant=%s pass=%d requests=%zu lat=%d window_hash=%016llx day_hash=%016llx %s %s\n", variant.c_str(), pass,
              window_end - window_begin, g_lat, (unsigned long long)timed.combined(), (unsigned long long)state.day.combined(),
              same ? "OK" : "MISMATCH", memory_report(faults_minor, faults_major).c_str());
@@ -501,8 +588,30 @@ static int run(const std::string& prefix, const std::string& variant, size_t blk
   return status;
 }
 
+// rt16 without wide orders must never rest an order above 65,535 lots: a release build would store a wrong size. Says
+// so and returns true if the file holds one. Called from main() and not from run(), so that it does not change how
+// run() is compiled. A file that cannot be read is left for run() to report.
+[[gnu::noinline]] static bool rests_wide_order(const std::string& prefix, const std::string& variant) {
+  std::ifstream stream(prefix + ".req", std::ios::binary);
+  stream.seekg(32);
+  record entry;
+  for (size_t position = 0; stream.read(reinterpret_cast<char*>(&entry), sizeof entry); ++position) {
+    const lob::request& request = entry.request;
+    const bool may_rest = request.type == (u8)lob::request_type::amend ||
+                          (request.type == (u8)lob::request_type::add && request.tif == (u8)lob::time_in_force::rest);
+    if (may_rest && request.qty > 65535) {
+      fprintf(stderr,
+              "variant %s is built without wide orders (at most 65,535 lots may rest), and request %zu of %s.req rests %u: "
+              "use rt16_wide, rt32 or classic for this file\n",
+              variant.c_str(), position, prefix.c_str(), request.qty);
+      return true;
+    }
+  }
+  return false;
+}
+
 int main(int argc, char** argv) {
-  std::string prefix, variant = "rt16", from_text = "00:00:00", to_text = "24:00:00";
+  std::string prefix, variant = only_variant ? only_variant : "rt16", from_text = "00:00:00", to_text = "24:00:00";
   size_t blk = 64;
   int repeat = 1;
   for (int index = 1; index < argc; ++index) {
@@ -518,6 +627,14 @@ int main(int argc, char** argv) {
     else if (const char* value = value_of("repeat")) repeat = atoi(value);
     else if (const char* value = value_of("instruments")) g_instruments = (size_t)atoll(value);
     else if (const char* value = value_of("lat")) g_lat = atoi(value);
+    else if (const char* value = value_of("clock")) {
+      if (std::strcmp(value, "lfence") != 0 && std::strcmp(value, "mfence") != 0) {
+        fprintf(stderr, "bad clock (lfence or mfence)\n");
+        return 2;
+      }
+      g_clock_mfence = std::strcmp(value, "mfence") == 0;
+    }
+    else if (const char* value = value_of("slow")) g_slow_ns = strtoull(value, nullptr, 10);
     else if (const char* value = value_of("mlock")) g_lock_mode = atoi(value);
     else if (const char* value = value_of("hugepages")) g_huge_mode = huge_mode_of(value);
     else if (argument.find('=') == std::string::npos && prefix.empty()) prefix = argument;
@@ -527,7 +644,7 @@ int main(int argc, char** argv) {
     }
   }
   if (prefix.empty()) {
-    fprintf(stderr, "usage: replay_twin PREFIX variant=rt16|rt16_nolook|rt16_blocks_nolook|classic|classic_blocks_nolook [from=..] [to=..] [blk=64] [repeat=1] [instruments=1] [lat=0|1] [mlock=0|1|2] [hugepages=0|1|2]\n");
+    fprintf(stderr, "usage: replay_twin PREFIX variant=rt16|rt16_nolook|rt16_blocks_nolook|rt16_wide|rt32|rt32_blocks_nolook|classic|classic_blocks_nolook [from=..] [to=..] [blk=64] [repeat=1] [instruments=1] [lat=0|1] [clock=lfence|mfence] [slow=NS] [mlock=0|1|2] [hugepages=0|1|2]\n");
     return 2;
   }
   if (g_huge_mode < 0) {
@@ -536,6 +653,10 @@ int main(int argc, char** argv) {
   }
   if (g_huge_mode != huge_pages_off && repeat > 1) {
     fprintf(stderr, "repeat above 1 needs hugepages=0: huge pages a pass gives back partly stay mapped, so later passes would be on small pages\n");
+    return 2;
+  }
+  if (only_variant && variant != only_variant) {
+    fprintf(stderr, "this program was built for variant=%s only, not '%s'\n", only_variant, variant.c_str());
     return 2;
   }
   if (variant.find("blocks_nolook") != std::string::npos && blk > blocks_nolook_max_blk) {
@@ -565,16 +686,39 @@ int main(int argc, char** argv) {
   const u64 first_non_snapshot = number_after(meta, "first_non_snapshot_request");
   const u64 from_ns = midnight_ns + seconds_of(from_text) * 1'000'000'000ull;
   const u64 to_ns = midnight_ns + seconds_of(to_text) * 1'000'000'000ull;
+  if (variant.starts_with("rt16") && variant != "rt16_wide" && rests_wide_order(prefix, variant)) return 1;
+#if TWIN_HAS(rt16)
   if (variant == "rt16")
     return run<lob::rt_engine<rt_policy_twin>>(prefix, variant, blk, false, from_ns, to_ns, repeat, midnight_ns, first_non_snapshot);
+#endif
+#if TWIN_HAS(rt16_nolook)
   if (variant == "rt16_nolook")
     return run<lob::rt_engine<rt_policy_twin>>(prefix, variant, blk, true, from_ns, to_ns, repeat, midnight_ns, first_non_snapshot);
+#endif
+#if TWIN_HAS(classic)
   if (variant == "classic")
     return run<lob::classic_engine<classic_policy_twin>>(prefix, variant, blk, false, from_ns, to_ns, repeat, midnight_ns, first_non_snapshot);
+#endif
+#if TWIN_HAS(rt16_blocks_nolook)
   if (variant == "rt16_blocks_nolook")
     return run<lob::rt_engine<rt_policy_blocks_nolook>>(prefix, variant, blk, false, from_ns, to_ns, repeat, midnight_ns, first_non_snapshot);
+#endif
+#if TWIN_HAS(rt16_wide)
+  if (variant == "rt16_wide")
+    return run<lob::rt_engine<rt16_wide_policy_twin>>(prefix, variant, blk, false, from_ns, to_ns, repeat, midnight_ns, first_non_snapshot);
+#endif
+#if TWIN_HAS(rt32)
+  if (variant == "rt32")
+    return run<lob::rt_engine<rt32_policy_twin>>(prefix, variant, blk, false, from_ns, to_ns, repeat, midnight_ns, first_non_snapshot);
+#endif
+#if TWIN_HAS(rt32_blocks_nolook)
+  if (variant == "rt32_blocks_nolook")
+    return run<lob::rt_engine<rt32_policy_blocks_nolook>>(prefix, variant, blk, false, from_ns, to_ns, repeat, midnight_ns, first_non_snapshot);
+#endif
+#if TWIN_HAS(classic_blocks_nolook)
   if (variant == "classic_blocks_nolook")
     return run<lob::classic_engine<classic_policy_blocks_nolook>>(prefix, variant, blk, false, from_ns, to_ns, repeat, midnight_ns, first_non_snapshot);
+#endif
   fprintf(stderr, "unknown variant '%s'\n", variant.c_str());
   return 2;
 }

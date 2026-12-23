@@ -1,0 +1,150 @@
+#![targets("x86_64-linux")]
+
+//! UNPROVED. The 64-byte node of rt32: the 32-bit node of include/lob/rt/node.hpp, with its AVX2 row operations.
+//! For timing and correctness checks only; //node is the proved 16-bit one.
+//!
+//! A node holds up to 8 orders as running totals: orders of 5, 3 and 100,000 lots are stored as 5, 8, 100008.
+//! Layout (the C++ rt32_node's): next 0, prev 4, level 8, free_tags 12, count 13, wide 14, totals 16..48 (8 x u32),
+//! tags 48..56 (8 x u8), padding to 64. `wide` is unused (always 0), as in C++.
+
+use std::simd::prelude::*;
+use std::simd::ToBytes;
+
+#[derive(Copy, Clone)]
+#[repr(C, align(64))]
+pub struct Node {
+    pub next: u32,
+    pub prev: u32,
+    pub level: u32,
+    pub free_tags: u8,
+    pub count: u8,
+    pub wide: u8,
+    pub totals: [u32; 8],
+    pub tags: [u8; 8],
+}
+
+const SLOT_NUMBERS_SIGNED: [i32; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
+const TAG_NUMBERS_SIGNED: [i8; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
+const BYTE_NUMBERS: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+
+/// Every lane moved one place down (lane i takes lane i + 1), 0 in the last lane.
+#[inline(always)]
+fn shift_down_one_u32(row: u32x8) -> u32x8 {
+    row.shuffle(u32x8::splat(0), [1, 2, 3, 4, 5, 6, 7, 8])
+}
+
+#[inline(always)]
+fn shift_down_one_u8(row: u8x8) -> u8x8 {
+    row.shuffle(u8x8::splat(0), [1, 2, 3, 4, 5, 6, 7, 8])
+}
+
+/// Lane i takes lane i + by, or 0 past the end (by is 0 to 8). C++ does this with one vpermd and a mask; std::simd
+/// has no variable 32-bit permute, and a variable `swizzle_dyn` of a 32-byte vector compiles to a scalar loop, so this is
+/// done on bytes as two 16-byte shuffles (pshufb) for each half, as //node's slide_down_u16 is.
+#[inline(always)]
+fn slide_down_u32(row: u32x8, by: u32) -> u32x8 {
+    let bytes = row.to_le_bytes();
+    let low = bytes.swizzle([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+    let high = bytes.swizzle([16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]);
+    let source_low = u8x16::from_array(BYTE_NUMBERS) + u8x16::splat((by * 4) as u8);
+    let source_high = source_low - u8x16::splat(16);
+    let result_low = low.swizzle_dyn(source_low) | high.swizzle_dyn(source_high);
+    let source_low2 = source_low + u8x16::splat(16);
+    let source_high2 = source_low;
+    let result_high = low.swizzle_dyn(source_low2) | high.swizzle_dyn(source_high2);
+    u32x8::from_le_bytes(result_low.shuffle(result_high, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]))
+}
+
+/// The 8 tags moved down by `by` places (0 to 8), zeros shifted in. A variable `swizzle_dyn` of 8 lanes compiles to a
+/// scalar loop, so the tags are widened to 16 lanes (the upper 8 zero) and shuffled there.
+#[inline(always)]
+fn slide_down_tags(row: u8x8, by: u32) -> u8x8 {
+    let wide = row.shuffle(u8x8::splat(0), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+    let source = u8x16::from_array(BYTE_NUMBERS) + u8x16::splat(by as u8);
+    wide.swizzle_dyn(source).swizzle([0, 1, 2, 3, 4, 5, 6, 7])
+}
+
+impl Node {
+    pub fn empty() -> Node {
+        Node { next: 0, prev: 0, level: 0, free_tags: 0, count: 0, wide: 0, totals: [0; 8], tags: [0; 8] }
+    }
+
+    /// The running total after the last order: the lots the node holds. Needs count >= 1.
+    #[inline(always)]
+    pub fn last_total(&self) -> u32 {
+        self.totals[(self.count - 1) as usize]
+    }
+
+    /// The size of the order in `slot`.
+    #[inline(always)]
+    pub fn slot_qty(&self, slot: u32) -> u32 {
+        let total = self.totals[slot as usize];
+        if slot != 0 {
+            total - self.totals[(slot - 1) as usize]
+        } else {
+            total
+        }
+    }
+
+    /// Makes the order in `slot` smaller by `diff`: that total and every later one drop by `diff`.
+    #[inline(always)]
+    pub fn reduce_totals_slot(&mut self, slot: u32, diff: u32) {
+        let numbers = i32x8::from_array(SLOT_NUMBERS_SIGNED);
+        let from_slot = numbers.simd_ge(i32x8::splat(slot as i32));
+        let row = u32x8::from_array(self.totals);
+        self.totals = (row - from_slot.select(u32x8::splat(diff), u32x8::splat(0))).to_array();
+    }
+
+    /// Closes the gap that removing `slot` leaves in the tag row. Example: tags 2 0 7 5, remove slot 1: 2 7 5 0.
+    #[inline(always)]
+    pub fn remove_tag_slot(&mut self, slot: u32) {
+        let numbers = i8x8::from_array(TAG_NUMBERS_SIGNED);
+        let from_slot = numbers.simd_ge(i8x8::splat(slot as i8));
+        let row = u8x8::from_array(self.tags);
+        self.tags = from_slot.select(shift_down_one_u8(row), row).to_array();
+    }
+
+    /// How many of the first `count` totals are at or below `qty` (unsigned): the orders a trade of `qty` fills whole.
+    #[inline(always)]
+    pub fn count_at_or_below(&self, qty: u32) -> u32 {
+        let row = u32x8::from_array(self.totals);
+        let at_or_below = row.simd_le(u32x8::splat(qty));
+        let counted = (1u64 << (self.count as u64)) - 1;
+        (at_or_below.to_bitmask() & counted).count_ones()
+    }
+
+    /// The slot that holds `tag`. Needs the tag to be in use.
+    #[inline(always)]
+    pub fn find_tag_slot(&self, tag: u32) -> u32 {
+        let row = u8x8::from_array(self.tags);
+        let hits = row.simd_eq(u8x8::splat(tag as u8)).to_bitmask() as u32;
+        (hits & ((1u32 << (self.count as u32)) - 1)).trailing_zeros()
+    }
+
+    /// Removes the order in `slot` from the totals: later totals drop by `qty`, and the row closes up.
+    /// Example: totals 5 8 18 20, remove slot 1 (qty 3): 5 15 17 0.
+    #[inline(always)]
+    pub fn remove_totals_slot(&mut self, slot: u32, qty: u32) {
+        let numbers = i32x8::from_array(SLOT_NUMBERS_SIGNED);
+        let slot_row = i32x8::splat(slot as i32);
+        let after_slot = numbers.simd_gt(slot_row);
+        let row = u32x8::from_array(self.totals);
+        let row = row - after_slot.select(u32x8::splat(qty), u32x8::splat(0));
+        let from_slot = numbers.simd_ge(slot_row);
+        self.totals = from_slot.select(shift_down_one_u32(row), row).to_array();
+    }
+
+    /// After a trade of `qty` lots that fills the first `whole_slots` orders whole: every total drops by `qty`
+    /// (not below 0: max(total, qty) - qty, as C++) and, if `whole_slots` > 0, both rows slide down by that many places.
+    #[inline(always)]
+    pub fn drop_first_k_slots(&mut self, whole_slots: u32, qty: u32) {
+        let qty_row = u32x8::splat(qty);
+        let row = u32x8::from_array(self.totals).simd_max(qty_row) - qty_row;
+        if whole_slots != 0 {
+            self.totals = slide_down_u32(row, whole_slots).to_array();
+            self.tags = slide_down_tags(u8x8::from_array(self.tags), whole_slots).to_array();
+        } else {
+            self.totals = row.to_array();
+        }
+    }
+}

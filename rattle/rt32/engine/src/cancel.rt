@@ -1,0 +1,60 @@
+//! Removal of a located order and scheduling of a possible merge.
+
+use crate::engine::MERGE_TRIGGER_HALF;
+use crate::prefetch::prefetch_line;
+use level::{cancel_located_core, FreeNodes, IdRow, LevelEntry};
+use node::Node;
+use occupancy::{Occupancy, NIL};
+use ticket::TicketTable;
+
+
+/// Removes the order at (node, tag) from the book. Does not free its ticket.
+#[inline(always)]
+pub(crate) fn cancel_located<const LEVELS: u32, const MERGE_DELAY: u32, const MAX_LIVE: u32, const GENERATION_BITS: u32>(
+    nodes: &mut Vec<Node>,
+    rows: &Vec<IdRow>,
+    levels: &mut Vec<LevelEntry>,
+    free: &mut FreeNodes,
+    tickets: &TicketTable<MAX_LIVE, GENERATION_BITS>,
+    total_lots: &mut u64,
+    occ: &mut Occupancy<LEVELS>,
+    pending: &mut Vec<u32>,
+    pending_cursor: &mut u32,
+    node_index: u32,
+    tag: u32,
+)
+{
+    let level_index = nodes[node_index as usize].level;
+    let count = nodes[node_index as usize].count as u32;
+    let dropped = cancel_located_core(
+        &mut *nodes,
+        &*rows,
+        &mut *levels,
+        &mut *free,
+        &*tickets,
+        &mut *total_lots,
+        node_index,
+        tag,
+    );
+    if dropped {
+        if levels[level_index as usize].head == NIL {
+            occ.clear(level_index);
+        }
+        *pending_cursor = pending_cursor.wrapping_add(1);
+        return;
+    }
+    // A node that has fallen to half full waits MERGE_DELAY more cancels before it merges.
+    if count - 1 == MERGE_TRIGGER_HALF {
+        let next = nodes[node_index as usize].next;
+        let prev = nodes[node_index as usize].prev;
+        if next != NIL {
+            prefetch_line(&nodes[next as usize]);
+        }
+        if prev != NIL {
+            prefetch_line(&nodes[prev as usize]);
+        }
+        prefetch_line(&rows[node_index as usize].entries[0]);
+        pending[(*pending_cursor & (MERGE_DELAY - 1)) as usize] = node_index;
+    }
+    *pending_cursor = pending_cursor.wrapping_add(1);
+}

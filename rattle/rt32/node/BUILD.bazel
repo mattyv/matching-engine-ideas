@@ -1,0 +1,10 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# UNPROVED. The 32-bit node of rt32 (include/lob/rt/node.hpp, rt32_node), for timing and correctness checks only.
+# The proved 16-bit crate is //node; nothing here is proved and this crate has no contracts.
+rattle_library(
+    name = "node",
+    proved = False,
+    deps = ["@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)

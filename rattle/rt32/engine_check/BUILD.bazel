@@ -1,0 +1,30 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# The correctness check of the rt32 engine against the plain list model: //engine_check's main.rs, copied here beside
+# this width's width.rs, against //rt32/engine. Built as the benchmark is (UNPROVED, O3 whole program).
+# engine_check/run.sh WIDTH=32 also builds a copy with overflow and index checks.
+genrule(
+    name = "sources",
+    srcs = [
+        "//engine_check:src/main.rs",
+        "src/width.rs",
+    ],
+    outs = [
+        "gen/main.rs",
+        "gen/width.rs",
+    ],
+    cmd = "cp $(location //engine_check:src/main.rs) $(location gen/main.rs) && cp $(location src/width.rs) $(location gen/width.rs)",
+)
+
+rattle_binary(
+    name = "engine_check",
+    root = "gen/main.rs",
+    srcs = [":sources"],
+    deps = [
+        "//rt32/engine",
+        "@rattle//library/std",
+    ],
+    o3 = True,
+    proved = False,
+    whole_program = True,
+)

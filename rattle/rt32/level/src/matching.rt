@@ -1,0 +1,102 @@
+//! The front node of a match (engine.rt `match_orders`): the two cases of one pass of its loop, the node traded whole and
+//! the node traded in part. The loop, `remaining`, the occupancy bit and the choice between the cases stay in the
+//! engine; `total_lots` is a parameter so that its update stays in place, and the caller takes `total` off `remaining`
+//! (whole case) or sets it to 0 (part case) after the call.
+
+use node::Node;
+use ticket::TicketTable;
+use crate::{pack_tail_cache, drop_node, FillSink, FreeNodes, IdRow, LevelEntry};
+
+
+/// The first node of the level, holding `count` orders and `total` lots, is traded whole. Every order in it is filled and
+/// its ticket freed, then the node goes. Example: node of orders 5, 3, 4 (totals 5 8 12) and a trade of 20: three fills (5,
+/// 3 and 4 lots, no leaves), three tickets released, the node dropped, the level's total down by 12.
+#[inline(always)]
+pub fn match_whole_node<const MAX_LIVE: u32, const GENERATION_BITS: u32, S: FillSink>(
+    nodes: &mut Vec<Node>,
+    rows: &Vec<IdRow>,
+    levels: &mut Vec<LevelEntry>,
+    free: &mut FreeNodes,
+    tickets: &mut TicketTable<MAX_LIVE, GENERATION_BITS>,
+    total_lots: &mut u64,
+    sink: &mut S,
+    level_index: u32,
+    node_index: u32,
+    count: u32,
+    total: u32,
+    price: u32,
+)
+{
+    let mut previous = 0u32;
+    let mut slot = 0u32;
+    while slot < count {
+        let node = &nodes[node_index as usize];
+        let running_total = node.totals[slot as usize];
+        let tag = node.tags[slot as usize] as usize;
+        let entry = rows[node_index as usize].entries[tag];
+        sink.fill(entry.ticket, entry.owner, running_total - previous, price, 0);
+        tickets.release(entry.ticket);
+        previous = running_total;
+        slot += 1;
+    }
+    levels[level_index as usize].total = levels[level_index as usize].total.wrapping_sub(total);
+    *total_lots -= total as u64;
+    drop_node(nodes, rows, levels, free, node_index);
+}
+
+/// The first node of the level is traded in part: `remaining` lots, fewer than the node's `total`. The first orders that
+/// fit are filled whole and their tickets freed; the next, if any lots are left for it, is filled in part and reports
+/// what it has left. The node keeps the rest. Example: orders 5, 3, 4 (totals 5 8 12), trade of 7: fill 5 whole; fill
+/// 2 of the 3, leaves 1; the node now holds orders 1 and 4 (totals 1 5); the level's total and tail cache follow.
+#[inline(always)]
+pub fn match_part_node<const MAX_LIVE: u32, const GENERATION_BITS: u32, S: FillSink>(
+    nodes: &mut Vec<Node>,
+    rows: &Vec<IdRow>,
+    levels: &mut Vec<LevelEntry>,
+    tickets: &mut TicketTable<MAX_LIVE, GENERATION_BITS>,
+    total_lots: &mut u64,
+    sink: &mut S,
+    free: &FreeNodes,
+    level_index: u32,
+    node_index: u32,
+    count: u32,
+    total: u32,
+    remaining: u32,
+    price: u32,
+)
+{
+    let whole_slots = nodes[node_index as usize].count_at_or_below(remaining);
+    let mut previous = 0u32;
+    let mut slot = 0u32;
+    while slot < whole_slots {
+        let node = &mut nodes[node_index as usize];
+        let running_total = node.totals[slot as usize];
+        let tag = node.tags[slot as usize] as usize;
+        node.free_tags |= 1u8 << tag;
+        let entry = rows[node_index as usize].entries[tag];
+        sink.fill(entry.ticket, entry.owner, running_total - previous, price, 0);
+        tickets.release(entry.ticket);
+        previous = running_total;
+        slot += 1;
+    }
+    let partial_qty = remaining - previous;
+    if partial_qty != 0 {
+        let node = &nodes[node_index as usize];
+        let tag = node.tags[whole_slots as usize] as usize;
+        let leaves = (node.totals[whole_slots as usize] - previous) - partial_qty;
+        let entry = rows[node_index as usize].entries[tag];
+        sink.fill(entry.ticket, entry.owner, partial_qty, price, leaves);
+    }
+    let node = &mut nodes[node_index as usize];
+    node.drop_first_k_slots(whole_slots, remaining);
+    if whole_slots != 0 {
+        node.count = (count - whole_slots) as u8;
+    }
+    let free_tags = node.free_tags as u32;
+    let level = &mut levels[level_index as usize];
+    if level.tail == node_index {
+        level.cache = pack_tail_cache(total - remaining, free_tags);
+    }
+    level.total = level.total.wrapping_sub(remaining);
+    *total_lots -= remaining as u64;
+}

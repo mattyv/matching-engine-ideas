@@ -1,0 +1,86 @@
+//! Taking an order out (engine.rt `drop_node` and the part of `cancel_located` before the merge trigger). The caller keeps
+//! the rest: it clears the level's occupancy bit if the level has no head afterwards (the engine did that in the middle of
+//! `drop_node`; it moves to after the call), and the merge ring (`pending_cursor`, the half-full trigger).
+
+use node::Node;
+use ticket::TicketTable;
+use crate::{pack_tail_cache, FreeNodes, IdRow, LevelEntry, NIL};
+
+
+/// Unlinks a node from its level and puts it on the free list. If the node was the tail and there is a node before it, the
+/// level's tail cache is taken from that node. The node's orders are gone with it (its count is set to 0); the caller has
+/// taken their lots off the level's total already. Example: chain A B C, drop B: A's `next` is C, C's `prev` is A, B
+/// is the new head of the free list with count 0; the level's head and tail stay.
+#[inline(always)]
+pub fn drop_node(
+    nodes: &mut Vec<Node>,
+    rows: &Vec<IdRow>,
+    levels: &mut Vec<LevelEntry>,
+    free: &mut FreeNodes,
+    node_index: u32,
+)
+{
+    let prev = nodes[node_index as usize].prev;
+    let next = nodes[node_index as usize].next;
+    let level_index = nodes[node_index as usize].level;
+    if prev != NIL {
+        nodes[prev as usize].next = next;
+    } else {
+        levels[level_index as usize].head = next;
+    }
+    if next != NIL {
+        nodes[next as usize].prev = prev;
+    } else {
+        levels[level_index as usize].tail = prev;
+    }
+    if next == NIL && prev != NIL {
+        let prev_last_total = nodes[prev as usize].last_total();
+        let prev_free_tags = nodes[prev as usize].free_tags as u32;
+        levels[level_index as usize].cache = pack_tail_cache(prev_last_total, prev_free_tags);
+    }
+    let node = &mut nodes[node_index as usize];
+    node.count = 0;
+    node.next = free.head;
+    free.head = node_index;
+    free.count += 1;
+}
+
+/// Removes the order at (node, tag) from the book, down to the id row it leaves behind and its ticket, which stays
+/// handed out (the caller frees it, or an amend puts the order back with it). Returns whether the node had only that order
+/// and was dropped; the caller then clears the occupancy bit if the level is empty. Example: node holding orders of 5, 3
+/// and 4 lots (totals 5 8 12), cancel the 3: the sizes become 5 4, so the totals become 5 9; the node's tag is
+/// free again, the level's total drops by 3, and the tail cache follows if this is the tail.
+#[inline(always)]
+pub fn cancel_located_core<const MAX_LIVE: u32, const GENERATION_BITS: u32>(
+    nodes: &mut Vec<Node>,
+    rows: &Vec<IdRow>,
+    levels: &mut Vec<LevelEntry>,
+    free: &mut FreeNodes,
+    tickets: &TicketTable<MAX_LIVE, GENERATION_BITS>,
+    total_lots: &mut u64,
+    node_index: u32,
+    tag: u32,
+) -> bool
+{
+    let level_index = nodes[node_index as usize].level;
+    let count = nodes[node_index as usize].count as u32;
+    let slot = nodes[node_index as usize].find_tag_slot(tag);
+    let qty = nodes[node_index as usize].slot_qty(slot);
+    let node = &mut nodes[node_index as usize];
+    node.remove_totals_slot(slot, qty);
+    node.remove_tag_slot(slot);
+    node.count = (count - 1) as u8;
+    node.free_tags |= 1u8 << tag;
+    let free_tags = node.free_tags as u32;
+    let level = &mut levels[level_index as usize];
+    level.total = level.total.wrapping_sub(qty);
+    *total_lots -= qty as u64;
+    let is_tail = level.tail == node_index && count > 1;
+    let updated = pack_tail_cache(((level.cache >> 32) as u32).wrapping_sub(qty), free_tags);
+    level.cache = if is_tail { updated } else { level.cache };
+    if count == 1 {
+        drop_node(nodes, rows, levels, free, node_index);
+        return true;
+    }
+    false
+}

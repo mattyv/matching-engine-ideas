@@ -1,0 +1,92 @@
+mod node_pool_init;
+
+use crate::engine::EngineResult;
+use level::{IdRow, RowEntry};
+use node::Node;
+
+
+/// A node's row has 8 slots, so a tag fits 3 bits.
+const TAG_BITS: u32 = 3;
+const TAG_MASK: u32 = 7;
+
+/// All nodes, behind one accessor, so a chunked pool can replace the Vec.
+#[derive(Drop)]
+pub struct NodePool {
+    pub nodes: Vec<Node>,
+}
+
+
+impl NodePool {
+    #[inline(always)]
+    pub fn get(&self, index: u32) -> &Node
+    {
+        &self.nodes[index as usize]
+    }
+
+    #[inline(always)]
+    pub fn get_mut(&mut self, index: u32) -> &mut Node
+    {
+        &mut self.nodes[index as usize]
+    }
+}
+
+/// All id rows, one per node, behind one accessor.
+#[derive(Drop)]
+pub struct RowPool {
+    pub rows: Vec<IdRow>,
+}
+
+
+impl RowPool {
+    pub fn new(count: u32) -> RowPool
+    {
+        let mut rows = Vec::with_capacity(count as usize);
+        let mut at = 0;
+        while at < count {
+            rows.push(IdRow { entries: [RowEntry { ticket: 0, owner: 0 }; 8] });
+            at += 1;
+        }
+        RowPool { rows }
+    }
+
+    #[inline(always)]
+    pub fn get(&self, index: u32) -> &IdRow
+    {
+        &self.rows[index as usize]
+    }
+
+    #[inline(always)]
+    pub fn get_mut(&mut self, index: u32) -> &mut IdRow
+    {
+        &mut self.rows[index as usize]
+    }
+}
+
+#[inline(always)]
+pub(crate) fn unpack_node(packed: u32) -> u32
+{
+    packed >> TAG_BITS
+}
+
+#[inline(always)]
+pub(crate) fn unpack_tag(packed: u32) -> u32
+{
+    packed & TAG_MASK
+}
+
+#[inline(always)]
+pub(crate) fn refused_bad_price(qty: u32, still_resting: u64) -> EngineResult
+{
+    EngineResult { resting: still_resting, filled: 0, remaining: qty, rejected: true, stale: false }
+}
+
+/// A book's ladder position of a price: the sell side stores price p at p, the buy side upside down.
+#[inline(always)]
+pub(crate) fn ladder_position<const LEVELS: u32>(side: u32, price: u32) -> u32
+{
+    if side == 1 {
+        price
+    } else {
+        LEVELS - 1 - price
+    }
+}

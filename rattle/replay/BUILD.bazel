@@ -25,3 +25,36 @@ rattle_binary(
     proved = False,
     whole_program = True,
 )
+
+# The same program over the rt32 engine (UNPROVED, //rt32/engine, a crate also named `engine`): the same main.rs and
+# clock.rt, copied here with one change, the variant name it prints. LEVELS stays 4,100, as in main.rs, and is not
+# staggered_levels(4096, 32) = 4,098 though a level entry is 32 bytes there: with 500 instruments, whose buy and sell tables
+# run in opposite directions, 4,098 packs the busy lines into half of the L2 sets.
+genrule(
+    name = "replay32_sources",
+    srcs = [
+        "src/main.rs",
+        "src/clock.rt",
+    ],
+    outs = [
+        "replay32_src/main.rs",
+        "replay32_src/clock.rt",
+    ],
+    cmd = "sed 's/\"rattle_rt16/\"rattle_rt32/g' $(location src/main.rs) > $(location replay32_src/main.rs) && " +
+          "grep -q '\"rattle_rt32' $(location replay32_src/main.rs) && " +
+          "cp $(location src/clock.rt) $(location replay32_src/clock.rt)",
+)
+
+rattle_binary(
+    name = "replay32",
+    root = "replay32_src/main.rs",
+    srcs = [":replay32_sources"],
+    cc_deps = [":clock"],
+    deps = [
+        "//rt32/engine",
+        "@rattle//library/std",
+    ],
+    o3 = True,
+    proved = False,
+    whole_program = True,
+)

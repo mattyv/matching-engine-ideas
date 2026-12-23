@@ -1,0 +1,18 @@
+//! Initialization of the node pool.
+
+use super::NodePool;
+use node::Node;
+
+
+impl NodePool {
+    pub fn new(count: u32) -> NodePool
+    {
+        let mut nodes = Vec::with_capacity(count as usize);
+        let mut at = 0;
+        while at < count {
+            nodes.push(Node::empty());
+            at += 1;
+        }
+        NodePool { nodes }
+    }
+}

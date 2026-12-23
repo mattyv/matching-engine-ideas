@@ -1,0 +1,17 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# UNPROVED. The rt32 matching engine (include/lob/rt/engine.hpp at 32-bit totals), for timing and correctness checks
+# only. The crate is named `engine`, like the proved rt16 one (//engine), so that replay/src/main.rs compiles against
+# either; a program links only one of them. //ticket and //occupancy are the proved crates, unchanged.
+rattle_library(
+    name = "engine",
+    proved = False,
+    deps = [
+        "//rt32/node",
+        "//rt32/level",
+        "//occupancy",
+        "//ticket",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

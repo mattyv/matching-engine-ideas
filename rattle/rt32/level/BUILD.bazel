@@ -1,0 +1,9 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# UNPROVED. rt32's copy of //level (one price level), with the contracts stripped. For timing and correctness checks only.
+rattle_library(
+    name = "level",
+    proved = False,
+    deps = ["//rt32/node", "//occupancy", "//ticket", "@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,483 @@
+//! UNPROVED. `Engine`: the rt32 matching engine (lob::rt32_engine of lob/rt/engine.hpp) in Rattle, for timing and
+//! correctness checks only. It is //engine (the rt16 engine) with its contracts stripped and then changed for 32-bit
+//! running totals: 8 orders to a 64-byte node, a u64 tail cache in a 32-byte level entry, a 64-byte id row, a merge
+//! when a node falls to 4 orders, and no wide nodes.
+//!
+//! What it does. `add` trades an order against the opposite side while the price crosses, then rests what is left
+//! (`tif` 0) or drops it (`tif` 1, immediate-or-cancel). `cancel` removes a resting order named by its handle.
+//! `amend` shrinks an order in place (it keeps its place in the queue) or takes it out and adds it again with its
+//! own handle (it goes to the back and may trade). `process` applies a block of requests in order, with look-ahead.
+//! Fills go to a `Sink`, statically: `fill(ticket, owner, qty, price, leaves)` per resting order hit, in order.
+//!
+//! Numbers: side 0 is buy, 1 is sell. A book is `instrument * 2 + side`. Ladder position 0 is a book's best price:
+//! a sell book stores price p at position p, a buy book at LEVELS - 1 - p. A level index is
+//! `book * LEVELS + ladder position`. A node location is `node << 3 | tag`. NIL is u32::MAX.
+//!
+//! The caller's job (never checked here): the instrument is in range, side and tif are 0 or 1, qty is at least 1, and
+//! the lots resting at one price level stay within a u32. Any u32 is a valid order size otherwise.
+//! Prices outside the book, stale handles, and a shortage of nodes or tickets for resting orders are handled at run time.
+
+
+use crate::add::add_impl;
+use crate::cancel::cancel_located;
+use crate::helpers::{refused_bad_price, unpack_node, unpack_tag};
+pub use crate::helpers::{NodePool, RowPool};
+use level::{merge_node, pack_location, pack_tail_cache, reduce_in_place, FreeNodes, LevelEntry};
+pub use level::FillSink;
+use occupancy::{Occupancy, NIL};
+use ticket::{ticket_of, TicketTable};
+
+
+const ALL_TAGS_FREE: u32 = 0xFF;
+pub(crate) const SLOTS: u32 = 8;
+/// The largest running total a node holds. The room tests are subtractions, as C++ rt32's.
+pub(crate) const MAX_NODE_TOTAL: u32 = u32::MAX;
+/// A node with this many orders or fewer is due to merge with a neighbour.
+pub(crate) const MERGE_TRIGGER_HALF: u32 = 4;
+pub(crate) const REST: u32 = 0;
+
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct Request {
+    /// Cancel, amend: the handle `add` gave.
+    pub handle: u64,
+    /// Add: the client's own account or trader id.
+    pub owner: u32,
+    pub reserved: u32,
+    pub instrument: u32,
+    pub price: u32,
+    pub qty: u32,
+    /// 0 add, 1 cancel, 2 amend.
+    pub kind: u8,
+    /// 0 buy, 1 sell. Amend, cancel: a look-ahead hint only.
+    pub side: u8,
+    /// 0 rest, 1 immediate-or-cancel.
+    pub tif: u8,
+    pub flags: u8,
+}
+
+/// What the engine reports for an add, an amend or a request in a block.
+#[derive(Copy, Clone)]
+pub struct EngineResult {
+    /// The handle of the order that rests now, or 0 if none does.
+    pub resting: u64,
+    /// Lots traded by this call.
+    pub filled: u32,
+    /// Lots asked for and not traded by this call.
+    pub remaining: u32,
+    /// Refused: price outside the book, or no node or ticket for an order that had to rest.
+    pub rejected: bool,
+    /// Cancel or amend only: the handle named no live order. Nothing changed.
+    pub stale: bool,
+}
+
+/// Where fills and per-request results go. The returning-call guarantees cover sinks whose ghost
+/// projections retain both histories in order. A sink that tracks only a checksum needs separate
+/// history to use these contracts. A sink is a generic parameter, so there is no dynamic call.
+pub trait Sink: FillSink {
+    /// A request of a block is finished: its index in the block and its result.
+    /// A sink implementation used in a total caller must declare and prove this method total.
+    fn done(&mut self, index: usize, completion: &EngineResult)
+;
+}
+
+
+
+/// `LEVELS` levels per book, `MERGE_DELAY` (a power of two) cancels before a half-empty node merges,
+/// `LOOKAHEAD_TABLE` > `LOOKAHEAD_NODE` the look-ahead distances of `process`, `NODE_CAPACITY` nodes (at most
+/// 2^28), `MAX_LIVE` tickets (at most 2^20), `GENERATION_BITS` bits of generation (1 to 32).
+#[derive(Drop)]
+pub struct Engine<
+    const LEVELS: u32,
+    const MERGE_DELAY: u32,
+    const LOOKAHEAD_TABLE: u32,
+    const LOOKAHEAD_NODE: u32,
+    const NODE_CAPACITY: u32,
+    const MAX_LIVE: u32,
+    const GENERATION_BITS: u32,
+> {
+    pub(crate) nodes: NodePool,
+    pub(crate) rows: RowPool,
+    pub(crate) tickets: TicketTable<MAX_LIVE, GENERATION_BITS>,
+    pub(crate) levels: Vec<LevelEntry>,
+    occ: Occupancy<LEVELS>,
+    pub(crate) instrument_count: u32,
+    /// The ring of nodes waiting to merge: a node that falls to half full waits MERGE_DELAY cancels.
+    pending: Vec<u32>,
+    pending_cursor: u32,
+    /// The free node list, linked through `next`; nodes below `fresh` have been used, the rest never.
+    free: FreeNodes,
+    total_lots: u64,
+    /// How many merges folded into the previous / the next node (for tests to see that merging ran).
+    merged_before: u32,
+    merged_after: u32,
+}
+
+
+impl<
+    const LEVELS: u32,
+    const MERGE_DELAY: u32,
+    const LOOKAHEAD_TABLE: u32,
+    const LOOKAHEAD_NODE: u32,
+    const NODE_CAPACITY: u32,
+    const MAX_LIVE: u32,
+    const GENERATION_BITS: u32,
+> Engine<LEVELS, MERGE_DELAY, LOOKAHEAD_TABLE, LOOKAHEAD_NODE, NODE_CAPACITY, MAX_LIVE, GENERATION_BITS>
+{
+    pub fn new(instrument_count: u32) -> Engine<LEVELS, MERGE_DELAY, LOOKAHEAD_TABLE, LOOKAHEAD_NODE, NODE_CAPACITY, MAX_LIVE, GENERATION_BITS>
+    {
+        // The limits the C++ policy concept and static_asserts set. Every one is a constant, so the compiler checks
+        // them once here and they cost nothing per request.
+        assert!(LEVELS > 0, "Engine: LEVELS must be at least 1");
+        assert!(LEVELS <= u32::MAX - 63, "Engine: LEVELS + 63 must fit in 32 bits");
+        assert!(MERGE_DELAY >= 1 && (MERGE_DELAY & (MERGE_DELAY - 1)) == 0, "Engine: MERGE_DELAY must be a power of two");
+        assert!(LOOKAHEAD_NODE > 0 && LOOKAHEAD_TABLE > LOOKAHEAD_NODE, "Engine: need 0 < LOOKAHEAD_NODE < LOOKAHEAD_TABLE");
+        assert!(NODE_CAPACITY > 0 && NODE_CAPACITY <= (1 << 28), "Engine: NODE_CAPACITY must be 1 to 2^28");
+        assert!(MAX_LIVE > 0 && MAX_LIVE <= (1 << 20), "Engine: MAX_LIVE must be 1 to 2^20");
+        assert!(GENERATION_BITS >= 1 && GENERATION_BITS <= 32, "Engine: GENERATION_BITS must be 1 to 32");
+        assert!(instrument_count > 0 && instrument_count <= 0x7FFF_FFFF / LEVELS, "Engine: instrument count out of range");
+        assert!((instrument_count as u64) * 2 * (LEVELS as u64) < 4294967296, "Engine: levels of all books must fit in 32 bits");
+        let book_count = instrument_count * 2;
+        let level_count = (book_count as usize) * (LEVELS as usize);
+        let mut levels = Vec::with_capacity(level_count);
+        let mut at = 0usize;
+        while at < level_count {
+            levels.push(LevelEntry { head: NIL, tail: NIL, total: 0, cache: 0 });
+            at += 1;
+        }
+        let mut pending = Vec::new();
+        let mut slot = 0;
+        while slot < MERGE_DELAY {
+            pending.push(NIL);
+            slot += 1;
+        }
+        Engine {
+            nodes: NodePool::new(NODE_CAPACITY),
+            rows: RowPool::new(NODE_CAPACITY),
+            tickets: TicketTable::new(),
+            levels,
+            occ: Occupancy::new(book_count),
+            instrument_count,
+            pending,
+            pending_cursor: 0,
+            free: FreeNodes { head: NIL, count: 0, fresh: 0 },
+            total_lots: 0,
+            merged_before: 0,
+            merged_after: 0,
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------ numbering
+
+    /// A book's ladder position of a price: the sell side stores price p at p, the buy side upside down.
+    #[inline(always)]
+    fn ladder_index(side: u32, price: u32) -> u32
+    {
+        if side == 1 {
+            price
+        } else {
+            LEVELS - 1 - price
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn own_level_index(instrument: u32, side: u32, price: u32) -> u32
+    {
+        (instrument * 2 + side) * LEVELS + Self::ladder_index(side, price)
+    }
+
+    // ------------------------------------------------------------------------------------------ requests
+
+    /// Adds an order. `side` 0 buy or 1 sell, `tif` 0 rest or 1 immediate-or-cancel.
+    /// Any size of at least 1, within the level total the caller keeps.
+    #[inline(always)]
+    pub fn add<S: Sink>(&mut self, instrument: u32, side: u32, price: u32, qty: u32, owner: u32, tif: u32, sink: &mut S) -> EngineResult
+    {
+        if price >= LEVELS {
+            return refused_bad_price(qty, 0);
+        }
+        add_impl::<LEVELS, NODE_CAPACITY, MAX_LIVE, GENERATION_BITS, S>(&mut self.nodes.nodes, &mut self.rows.rows, &mut self.levels, &mut self.free, &mut self.tickets, &mut self.total_lots, &mut self.occ, instrument, side, price, qty, owner, tif, 0, sink)
+    }
+
+    /// Cancels the order named by `handle`. False if the handle names no live order.
+    #[inline(always)]
+    pub fn cancel(&mut self, handle: u64) -> bool
+    {
+        if !self.tickets.is_live(handle) {
+            return false;
+        }
+        self.merge_waiting_node();
+        let ticket = ticket_of(handle);
+        let packed = self.tickets.location(ticket);
+        cancel_located::<LEVELS, MERGE_DELAY, MAX_LIVE, GENERATION_BITS>(&mut self.nodes.nodes, &self.rows.rows, &mut self.levels, &mut self.free, &self.tickets, &mut self.total_lots, &mut self.occ, &mut self.pending, &mut self.pending_cursor, unpack_node(packed), unpack_tag(packed));
+        self.tickets.release(ticket);
+        true
+    }
+
+    /// Changes an order's price and size. Stale if the handle names no live order; refused (the order stays) for a
+    /// price outside the book; unchanged for the same price and size; shrunk in place for the same price and a
+    /// smaller size; otherwise taken out and added again as a resting order under the same handle.
+    /// The new size must be at least 1.
+    #[inline(always)]
+    pub fn amend<S: Sink>(&mut self, handle: u64, new_price: u32, new_qty: u32, sink: &mut S) -> EngineResult
+    {
+        if !self.tickets.is_live(handle) {
+            return EngineResult { resting: 0, filled: 0, remaining: 0, rejected: false, stale: true };
+        }
+        if new_price >= LEVELS {
+            return refused_bad_price(new_qty, handle);
+        }
+        self.merge_waiting_node();
+        let packed = self.tickets.location(ticket_of(handle));
+        let node_index = unpack_node(packed);
+        let tag = unpack_tag(packed);
+        let level_index = self.nodes.get(node_index).level;
+        let book = level_index / LEVELS;
+        let instrument = book / 2;
+        let book_side = book & 1;
+        let ladder = level_index - book * LEVELS;
+        let current_price = Self::ladder_index(book_side, ladder);
+        let slot = self.nodes.get(node_index).find_tag_slot(tag);
+        let current_qty = self.nodes.get(node_index).slot_qty(slot);
+        if new_price == current_price {
+            if new_qty == current_qty {
+                return EngineResult { resting: handle, filled: 0, remaining: new_qty, rejected: false, stale: false };
+            }
+            if new_qty < current_qty {
+                let diff = current_qty - new_qty;
+                reduce_in_place(
+                    &mut self.nodes.nodes,
+                    &self.rows.rows,
+                    &mut self.levels,
+                    &self.free,
+                    &self.tickets,
+                    &mut self.total_lots,
+                    level_index,
+                    node_index,
+                    slot,
+                    diff,
+                );
+                return EngineResult { resting: handle, filled: 0, remaining: new_qty, rejected: false, stale: false };
+            }
+        }
+        let owner = self.rows.get(node_index).entries[tag as usize].owner;
+        cancel_located::<LEVELS, MERGE_DELAY, MAX_LIVE, GENERATION_BITS>(&mut self.nodes.nodes, &self.rows.rows, &mut self.levels, &mut self.free, &self.tickets, &mut self.total_lots, &mut self.occ, &mut self.pending, &mut self.pending_cursor, node_index, tag);
+        add_impl::<LEVELS, NODE_CAPACITY, MAX_LIVE, GENERATION_BITS, S>(&mut self.nodes.nodes, &mut self.rows.rows, &mut self.levels, &mut self.free, &mut self.tickets, &mut self.total_lots, &mut self.occ, instrument, book_side, new_price, new_qty, owner, REST, handle, sink)
+    }
+
+
+    // ------------------------------------------------------------------------------------------ merging
+
+    /// Called at the start of each cancel and amend: merges the node that has waited MERGE_DELAY cancels, if it is
+    /// still half empty (it may have refilled, emptied or gone since).
+    #[inline(always)]
+    fn merge_waiting_node(&mut self)
+    {
+        let slot = (self.pending_cursor & (MERGE_DELAY - 1)) as usize;
+        let due = self.pending[slot];
+        self.pending[slot] = NIL;
+        if due != NIL {
+            let count = self.nodes.get(due).count as u32;
+            if count != 0 && count <= MERGE_TRIGGER_HALF {
+                merge_node(
+                    &mut self.nodes.nodes,
+                    &mut self.rows.rows,
+                    &mut self.tickets,
+                    &mut self.levels,
+                    &mut self.free,
+                    &mut self.merged_before,
+                    &mut self.merged_after,
+                    due,
+                );
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------ reporting
+
+    /// The lots resting in a level, by instrument, side (0 buy, 1 sell) and price.
+    pub fn level_total(&self, instrument: u32, side: u32, price: u32) -> u32
+    {
+        self.levels[Self::own_level_index(instrument, side, price) as usize].total
+    }
+
+    /// Whether an order of `qty` lots at this price would join its level's tail node (a free tag and room in the node's
+    /// 32-bit total) instead of needing a new node. For checks: a refusal for want of a node is only right when this
+    /// is false.
+    pub fn tail_has_room(&self, instrument: u32, side: u32, price: u32, qty: u32) -> bool
+    {
+        let level = &self.levels[Self::own_level_index(instrument, side, price) as usize];
+        if level.tail == NIL {
+            return false;
+        }
+        let free_tags = (level.cache & 0xFF) as u32;
+        let last_total = (level.cache >> 32) as u32;
+        free_tags != 0 && qty <= MAX_NODE_TOTAL - last_total
+    }
+
+    /// The lots resting in the whole engine.
+    pub fn resting_lots(&self) -> u64
+    {
+        self.total_lots
+    }
+
+    /// Nodes not holding orders: never used, or on the free list.
+    pub fn free_nodes(&self) -> u32
+    {
+        (NODE_CAPACITY - self.free.fresh) + self.free.count
+    }
+
+    /// Nodes ever used.
+    pub fn node_high_water(&self) -> u32
+    {
+        self.free.fresh
+    }
+
+    /// Merges so far: into the previous node, and into the next node.
+    pub fn merge_counts(&self) -> (u32, u32)
+    {
+        (self.merged_before, self.merged_after)
+    }
+
+    /// Tickets ever handed out.
+    pub fn tickets_issued(&self) -> u32
+    {
+        self.tickets.issued()
+    }
+
+    /// Walks the whole engine and returns 0 if its structure is sound, else the number of the first rule that fails:
+    /// 1 a level's occupancy bit differs from "has nodes"; 2 head and tail disagree about empty; 3 an empty level has
+    /// lots; 4 a node chain loops; 5 a chain names an unused node; 6 a node's prev link is wrong; 7 a node's level
+    /// index is wrong; 8 a node's count is outside 1..8; 9 totals do not strictly increase; 10 tags repeat, are out
+    /// of range, or disagree with free_tags; 11 a slot's ticket is free or its location does not point back; 12 a
+    /// level's tail is not its last node; 13 a level's total is not its nodes' lots; 14 the tail cache is wrong;
+    /// 15 the remembered best level is wrong; 16 the engine's total lots are wrong; 17 the free node list is wrong
+    /// or nodes are lost; 18 the live ticket count differs from the orders resting. Cold; for tests.
+    pub fn verify(&self) -> u32
+    {
+        let book_count = self.instrument_count * 2;
+        let mut orders_counted = 0u64;
+        let mut nodes_live = 0u32;
+        let mut lots_counted = 0u64;
+        let mut book = 0u32;
+        while book < book_count {
+            let mut first_occupied = NIL;
+            let mut ladder = 0u32;
+            while ladder < LEVELS {
+                let level_index = book * LEVELS + ladder;
+                let level = self.levels[level_index as usize];
+                if (level.head != NIL) != self.occ.is_set(level_index) {
+                    return 1;
+                }
+                if (level.head == NIL) != (level.tail == NIL) {
+                    return 2;
+                }
+                if level.head == NIL {
+                    if level.total != 0 {
+                        return 3;
+                    }
+                    ladder += 1;
+                    continue;
+                }
+                if first_occupied == NIL {
+                    first_occupied = level_index;
+                }
+                let mut node_index = level.head;
+                let mut previous = NIL;
+                let mut level_lots = 0u64;
+                let mut steps = 0u32;
+                while node_index != NIL {
+                    steps += 1;
+                    if steps > NODE_CAPACITY {
+                        return 4;
+                    }
+                    if node_index >= self.free.fresh {
+                        return 5;
+                    }
+                    let node = *self.nodes.get(node_index);
+                    if node.prev != previous {
+                        return 6;
+                    }
+                    if node.level != level_index {
+                        return 7;
+                    }
+                    let count = node.count as u32;
+                    if count < 1 || count > SLOTS {
+                        return 8;
+                    }
+                    let mut in_use = 0u32;
+                    let mut earlier_total = 0u32;
+                    let mut slot = 0u32;
+                    while slot < count {
+                        let total = node.totals[slot as usize];
+                        if total <= earlier_total {
+                            return 9;
+                        }
+                        earlier_total = total;
+                        let tag = node.tags[slot as usize] as u32;
+                        if tag >= SLOTS || (in_use & (1u32 << tag)) != 0 {
+                            return 10;
+                        }
+                        in_use |= 1u32 << tag;
+                        let entry = self.rows.get(node_index).entries[tag as usize];
+                        if entry.ticket >= self.tickets.issued() || self.tickets.is_free(entry.ticket) || self.tickets.location(entry.ticket) != pack_location(node_index, tag) {
+                            return 11;
+                        }
+                        slot += 1;
+                    }
+                    if node.free_tags as u32 != (ALL_TAGS_FREE & !in_use) {
+                        return 10;
+                    }
+                    level_lots += earlier_total as u64;
+                    orders_counted += count as u64;
+                    nodes_live += 1;
+                    previous = node_index;
+                    node_index = node.next;
+                }
+                if previous != level.tail {
+                    return 12;
+                }
+                if level.total as u64 != level_lots {
+                    return 13;
+                }
+                let tail = *self.nodes.get(level.tail);
+                if level.cache != pack_tail_cache(tail.last_total(), tail.free_tags as u32) {
+                    return 14;
+                }
+                lots_counted += level_lots;
+                ladder += 1;
+            }
+            if self.occ.best_level(book) != first_occupied || self.occ.recomputed_best(book) != first_occupied {
+                return 15;
+            }
+            book += 1;
+        }
+        if lots_counted != self.total_lots {
+            return 16;
+        }
+        let mut free_length = 0u32;
+        let mut free_index = self.free.head;
+        while free_index != NIL {
+            free_length += 1;
+            if free_length > NODE_CAPACITY || free_index >= self.free.fresh || self.nodes.get(free_index).count != 0 {
+                return 17;
+            }
+            free_index = self.nodes.get(free_index).next;
+        }
+        if free_length != self.free.count || nodes_live + self.free.count != self.free.fresh {
+            return 17;
+        }
+        let mut live_tickets = 0u64;
+        let mut ticket = 0u32;
+        while ticket < self.tickets.issued() {
+            if !self.tickets.is_free(ticket) {
+                live_tickets += 1;
+            }
+            ticket += 1;
+        }
+        if live_tickets != orders_counted {
+            return 18;
+        }
+        0
+    }
+}
